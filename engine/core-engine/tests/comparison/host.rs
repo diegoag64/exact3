@@ -488,7 +488,7 @@ fn normalize_event(event: &mut Event, ids: &scene::Identities, received: &[u64])
             (target.node, target.generation) = captured(ids, target.node, target.generation);
             target.revision = ordinal(target.revision, received);
         }
-        Event::Back | Event::Clock { .. } => {}
+        Event::Back | Event::DismissModal { .. } | Event::Clock { .. } => {}
     }
 }
 

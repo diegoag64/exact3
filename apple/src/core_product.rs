@@ -64,6 +64,40 @@ pub(super) fn engine(
     Interim::product(plan, id, host, LINKS)
 }
 
+/// Share `app.plan()` across multiple windows in one process (`LLP 1212.000` D1).
+#[cfg(not(exact_core_no_std))]
+pub(super) fn engine_in_app(
+    app: alloc::sync::Arc<exact_core_engine::ExactApp>,
+    id: u64,
+    measure: Box<dyn Platform>,
+    viewport: Viewport,
+    column: Column,
+) -> Result<Interim, String> {
+    let host = HostInputs {
+        viewport,
+        platform: Box::new(Plain(measure)),
+        column,
+    };
+    Interim::product(app.plan().clone(), id, host, LINKS)
+}
+
+/// Share `app.plan()` across styled multi-window sessions (`LLP 1212.000` D1).
+#[cfg(not(exact_core_no_std))]
+pub(super) fn engine_styled_in_app(
+    app: alloc::sync::Arc<exact_core_engine::ExactApp>,
+    id: u64,
+    platform: Box<dyn StyledPlatform>,
+    viewport: Viewport,
+    column: Column,
+) -> Result<Interim, String> {
+    let host = HostInputs {
+        viewport,
+        platform,
+        column,
+    };
+    Interim::product(app.plan().clone(), id, host, LINKS)
+}
+
 /// The core for a styled session: passes the platform's styled measurer directly.
 #[cfg(not(exact_core_no_std))]
 pub(super) fn engine_styled(
@@ -80,4 +114,38 @@ pub(super) fn engine_styled(
         column,
     };
     Interim::product(plan, id, host, LINKS)
+}
+
+/// Share `app.plan()` across multiple windows in one process (`LLP 1212.000` D1).
+#[cfg(not(exact_core_no_std))]
+pub(super) fn engine_in_app(
+    app: alloc::sync::Arc<exact_core_engine::ExactApp>,
+    id: u64,
+    measure: Box<dyn Platform>,
+    viewport: Viewport,
+    column: Column,
+) -> Result<Interim, String> {
+    let host = HostInputs {
+        viewport,
+        platform: Box::new(Plain(measure)),
+        column,
+    };
+    Interim::product(app.plan().clone(), id, host, LINKS)
+}
+
+/// Share `app.plan()` across styled multi-window sessions (`LLP 1212.000` D1).
+#[cfg(not(exact_core_no_std))]
+pub(super) fn engine_styled_in_app(
+    app: alloc::sync::Arc<exact_core_engine::ExactApp>,
+    id: u64,
+    platform: Box<dyn StyledPlatform>,
+    viewport: Viewport,
+    column: Column,
+) -> Result<Interim, String> {
+    let host = HostInputs {
+        viewport,
+        platform,
+        column,
+    };
+    Interim::product(app.plan().clone(), id, host, LINKS)
 }

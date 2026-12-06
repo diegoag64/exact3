@@ -85,11 +85,14 @@ pub(crate) fn address(plan: &Plan, raw: &str) -> Result<String, String> {
                         exact_location::Kind::Enum(enum_lists[i].as_slice())
                     }
                 };
+                let def = plan.str(p.default_value);
                 exact_location::DeclaredParam {
                     route_index: p.route.0 as usize,
                     name: plan.str(p.name),
                     kind,
                     required: p.required,
+                    identity: p.identity,
+                    default_value: (!def.is_empty()).then_some(def),
                 }
             })
             .collect();
@@ -313,7 +316,8 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             .iter()
             .any(|h| h.event == exact_plan::EventKind::Navigate)
             || expanded(plan) && client(plan)
-            || split::selected(plan) && !plan.handlers.is_empty()
+            || (split::selected(plan) || crate::route_window::enabled(plan))
+                && !plan.handlers.is_empty()
             || crate::admission::clock::enabled(plan)
             || crate::window_mode::enabled(plan)
             || plan
@@ -939,7 +943,8 @@ pub(crate) fn joined(plan: &Plan) -> bool {
 fn joined_fact(plan: &Plan) -> bool {
     let retained = plan.slots.len() > 1 || !plan.mutations.is_empty() || back_or_select(plan);
     (expanded(plan) && client(plan) && retained && !plan.handlers.is_empty())
-        || split::selected(plan) && !plan.handlers.is_empty()
+        || (split::selected(plan) || crate::route_window::enabled(plan))
+            && !plan.handlers.is_empty()
         || !plan.handlers.is_empty()
             && plan.resources.len() == 2
             && plan.mutations.len() == 1
@@ -1148,6 +1153,8 @@ pub(crate) fn session(
     let has_guards = !plan.route_guards.is_empty();
     let source = select_template(&source, "guards", has_guards);
     let source = select_template(&source, "auth-fence", has_guards || authored_reset);
+    let source = select_template(&source, "embed", false);
+    let source = select_template(&source, "split-push", !plan.route_splits.is_empty());
     let has_modal = plan
         .routes
         .iter()

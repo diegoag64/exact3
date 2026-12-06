@@ -60,7 +60,7 @@ fn two_field_values_are_two_turns_each_with_its_own_clock() {
         }
     };
     let now = |e: &CoreEngine| e.session.as_ref().unwrap().now();
-    let first = (h.engine.post(observe("/item/1#x")), h.engine.run());
+    let first = (h.engine.post(observe("/item/1?a=1&a=2")), h.engine.run());
     assert_eq!(first, (Verdict::Queued, Verdict::CommitRefused));
     assert_eq!(now(&h.engine), 0., "a refused turn keeps the time");
     let sampled = last.get();
@@ -105,7 +105,7 @@ fn a_hundred_refused_repeats_are_a_hundred_turns_each_with_its_diagnostic() {
         (h.engine.post(event), h.engine.run()).1
     };
     for _ in 0..100 {
-        assert_eq!(type_("/item/1#x"), Verdict::CommitRefused);
+        assert_eq!(type_("/item/1?a=1&a=2"), Verdict::CommitRefused);
     }
     assert_eq!(type_("/item/1"), Verdict::Accepted);
     let e = &h.engine;

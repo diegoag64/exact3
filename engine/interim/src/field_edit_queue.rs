@@ -179,7 +179,11 @@ pub(super) fn matches_edit<'a>(
                         ) | (Some(Observed::Composition), Some(Phase::Completed))
                     )
             }
-            Event::Press { .. } | Event::Back | Event::Scroll { .. } | Event::Clock { .. } => false,
+            Event::Press { .. }
+            | Event::Back
+            | Event::DismissModal { .. }
+            | Event::Scroll { .. }
+            | Event::Clock { .. } => false,
             #[cfg(exact_native)]
             Event::Native { .. } => false,
             #[cfg(exact_native)]

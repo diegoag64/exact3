@@ -18,12 +18,29 @@ fn spelled(plan: &Plan, router: &exact_route::Router) -> Option<String> {
     exact_engine_host::canonical_url(plan, Some(&top.location())).ok()
 }
 
+pub(super) fn viewport_geometry(
+    viewport: Constraints,
+    dual_screen: bool,
+) -> exact_route::ViewportGeometry {
+    let width_px = u32::try_from((viewport.width / 64).max(0)).unwrap_or(0);
+    exact_route::ViewportGeometry::new(width_px, dual_screen)
+}
+
 pub(super) fn width_class(viewport: Constraints) -> exact_route::WidthClass {
-    if viewport.width < 600 * 64 {
-        exact_route::WidthClass::Compact
-    } else {
-        exact_route::WidthClass::Regular
+    viewport_geometry(viewport, false).width_class()
+}
+
+/// True iff resizing between `old` and `next` crosses any `plan.route_splits` `min_width`
+/// threshold (`LLP 1212.000` D2; O(S), zero work when `route_splits` is empty per P1/P9).
+pub(super) fn split_thresholds_crossed(plan: &Plan, old: Constraints, next: Constraints) -> bool {
+    if plan.route_splits.is_empty() {
+        return false;
     }
+    let old_px = viewport_geometry(old, false).width_px;
+    let next_px = viewport_geometry(next, false).width_px;
+    plan.route_splits
+        .iter()
+        .any(|s| (old_px >= s.min_width) != (next_px >= s.min_width))
 }
 
 fn scene_presentation(p: exact_route::StackPresentation) -> Presentation {
@@ -44,6 +61,7 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
     plan: &Plan,
     session: &Session<DATA, SELECT>,
     viewport: Constraints,
+    dual_screen: bool,
 ) -> Option<(String, Entries)> {
     let route = if ROUTES { session.route() } else { None };
     let Some((routes, value)) = route else {
@@ -58,11 +76,12 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
         .routes
         .iter()
         .position(|r| r.tab && r.name == router.tab);
-    let projected = exact_route::project_stacks_for_width(
+    let projected = exact_route::project_stacks_for_viewport(
         &routes.table,
         &router,
         routes.presentations(),
-        width_class(viewport),
+        routes.splits(),
+        viewport_geometry(viewport, dual_screen),
     );
     let visits = router.tabs.iter().flat_map(|t| t.stack.iter());
     for (order, (item, visit)) in projected.into_iter().zip(visits).enumerate() {
@@ -79,6 +98,7 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
             presentation,
             item.route,
             modal_group,
+            u32::from(item.column),
         );
         #[cfg(exact_native)]
         {
@@ -131,6 +151,7 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u32>
     plan: &Plan,
     session: &Session<DATA, SELECT>,
     viewport: Constraints,
+    dual_screen: bool,
     url: &mut String,
     entries: &mut Entries,
     covered: &covered::Covered,
@@ -138,7 +159,9 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u32>
     if ROUTES {
         covered.clear();
     }
-    if let Some(projected) = projection::<DATA, ROUTES, SELECT>(plan, session, viewport) {
+    if let Some(projected) =
+        projection::<DATA, ROUTES, SELECT>(plan, session, viewport, dual_screen)
+    {
         (*url, *entries) = projected;
     }
 }
@@ -193,6 +216,9 @@ where
             |table, _, resolve, router| exact_route::reset(table, router, &resolve(location)).0,
             &mut writes,
         );
+        if verdict == Verdict::Accepted && !self.plan.route_guards.is_empty() {
+            self.broadcast_auth_fence_if_attached();
+        }
         self.record(Cause::Open(self.url.clone()), verdict, writes);
         verdict
     }
@@ -213,12 +239,20 @@ where
     /// removing the modal root and every pushed descendant above it in one turn (LLP 1212 D3).
     pub fn dismiss_modal(&mut self, modal_root_visit: u64) -> Verdict {
         let mut writes = Vec::new();
-        let verdict = self.navigate(
-            |table, _, _, router| exact_route::dismiss_group(table, router, modal_root_visit).0,
-            &mut writes,
-        );
+        let verdict = self.dismiss_modal_writes(modal_root_visit, &mut writes);
         self.record(Cause::Open(self.url.clone()), verdict, writes);
         verdict
+    }
+
+    pub(super) fn dismiss_modal_writes(
+        &mut self,
+        modal_root_visit: u64,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        self.navigate(
+            |table, _, _, router| exact_route::dismiss_group(table, router, modal_root_visit).0,
+            writes,
+        )
     }
 
     /// Atomically dismiss the topmost modal group for the current viewport width class,
@@ -306,12 +340,46 @@ where
                 &self.plan,
                 session,
                 self.viewport,
+                self.dual_screen,
                 &mut self.url,
                 &mut self.entries,
                 &self.covered,
             );
             self.publication.changed(true);
+            self.sync_window_target();
         }
         Verdict::Accepted
+    }
+
+    /// Replace the router with a validated restored snapshot (`LLP 1212.000` D4).
+    #[cfg(not(exact_core_no_std))]
+    pub(super) fn apply_restored_router(&mut self, router: exact_route::Router) -> Verdict {
+        let mut writes = Vec::new();
+        let verdict = self.navigate(|_, _, _, _| router, &mut writes);
+        self.record(Cause::Open(self.url.clone()), verdict, writes);
+        verdict
+    }
+
+    /// Apply a sibling auth-fence reset locally without re-broadcasting (`LLP 1212.000` D4).
+    #[cfg(not(exact_core_no_std))]
+    pub(super) fn apply_local_fence_reset(&mut self, location: &str) -> Verdict {
+        let mut writes = Vec::new();
+        let verdict = self.navigate(
+            |table, _, resolve, router| exact_route::reset(table, router, &resolve(location)).0,
+            &mut writes,
+        );
+        self.record(Cause::Open(self.url.clone()), verdict, writes);
+        verdict
+    }
+
+    #[cfg(exact_core_no_std)]
+    pub(crate) fn sync_window_target(&self) {}
+
+    #[cfg(exact_core_no_std)]
+    pub(crate) fn broadcast_auth_fence_if_attached(&mut self) {}
+
+    #[cfg(exact_core_no_std)]
+    pub(crate) fn sync_auth_fence(&mut self) -> bool {
+        false
     }
 }

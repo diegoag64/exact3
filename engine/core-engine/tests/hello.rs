@@ -676,12 +676,15 @@ fn a_core_that_owns_its_plan_runs_hellos_script() {
         let (on_interim, on_core) = both(&bytes, owned(body), body, larger, Seed::None, false);
         equal(&on_interim, &on_core, body);
     }
-    let shared = std::rc::Rc::new(Plan::decode(&bytes).unwrap());
+    let shared = exact_core_plan::PlanRef::new(Plan::decode(&bytes).unwrap());
     let core = Core::product(&shared, 1, host_inputs(viewport(390., 17.)), LINKS).unwrap();
-    assert!(std::rc::Rc::strong_count(&shared) > 1, "the engine's plan");
+    assert!(
+        exact_core_plan::PlanRef::strong_count(&shared) > 1,
+        "the engine's plan"
+    );
     drop(core);
     assert_eq!(
-        std::rc::Rc::strong_count(&shared),
+        exact_core_plan::PlanRef::strong_count(&shared),
         1,
         "a dropped engine's plan"
     );

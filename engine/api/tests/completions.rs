@@ -40,6 +40,9 @@ fn closed_input(event: exact_engine_api::Event) {
             let _ = (node, text);
         }
         Event::Back => {}
+        Event::DismissModal { modal_root_visit } => {
+            let _ = modal_root_visit;
+        }
         Event::Scroll {
             node,
             motion,

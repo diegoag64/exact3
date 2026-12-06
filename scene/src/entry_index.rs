@@ -57,13 +57,13 @@ fn order(entry: Entry) -> (u64, u64) {
     (u64::from(entry.stack_order()), entry.visit)
 }
 
-/// An entry's outlet, and whether it sits in a selected tab's stack.
+/// An entry's `(outlet, column)` partition, and whether it sits in a selected tab's stack (`LLP 1212.000` D2).
 fn outlet(entry: Entry) -> u64 {
     #[cfg(exact_native)]
     let selected = entry.stack().is_some();
     #[cfg(not(exact_native))]
     let selected = false;
-    u64::from(entry.outlet) << 1 | u64::from(selected)
+    (u64::from(entry.outlet) << 3) | (u64::from(entry.column & 3) << 1) | u64::from(selected)
 }
 
 /// The keys whose first word is `a`, and whose second is `b` when given.
@@ -120,7 +120,14 @@ impl EntryIndex {
             if entry.node == 0 {
                 return self.set(Key(UNBOUND | order, visit, 0), present);
             }
-            self.set(Key(BOUND | order, visit, u64::from(entry.outlet)), present);
+            self.set(
+                Key(
+                    BOUND | order,
+                    visit,
+                    (u64::from(entry.outlet) << 2) | u64::from(entry.column & 3),
+                ),
+                present,
+            );
         }
         #[cfg(exact_native)]
         if entry.stack().is_some() {
@@ -134,7 +141,7 @@ impl EntryIndex {
     fn top(&self, outlet: u64) -> Option<u64> {
         let last = self.last(prefix(OUTLET | outlet, None)).map(|key| (key.1, key.2));
         #[cfg(not(exact_native))]
-        if last.is_some() || outlet >> 1 == 0 {
+        if last.is_some() || outlet >> 3 == 0 {
             // The unplaced visits after the top and before the next placed visit join it.
             let from = |tag| last.map_or(Key(tag, 0, 0), |(o, v)| prefix(tag | o, Some(v)).end);
             let next = self.first(from(BOUND)..relation(BOUND).end);

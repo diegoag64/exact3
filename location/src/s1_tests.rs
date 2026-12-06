@@ -305,12 +305,16 @@ fn enum_params_without_fragment_and_canonical_typed_work_end_to_end() {
             name: "sort",
             kind: Kind::Enum(SORT_VALUES),
             required: true,
+            identity: true,
+            default_value: None,
         },
         DeclaredParam {
             route_index: 0,
             name: "page",
             kind: Kind::SafeUint,
             required: false,
+            identity: false,
+            default_value: None,
         },
     ];
     assert_eq!(
@@ -384,6 +388,8 @@ fn declared_tab_contexts_and_redirects_resolve_in_one_table() {
         name: "id",
         kind: Kind::SafeUint,
         required: true,
+        identity: true,
+        default_value: None,
     }];
     let redirects = [Redirect {
         from_pattern: "/p/:id",

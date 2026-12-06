@@ -798,7 +798,7 @@ console.log(JSON.stringify({{
 let s{signed_in_var} = true;
 let s{locked_var} = false;
 const r = {{ isConnected: false, querySelector: () => null }};
-const navigation = {{
+globalThis.navigation = {{
   currentEntry: {{ key: 'k0', index: 0, getState: () => ({{}}) }},
   entries: () => [],
   updateCurrentEntry() {{}},
@@ -1026,6 +1026,7 @@ console.log(JSON.stringify({{
   genAfter,
   savedAuthGen: savedBeforeReset?.authGen,
   adoptedStaleVisit,
+  globalNavUntouched: typeof globalThis.navigation === 'undefined',
 }}));
 }})();"#,
     );
@@ -1045,4 +1046,5 @@ console.log(JSON.stringify({{
     assert_eq!(res["genAfter"], "1");
     assert_eq!(res["savedAuthGen"], "0");
     assert_eq!(res["adoptedStaleVisit"], false);
+    assert_eq!(res["globalNavUntouched"], true);
 }

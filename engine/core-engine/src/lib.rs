@@ -18,6 +18,10 @@ pub(crate) mod no_std_prelude {
 #[allow(unused_imports)]
 use no_std_prelude::*;
 
+#[cfg(not(exact_core_no_std))]
+pub mod app;
+#[cfg(not(exact_core_no_std))]
+pub use app::{ExactApp, NavSnapshot, WindowWaker, NAV_SNAPSHOT_SCHEMA};
 mod border;
 mod carried;
 mod covered;
@@ -49,7 +53,6 @@ mod terminal_companion;
 pub use terminal_companion::{TerminalCompanion, TerminalNodeMeta, TerminalSurfaceSample};
 
 use alloc::collections::VecDeque;
-use alloc::rc::Rc;
 use exact_core::layout_seam::{Constraints, LayoutRefusalKey, LayoutRetirement, SessionInputs};
 use exact_core::style_ir::BodyFont;
 use exact_core::{CoreFault, CoreVerdict, RefusalCause};
@@ -112,8 +115,17 @@ pub struct CoreEngine<
     const SELECT: u32 = { u32::MAX },
 > {
     /// Shared with the session and the sites: the engine borrows nothing from its caller.
-    plan: Rc<Plan>,
+    plan: exact_core_plan::PlanRef,
     viewport: Constraints,
+    dual_screen: bool,
+    webpage_origin: Option<String>,
+    window_intents: Vec<WindowIntent>,
+    #[cfg(not(exact_core_no_std))]
+    app: Option<alloc::sync::Arc<app::ExactApp>>,
+    #[cfg(not(exact_core_no_std))]
+    seen_auth_epoch: u64,
+    #[cfg(not(exact_core_no_std))]
+    is_primary_window: bool,
     viewport_points: Option<[f32; 2]>,
     insets: [i32; 4],
     /// The host's body font, which the session's roots are styled at.
@@ -357,6 +369,15 @@ where
             viewport_points: (DATA && used.contains_key("resource.exactViewport"))
                 .then_some([host.viewport.width, host.viewport.height]),
             viewport: sample.0,
+            dual_screen: false,
+            webpage_origin: None,
+            window_intents: Vec::new(),
+            #[cfg(not(exact_core_no_std))]
+            app: None,
+            #[cfg(not(exact_core_no_std))]
+            seen_auth_epoch: 0,
+            #[cfg(not(exact_core_no_std))]
+            is_primary_window: true,
             insets: [0; 4],
             body: sample.1,
             links,
@@ -583,6 +604,7 @@ where
     }
 
     fn post(&mut self, event: Event) -> Verdict {
+        self.sync_auth_fence();
         #[cfg(not(exact_core_no_std))]
         {
             let is_shown = matches!(&event, Event::Shown { .. });
@@ -609,6 +631,7 @@ where
     }
 
     fn run(&mut self) -> Verdict {
+        self.sync_auth_fence();
         let Some(queued) = self.queue.pop_front() else {
             return Verdict::Idle;
         };
@@ -704,6 +727,7 @@ where
     }
 
     fn deliver(&mut self, capability: &Capability, reply: Reply) -> Verdict {
+        self.sync_auth_fence();
         self.deliver_reply(capability, reply)
     }
 
@@ -824,9 +848,12 @@ where
         })?;
         // A launch the table spells is installed; one it refuses is refused before the
         // session is, so a host is never told a URL the table did not give.
-        let Some((canonical, entries)) =
-            routing::projection::<DATA, ROUTES, SELECT>(&self.plan, &session, self.viewport)
-        else {
+        let Some((canonical, entries)) = routing::projection::<DATA, ROUTES, SELECT>(
+            &self.plan,
+            &session,
+            self.viewport,
+            self.dual_screen,
+        ) else {
             // The refused session's layout is the closing host's to release in steps.
             self.closed = after(self.closed.take(), session.take_layout_retirement());
             self.record(
@@ -848,6 +875,7 @@ where
         }
         self.session = Some(session);
         self.url = canonical.clone();
+        self.sync_window_target();
         self.publication.changed(false);
         self.record(Cause::Open(canonical.clone()), Verdict::Accepted, writes);
         Ok(canonical)
@@ -1267,81 +1295,9 @@ where
 }
 
 #[cfg(test)]
-mod initial_tests {
-    use exact_kernel::{text::Paragraph, ControlKind, NodeType, PropList, TextStyle};
-
-    /// What a product writes out instead of linking is what the kernel answers.
-    #[test]
-    fn the_written_initial_values_are_the_kernels() {
-        let base = super::viewport::measure_style();
-        assert_eq!(base, TextStyle::from_style(&Default::default()));
-        assert_eq!(
-            super::viewport::measure_paragraph(base),
-            Paragraph::from_style(&Default::default())
-        );
-        assert_eq!(
-            Some(super::publication::UNNAMED_CONTROL),
-            ControlKind::of(NodeType::Control, &PropList::new())
-        );
-    }
-
-    /// Each written value is compared: changed, it is not the kernel's.
-    #[test]
-    fn a_changed_initial_value_is_refused() {
-        let kernel = TextStyle::from_style(&Default::default());
-        let mut base = super::viewport::measure_style();
-        base.font_stretch += 1.;
-        assert_ne!(base, kernel);
-        let mut plain = super::viewport::measure_paragraph(kernel);
-        plain.line_clamp += 1;
-        assert_ne!(plain, Paragraph::from_style(&Default::default()));
-    }
-
-    #[test]
-    fn engine_retire_step_releases_open_session_incrementally() {
-        use exact_engine_api::{Engine, Metrics, StyledPlatform, Viewport};
-        struct Fixed;
-        impl StyledPlatform for Fixed {
-            fn measure(&self, _r: &exact_scene::text::Measurement<'_>) -> Metrics {
-                Metrics {
-                    width: 40.,
-                    height: 16.,
-                    baseline: 12.,
-                }
-            }
-        }
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello/app.contract");
-        let plan =
-            exact_plan::Plan::decode(&contract::compile_path(&path).unwrap().encode()).unwrap();
-        let mut engine = super::CoreEngine::new(
-            &plan,
-            1,
-            super::HostInputs {
-                viewport: Viewport {
-                    width: 390.,
-                    height: 844.,
-                    font: 16.,
-                },
-                platform: Box::new(Fixed),
-                column: exact_core_plan::StyleColumn::Web,
-            },
-        )
-        .unwrap();
-        engine.open("/").unwrap();
-        assert!(engine.session.is_some());
-        let mut steps = 0usize;
-        while !engine.retire_step() {
-            steps += 1;
-            assert!(steps < 10_000);
-        }
-        assert!(engine.session.is_none());
-        assert!(engine.closed.is_none());
-        assert!(engine.retire_step());
-    }
-}
-#[cfg(test)]
 mod failure_tests;
+#[cfg(test)]
+mod initial_tests;
 // The generated sequences seed the structural builder, which the native carrier lacks.
 #[cfg(all(test, not(exact_native)))]
 mod fuzz_tests;

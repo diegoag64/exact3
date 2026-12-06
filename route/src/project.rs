@@ -27,6 +27,76 @@ pub enum WidthClass {
     Regular,
 }
 
+/// Continuous viewport geometry governing responsive modal and adaptive split projection
+/// (`LLP 1212.000` D2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewportGeometry {
+    /// Logical viewport width in px/pt.
+    pub width_px: u32,
+    /// True on dual-screen foldables (`horizontal-viewport-segments: 2`).
+    pub dual_screen: bool,
+}
+
+impl Default for ViewportGeometry {
+    fn default() -> Self {
+        Self::from_width_class(WidthClass::Compact)
+    }
+}
+
+impl ViewportGeometry {
+    /// Logical width threshold separating [`WidthClass::Compact`] and [`WidthClass::Regular`].
+    pub const COMPACT_MAX_PX: u32 = 600;
+
+    /// Construct viewport geometry from logical width and foldable posture.
+    pub const fn new(width_px: u32, dual_screen: bool) -> Self {
+        Self {
+            width_px,
+            dual_screen,
+        }
+    }
+
+    /// Derive [`WidthClass`] deterministically (`Compact` iff `width_px < 600`).
+    pub const fn width_class(self) -> WidthClass {
+        if self.width_px < Self::COMPACT_MAX_PX {
+            WidthClass::Compact
+        } else {
+            WidthClass::Regular
+        }
+    }
+
+    /// Canonical geometry corresponding to a discrete [`WidthClass`].
+    pub const fn from_width_class(width: WidthClass) -> Self {
+        match width {
+            WidthClass::Compact => Self {
+                width_px: 390,
+                dual_screen: false,
+            },
+            WidthClass::Regular => Self {
+                width_px: 1024,
+                dual_screen: false,
+            },
+        }
+    }
+}
+
+/// Static adaptive split configuration attached to a declared parent route (`LLP 1212.000` D2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SplitSpec {
+    /// Zero-based index into `table.routes`.
+    pub route: usize,
+    /// Preferred logical width of this route's column.
+    pub width: u32,
+    /// Logical viewport width threshold at which this split opens side-by-side.
+    pub min_width: u32,
+}
+
+impl SplitSpec {
+    /// Whether this split opens side-by-side at `geom`.
+    pub const fn is_open(self, geom: ViewportGeometry) -> bool {
+        geom.width_px >= self.min_width || geom.dual_screen
+    }
+}
+
 /// One projected live visit emitted by [`project_stacks`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedVisit {
@@ -36,16 +106,31 @@ pub struct ProjectedVisit {
     pub route: u32,
     /// One-based selected tab index for visits on the selected tab's stack; 0 for inactive tabs.
     pub presented_stack: u32,
-    /// Zero-based position within its presented group (base stack or modal stack).
+    /// Zero-based position within its presented group (column stack or modal stack).
     pub order: u32,
+    /// Zero-based split column ordinal (`0..=2`); `0` for non-split and modal entries (`LLP 1212.000` D2).
+    pub column: u8,
     /// `None` for the base stack; `Some(modal_root_visit_id)` for a modal root and its pushed descendants.
     pub modal_group: Option<u64>,
     /// Presentation of this visit row (`Push` for ordinary descendants even inside a modal group).
     pub presentation: StackPresentation,
     /// True only for the single topmost visit of the selected tab.
     pub is_top: bool,
-    /// True for any visit covered by a later visit on the same stack, beneath a modal, or on an inactive tab.
+    /// True for any visit covered by a later visit in its column, beneath a modal, or on an inactive tab.
     pub inert: bool,
+}
+
+fn is_descendant(table: &Table, ancestor: usize, mut route: usize) -> bool {
+    for _ in 0..table.routes.len() {
+        let Some(parent) = table.routes.get(route).and_then(|r| r.parent) else {
+            return false;
+        };
+        if parent == ancestor {
+            return true;
+        }
+        route = parent;
+    }
+    false
 }
 
 /// Fold the router's live tab stacks into O(V + R) projected rows without reordering session visits.
@@ -68,6 +153,25 @@ pub fn project_stacks_for_width(
     presentations: &[StackPresentation],
     width_class: WidthClass,
 ) -> Vec<ProjectedVisit> {
+    project_stacks_for_viewport(
+        table,
+        router,
+        presentations,
+        &[],
+        ViewportGeometry::from_width_class(width_class),
+    )
+}
+
+/// Fold the router's live tab stacks for continuous [`ViewportGeometry`] and adaptive [`SplitSpec`]s
+/// (`LLP 1212.000` D2). Resizing across breakpoints never mutates `router` or mints/retires `VisitId`s.
+pub fn project_stacks_for_viewport(
+    table: &Table,
+    router: &Router,
+    presentations: &[StackPresentation],
+    splits: &[SplitSpec],
+    geom: ViewportGeometry,
+) -> Vec<ProjectedVisit> {
+    let width_class = geom.width_class();
     let mut route_indices: alloc::collections::BTreeMap<&str, usize> =
         alloc::collections::BTreeMap::new();
     let mut selected_tab_index: u32 = 0;
@@ -83,8 +187,14 @@ pub fn project_stacks_for_width(
         let active = tab.name == router.tab;
         let tab_presented = if active { selected_tab_index } else { 0 };
         let last_idx = tab.stack.len().saturating_sub(1);
+        let tab_start = out.len();
         let mut current_modal_group: Option<u64> = None;
-        let mut group_order: u32 = 0;
+        let mut modal_order: u32 = 0;
+        let mut col: usize = 0;
+        let mut col_owner: [Option<usize>; 3] = [None; 3];
+        let mut col_order: [u32; 3] = [0; 3];
+        let mut col_top_out_idx: [Option<usize>; 3] = [None; 3];
+        let mut prev_base_route: Option<usize> = None;
         for (idx, visit) in tab.stack.iter().enumerate() {
             let route_idx = route_indices.get(visit.name.as_str()).copied();
             let route = route_idx.map_or(0, |i| i as u32 + 1);
@@ -98,25 +208,60 @@ pub fn project_stacks_for_width(
                 (StackPresentation::ModalOnCompact, WidthClass::Regular) => StackPresentation::Push,
                 (p, _) => p,
             };
-            if matches!(
+            let starts_modal = matches!(
                 presentation,
                 StackPresentation::Sheet | StackPresentation::FullScreen
-            ) {
+            );
+            if starts_modal {
                 current_modal_group = Some(visit.id);
-                group_order = 0;
+                modal_order = 0;
             }
+            let (visit_col, order) = if current_modal_group.is_some() {
+                let ord = modal_order;
+                modal_order += 1;
+                (0u8, ord)
+            } else {
+                if let (Some(prev), Some(curr)) = (prev_base_route, route_idx) {
+                    let prev_split = splits
+                        .iter()
+                        .find(|s| s.route == prev)
+                        .copied()
+                        .filter(|s| s.is_open(geom));
+                    if prev_split.is_some()
+                        && (col_owner[col].is_none() || col_owner[col] == Some(prev))
+                        && is_descendant(table, prev, curr)
+                    {
+                        col_owner[col] = Some(prev);
+                        col = (col + 1).min(2);
+                    }
+                }
+                prev_base_route = route_idx;
+                let ord = col_order[col];
+                col_order[col] += 1;
+                col_top_out_idx[col] = Some(out.len());
+                (col as u8, ord)
+            };
             let is_top = active && idx == last_idx;
             out.push(ProjectedVisit {
                 visit_id: visit.id,
                 route,
                 presented_stack: tab_presented,
-                order: if active { group_order } else { 0 },
+                order: if active { order } else { 0 },
+                column: visit_col,
                 modal_group: current_modal_group,
                 presentation,
                 is_top,
                 inert: !is_top,
             });
-            group_order += 1;
+        }
+        // Split active partition law: when no modal group covers the selected tab,
+        // the topmost visit of each populated split column is non-inert.
+        if active && current_modal_group.is_none() {
+            for top_idx in col_top_out_idx.into_iter().flatten() {
+                if top_idx >= tab_start {
+                    out[top_idx].inert = false;
+                }
+            }
         }
     }
     out
@@ -363,5 +508,223 @@ mod tests {
         assert!(err.is_none(), "{err:?}");
         assert_eq!(crate::stack(&after_auto).len(), 2);
         assert_eq!(crate::top(&after_auto).unwrap().url, "/notes/1");
+    }
+
+    #[test]
+    fn adaptive_split_projects_two_and_three_columns_with_width_invariance_and_modal_domination() {
+        let t = Table {
+            routes: vec![
+                Route {
+                    name: "folders".into(),
+                    pattern: "/".into(),
+                    parent: None,
+                    tab: true,
+                    notfound: false,
+                },
+                Route {
+                    name: "folder".into(),
+                    pattern: "/f/:fid".into(),
+                    parent: Some(0),
+                    tab: false,
+                    notfound: false,
+                },
+                Route {
+                    name: "note".into(),
+                    pattern: "/f/:fid/n/:id".into(),
+                    parent: Some(1),
+                    tab: false,
+                    notfound: false,
+                },
+                Route {
+                    name: "compose".into(),
+                    pattern: "/compose".into(),
+                    parent: Some(0),
+                    tab: false,
+                    notfound: false,
+                },
+            ],
+        };
+        let presentations = [
+            StackPresentation::Push,
+            StackPresentation::Push,
+            StackPresentation::Push,
+            StackPresentation::Sheet,
+        ];
+        let splits = [
+            SplitSpec {
+                route: 0,
+                width: 240,
+                min_width: 600,
+            },
+            SplitSpec {
+                route: 1,
+                width: 300,
+                min_width: 960,
+            },
+        ];
+
+        // 3-pane deep stack: [folders, folder(1), note(1, 2)]
+        let (r, err) = Router::launch(&t, "/f/1/n/2");
+        assert!(err.is_none());
+        let ids: Vec<u64> = crate::stack(&r).iter().map(|e| e.id).collect();
+        assert_eq!(ids.len(), 3);
+
+        // Compact (390px): single column 0, only top non-inert.
+        let compact = project_stacks_for_viewport(
+            &t,
+            &r,
+            &presentations,
+            &splits,
+            ViewportGeometry::new(390, false),
+        );
+        assert_eq!(compact.iter().map(|v| v.visit_id).collect::<Vec<_>>(), ids);
+        assert_eq!(
+            compact
+                .iter()
+                .map(|v| (v.column, v.order, v.inert, v.is_top))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, 0, true, false),
+                (0, 1, true, false),
+                (0, 2, false, true),
+            ]
+        );
+
+        // 720px: first split (minWidth=600) open, second split (minWidth=960) closed -> 2 columns.
+        let two_col = project_stacks_for_viewport(
+            &t,
+            &r,
+            &presentations,
+            &splits,
+            ViewportGeometry::new(720, false),
+        );
+        assert_eq!(two_col.iter().map(|v| v.visit_id).collect::<Vec<_>>(), ids);
+        assert_eq!(
+            two_col
+                .iter()
+                .map(|v| (v.column, v.order, v.inert, v.is_top))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, 0, false, false),
+                (1, 0, true, false),
+                (1, 1, false, true),
+            ]
+        );
+
+        // 1024px: both splits open -> 3 simultaneous non-inert columns, identical VisitIds.
+        let three_col = project_stacks_for_viewport(
+            &t,
+            &r,
+            &presentations,
+            &splits,
+            ViewportGeometry::new(1024, false),
+        );
+        assert_eq!(
+            three_col.iter().map(|v| v.visit_id).collect::<Vec<_>>(),
+            ids
+        );
+        assert_eq!(
+            three_col
+                .iter()
+                .map(|v| (v.column, v.order, v.inert, v.is_top))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, 0, false, false),
+                (1, 0, false, false),
+                (2, 0, false, true),
+            ]
+        );
+
+        // Narrow foldable (560px, dual_screen=true) opens splits across segments.
+        let foldable = project_stacks_for_viewport(
+            &t,
+            &r,
+            &presentations,
+            &splits,
+            ViewportGeometry::new(560, true),
+        );
+        assert_eq!(
+            foldable.iter().map(|v| v.column).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+
+        // Sibling push inside column 1 (W1 regression guard):
+        // [folders, folder(1)] -> push("/f/2") MUST stay in column 1 (order=1), NOT column 2!
+        let (r_sib, _) = Router::launch(&t, "/f/1");
+        let (r_sib, _) = push(&t, r_sib, "/f/2");
+        let sib = project_stacks_for_viewport(
+            &t,
+            &r_sib,
+            &presentations,
+            &[splits[0]],
+            ViewportGeometry::new(1024, false),
+        );
+        assert_eq!(
+            sib.iter()
+                .map(|v| (v.column, v.order, v.inert))
+                .collect::<Vec<_>>(),
+            vec![(0, 0, false), (1, 0, true), (1, 1, false)]
+        );
+
+        // Modal scrim domination: sheet over split forces ALL base-stack columns inert=true.
+        let (r_mod, _) = push(&t, r.clone(), "/compose");
+        let modal = project_stacks_for_viewport(
+            &t,
+            &r_mod,
+            &presentations,
+            &splits,
+            ViewportGeometry::new(1024, false),
+        );
+        assert_eq!(
+            modal
+                .iter()
+                .map(|v| (v.column, v.modal_group.is_some(), v.inert))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, false, true),
+                (1, false, true),
+                (2, false, true),
+                (0, true, false),
+            ]
+        );
+
+        // Rooted secondary window at child route projects to column 0 (no split ancestor).
+        let (r_root, err) = Router::launch_rooted(&t, "/f/1/n/2");
+        assert!(err.is_none());
+        let rooted = project_stacks_for_viewport(
+            &t,
+            &r_root,
+            &presentations,
+            &splits,
+            ViewportGeometry::new(1024, false),
+        );
+        assert_eq!(rooted.len(), 1);
+        assert_eq!(
+            (rooted[0].column, rooted[0].order, rooted[0].inert),
+            (0, 0, false)
+        );
+    }
+
+    #[test]
+    fn validate_restored_accepts_valid_router_and_refuses_seeded_corruptions() {
+        let t = sample_table();
+        let (r, err) = Router::launch(&t, "/notes/2");
+        assert!(err.is_none());
+        assert!(crate::validate_restored(&t, &r).is_ok());
+
+        // Seed 1: entry.id >= next (VisitId collision hazard).
+        let mut bad_next = r.clone();
+        bad_next.next = bad_next.tabs[0].stack.last().unwrap().id;
+        assert!(crate::validate_restored(&t, &bad_next).is_err());
+
+        // Seed 2: duplicate VisitId across entries.
+        let mut dup_id = r.clone();
+        dup_id.tabs[0].stack[1].id = dup_id.tabs[0].stack[0].id;
+        assert!(crate::validate_restored(&t, &dup_id).is_err());
+
+        // Seed 3: non-canonical URL or mismatched route name.
+        let mut bad_name = r.clone();
+        bad_name.tabs[0].stack[1].name = "settings".into();
+        assert!(crate::validate_restored(&t, &bad_name).is_err());
     }
 }

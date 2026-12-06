@@ -237,25 +237,34 @@ impl Parser<'_> {
                 }
             }
         }
-        // Optional presentation keyword (`modal`, `fullscreen`, `modal-on-compact`, or `modalOnCompact`),
-        // only when not `name=value`.
-        let presentation = match (self.peek_kind(), self.peek2()) {
-            (TokenKind::Ident(w), k2)
-                if matches!(
-                    w.as_str(),
-                    "modal" | "fullscreen" | "modal-on-compact" | "modalOnCompact"
-                ) && k2 != &TokenKind::Punct("=") =>
-            {
-                let word = if w == "modalOnCompact" {
-                    "modal-on-compact".to_owned()
-                } else {
-                    w.clone()
-                };
-                self.next();
-                Some(word)
+        // Optional presentation / split modifiers (`split`, `modal`, `fullscreen`,
+        // `modal-on-compact`, or `modalOnCompact`) parsed in a loop so invalid
+        // combinations like `split modal` reach type-checking cleanly (`LLP 1212.000` D2).
+        let mut split = false;
+        let mut presentation: Option<String> = None;
+        loop {
+            match (self.peek_kind(), self.peek2()) {
+                (TokenKind::Ident(w), k2) if w == "split" && k2 != &TokenKind::Punct("=") => {
+                    split = true;
+                    self.next();
+                }
+                (TokenKind::Ident(w), k2)
+                    if matches!(
+                        w.as_str(),
+                        "modal" | "fullscreen" | "modal-on-compact" | "modalOnCompact"
+                    ) && k2 != &TokenKind::Punct("=") =>
+                {
+                    let word = if w == "modalOnCompact" {
+                        "modal-on-compact".to_owned()
+                    } else {
+                        w.clone()
+                    };
+                    presentation = Some(word);
+                    self.next();
+                }
+                _ => break,
             }
-            _ => None,
-        };
+        }
         // Optional screen component binding (UpperCamelCase identifier, not `name=value`).
         let component = match (self.peek_kind(), self.peek2()) {
             (TokenKind::Ident(w), k2)
@@ -277,6 +286,7 @@ impl Parser<'_> {
             parent,
             tab,
             notfound,
+            split,
             presentation,
             component,
             path_params,

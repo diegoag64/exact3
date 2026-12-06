@@ -1521,11 +1521,21 @@
           "u32",
           null,
           "modal presentation group id (0 for non-modal entries); distinct from presented_stack which owns tab-stack selection"
+        ],
+        [
+          "column",
+          "u32",
+          [
+            0,
+            2
+          ],
+          "adaptive split column ordinal (0..=2); distinct from outlet (scene container NodeId) and modal_group (LLP 1212.000 D2)"
         ]
       ],
       "rules": {
         "presented_stack": "Tab-stack selection exclusively (0 for non-tabbed roots or inactive tabs).",
         "modal_group": "Modal presentation group id exclusively (0 for non-modal entries; nonzero identifies the modal root and its pushed descendants).",
+        "column": "Adaptive split column ordinal exclusively (0..=2); outlet remains the navigation container scene NodeId.",
         "presentation": "Selects Push (0), Sheet (1), FullScreen (2), or ModalOnCompact (3)."
       }
     },

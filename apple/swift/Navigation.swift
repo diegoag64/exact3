@@ -100,8 +100,9 @@ extension SessionView: UINavigationControllerDelegate, UIAdaptivePresentationCon
     #endif
     installing = true
     defer { installing = false }
+    let groups = entryGroups()
     var stacks: [UInt32: [UIViewController]] = [:]
-    for (outlet, group) in entryGroups() {
+    for (outlet, group) in groups {
       #if DEVELOPMENT
         let resets =
           seeded("resets-tab-stack") && group.count > 1
@@ -203,6 +204,11 @@ extension SessionView: UINavigationControllerDelegate, UIAdaptivePresentationCon
       #if BACK_GUARDS
         if pendingGuardedPops[outlet] != nil { continue }
       #endif
+      if let group = groups[outlet],
+        syncSplitColumns(outlet, group, { self.modalEntryController($0) })
+      {
+        continue
+      }
       if nav.viewControllers != stack {
         #if NATIVE_HINTS && DEVELOPMENT
           worked("navigation-stack", outlet)
@@ -213,12 +219,13 @@ extension SessionView: UINavigationControllerDelegate, UIAdaptivePresentationCon
     }
     layoutEntries()
     presentModals(entries)
-    publishWebpageURL()
+    publishWindowActivity()
+    drainWindowIntents()
     for visit in Array(controllers.keys) where !entries.contains(where: { $0.visit == visit }) {
       controllers.removeValue(forKey: visit)
     }
   }
-  private func hostViewController() -> UIViewController? {
+  func hostViewController() -> UIViewController? {
     var responder: UIResponder? = self
     while responder != nil && !(responder is UIViewController) { responder = responder?.next }
     return responder as? UIViewController
@@ -296,18 +303,6 @@ extension SessionView: UINavigationControllerDelegate, UIAdaptivePresentationCon
       nextOrder.append(item.group)
     }
     modalOrder = nextOrder
-  }
-  private func publishWebpageURL() {
-    guard let session = session else { return }
-    let canonical = stringBytes { exact_session_url(session, $0) }
-    guard !canonical.isEmpty, canonical != committedWebpageURL else { return }
-    committedWebpageURL = canonical
-    guard let url = URL(string: canonical, relativeTo: webpageOrigin)?.absoluteURL,
-      let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
-    else { return }
-    let activity = NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
-    activity.webpageURL = url
-    (hostViewController() ?? self).userActivity = activity
   }
   private func modalGroup(for controller: UIPresentationController) -> UInt32? {
     modalNavigation.first { $0.value === controller.presentedViewController }?.key

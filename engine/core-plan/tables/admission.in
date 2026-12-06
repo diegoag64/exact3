@@ -40,7 +40,6 @@ admission! {
         NavigationSource,
         NavigationDetent,
         NavigationInitialDetent,
-        NavigationSplit,
         NavigationGrabber,
         NavigationHistory,
     }
@@ -211,6 +210,9 @@ admission! {
         ("table.route_params", Metadata),
         ("table.redirects", Metadata),
         ("table.route_guards", Metadata),
+        ("table.route_splits", Metadata),
+        ("table.route_windows", Metadata),
+        ("command.openWindow", Metadata),
         ("route_params.kind.text", Metadata),
         ("route_params.kind.safe-uint", Metadata),
         ("route_params.kind.safe-int", Metadata),

@@ -61,9 +61,9 @@ fn schema_owns_tiering_roles_and_debug_fields() {
     assert_eq!(Presentation::from_kernel("fullscreen"), Some(Presentation::FullScreen));
     assert_eq!(Presentation::from_kernel("modal-on-compact"), Some(Presentation::ModalOnCompact));
     assert_eq!(Presentation::from_kernel("unknown"), None);
-    let non_modal = Entry::new(1, 2, 1, 0, Presentation::Push as u32, 1, 0);
+    let non_modal = Entry::new(1, 2, 1, 0, Presentation::Push as u32, 1, 0, 0);
     assert_eq!(non_modal.modal_group_id(), None);
-    let modal = Entry::new(2, 3, 1, 0, Presentation::Sheet as u32, 2, 2);
+    let modal = Entry::new(2, 3, 1, 0, Presentation::Sheet as u32, 2, 2, 0);
     assert_eq!(modal.modal_group_id(), Some(2));
     use exact_kernel::{ControlKind, NodeType};
     assert_eq!(kind_of(NodeType::Control, Some(ControlKind::Button)), Some(Kind::Button));

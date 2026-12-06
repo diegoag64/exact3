@@ -64,9 +64,13 @@ pub mod links;
 mod revision;
 mod snapshot;
 #[cfg(not(exact_core_no_std))]
+mod window;
+#[cfg(not(exact_core_no_std))]
 pub use drive::*;
 pub use revision::*;
 pub use snapshot::*;
+#[cfg(not(exact_core_no_std))]
+pub use window::*;
 pub const BODY_CEILING: usize = 1_048_576;
 pub type SessionLoader<E> = Loaded<E, fn(&E) -> usize>;
 #[derive(Clone, Copy)]
@@ -106,6 +110,8 @@ pub struct Session {
     // What a driver step holds of an exchange until a later step answers it.
     #[cfg(not(exact_core_no_std))]
     carried: BTreeMap<String, Exchange>,
+    #[cfg(not(exact_core_no_std))]
+    pub(crate) window_io: window::WindowIo,
     output: String,
     settle: fn(&mut SessionLoader<Interim>),
     turns: TurnRetention,
@@ -211,6 +217,22 @@ impl Session {
         Self::prepare(engine, OPEN)
     }
 
+    pub(crate) fn failed(error: String) -> Self {
+        Self {
+            engine: None,
+            error,
+            #[cfg(not(exact_core_no_std))]
+            carried: BTreeMap::new(),
+            #[cfg(not(exact_core_no_std))]
+            window_io: window::WindowIo::default(),
+            output: String::new(),
+            settle: |_| {},
+            turns: TurnRetention::Forgetting,
+            #[cfg(exact_apple_canvas)]
+            canvas: None,
+        }
+    }
+
     fn prepare(#[allow(unused_mut)] mut engine: Interim, open: bool) -> Result<Self, String> {
         #[cfg(not(exact_core_product))]
         engine.set_row_reuse(true);
@@ -226,6 +248,8 @@ impl Session {
             error: String::new(),
             #[cfg(not(exact_core_no_std))]
             carried: BTreeMap::new(),
+            #[cfg(not(exact_core_no_std))]
+            window_io: window::WindowIo::default(),
             output: String::new(),
             settle: |_| {},
             turns: TurnRetention::Forgetting,
@@ -337,18 +361,7 @@ pub unsafe fn create<const INPUTS: bool>(
     } else {
         Err("missing text measurer; supply the platform callback".into())
     };
-    Box::into_raw(Box::new(result.unwrap_or_else(|error| Session {
-        engine: None,
-        error,
-        #[cfg(not(exact_core_no_std))]
-        carried: BTreeMap::new(),
-        output: String::new(),
-        settle: |_| {},
-        turns: TurnRetention::Forgetting,
-        #[cfg(exact_apple_canvas)]
-        canvas: None,
-    })))
-    .cast()
+    Box::into_raw(Box::new(result.unwrap_or_else(Session::failed))).cast()
 }
 /// # Safety
 /// Session is live and exclusive; URL is readable for len.
@@ -419,21 +432,32 @@ pub unsafe extern "C" fn exact_session_back(raw: *mut c_void) -> bool {
 }
 /// # Safety
 /// Session is live and exclusive. Called after UIKit dismisses an entire modal controller stack
-/// (`modal_root_visit`, containing `count` visits), popping every visit in the dismissed group.
+/// (`modal_root_visit`), atomically dismissing the modal group in one turn (`LLP 1212.000` D3).
 #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_dismiss_modal(
     raw: *mut c_void,
-    _modal_root_visit: u64,
+    modal_root_visit: u64,
     count: u32,
 ) -> bool {
     let s = &mut *raw.cast::<Session>();
-    let pops = count.max(1);
-    for _ in 0..pops {
-        if !s.post(Event::Back) {
-            return false;
-        }
+    #[cfg(exact_core_product)]
+    {
+        let _ = count;
+        s.post(Event::DismissModal { modal_root_visit })
     }
-    true
+    #[cfg(not(exact_core_product))]
+    {
+        let pops = count.max(1);
+        if pops <= 1 {
+            return s.post(Event::DismissModal { modal_root_visit });
+        }
+        for _ in 0..pops {
+            if !s.post(Event::Back) {
+                return false;
+            }
+        }
+        true
+    }
 }
 /// # Safety
 /// Session is live and exclusive. The posted turn is separate from the control's action.

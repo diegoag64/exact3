@@ -883,11 +883,14 @@ pub fn canonical_url(plan: &exact_plan::Plan, raw: Option<&str>) -> Result<Strin
                 exact_plan::RouteParamKind::Bool => Kind::Bool,
                 exact_plan::RouteParamKind::Enum => Kind::Enum(enum_lists[i].as_slice()),
             };
+            let raw_default = plan.str(p.default_value);
             DeclaredParam {
                 route_index: p.route.0 as usize,
                 name: plan.str(p.name),
                 kind,
                 required: p.required,
+                identity: p.identity,
+                default_value: (!raw_default.is_empty()).then_some(raw_default),
             }
         })
         .collect();

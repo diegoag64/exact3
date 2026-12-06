@@ -19,6 +19,8 @@ pub(crate) struct Rows<'a, L> {
     pub(crate) viewport: bool,
     /// The terminal surface resource and completion have rows.
     pub(crate) terminal_surface: bool,
+    /// Plan declares `routes`, admitting routed commands like `openWindow` (`LLP 1212.000` D3).
+    pub(crate) routed: bool,
 }
 
 impl<L: Fn(&str) -> Option<Lower>> Rows<'_, L> {
@@ -36,6 +38,7 @@ impl<L: Fn(&str) -> Option<Lower>> Rows<'_, L> {
                             key.as_str(),
                             "resource.exactViewport" | "completion.exactViewport"
                         ))
+                    || (self.routed && key == "command.openWindow")
                     || (self.terminal_surface
                         && matches!(
                             key.as_str(),

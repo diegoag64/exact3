@@ -152,7 +152,7 @@ impl Session {
             links,
         )?)
     }
-    fn boot_styled_selected<const INPUTS: bool>(
+    pub(crate) fn boot_styled_selected<const INPUTS: bool>(
         bytes: &[u8],
         id: u64,
         viewport: Viewport,
@@ -209,18 +209,7 @@ pub unsafe fn create_styled<const INPUTS: bool>(
             links,
         )
     };
-    Box::into_raw(Box::new(result.unwrap_or_else(|error| Session {
-        engine: None,
-        error,
-        #[cfg(not(exact_core_no_std))]
-        carried: BTreeMap::new(),
-        output: String::new(),
-        settle: |_| {},
-        turns: TurnRetention::Forgetting,
-        #[cfg(exact_apple_canvas)]
-        canvas: None,
-    })))
-    .cast()
+    Box::into_raw(Box::new(result.unwrap_or_else(Session::failed))).cast()
 }
 #[macro_export]
 macro_rules! styled_input_constructors {

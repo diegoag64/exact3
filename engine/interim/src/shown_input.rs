@@ -417,6 +417,7 @@ pub(super) fn captured_field(event: &Event) -> Option<(Node, Option<u32>)> {
         }
         Event::Press { .. }
         | Event::Back
+        | Event::DismissModal { .. }
         | Event::Scroll { .. }
         | Event::Clock { .. }
         | Event::Shown { .. } => None,

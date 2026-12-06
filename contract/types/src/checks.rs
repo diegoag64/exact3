@@ -906,6 +906,9 @@ pub(super) fn check_command(
             span,
         );
     }
+    if name == "openWindow" {
+        return super::routes::check_open_window(args, scope, shapes, span);
+    }
     if name == "hideWindow" && !args.is_empty() {
         return err(
             "type-hide-window",

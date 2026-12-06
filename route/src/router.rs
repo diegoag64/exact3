@@ -685,6 +685,49 @@ fn same_entity(old: &Entry, d: &Destination, identity_queries: &[&str]) -> bool 
         })
 }
 
+/// Validate a deserialized/restored [`Router`] against all `routerOf` well-formedness invariants
+/// (`LLP 1212.000` D4): non-empty unique tabs, valid selected tab, globally unique `VisitId`s
+/// strictly below `router.next < 2^53 - 1`, and canonical matched URLs matching each entry's
+/// route name and parameters.
+pub fn validate_restored(table: &Table, router: &Router) -> Result<(), Refusal> {
+    if router.next >= (1u64 << 53) - 1 {
+        return Err(refusal("restored router entry id counter out of bounds"));
+    }
+    if router.tabs.is_empty() {
+        return Err(refusal("restored router has no tabs"));
+    }
+    let _ = selected(router)?;
+    let mut seen_tabs: alloc::collections::BTreeSet<&str> = alloc::collections::BTreeSet::new();
+    let mut seen_ids: alloc::collections::BTreeSet<u64> = alloc::collections::BTreeSet::new();
+    for tab in &router.tabs {
+        if tab.stack.is_empty() {
+            return Err(refusal("restored router contains an empty tab stack"));
+        }
+        if !seen_tabs.insert(tab.name.as_str()) {
+            return Err(refusal("restored router contains duplicate tab names"));
+        }
+        for entry in &tab.stack {
+            if entry.id >= router.next {
+                return Err(refusal("restored visit id is not strictly below next"));
+            }
+            if !seen_ids.insert(entry.id) {
+                return Err(refusal("restored router contains duplicate visit ids"));
+            }
+            let canon = canonical(&entry.url);
+            if canon != entry.url {
+                return Err(refusal("restored visit url is not canonical"));
+            }
+            let (idx, matched_params) = table
+                .match_index(&entry.url)
+                .ok_or_else(|| refusal("restored visit url matches no route"))?;
+            if table.routes[idx].name != entry.name || matched_params != entry.params {
+                return Err(refusal("restored visit does not match declared route"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn commit(input: Router, result: Result<Router, Refusal>) -> (Router, Option<Refusal>) {
     match result {
         Ok(out) => (out, None),

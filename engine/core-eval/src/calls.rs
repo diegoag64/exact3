@@ -220,9 +220,16 @@ impl Args<'_> {
     }
     fn reset(&mut self) -> Result<Value, Trap> {
         let arg = self.routing()?.resolve_redirect(self.text(1)?);
-        self.verb("reset", |table, router| {
-            exact_route::reset(table, router, &arg)
-        })
+        let mut ok = false;
+        let value = self.verb("reset", |table, router| {
+            let (out, refusal) = exact_route::reset(table, router, &arg);
+            ok = refusal.is_none();
+            (out, refusal)
+        })?;
+        if ok {
+            self.scope.note_route_reset();
+        }
+        Ok(value)
     }
     fn performance_now(&mut self) -> Result<Value, Trap> {
         self.scope

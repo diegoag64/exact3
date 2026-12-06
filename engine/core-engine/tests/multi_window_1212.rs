@@ -1,0 +1,489 @@
+//! End-to-end hostless multi-window, adaptive split projection, typed `WindowIntent`,
+//! cross-window `auth-fence`, fenced `NavSnapshot`, and atomic `Event::DismissModal`
+//! verification for `LLP 1212.000` (D1–D4, W1 seeded-failure checks).
+
+use exact_core_engine::{CoreEngine, ExactApp, HostInputs, NavSnapshot};
+use exact_core_plan::StyleColumn as Column;
+use exact_engine_api::{
+    Acknowledgement, Answered, Engine, Event, Metrics, Question, Reply, StyledPlatform, Verdict,
+    Viewport, WindowIntent,
+};
+use exact_plan::Plan;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+struct FixedPlatform;
+impl StyledPlatform for FixedPlatform {
+    fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
+        let size = r.runs.first().map_or(16.0, |run| run.style.font_size);
+        let chars: usize = r.runs.iter().map(|run| run.text.chars().count()).sum();
+        Metrics::new(chars as f32 * size * 0.5, size * 1.2, size * 0.8)
+    }
+}
+
+fn host(width: f32) -> HostInputs {
+    HostInputs {
+        viewport: Viewport {
+            width,
+            height: 800.0,
+            font: 16.0,
+        },
+        platform: Box::new(FixedPlatform),
+        column: Column::Web,
+    }
+}
+
+fn find_node(engine: &mut CoreEngine, test_id: &str) -> u32 {
+    match engine
+        .sync(Question::Find {
+            test_id: test_id.into(),
+        })
+        .expect("find sync succeeds")
+    {
+        Answered::Node(Some(id)) => id,
+        other => panic!("expected node `{test_id}`, got {other:?}"),
+    }
+}
+
+fn apply_entries(live: &mut exact_scene::Snapshot, rev: &exact_scene::Revision) {
+    live.apply(rev).expect("snapshot applies revision");
+}
+
+fn sorted_entries(live: &exact_scene::Snapshot) -> Vec<exact_scene::Entry> {
+    live.entries().into_iter().map(|(e, _)| *e).collect()
+}
+
+fn take_and_ack(engine: &mut CoreEngine) -> exact_scene::Revision {
+    let rev = engine
+        .take_revision()
+        .expect("take_revision ok")
+        .expect("expected revision");
+    let ack = Acknowledgement::new(
+        rev.header.session,
+        rev.header.revision,
+        rev.header.generation,
+    );
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    rev
+}
+
+const SPLIT_AND_WINDOW_APP: &str = r#"
+routes nav
+  folders "/" split FoldersList width=240 minWidth=600 empty=NoFolder
+    folder "/folders/:fid: uint" split NotesList width=300 minWidth=960 empty=NoNote
+      note "/folders/:fid: uint/notes/:id: uint" ?edit: bool = false NoteDetail window=reuse
+    compose "/compose" modal Compose
+  notfound NotFound
+
+component App
+  action openModal
+    nav = push(nav, path("compose"))
+  action pushInsideModal
+    nav = push(nav, path("note", 1, 9))
+  action popOutNote
+    openWindow(path("note", 1, 2))
+  action popOutFresh
+    openWindow(path("note", 1, 2), reuse=false)
+  action resetLocal
+    nav = reset(nav, "/")
+  provide
+    openModal = openModal
+    pushInsideModal = pushInsideModal
+    popOutNote = popOutNote
+    popOutFresh = popOutFresh
+    resetLocal = resetLocal
+  view
+    main navigationKey=`${top(nav).id}` width="100%" height="100%"
+      outlet
+
+component FoldersList
+  inject
+    openModal: action
+    popOutNote: action
+    popOutFresh: action
+    resetLocal: action
+  view
+    column
+      text "Folders"
+      button press=openModal testId="open-modal"
+        text "Compose"
+      button press=popOutNote testId="pop-out"
+        text "Pop Out"
+      button press=popOutFresh testId="pop-out-fresh"
+        text "Pop Out Fresh"
+      button press=resetLocal testId="reset-local"
+        text "Reset Local"
+
+component NotesList
+  props
+    fid: number
+  view
+    text `Folder ${fid}`
+
+component NoteDetail
+  props
+    fid: number
+    id: number
+  inject
+    popOutNote: action
+  view
+    column
+      text `Note ${fid}/${id}`
+      button press=popOutNote testId="detail-pop-out"
+        text "Open in Window"
+
+component Compose
+  inject
+    pushInsideModal: action
+  view
+    column
+      text "Compose"
+      button press=pushInsideModal testId="push-in-modal"
+        text "Push Inside"
+
+component NoFolder
+  view
+    text "Select a folder"
+
+component NoNote
+  view
+    text "Select a note"
+
+component NotFound
+  props
+    url: string
+  view
+    text url
+"#;
+
+#[test]
+fn adaptive_split_reprojects_columns_across_min_widths_and_foldable_without_visit_id_churn() {
+    let plan = contract::compile(SPLIT_AND_WINDOW_APP).expect("compiles");
+    let decoded = Plan::decode(&plan.encode()).expect("decodes");
+    let app = ExactApp::new(decoded);
+
+    let mut engine = CoreEngine::new(app.plan(), 1, host(390.0)).expect("engine");
+    engine.attach_app(app.clone(), true, || {});
+    engine
+        .open("/folders/1/notes/2?edit=true#sec")
+        .expect("open deep 3-pane path");
+
+    // Canonical targetContentIdentifier strips non-identity `?edit=true` and `#sec`.
+    assert_eq!(
+        engine.target_content_identifier().as_deref(),
+        Some("exact:entity:note:/folders/1/notes/2")
+    );
+    assert_eq!(
+        app.find_window_by_target("exact:entity:note:/folders/1/notes/2"),
+        Some(1)
+    );
+
+    let mut live = exact_scene::Snapshot::default();
+    let rev_compact = take_and_ack(&mut engine);
+    apply_entries(&mut live, &rev_compact);
+    let compact = sorted_entries(&live);
+    assert_eq!(compact.len(), 3);
+    let visit_ids: Vec<u64> = compact.iter().map(|e| e.visit).collect();
+    let outlets: Vec<u32> = compact.iter().map(|e| e.outlet).collect();
+    // `Entry.outlet` stays the real scene container NodeId (nonzero), distinct from `Entry.column`.
+    assert!(outlets.iter().all(|&o| o != 0));
+    assert_eq!(
+        compact.iter().map(|e| e.column).collect::<Vec<_>>(),
+        vec![0, 0, 0]
+    );
+
+    // Resize to 720px (>= 600, < 960): 2 columns (0, 1, 1), identical VisitIds!
+    assert_eq!(engine.resize(host(720.0).viewport), Verdict::Accepted);
+    let rev_two = take_and_ack(&mut engine);
+    apply_entries(&mut live, &rev_two);
+    let two = sorted_entries(&live);
+    assert_eq!(two.iter().map(|e| e.visit).collect::<Vec<_>>(), visit_ids);
+    assert_eq!(
+        two.iter().map(|e| e.column).collect::<Vec<_>>(),
+        vec![0, 1, 1]
+    );
+
+    // Resize to 1024px (>= 960): 3 columns (0, 1, 2), identical VisitIds!
+    assert_eq!(engine.resize(host(1024.0).viewport), Verdict::Accepted);
+    let rev_three = take_and_ack(&mut engine);
+    apply_entries(&mut live, &rev_three);
+    let three = sorted_entries(&live);
+    assert_eq!(three.iter().map(|e| e.visit).collect::<Vec<_>>(), visit_ids);
+    assert_eq!(
+        three.iter().map(|e| e.column).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+
+    // Resize back to 560px (< 600) and toggle dual-screen foldable posture: opens splits again!
+    assert_eq!(engine.resize(host(560.0).viewport), Verdict::Accepted);
+    let rev_narrow = take_and_ack(&mut engine);
+    apply_entries(&mut live, &rev_narrow);
+    let narrow = sorted_entries(&live);
+    assert_eq!(
+        narrow.iter().map(|e| e.column).collect::<Vec<_>>(),
+        vec![0, 0, 0]
+    );
+    engine.set_dual_screen(true);
+    let rev_fold = take_and_ack(&mut engine);
+    apply_entries(&mut live, &rev_fold);
+    let fold = sorted_entries(&live);
+    assert_eq!(
+        fold.iter().map(|e| e.column).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    assert_eq!(fold.iter().map(|e| e.visit).collect::<Vec<_>>(), visit_ids);
+}
+
+#[test]
+fn open_window_drains_once_non_auth_reset_spares_siblings_and_dismiss_modal_is_atomic() {
+    let plan = contract::compile(SPLIT_AND_WINDOW_APP).expect("compiles");
+    let app = ExactApp::new(Plan::decode(&plan.encode()).expect("decodes"));
+
+    let wakes_b = Arc::new(AtomicUsize::new(0));
+    let wakes_b_cb = wakes_b.clone();
+
+    let mut win_a = CoreEngine::new(app.plan(), 1, host(1024.0)).expect("win_a");
+    win_a.attach_app(app.clone(), true, || {});
+    win_a.open("/").expect("open A");
+    let mut live_a = exact_scene::Snapshot::default();
+    let rev_a0 = take_and_ack(&mut win_a);
+    apply_entries(&mut live_a, &rev_a0);
+
+    let mut win_b = CoreEngine::new(app.plan(), 2, host(1024.0)).expect("win_b");
+    win_b.attach_app(app.clone(), false, move || {
+        wakes_b_cb.fetch_add(1, Ordering::SeqCst);
+    });
+    win_b.open("/folders/1/notes/2").expect("open B");
+    let _ = take_and_ack(&mut win_b);
+
+    // Press `pop-out` -> commit-drained WindowIntent::Open with canonical entity target_id.
+    let pop_btn = find_node(&mut win_a, "pop-out");
+    assert_eq!(win_a.post(Event::Press { node: pop_btn }), Verdict::Queued);
+    assert_eq!(win_a.run(), Verdict::Accepted);
+    let intents = win_a.take_window_intents();
+    assert_eq!(
+        intents,
+        vec![WindowIntent::Open {
+            url: "/folders/1/notes/2".into(),
+            target_id: Some("exact:entity:note:/folders/1/notes/2".into()),
+            reuse: true,
+            issued_epoch: 0,
+        }]
+    );
+    // W1: draining again or taking scene revision NEVER double-fires the intent.
+    assert!(win_a.take_window_intents().is_empty());
+    // Navigating/opening in Window A performs ZERO wakes on Window B (P1).
+    assert_eq!(wakes_b.load(Ordering::SeqCst), 0);
+
+    // `openWindow(..., reuse=false)` explicitly disables reuse.
+    let fresh_btn = find_node(&mut win_a, "pop-out-fresh");
+    assert_eq!(
+        win_a.post(Event::Press { node: fresh_btn }),
+        Verdict::Queued
+    );
+    assert_eq!(win_a.run(), Verdict::Accepted);
+    assert_eq!(
+        win_a.take_window_intents(),
+        vec![WindowIntent::Open {
+            url: "/folders/1/notes/2".into(),
+            target_id: None,
+            reuse: false,
+            issued_epoch: 0,
+        }]
+    );
+
+    // W1: non-auth `reset` (plan has NO route_guards) MUST NOT wake or close sibling Window B.
+    let reset_btn = find_node(&mut win_a, "reset-local");
+    assert_eq!(
+        win_a.post(Event::Press { node: reset_btn }),
+        Verdict::Queued
+    );
+    assert_eq!(win_a.run(), Verdict::Accepted);
+    let rev_reset = take_and_ack(&mut win_a);
+    apply_entries(&mut live_a, &rev_reset);
+    assert_eq!(app.auth_epoch(), 0);
+    assert_eq!(wakes_b.load(Ordering::SeqCst), 0);
+    assert!(!win_b.sync_auth_fence());
+    assert!(win_b.take_window_intents().is_empty());
+
+    // Atomic `Event::DismissModal` removes a 2-level modal stack in ONE turn.
+    let modal_btn = find_node(&mut win_a, "open-modal");
+    assert_eq!(
+        win_a.post(Event::Press { node: modal_btn }),
+        Verdict::Queued
+    );
+    assert_eq!(win_a.run(), Verdict::Accepted);
+    let rev_modal = take_and_ack(&mut win_a);
+    apply_entries(&mut live_a, &rev_modal);
+    let modal_root = sorted_entries(&live_a)
+        .iter()
+        .find(|e| e.modal_group != 0)
+        .expect("modal root")
+        .visit;
+    let inner_btn = find_node(&mut win_a, "push-in-modal");
+    assert_eq!(
+        win_a.post(Event::Press { node: inner_btn }),
+        Verdict::Queued
+    );
+    assert_eq!(win_a.run(), Verdict::Accepted);
+    let rev_deep = take_and_ack(&mut win_a);
+    apply_entries(&mut live_a, &rev_deep);
+    assert_eq!(sorted_entries(&live_a).len(), 3);
+    assert_eq!(
+        win_a.post(Event::DismissModal {
+            modal_root_visit: modal_root
+        }),
+        Verdict::Queued
+    );
+    assert_eq!(win_a.run(), Verdict::Accepted);
+    let rev_after = take_and_ack(&mut win_a);
+    apply_entries(&mut live_a, &rev_after);
+    let after = sorted_entries(&live_a);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].modal_group, 0);
+}
+
+const GUARDED_MULTI_WINDOW_APP: &str = r#"
+shape Item
+  title: string
+
+source loadItem() as shape Item
+  url "https://notes.example/item"
+
+routes nav
+  home "/" Home
+    secret "/secret" Secret window=reuse
+      when signedIn else redirect login
+  login "/login" Login
+  notfound NotFound
+
+component App
+  state signedIn = true
+  resource item = loadItem() as shape Item else empty()
+  action signOut
+    signedIn = false
+    nav = reset(nav, "/login")
+  action openSecretWindow
+    openWindow(path("secret"))
+  provide
+    signOut = signOut
+    openSecretWindow = openSecretWindow
+    title = item.title
+  view
+    main navigationKey=`${top(nav).id}` width="100%" height="100%"
+      outlet
+
+component Home
+  inject
+    signOut: action
+    openSecretWindow: action
+  view
+    column
+      text "Home"
+      button press=signOut testId="sign-out"
+        text "Sign Out"
+      button press=openSecretWindow testId="open-secret"
+        text "Open Secret"
+
+component Secret
+  inject
+    title: string
+  view
+    text `Secret ${title}`
+
+component Login
+  view
+    text "Login"
+
+component NotFound
+  props
+    url: string
+  view
+    text url
+"#;
+
+#[test]
+fn cross_window_auth_fence_rotates_replies_resets_siblings_without_deadlock_and_fences_snapshots() {
+    let plan = contract::compile(GUARDED_MULTI_WINDOW_APP).expect("compiles");
+    let app = ExactApp::new(Plan::decode(&plan.encode()).expect("decodes"));
+
+    let mut win_a = CoreEngine::new(app.plan(), 10, host(900.0)).expect("win_a");
+    win_a.attach_app(app.clone(), true, || {});
+    win_a.open("/").expect("open A");
+    let _ = take_and_ack(&mut win_a);
+
+    let wakes_b = Arc::new(AtomicUsize::new(0));
+    let wakes_b_cb = wakes_b.clone();
+    let app_reentrant = app.clone();
+
+    let mut win_b = CoreEngine::new(app.plan(), 20, host(900.0)).expect("win_b");
+    // W1 deadlock check: waker re-enters ExactApp during broadcast (collect-unlock-wake MUST not deadlock).
+    win_b.attach_app(app.clone(), false, move || {
+        let _ = app_reentrant.auth_epoch();
+        let _ = app_reentrant.find_window_by_target("exact:entity:secret:/secret");
+        wakes_b_cb.fetch_add(1, Ordering::SeqCst);
+    });
+    win_b.open("/secret").expect("open B on guarded secret");
+    let rev_b_before = take_and_ack(&mut win_b);
+    let b_ids_before: Vec<u64> = rev_b_before.entries.iter().map(|e| e.visit).collect();
+
+    // Capture a live pre-fence HTTP capability on Window B AND a pre-fence NavSnapshot.
+    let pre_fence_work = win_b.take_work();
+    assert_eq!(pre_fence_work.len(), 1);
+    let stale_cap = pre_fence_work[0].capability.clone();
+    let pre_fence_snap = win_b
+        .export_nav_snapshot()
+        .expect("export pre-fence snapshot");
+
+    // Sign out in Window A via `reset(nav, "/login")` -> bumps auth_epoch and wakes Window B.
+    let sign_out = find_node(&mut win_a, "sign-out");
+    assert_eq!(win_a.post(Event::Press { node: sign_out }), Verdict::Queued);
+    assert_eq!(win_a.run(), Verdict::Accepted);
+    assert_eq!(app.auth_epoch(), 1);
+    assert_eq!(wakes_b.load(Ordering::SeqCst), 1);
+
+    // W1: Delivering pre-fence HTTP reply to Window B MUST fail with StaleGeneration
+    // AND sync_auth_fence resets Window B to `/login` with strictly disjoint VisitIds!
+    let deliver_verdict = win_b.deliver(
+        &stale_cap,
+        Reply::Response {
+            status: 200,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: br#"{"title":"Leaked"}"#.to_vec(),
+        },
+    );
+    assert_eq!(deliver_verdict, Verdict::StaleGeneration);
+    assert_eq!(win_b.url(), "/login");
+    let rev_b_after = take_and_ack(&mut win_b);
+    let b_ids_after: Vec<u64> = rev_b_after.entries.iter().map(|e| e.visit).collect();
+    assert!(b_ids_after.iter().all(|id| !b_ids_before.contains(id)));
+
+    // Secondary guarded Window B also receives internal WindowIntent::Close { force: true }.
+    assert_eq!(
+        win_b.take_window_intents(),
+        vec![WindowIntent::Close {
+            force: true,
+            issued_epoch: 1,
+        }]
+    );
+
+    // W1: Restoring the pre-fence NavSnapshot (stale auth_epoch == 0) MUST be refused!
+    assert!(win_b.restore_nav_snapshot(&pre_fence_snap).is_err());
+    assert_eq!(win_b.url(), "/login");
+
+    // W1: Corrupted NavSnapshot (matching epoch, corrupted entry.id >= next) MUST be refused!
+    let mut bad = NavSnapshot::decode(&pre_fence_snap).unwrap();
+    bad.auth_epoch = 1;
+    bad.router.next = 0;
+    assert!(win_b.restore_nav_snapshot(&bad.encode().unwrap()).is_err());
+
+    // Valid snapshot exported at current epoch restores cleanly.
+    let fresh_snap = win_a.export_nav_snapshot().expect("export post-fence snap");
+    let mut win_c = CoreEngine::new(app.plan(), 30, host(900.0)).expect("win_c");
+    win_c.attach_app(app.clone(), true, || {});
+    win_c.open("/").expect("open C");
+    win_c
+        .restore_nav_snapshot(&fresh_snap)
+        .expect("fresh valid snapshot restores");
+    assert_eq!(win_c.url(), "/login");
+}

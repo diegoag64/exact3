@@ -1033,6 +1033,11 @@ fn emit_checked(
                     .range(range.clone())
                     .into());
                 }
+                PropId::NavigationSplit
+                    if *split && crate::routes::split::is_placeholder(plan, site.0 as usize) =>
+                {
+                    attrs.push_str(" data-route-split-empty=\"\"");
+                }
                 id if *split && crate::routes::split::owns_property(plan, site.0 as usize, id) => {}
                 PropId::SemanticTag => {}
                 PropId::NavigationBack if value.as_str() == Some("") => {}

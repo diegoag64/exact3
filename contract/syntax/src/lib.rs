@@ -172,6 +172,7 @@ pub const HOST_COMMANDS: &[&str] = &[
     // @ref LLP 1077 D14 — `haptic("success" | "warning" | "error" | …)`.
     "haptic",
     "openURL",
+    "openWindow",
     "load",
     // `requestFullscreen("id")`: the `video` with that HTML id takes the
     // screen, as HTML's Element.requestFullscreen(); `fullscreenchange` says

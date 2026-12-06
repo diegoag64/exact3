@@ -133,12 +133,203 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
         Ok(())
     };
     shapes.route_slot = Some(routes.slot.clone());
-    for row in &routes.rows {
+    // Track effective minWidth per split route for nested monotonicity validation (`LLP 1212.000` D2).
+    let mut split_min_widths: Vec<Option<u32>> = vec![None; routes.rows.len()];
+    for (row_idx, row) in routes.rows.iter().enumerate() {
         if let Some(comp) = &row.component {
             shapes.route_components.insert(comp.clone());
         }
         if !row.notfound && row.tab {
             shapes.route_tabs.insert(row.name.clone());
+        }
+        if row.split {
+            if row.notfound || row.presentation.is_some() {
+                return err(
+                    "route-split-modal",
+                    format!(
+                        "`split` on route `{}` cannot be combined with `modal`, `fullscreen`, `modal-on-compact`, or `notfound`",
+                        row.name
+                    ),
+                    row.span,
+                );
+            }
+            let has_push_child = routes.rows.iter().any(|child| {
+                !child.notfound && child.parent == Some(row_idx) && child.presentation.is_none()
+            });
+            if !has_push_child {
+                return err(
+                    "route-split-leaf",
+                    format!(
+                        "`split` on route `{}` has no non-modal child route to project into its detail column; nest a child route or remove `split`",
+                        row.name
+                    ),
+                    row.span,
+                );
+            }
+            let mut split_ancestors = 0usize;
+            let mut parent_min_width: Option<u32> = None;
+            let mut cur = row.parent;
+            while let Some(p) = cur {
+                if routes.rows[p].split {
+                    split_ancestors += 1;
+                    if parent_min_width.is_none() {
+                        parent_min_width = split_min_widths[p];
+                    }
+                }
+                cur = routes.rows[p].parent;
+            }
+            if split_ancestors >= 2 {
+                return err(
+                    "route-split-depth",
+                    format!(
+                        "`split` on route `{}` exceeds maximum depth of two nested splits (three columns)",
+                        row.name
+                    ),
+                    row.span,
+                );
+            }
+            let mut width: u32 = 320;
+            let mut min_width: u32 = 600;
+            for field in &row.fields {
+                match field.name.as_str() {
+                    "width" => {
+                        let Expr::Number(n, _) = field.value else {
+                            return err(
+                                "route-split-width",
+                                format!(
+                                    "`width=` on split route `{}` must be a positive number",
+                                    row.name
+                                ),
+                                field.span,
+                            );
+                        };
+                        if !n.is_finite() || n <= 0.0 || n.fract() != 0.0 || n > u32::MAX as f64 {
+                            return err(
+                                "route-split-width",
+                                format!(
+                                    "`width=` on split route `{}` must be a positive integer",
+                                    row.name
+                                ),
+                                field.span,
+                            );
+                        }
+                        width = n as u32;
+                    }
+                    "minWidth" => {
+                        let Expr::Number(n, _) = field.value else {
+                            return err(
+                                "route-split-width",
+                                format!(
+                                    "`minWidth=` on split route `{}` must be a positive number",
+                                    row.name
+                                ),
+                                field.span,
+                            );
+                        };
+                        if !n.is_finite() || n <= 0.0 || n.fract() != 0.0 || n > u32::MAX as f64 {
+                            return err(
+                                "route-split-width",
+                                format!(
+                                    "`minWidth=` on split route `{}` must be a positive integer",
+                                    row.name
+                                ),
+                                field.span,
+                            );
+                        }
+                        min_width = n as u32;
+                    }
+                    "empty" => {
+                        let Expr::Ident(comp_name, _) = &field.value else {
+                            return err(
+                                "route-split-empty",
+                                format!(
+                                    "`empty=` on split route `{}` must name a component",
+                                    row.name
+                                ),
+                                field.span,
+                            );
+                        };
+                        let Some(comp) = file.components.iter().find(|c| c.name == *comp_name)
+                        else {
+                            return err(
+                                "route-split-empty",
+                                format!(
+                                    "`empty=` on split route `{}` names unknown component `{comp_name}`",
+                                    row.name
+                                ),
+                                field.span,
+                            );
+                        };
+                        let has_required_prop = !comp.props.is_empty();
+                        let has_effects = !comp.resources.is_empty() || !comp.mutations.is_empty();
+                        if has_required_prop || has_effects {
+                            return err(
+                                "route-split-empty",
+                                format!(
+                                    "`empty=` component `{comp_name}` on split route `{}` must be a pure view with no required props, resources, or mutations",
+                                    row.name
+                                ),
+                                field.span,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if min_width <= width {
+                return err(
+                    "route-split-width",
+                    format!(
+                        "`minWidth={min_width}` on split route `{}` must be greater than `width={width}`",
+                        row.name
+                    ),
+                    row.span,
+                );
+            }
+            if let Some(p_min) = parent_min_width {
+                if min_width < p_min {
+                    return err(
+                        "route-split-width",
+                        format!(
+                            "nested split route `{}` has `minWidth={min_width}` smaller than parent split `minWidth={p_min}`",
+                            row.name
+                        ),
+                        row.span,
+                    );
+                }
+            }
+            split_min_widths[row_idx] = Some(min_width);
+        } else {
+            for field in &row.fields {
+                if matches!(field.name.as_str(), "width" | "minWidth" | "empty") {
+                    return err(
+                        "route-split-field",
+                        format!(
+                            "`{}=` belongs only on a `split` route (route `{}`)",
+                            field.name, row.name
+                        ),
+                        field.span,
+                    );
+                }
+            }
+        }
+        for field in &row.fields {
+            if field.name == "window" {
+                let valid = matches!(
+                    &field.value,
+                    Expr::Ident(w, _) if matches!(w.as_str(), "current" | "reuse" | "single" | "new")
+                );
+                if row.notfound || !valid {
+                    return err(
+                        "route-window-policy",
+                        format!(
+                            "`window=` on route `{}` must be one of `current`, `reuse`, `single`, or `new` (and cannot be set on `notfound`)",
+                            row.name
+                        ),
+                        field.span,
+                    );
+                }
+            }
         }
         if let Some(message) = escape_spelling(&row.pattern) {
             return err(
@@ -406,6 +597,31 @@ pub(super) fn require_table(f: Stdlib, shapes: &Shapes, span: Span) -> Result<()
     Ok(())
 }
 
+pub(super) fn check_route_location(
+    arg: &Expr,
+    scope: &Scope,
+    shapes: &Shapes,
+) -> Result<(), TypeError> {
+    let Some(table) = &shapes.routes else {
+        return Ok(());
+    };
+    match arg {
+        Expr::Template(parts, span) => {
+            let call = path_call(parts, table, scope, shapes)
+                .map(|c| match c.contains('`') {
+                    true => format!(": write `` {c} ``"),
+                    false => format!(": write `{c}`"),
+                })
+                .unwrap_or_default();
+            err("route-template", format!("a computed location is `path(\"route\", …)`, which encodes each parameter (a `/` or `%` in a template's would make another location){call}"), *span)
+        }
+        Expr::Str(url, span) if table.matches_pattern(url).is_none() => {
+            err("route-no-match", format!("no route matches `{url}`"), *span)
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn location(
     f: Stdlib,
     args: &[Expr],
@@ -425,24 +641,80 @@ pub(super) fn location(
     ) {
         return Ok(());
     }
-    let Some(table) = &shapes.routes else {
-        return Ok(());
-    };
-    match &args[1] {
-        Expr::Template(parts, span) => {
-            let call = path_call(parts, table, scope, shapes)
-                .map(|c| match c.contains('`') {
-                    true => format!(": write `` {c} ``"),
-                    false => format!(": write `{c}`"),
-                })
-                .unwrap_or_default();
-            err("route-template", format!("a computed location is `path(\"route\", …)`, which encodes each parameter (a `/` or `%` in a template's would make another location){call}"), *span)
-        }
-        Expr::Str(url, span) if table.matches_pattern(url).is_none() => {
-            err("route-no-match", format!("no route matches `{url}`"), *span)
-        }
-        _ => Ok(()),
+    check_route_location(&args[1], scope, shapes)
+}
+
+/// Type-check `openWindow(location[, reuse=bool])` (`LLP 1212.000` D3).
+pub(super) fn check_open_window(
+    args: &[Expr],
+    scope: &Scope,
+    shapes: &Shapes,
+    span: Span,
+) -> Result<(), TypeError> {
+    if shapes.routes.is_none() {
+        return err(
+            "type-open-window",
+            "declare `routes` to use `openWindow(...)`",
+            span,
+        );
     }
+    let mut positional = None;
+    let mut saw_reuse = false;
+    for arg in args {
+        match arg {
+            Expr::NamedArg(k, v, arg_span) if k == "reuse" => {
+                if saw_reuse {
+                    return err(
+                        "type-open-window",
+                        "duplicate `reuse=` argument in `openWindow(...)`",
+                        *arg_span,
+                    );
+                }
+                saw_reuse = true;
+                if infer(v, scope, shapes)? != Ty::Bool {
+                    return err(
+                        "type-open-window",
+                        "`reuse=` in `openWindow(...)` must be a `bool`",
+                        *arg_span,
+                    );
+                }
+            }
+            Expr::NamedArg(k, _, arg_span) => {
+                return err(
+                    "type-open-window",
+                    format!(
+                        "unknown argument `{k}=` in `openWindow(...)`; only `reuse=` is supported"
+                    ),
+                    *arg_span,
+                );
+            }
+            expr => {
+                if positional.is_some() {
+                    return err(
+                        "type-open-window",
+                        "`openWindow(location[, reuse=bool])` takes one positional location argument",
+                        expr.span(),
+                    );
+                }
+                positional = Some(expr);
+            }
+        }
+    }
+    let Some(url_arg) = positional else {
+        return err(
+            "type-open-window",
+            "`openWindow(location[, reuse=bool])` requires a location argument",
+            span,
+        );
+    };
+    if infer(url_arg, scope, shapes)? != Ty::String {
+        return err(
+            "type-open-window",
+            "`openWindow` location argument must be a `string` (use `path(...)`)",
+            url_arg.span(),
+        );
+    }
+    check_route_location(url_arg, scope, shapes)
 }
 
 /// The `path()` a template location spells, when each interpolation is a

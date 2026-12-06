@@ -42,6 +42,11 @@ pub fn command_args<'e>(name: &str, args: &'e [Expr]) -> Vec<Option<&'e Expr>> {
         }
         return out;
     }
+    // @ref LLP 1212.000 D3 — `openWindow(location[, reuse=bool])` lowers as `(url, reuse_or_none)`.
+    if name == "openWindow" {
+        let url = args.iter().find(|a| !matches!(a, Expr::NamedArg(..)));
+        return vec![url, named("reuse")];
+    }
     // @ref LLP 1020.002 D3 — a frame's `reload(id, ignoreCache=)`: the id,
     // then the flag (`none` for a plain reload). Bare `reload()` stays empty.
     if name == "reload" && !args.is_empty() {

@@ -228,7 +228,11 @@ fn clear_capture(event: &mut Event) {
         Event::Native { value, .. } => *value = String::new(),
         Event::Observed { record, value } => clear_observation(record, value),
         Event::Shown { input, .. } => clear_capture(input),
-        Event::Press { .. } | Event::Back | Event::Scroll { .. } | Event::Clock { .. } => {}
+        Event::Press { .. }
+        | Event::Back
+        | Event::DismissModal { .. }
+        | Event::Scroll { .. }
+        | Event::Clock { .. } => {}
         #[cfg(exact_native)]
         Event::Submit { .. } => {}
     }

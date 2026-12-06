@@ -5,7 +5,7 @@
 **Scope:** Layered `route/` over `location/` core, declarative `routes` lowering with typed parameters/redirects/guards/`reset`, O(V) keyed-row scene projection with modal presentations, and compiled per-app web route codecs for `apps/notes` and `apps/shop`.
 **Systems:** `location/`, `route/`, `contract/syntax/`, `contract/types/`, `contract/lower/`, `plan/`, `semantics/`, `engine/core-route/`, `engine/core-engine/`, `engine/core/`, `scene/`, `web/`, `apple/`
 **Governs:** `location/`, `route/`, `engine/core-route/`, `engine/core-engine/src/routing.rs`, `scene/src/presented_stack.rs`
-**Related:** LLP 1172 (P1, P2, P3, P9, P10, P11, P12, P13, P15, P17, P18), LLP 1172.007, LLP 1172.007.000, LLP 1172.009, LLP 1172.011, LLP 1172.013, LLP 1177.006, LLP 1185.001, LLP 1190, LLP 1191, LLP 1206, LLP 1207
+**Related:** LLP 1172 (P1, P2, P3, P9, P10, P11, P12, P13, P15, P17, P18), LLP 1172.007, LLP 1172.007.000, LLP 1172.009, LLP 1172.011, LLP 1172.013, LLP 1177.006, LLP 1185.001, LLP 1190, LLP 1191, LLP 1206, LLP 1207, LLP 1212.000
 
 ## Properties
 

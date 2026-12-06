@@ -632,6 +632,24 @@ impl PlanBuilder {
         RouteGuardsId(self.plan.route_guards.len() as u32 - 1)
     }
 
+    /// Declare an adaptive split column on a parent route (`LLP 1212.000` D2).
+    pub fn route_split(&mut self, route: RoutesId, width: u32, min_width: u32) -> RouteSplitsId {
+        self.plan.route_splits.push(RouteSplitsRow {
+            route,
+            width,
+            min_width,
+        });
+        RouteSplitsId(self.plan.route_splits.len() as u32 - 1)
+    }
+
+    /// Declare a non-default inbound window targeting policy on a route (`LLP 1212.000` D3).
+    pub fn route_window(&mut self, route: RoutesId, policy: u32) -> RouteWindowsId {
+        self.plan
+            .route_windows
+            .push(RouteWindowsRow { route, policy });
+        RouteWindowsId(self.plan.route_windows.len() as u32 - 1)
+    }
+
     /// The source that lists a parameterized route's pages, with its
     /// arguments (LLP 1048.000 D2).
     pub fn set_route_pages(&mut self, id: RoutesId, source: &str, args: &[Value]) {

@@ -336,6 +336,8 @@ fn plan_tables_require_a_decision_for_new_input_surfaces() {
         ("route_params", "route name is_query kind identity required default_value enum_values"),
         ("redirects", "from_pattern to_route param_map status"),
         ("route_guards", "route predicate redirect_to slot_name"),
+        ("route_splits", "route width min_width"),
+        ("route_windows", "route policy"),
         ("query_params", "name"),
         // Hosts or authored state.
         ("header", "app_id router locale format snapshot_entry surface snapshot_refresh"),

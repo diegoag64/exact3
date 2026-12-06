@@ -177,40 +177,52 @@ fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
         assert_eq!(fixture.used.get(key), Some(&1), "{key}");
         keys.insert(key.into());
     }
-    let routing_and_commands = r#"
-enum SortOrder
-  Relevance
-  Newest
-
+    // Exercise declarative typed routing metadata rows and commands (`LLP 1212`, `LLP 1212.000`).
+    let route_src = r#"
+enum Sort
+  Top
 routes nav
-  notes "/"
-    newNote "/notes/new" modal detents="medium,large"
-    preview "/notes/preview" fullscreen
-    inspector "/notes/inspect" modal-on-compact
-    note "/notes/:id: uint/:delta: int" ?edit: bool = false & sort: SortOrder = Relevance & q: string = "a"
-      when signedIn else redirect login
-  login "/login"
-  redirect "/n/:id: uint/:delta: int" -> note status=301
-
+  home "/" split Home width=300 minWidth=600
+    sheet "/s" modal Sheet detents="medium"
+    full "/f" fullscreen Full
+    compact "/c" modal-on-compact Compact
+    item "/i/:id: uint" ?flag: bool = false & offset: int = 0 & sort: Sort = Top & q: string = "" Item window=reuse
+      when ok else redirect home
+  redirect "/old/:id: uint" -> item status=301
 component App
-  state signedIn = true
+  state ok = true
+  action goOut(id: number)
+    openWindow(path("item", id))
   action quit
     close()
   view
-    column
+    main navigationKey=`${top(nav).id}`
       button press=quit
         text "Close"
+      outlet
+component Home
+  view
+    text "Home"
+component Sheet
+  view
+    text "Sheet"
+component Full
+  view
+    text "Full"
+component Compact
+  view
+    text "Compact"
+component Item
+  props
+    id: number
+  view
+    text `${id}`
 "#;
-    let typed = contract::compile(routing_and_commands).unwrap();
-    let typed = Plan::decode(&typed.encode()).unwrap();
-    let typed_report = admit(&typed).unwrap();
-    assert!(
-        typed_report.missing.is_empty(),
-        "{:?}",
-        typed_report.missing
-    );
+    let route_plan = Plan::decode(&contract::compile(route_src).unwrap().encode()).unwrap();
+    let route_adm = DYNAMIC.admit(&route_plan).unwrap();
+    assert!(route_adm.missing.is_empty(), "{:?}", route_adm.missing);
     keys.extend(
-        typed_report
+        route_adm
             .used
             .keys()
             .filter(|k| support::keys().any(|name| name == k.as_str()))
@@ -482,7 +494,7 @@ fn each_schema_property_reaches_its_wire_disposition() {
 /// admission as at a direct boot, and the admitted plan is the one that boots.
 #[test]
 fn boot_takes_admission_only_from_the_plan_it_admitted() {
-    let p = std::rc::Rc::new(hello());
+    let p = crate::PlanRef::new(hello());
     let admitted = Admitted::<true, { u32::MAX }>::new(&p, DYNAMIC).unwrap();
     let mut other = Plan::clone(&p);
     other.kernel_schema_digest ^= 1;

@@ -740,6 +740,16 @@ pub(crate) fn script(
         crate::route_scroll::wire_mount(&mut row_hooks);
     }
     let split = routed && census.fragment.is_none() && crate::routes::split::selected(plan);
+    if routed {
+        let win_runtime = crate::route_window::runtime(plan);
+        if !win_runtime.is_empty() {
+            if census.split_regions {
+                head.push_str(&win_runtime);
+            } else {
+                js.push_str(&win_runtime);
+            }
+        }
+    }
     let split_inert;
     let inert = if split {
         row_hooks.record.push_str("routeSplitRemember(node,row);");

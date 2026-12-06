@@ -132,6 +132,7 @@ impl Facts<'_> {
                 presentation as u32,
                 self.route(*visit),
                 0,
+                0,
             );
             #[cfg(exact_native)]
             let entry = entry.with_indexed_selection(presented.as_ref());

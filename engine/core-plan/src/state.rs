@@ -9,7 +9,6 @@ use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::scene_names::RegionPosition;
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::rc::Rc;
 use exact_core::{
     demand::{CellId, Expr, RootKind},
     layout_seam::Constraints,
@@ -93,6 +92,7 @@ struct State {
     route_guards: Vec<(usize, Vec<Step>, usize)>,
     open_modals: Vec<String>,
     commands: Vec<(String, Vec<Value>)>,
+    last_turn_reset: bool,
     timers: Vec<timers::TimerSlot>,
 }
 impl State {
@@ -129,7 +129,7 @@ pub struct Session<const DATA: bool = true, const SELECT: u32 = { u32::MAX }> {
     core: CoreSession,
     styles: Option<Box<dyn crate::baked::Operands>>,
     /// Shared with whoever else holds it: the session borrows nothing from its caller.
-    plan: Rc<Plan>,
+    plan: crate::PlanRef,
     state: MountedState<SELECT>,
     mounted: Sites,
     journal: Vec<String>,
@@ -236,6 +236,70 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .as_mut()
             .map(|s| core::mem::take(&mut s.commands))
             .unwrap_or_default()
+    }
+    /// Drain only pending host commands matching `target`, preserving all other commands
+    /// (such as `close`) for the host to consume.
+    pub fn drain_named_commands(&mut self, target: &str) -> Vec<Vec<Value>> {
+        let Some(state) = self.state.as_mut() else {
+            return Vec::new();
+        };
+        let mut matched = Vec::new();
+        let mut kept = Vec::new();
+        for (name, args) in core::mem::take(&mut state.commands) {
+            if name == target {
+                matched.push(args);
+            } else {
+                kept.push((name, args));
+            }
+        }
+        state.commands = kept;
+        matched
+    }
+    /// Whether the most recently committed turn executed a `reset` on `plan.router`
+    /// (`LLP 1212.000` D4).
+    pub fn take_did_reset(&mut self) -> bool {
+        self.state
+            .as_mut()
+            .map(|s| core::mem::take(&mut s.last_turn_reset))
+            .unwrap_or(false)
+    }
+    /// Evaluate synchronous `route_guards` against `router` across ALL retained tabs
+    /// (`LLP 1212.000` D4 restored-snapshot validation). Returns `true` iff every retained
+    /// tab's top route passes its declared guard.
+    pub fn guards_allow_all_tabs(&self, router: &exact_core_eval::routes::Router) -> bool {
+        let Some(state) = self.state.as_ref() else {
+            return true;
+        };
+        if state.route_guards.is_empty() {
+            return true;
+        }
+        let changes = BTreeMap::new();
+        let mut scope = Image::<DATA>::new(state, &changes);
+        for tab in &router.tabs {
+            let Some(top) = tab.stack.last() else {
+                continue;
+            };
+            let Some(route_idx) = self
+                .plan
+                .routes
+                .iter()
+                .position(|r| self.plan.str(r.name) == top.name)
+            else {
+                continue;
+            };
+            for (g_route, steps, _) in &state.route_guards {
+                if *g_route == route_idx {
+                    let allowed = match eval(state.run, steps, &self.plan, &mut scope) {
+                        Ok(Value::Bool(b)) => b,
+                        _ => false,
+                    };
+                    if !allowed {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
     /// Update or clear a replaced image box's host-reported natural size in points.
     pub fn set_intrinsic_size(
@@ -623,6 +687,7 @@ struct ActionIntents {
     sends: Vec<exact_core_data::Send>,
     commands: Vec<(String, Vec<Value>)>,
     head: Option<usize>,
+    did_reset: bool,
 }
 fn install<const DATA: bool, const SELECT: u32>(
     state: &mut State,
@@ -708,6 +773,7 @@ struct Image<'a, const DATA: bool> {
     refresh: BTreeSet<usize>,
     sends: Vec<exact_core_data::Send>,
     commands: Vec<(String, Vec<Value>)>,
+    did_reset: bool,
 }
 impl<'a, const DATA: bool> Image<'a, DATA> {
     fn new(state: &'a State, changes: &'a BTreeMap<usize, Value>) -> Self {
@@ -725,10 +791,14 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
             refresh: BTreeSet::new(),
             sends: Vec::new(),
             commands: Vec::new(),
+            did_reset: false,
         }
     }
 }
 impl<const DATA: bool> Scope for Image<'_, DATA> {
+    fn note_route_reset(&mut self) {
+        self.did_reset = true;
+    }
     fn reads(&mut self) -> Option<&mut BTreeSet<usize>> {
         Some(&mut self.reads)
     }
@@ -994,7 +1064,7 @@ fn launchable(now_ms: f64, links: crate::Links) -> Result<(), String> {
 /// built boots without inspecting it again, and no count is paired with another plan.
 /// The plan is shared by reference count with each session it boots.
 pub struct Admitted<const DATA: bool, const SELECT: u32> {
-    plan: Rc<Plan>,
+    plan: crate::PlanRef,
     links: crate::Links,
     used: crate::Counts,
 }

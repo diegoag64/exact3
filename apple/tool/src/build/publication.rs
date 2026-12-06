@@ -306,3 +306,34 @@ pub(super) fn directory_bytes(path: &Path) -> Result<u64> {
     }
     Ok(bytes)
 }
+
+pub(super) fn check_executable_markers(
+    flavor: &str,
+    platform: &str,
+    markers: &[(&str, bool, bool)],
+) -> Result<()> {
+    if let Some((marker, found, _)) = markers.iter().find(|(_, found, want)| found != want) {
+        let message = if *found {
+            format!(
+                "the {flavor} {platform} executable holds {marker:?}; compile the self-open under DEVELOPMENT and the event log under OBSERVATION, and link the launch mark's report into the observed pair only"
+            )
+        } else {
+            format!(
+                "the {flavor} {platform} executable lacks {marker:?}, so its absence elsewhere proves nothing; name a marker the instrument links"
+            )
+        };
+        return Err(Failure::finding(
+            message,
+            &[
+                "cargo",
+                "run",
+                "-p",
+                "exact-apple-tool",
+                "--",
+                "build",
+                platform,
+            ],
+        ));
+    }
+    Ok(())
+}

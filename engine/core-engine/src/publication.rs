@@ -26,7 +26,7 @@ pub(super) struct Sites<const SELECT: u32> {
     /// Development only: stacking inputs written into, or copied by a clone of, a
     /// retained map.
     pub(super) stacking_written: crate::stacking::Written,
-    plan: alloc::rc::Rc<Plan>,
+    plan: exact_core_plan::PlanRef,
     pub back_guards: bool,
     #[cfg(exact_native)]
     pub navigation: bool,
@@ -103,7 +103,7 @@ pub(super) fn properties(
 
 impl<const SELECT: u32> Sites<SELECT> {
     pub fn new(
-        shared: alloc::rc::Rc<Plan>,
+        shared: exact_core_plan::PlanRef,
         _uses: &exact_core_plan::Counts,
         links: exact_core_plan::Links,
     ) -> Result<Self, String> {

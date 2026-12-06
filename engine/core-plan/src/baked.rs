@@ -3,15 +3,14 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use crate::{translate, Links};
+use crate::{translate, Links, PlanRef};
 use alloc::collections::BTreeMap;
-use alloc::rc::Rc;
 use exact_core::style_ir::{literal::Literal, StylePropId, StyleValue};
 use exact_plan::{BindingKind, BindingsRow, Plan};
 
 /// A plan without retained style operands carries only the absent pointer.
 pub(crate) struct Mounted {
-    pub(crate) plan: Rc<Plan>,
+    pub(crate) plan: PlanRef,
     pub(crate) paint: Option<crate::paint::PaintRows>,
     pub(crate) values: Option<Box<dyn exact_core::style_ir::literal::Baked>>,
     pub(crate) dynamic: Option<(crate::StyleLink, BTreeMap<(StylePropId, bool), BindingsRow>)>,
@@ -56,7 +55,7 @@ impl exact_core::style_ir::literal::Baked for Mounted {
 }
 #[inline(never)]
 pub(crate) fn mount_operands(
-    p: &Rc<Plan>,
+    p: &PlanRef,
     links: Links,
     stateful: bool,
 ) -> Option<Box<dyn Operands>> {

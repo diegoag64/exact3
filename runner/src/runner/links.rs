@@ -534,7 +534,9 @@ fn requirements(p: &Plan, account_sources: bool) -> Required {
         components: !p.component_defs.is_empty()
             || !p.route_params.is_empty()
             || !p.redirects.is_empty()
-            || !p.route_guards.is_empty(),
+            || !p.route_guards.is_empty()
+            || !p.route_splits.is_empty()
+            || !p.route_windows.is_empty(),
         // A seek command in a plan with no list is refused as a missing list, as it was.
         seek: seek && lists,
         canvas: node(Canvas),

@@ -28,6 +28,13 @@ pub struct ReplyEpoch {
 }
 
 impl ReplyEpoch {
+    /// Rotate the construction stamp and generation so every capability minted
+    /// before this fence is rejected with [`Verdict::StaleGeneration`] (`LLP 1212.000` D4).
+    pub fn rotate(&mut self) {
+        self.stamp = None;
+        self.generation = 0;
+    }
+
     /// Mint a reply for an owner supplied by an allocator that never reuses its leases.
     pub fn issue_for_owner(
         &mut self,

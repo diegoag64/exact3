@@ -453,6 +453,13 @@ bool exact_session_press(void *s, const ExactSceneTarget *t) { (void)s; (void)t;
 bool exact_session_text(void *s, const ExactSceneTarget *t, const uint8_t *b, size_t n) { (void)s; (void)t; (void)b; (void)n; return true; }
 bool exact_session_back(void *s) { (void)s; return true; }
 bool exact_session_dismiss_modal(void *s, uint64_t v, uint32_t c) { (void)s; (void)v; (void)c; return true; }
+void exact_session_set_webpage_origin(void *s, const uint8_t *b, size_t n) { (void)s; (void)b; (void)n; }
+void exact_session_set_dual_screen(void *s, bool d) { (void)s; (void)d; }
+const uint8_t *exact_session_target_id(void *s, size_t *n) { (void)s; *n = 0; return NULL; }
+bool exact_session_sync_auth_fence(void *s) { (void)s; return false; }
+uint32_t exact_session_take_window_intent(void *s, const uint8_t **u, size_t *ul, const uint8_t **t, size_t *tl, bool *f, uint64_t *e) { (void)s; if(u)*u=NULL; if(ul)*ul=0; if(t)*t=NULL; if(tl)*tl=0; if(f)*f=false; if(e)*e=0; return 0; }
+const uint8_t *exact_session_export_nav(void *s, size_t *n) { (void)s; *n = 0; return NULL; }
+bool exact_session_restore_nav(void *s, const uint8_t *b, size_t n) { (void)s; (void)b; (void)n; return false; }
 bool exact_session_run(void *s) { (void)s; return true; }
 bool exact_session_acknowledge(void *s, const ExactSceneAcknowledgement *a) { (void)s; (void)a; return true; }
 bool exact_session_refuse(void *s, const ExactSceneAcknowledgement *a) { (void)s; (void)a; return true; }

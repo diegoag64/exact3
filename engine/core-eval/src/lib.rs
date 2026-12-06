@@ -323,6 +323,7 @@ pub trait Scope {
     fn routes(&self) -> Option<&routes::Routes> {
         None
     }
+    fn note_route_reset(&mut self) {}
     fn clock(&mut self) -> Option<f64> {
         None
     }

@@ -436,6 +436,9 @@ fn nested(
                     style_site.binding(plan, id, &b, census, &mut style_parts)?;
                 } else if b.kind == BindingKind::Prop {
                     let prop = PropId::from_wire(b.id).ok_or("unknown property")?;
+                    crate::routes::split::push_placeholder_attr(
+                        split, plan, node_site, prop, &mut attrs,
+                    );
                     if (prop == PropId::Destructive
                         && census
                             .unreachable_destructive

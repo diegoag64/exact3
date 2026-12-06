@@ -66,13 +66,15 @@ where
                 return Verdict::CommitRefused;
             }
             published = epoch != session.reader().epoch();
-            let width_changed =
-                ROUTES && routing::width_class(next) != routing::width_class(self.viewport);
+            let width_changed = ROUTES
+                && (routing::width_class(next) != routing::width_class(self.viewport)
+                    || routing::split_thresholds_crossed(&self.plan, self.viewport, next));
             if width_changed {
                 routing::reproject::<DATA, ROUTES, SELECT>(
                     &self.plan,
                     session,
                     next,
+                    self.dual_screen,
                     &mut self.url,
                     &mut self.entries,
                     &self.covered,

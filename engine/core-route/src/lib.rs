@@ -19,7 +19,8 @@ use alloc::collections::BTreeSet;
 use core::cell::RefCell;
 use exact_plan::{Plan, RoutePresentation, Value};
 pub use exact_route::{
-    encode_uri_component, open, top, Entry, Router, StackPresentation, WidthClass,
+    encode_uri_component, open, top, Entry, Router, SplitSpec, StackPresentation, ViewportGeometry,
+    WidthClass,
 };
 use exact_route::{Tab, Table};
 #[cfg(exact_core_no_std)]
@@ -41,6 +42,8 @@ struct StoredTypedParam {
     kind: exact_plan::RouteParamKind,
     enum_values: Vec<String>,
     required: bool,
+    identity: bool,
+    default_value: Option<String>,
 }
 
 pub struct Routes {
@@ -49,6 +52,8 @@ pub struct Routes {
     queries: Vec<String>,
     typed_params: Vec<StoredTypedParam>,
     presentations: Vec<StackPresentation>,
+    splits: Vec<SplitSpec>,
+    window_policies: Vec<exact_route::loc::WindowPolicy>,
     detents: Vec<String>,
     identity_queries: Vec<String>,
     redirects: Vec<StoredRedirect>,
@@ -117,12 +122,15 @@ impl Routes {
                 } else {
                     raw_enum.split(',').map(str::to_owned).collect()
                 };
+                let raw_default = p.str(rp.default_value);
                 StoredTypedParam {
                     route_index: rp.route.0 as usize,
                     name: p.str(rp.name).to_owned(),
                     kind: rp.kind,
                     enum_values,
                     required: rp.required,
+                    identity: rp.identity,
+                    default_value: (!raw_default.is_empty()).then(|| raw_default.to_owned()),
                 }
             })
             .collect();
@@ -136,6 +144,22 @@ impl Routes {
                 RoutePresentation::ModalOnCompact => StackPresentation::ModalOnCompact,
             })
             .collect();
+        let splits: Vec<SplitSpec> = p
+            .route_splits
+            .iter()
+            .map(|s| SplitSpec {
+                route: s.route.0 as usize,
+                width: s.width,
+                min_width: s.min_width,
+            })
+            .collect();
+        let mut window_policies =
+            alloc::vec![exact_route::loc::WindowPolicy::Current; p.routes.len()];
+        for w in &p.route_windows {
+            if let Some(slot) = window_policies.get_mut(w.route.0 as usize) {
+                *slot = exact_route::loc::WindowPolicy::from_u32(w.policy);
+            }
+        }
         let detents = p
             .routes
             .iter()
@@ -178,6 +202,8 @@ impl Routes {
             queries,
             typed_params,
             presentations,
+            splits,
+            window_policies,
             detents,
             identity_queries,
             redirects,
@@ -191,6 +217,145 @@ impl Routes {
     /// Declared route stack presentations in `table.routes` order (`LLP 1209` D2/D3).
     pub fn presentations(&self) -> &[StackPresentation] {
         &self.presentations
+    }
+
+    /// Static adaptive split definitions declared on parent routes (`LLP 1212.000` D2).
+    pub fn splits(&self) -> &[SplitSpec] {
+        &self.splits
+    }
+
+    /// Per-route inbound window targeting policies aligned with `table.routes` (`LLP 1212.000` D3).
+    pub fn window_policies(&self) -> &[exact_route::loc::WindowPolicy] {
+        &self.window_policies
+    }
+
+    fn with_declared<T>(
+        &self,
+        f: impl FnOnce(
+            &[exact_route::loc::Declared<'_>],
+            &[&str],
+            &[&str],
+            &[exact_route::loc::DeclaredParam<'_>],
+            &[exact_route::loc::Redirect<'_>],
+        ) -> T,
+    ) -> T {
+        let rows: Vec<exact_route::loc::Declared<'_>> = self
+            .table
+            .routes
+            .iter()
+            .map(|r| exact_route::loc::Declared {
+                name: &r.name,
+                pattern: &r.pattern,
+                parent: r.parent,
+                tab: r.tab,
+                notfound: r.notfound,
+            })
+            .collect();
+        let param_refs: Vec<&str> = self.names.iter().map(String::as_str).collect();
+        let query_refs: Vec<&str> = self.queries.iter().map(String::as_str).collect();
+        let enum_slices: Vec<Vec<&str>> = self
+            .typed_params
+            .iter()
+            .map(|tp| tp.enum_values.iter().map(String::as_str).collect())
+            .collect();
+        let typed_params: Vec<exact_route::loc::DeclaredParam<'_>> = self
+            .typed_params
+            .iter()
+            .enumerate()
+            .map(|(i, tp)| {
+                let kind = match tp.kind {
+                    exact_plan::RouteParamKind::Text => exact_route::loc::Kind::Text,
+                    exact_plan::RouteParamKind::SafeUint => exact_route::loc::Kind::SafeUint,
+                    exact_plan::RouteParamKind::SafeInt => exact_route::loc::Kind::SafeInt,
+                    exact_plan::RouteParamKind::Bool => exact_route::loc::Kind::Bool,
+                    exact_plan::RouteParamKind::Enum => {
+                        exact_route::loc::Kind::Enum(enum_slices[i].as_slice())
+                    }
+                };
+                exact_route::loc::DeclaredParam {
+                    route_index: tp.route_index,
+                    name: &tp.name,
+                    kind,
+                    required: tp.required,
+                    identity: tp.identity,
+                    default_value: tp.default_value.as_deref(),
+                }
+            })
+            .collect();
+        let param_maps: Vec<Vec<(&str, &str)>> = self
+            .redirects
+            .iter()
+            .map(|rd| {
+                rd.param_map
+                    .iter()
+                    .map(|(d, s)| (d.as_str(), s.as_str()))
+                    .collect()
+            })
+            .collect();
+        let redirects: Vec<exact_route::loc::Redirect<'_>> = self
+            .redirects
+            .iter()
+            .enumerate()
+            .map(|(i, rd)| exact_route::loc::Redirect {
+                from_pattern: &rd.from_pattern,
+                to_route: &rd.to_route,
+                param_map: param_maps[i].as_slice(),
+                status: rd.status,
+            })
+            .collect();
+        f(&rows, &param_refs, &query_refs, &typed_params, &redirects)
+    }
+
+    /// Resolve static redirects and validate/canonicalize `raw` (`LLP 1212.000` D3 pre-commit check).
+    pub fn canonical_url(&self, raw: &str) -> Result<String, String> {
+        self.with_declared(|rows, params, queries, typed_params, redirects| {
+            exact_route::loc::canonical_resolved(
+                rows,
+                params,
+                queries,
+                typed_params,
+                redirects,
+                true,
+                Some(raw),
+            )
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    /// Compute canonical `targetContentIdentifier` for `raw` using the route's declared
+    /// `window=` policy or an explicit `reuse_override` (`LLP 1212.000` D3).
+    pub fn entity_key(
+        &self,
+        raw: &str,
+        reuse_override: Option<bool>,
+        webpage_origin: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        self.with_declared(|rows, params, queries, typed_params, redirects| {
+            let res = match reuse_override {
+                Some(true) => exact_route::loc::canonical_entity_key_for_policy(
+                    rows,
+                    params,
+                    queries,
+                    typed_params,
+                    redirects,
+                    exact_route::loc::WindowPolicy::Reuse,
+                    webpage_origin,
+                    raw,
+                ),
+                Some(false) => Ok(None),
+                None => exact_route::loc::canonical_entity_key(
+                    rows,
+                    params,
+                    queries,
+                    typed_params,
+                    redirects,
+                    &self.window_policies,
+                    webpage_origin,
+                    raw,
+                ),
+            };
+            res.map_err(|e| e.to_string())
+        })
     }
 
     /// Declared static sheet detents string for route index `route_idx` (`LLP 1209` D3).
@@ -247,6 +412,8 @@ impl Routes {
                     name: &tp.name,
                     kind,
                     required: tp.required,
+                    identity: tp.identity,
+                    default_value: tp.default_value.as_deref(),
                 }
             })
             .collect();

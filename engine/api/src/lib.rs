@@ -43,6 +43,21 @@ pub type Node = u32;
 #[cfg(exact_native)]
 pub const MAX_NATIVE_KEY_BYTES: usize = 256;
 
+/// Commit-drained outbound window intent emitted by a session (`LLP 1212.000` D3/D4).
+/// Never stored in `scene/tables/scene.json` so whole-snapshot replay cannot double-fire it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowIntent {
+    /// Request opening or focusing a window at canonical `url`.
+    Open {
+        url: String,
+        target_id: Option<String>,
+        reuse: bool,
+        issued_epoch: u64,
+    },
+    /// Internal-only close request (emitted on secondary guarded windows when auth-fence fires).
+    Close { force: bool, issued_epoch: u64 },
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
     #[cfg(exact_native)]
@@ -60,6 +75,10 @@ pub enum Event {
         text: String,
     },
     Back,
+    /// Atomically dismiss the modal group rooted at `modal_root_visit` (`LLP 1212.000` D3).
+    DismissModal {
+        modal_root_visit: u64,
+    },
     /// Scroll the addressed container; `position` is filled in the turn record.
     Scroll {
         node: Node,

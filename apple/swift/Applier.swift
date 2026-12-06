@@ -50,10 +50,8 @@ final class SessionView: UIView {
     var modalGroupOutlet: [UInt32: UInt32] = [:]
     var modalOrder: [UInt32] = []
     var routeDetents: [UInt32: [UISheetPresentationController.Detent]] = [:]
-    var webpageOrigin: URL? =
-      (Bundle.main.object(forInfoDictionaryKey: "ExactWebpageOrigin")
-      as? String).flatMap(URL.init(string:))
-    var committedWebpageURL: String?
+    var windowHost: AnyObject?
+    var splitHost: AnyObject?
     var installing = false
     #if BACK_GUARDS
       var departingLayers: Set<CALayer> = [], pendingGuardedPops: [UInt32: UIViewController] = [:]

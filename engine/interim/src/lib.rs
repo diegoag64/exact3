@@ -1070,7 +1070,9 @@ impl<S: Answering> Interim<S> {
                     let raw = Raw::Input(ControlValue::Text(text));
                     committed(&mut me.at.refusal, runner.dispatch(node, raw))
                 }
-                Event::Back => committed(&mut me.at.refusal, runner.host_back(me.at.top)),
+                Event::Back | Event::DismissModal { .. } => {
+                    committed(&mut me.at.refusal, runner.host_back(me.at.top))
+                }
                 e @ (Event::Scroll { .. } | Event::Clock { .. }) => input(me, e, true),
                 Event::Shown { .. } | Event::Observed { .. } => unreachable!(),
                 #[cfg(exact_native)]

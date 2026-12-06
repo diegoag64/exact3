@@ -177,7 +177,9 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
         let other = |kind: &str| (Input::Other { kind: kind.into() }, Handler::Absent);
         let (target, text) = match cause {
             Cause::Open(url) => return (Input::Open { url: url.clone() }, Handler::Router),
-            Cause::Event(Event::Back) => return (Input::Back, Handler::Router),
+            Cause::Event(Event::Back | Event::DismissModal { .. }) => {
+                return (Input::Back, Handler::Router)
+            }
             Cause::Event(Event::Scroll { node, position, .. }) => {
                 return (
                     Input::Scroll {

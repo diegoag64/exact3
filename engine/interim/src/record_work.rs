@@ -10,7 +10,11 @@ fn event_bytes(event: &Event) -> usize {
         Event::Text { text, .. } => text.capacity(),
         Event::Observed { value, .. } => value.capacity(),
         Event::Shown { input, .. } => size_of::<Event>() + event_bytes(input),
-        Event::Press { .. } | Event::Back | Event::Scroll { .. } | Event::Clock { .. } => 0,
+        Event::Press { .. }
+        | Event::Back
+        | Event::DismissModal { .. }
+        | Event::Scroll { .. }
+        | Event::Clock { .. } => 0,
         #[cfg(exact_native)]
         Event::Native { value, .. } => value.capacity(),
         #[cfg(exact_native)]

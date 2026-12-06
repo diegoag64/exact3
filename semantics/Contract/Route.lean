@@ -577,20 +577,149 @@ def dismissGroup (r : Router) (modalRootVisit : Nat) : Verb :=
     | .some 0 => .error "cannot dismiss the tab root visit"
     | .some pos => .ok (setStack r i (·.take pos))
 
-/-- Atomically dismiss the topmost modal group on the selected stack, falling back
-to `back` when no modal root sits above the tab root (LLP 1212 D3). -/
-def dismiss (t : Table) (r : Router) : Router :=
+/-- Responsive host width class (`LLP 1212.000` D2). -/
+inductive WidthClass where
+  | compact
+  | regular
+deriving Repr, DecidableEq
+
+/-- Continuous viewport geometry governing responsive modals and adaptive splits (`LLP 1212.000` D2). -/
+structure ViewportGeometry where
+  widthPx : Nat
+  dualScreen : Bool := false
+deriving Repr, DecidableEq
+
+def ViewportGeometry.widthClass (g : ViewportGeometry) : WidthClass :=
+  if g.widthPx < 600 then .compact else .regular
+
+/-- Static adaptive split configuration attached to a declared parent route (`LLP 1212.000` D2). -/
+structure SplitSpec where
+  route : Nat
+  width : Nat
+  minWidth : Nat
+deriving Repr, DecidableEq
+
+def SplitSpec.isOpen (s : SplitSpec) (g : ViewportGeometry) : Bool :=
+  g.widthPx ≥ s.minWidth || g.dualScreen
+
+/-- Atomically dismiss the topmost modal group on the selected stack for `width`,
+falling back to `back` when no active modal root sits above the tab root (`LLP 1212.000` D2). -/
+def dismissForWidth (t : Table) (r : Router) (width : WidthClass) : Router :=
   match selected r with
   | .error _ => r
   | .ok i =>
     let s := ((r.tabs[i]?).map (·.stack)).getD []
     let isModal (e : Entry) : Bool :=
       match t.find? (·.name == e.name) with
-      | .some row => row.presentation == "sheet" || row.presentation == "fullscreen" || row.presentation == "modalOnCompact"
+      | .some row =>
+        row.presentation == "sheet" || row.presentation == "fullscreen" ||
+          (row.presentation == "modalOnCompact" && width == .compact)
       | .none => false
     match (s.zipIdx.filter fun (e, idx) => idx > 0 && isModal e).getLast?.map (·.2) with
     | .some pos => setStack r i (·.take pos)
     | .none => back r
+
+/-- Atomically dismiss the topmost modal group on the selected stack (compact default, `LLP 1212` D3). -/
+def dismiss (t : Table) (r : Router) : Router :=
+  dismissForWidth t r .compact
+
+/-- One projected live visit matching `route::ProjectedVisit` (`LLP 1212.000` D2). -/
+structure ProjectedVisit where
+  visitId : Nat
+  route : Nat
+  presentedStack : Nat
+  order : Nat
+  column : Nat
+  modalGroup : Option Nat
+  presentation : String
+  isTop : Bool
+  inert : Bool
+deriving Repr, DecidableEq
+
+private def isDescendant (t : Table) (ancestor : Nat) : Nat → Nat → Bool
+  | 0, _ => false
+  | fuel + 1, curr =>
+    match t[curr]?.bind (·.parent) with
+    | .none => false
+    | .some p => if p == ancestor then true else isDescendant t ancestor fuel p
+
+/-- Pure O(V + R) live-stack projection for continuous `ViewportGeometry` and adaptive `SplitSpec`s,
+matching `route::project_stacks_for_viewport` (`LLP 1212.000` D2). -/
+def projectStacksForViewport (t : Table) (r : Router) (splits : List SplitSpec)
+    (geom : ViewportGeometry) : List ProjectedVisit :=
+  let width := geom.widthClass
+  let selectedTabIdx :=
+    match t.zipIdx.find? fun (row, _) => row.tab && row.name == r.tab with
+    | .some (_, i) => i + 1
+    | .none => 0
+  let routeIndexOf (name : String) : Option Nat :=
+    (t.zipIdx.find? fun (row, _) => row.name == name).map (·.2)
+  r.tabs.flatMap fun tab =>
+    let active := tab.name == r.tab
+    let tabPresented := if active then selectedTabIdx else 0
+    let lastIdx := tab.stack.length - 1
+    let step (st : List ProjectedVisit × Option Nat × Nat × Nat × (Option Nat × Option Nat × Option Nat) × (Nat × Nat × Nat) × Option Nat)
+        (pair : Entry × Nat) :=
+      let (acc, curModal, modalOrd, col, owners, orders, prevBase) := st
+      let (e, idx) := pair
+      let rIdx := routeIndexOf e.name
+      let routeNum := match rIdx with | .some i => i + 1 | .none => 0
+      let rawPres := match rIdx.bind (t[·]?) with | .some row => row.presentation | .none => "push"
+      let pres :=
+        if rawPres == "modalOnCompact" then
+          match width with | .compact => "sheet" | .regular => "push"
+        else rawPres
+      let startsModal := pres == "sheet" || pres == "fullscreen"
+      let (curModal', modalOrd') := if startsModal then (.some e.id, 0) else (curModal, modalOrd)
+      let isTop := active && idx == lastIdx
+      match curModal' with
+      | .some mg =>
+        let pv : ProjectedVisit := {
+          visitId := e.id, route := routeNum, presentedStack := tabPresented,
+          order := if active then modalOrd' else 0, column := 0,
+          modalGroup := .some mg, presentation := pres, isTop, inert := !isTop
+        }
+        (acc ++ [pv], curModal', modalOrd' + 1, col, owners, orders, prevBase)
+      | .none =>
+        let getOwner (c : Nat) := match c with | 0 => owners.1 | 1 => owners.2.1 | _ => owners.2.2
+        let setOwner (c : Nat) (v : Option Nat) :=
+          match c with
+          | 0 => (v, owners.2.1, owners.2.2)
+          | 1 => (owners.1, v, owners.2.2)
+          | _ => (owners.1, owners.2.1, v)
+        let getOrd (c : Nat) := match c with | 0 => orders.1 | 1 => orders.2.1 | _ => orders.2.2
+        let bumpOrd (c : Nat) :=
+          match c with
+          | 0 => (orders.1 + 1, orders.2.1, orders.2.2)
+          | 1 => (orders.1, orders.2.1 + 1, orders.2.2)
+          | _ => (orders.1, orders.2.1, orders.2.2 + 1)
+        let (col', owners') :=
+          match prevBase, rIdx with
+          | .some prev, .some curr =>
+            let openSplit := splits.any fun sp => sp.route == prev && sp.isOpen geom
+            let ownerOk := getOwner col == .none || getOwner col == .some prev
+            if openSplit && ownerOk && isDescendant t prev t.length curr then
+              (Nat.min (col + 1) 2, setOwner col (.some prev))
+            else (col, owners)
+          | _, _ => (col, owners)
+        let ord := getOrd col'
+        let pv : ProjectedVisit := {
+          visitId := e.id, route := routeNum, presentedStack := tabPresented,
+          order := if active then ord else 0, column := col',
+          modalGroup := .none, presentation := pres, isTop, inert := !isTop
+        }
+        (acc ++ [pv], .none, modalOrd', col', owners', bumpOrd col', rIdx)
+    let (visits, finalModal, _, _, _, _, _) :=
+      tab.stack.zipIdx.foldl step ([], .none, 0, 0, (.none, .none, .none), (0, 0, 0), .none)
+    if active && finalModal.isNone then
+      let topIdxFor (c : Nat) :=
+        (visits.zipIdx.filter fun (v, _) => v.column == c).getLast?.map (·.2)
+      let t0 := topIdxFor 0
+      let t1 := topIdxFor 1
+      let t2 := topIdxFor 2
+      visits.zipIdx.map fun (v, i) =>
+        if t0 == .some i || t1 == .some i || t2 == .some i then { v with inert := false } else v
+    else visits
 
 /-- Show a retained tab; reselecting the current one pops it to its root. -/
 def select (r : Router) (name : String) : Verb :=

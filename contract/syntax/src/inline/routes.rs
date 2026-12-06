@@ -31,19 +31,44 @@ fn has_outlet(nodes: &[Node]) -> bool {
     })
 }
 
-fn rewrite_nodes(nodes: &mut [Node], file: &File, routes: &RoutesDecl) -> bool {
+fn rewrite_nodes(nodes: &mut Vec<Node>, file: &File, routes: &RoutesDecl) -> bool {
     let mut changed = false;
-    for node in nodes.iter_mut() {
-        if let Node::Element { tag, span, .. } = node {
+    let mut i = 0;
+    while i < nodes.len() {
+        if let Node::Element { tag, span, .. } = &nodes[i] {
             if tag == "outlet" {
-                *node = build_outlet(file, routes, *span);
+                let replacement = build_outlet(file, routes, *span);
+                let len = replacement.len();
+                nodes.splice(i..=i, replacement);
+                i += len;
                 changed = true;
                 continue;
             }
         }
-        for list in node.child_lists_mut() {
-            changed |= rewrite_nodes(list, file, routes);
+        match &mut nodes[i] {
+            Node::Element { children, .. } | Node::Use { children, .. } => {
+                changed |= rewrite_nodes(children, file, routes);
+            }
+            Node::When {
+                then, otherwise, ..
+            } => {
+                changed |= rewrite_nodes(then, file, routes);
+                changed |= rewrite_nodes(otherwise, file, routes);
+            }
+            Node::Each { body, .. } => {
+                changed |= rewrite_nodes(body, file, routes);
+            }
+            Node::Match {
+                some: (_, some_body),
+                none,
+                ..
+            } => {
+                changed |= rewrite_nodes(some_body, file, routes);
+                changed |= rewrite_nodes(none, file, routes);
+            }
+            Node::Children { .. } => {}
         }
+        i += 1;
     }
     changed
 }
@@ -59,25 +84,129 @@ fn stack_key_expr(_file: &File, _routes: &RoutesDecl, span: Span) -> Expr {
     )
 }
 
-fn build_outlet(file: &File, routes: &RoutesDecl, span: Span) -> Node {
+fn build_outlet(file: &File, routes: &RoutesDecl, span: Span) -> Vec<Node> {
     let inner = build_outlet_inner(file, routes, span);
     if let Some(shell) = routes.fields.iter().find(|f| f.name == "shell") {
         if let Expr::Ident(shell_name, _) = &shell.value {
-            return Node::Use {
+            return vec![Node::Use {
                 name: shell_name.clone(),
                 args: Vec::new(),
-                children: vec![inner],
+                children: inner,
                 span,
-            };
+            }];
         }
     }
     inner
 }
 
-fn build_outlet_inner(file: &File, routes: &RoutesDecl, span: Span) -> Node {
+fn build_split_empty_nodes(routes: &RoutesDecl, tabbed: bool, span: Span) -> Vec<Node> {
+    let mut out = Vec::new();
+    for row in &routes.rows {
+        if !row.split {
+            continue;
+        }
+        let Some(comp_name) = row.fields.iter().find_map(|f| {
+            (f.name == "empty")
+                .then(|| match &f.value {
+                    Expr::Ident(name, _) => Some(name.clone()),
+                    _ => None,
+                })
+                .flatten()
+        }) else {
+            continue;
+        };
+        let top_is_row = Expr::Binary(
+            BinOp::Eq,
+            Box::new(Expr::Member(
+                Box::new(Expr::Call(
+                    "top".into(),
+                    vec![Expr::Ident(routes.slot.clone(), span)],
+                    span,
+                )),
+                "name".into(),
+                span,
+            )),
+            Box::new(Expr::Str(row.name.clone(), span)),
+            span,
+        );
+        let cond = if tabbed {
+            let tab_matches = Expr::Binary(
+                BinOp::Eq,
+                Box::new(Expr::Member(
+                    Box::new(Expr::Ident(ROUTE_TAB_VAR.into(), span)),
+                    "name".into(),
+                    span,
+                )),
+                Box::new(Expr::Member(
+                    Box::new(Expr::Ident(routes.slot.clone(), span)),
+                    "tab".into(),
+                    span,
+                )),
+                span,
+            );
+            Expr::Binary(
+                BinOp::And,
+                Box::new(tab_matches),
+                Box::new(top_is_row),
+                span,
+            )
+        } else {
+            top_is_row
+        };
+        let placeholder = Node::Element {
+            tag: "column".into(),
+            positional: Vec::new(),
+            attrs: vec![
+                Attr {
+                    name: "navigationSplit".into(),
+                    value: Expr::Str("placeholder".into(), span),
+                    span,
+                    written: false,
+                },
+                Attr {
+                    name: "position".into(),
+                    value: Expr::Str("absolute".into(), span),
+                    span,
+                    written: false,
+                },
+                Attr {
+                    name: "inset".into(),
+                    value: Expr::Number(0.0, span),
+                    span,
+                    written: false,
+                },
+                Attr {
+                    name: "display".into(),
+                    value: Expr::Str("none".into(), span),
+                    span,
+                    written: false,
+                },
+            ],
+            children: vec![Node::Use {
+                name: comp_name,
+                args: Vec::new(),
+                children: Vec::new(),
+                span,
+            }],
+            span,
+            instance: 0,
+        };
+        out.push(Node::When {
+            tag: 0,
+            cond,
+            then: vec![placeholder],
+            otherwise: Vec::new(),
+            span,
+        });
+    }
+    out
+}
+
+fn build_outlet_inner(file: &File, routes: &RoutesDecl, span: Span) -> Vec<Node> {
     let tabbed = routes.rows.iter().any(|r| r.tab);
     let arms = build_route_arms(file, routes);
     let key = stack_key_expr(file, routes, span);
+    let empty_nodes = build_split_empty_nodes(routes, tabbed, span);
     if tabbed {
         let panel_id = Expr::Template(
             vec![
@@ -103,6 +232,9 @@ fn build_outlet_inner(file: &File, routes: &RoutesDecl, span: Span) -> Node {
             body: arms,
             span,
         };
+        let mut panel_children = Vec::with_capacity(1 + empty_nodes.len());
+        panel_children.push(stack_each);
+        panel_children.extend(empty_nodes);
         let panel = Node::Element {
             tag: "column".into(),
             positional: Vec::new(),
@@ -132,11 +264,11 @@ fn build_outlet_inner(file: &File, routes: &RoutesDecl, span: Span) -> Node {
                     written: false,
                 },
             ],
-            children: vec![stack_each],
+            children: panel_children,
             span,
             instance: 0,
         };
-        Node::Each {
+        vec![Node::Each {
             tag: 0,
             var: ROUTE_TAB_VAR.into(),
             index: None,
@@ -152,9 +284,10 @@ fn build_outlet_inner(file: &File, routes: &RoutesDecl, span: Span) -> Node {
             ),
             body: vec![panel],
             span,
-        }
+        }]
     } else {
-        Node::Each {
+        let mut nodes = Vec::with_capacity(1 + empty_nodes.len());
+        nodes.push(Node::Each {
             tag: 0,
             var: ROUTE_ENTRY_VAR.into(),
             index: None,
@@ -166,7 +299,9 @@ fn build_outlet_inner(file: &File, routes: &RoutesDecl, span: Span) -> Node {
             key,
             body: arms,
             span,
-        }
+        });
+        nodes.extend(empty_nodes);
+        nodes
     }
 }
 

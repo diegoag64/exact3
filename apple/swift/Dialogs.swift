@@ -206,8 +206,6 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       guard let session = host?.session else { return }
       #if DEVELOPMENT
         if host?.seeded("keeps-dialog-stack-private") == true { return }
-      #endif
-      #if DEVELOPMENT
         let witness = argument("--dialog-stack-witness")
         let started = CACurrentMediaTime()
         var comparisons = 0
@@ -221,17 +219,11 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
             return positions[$0]! < positions[$1]!
           }
         }
-      #endif
-      #if DEVELOPMENT
         if host?.seeded("empties-dialog-stack-at-bridge") == true {
           publishDialogStack(session, nil, 0)
         } else {
           open.withUnsafeBufferPointer { publishDialogStack(session, $0.baseAddress, $0.count) }
         }
-      #else
-        open.withUnsafeBufferPointer { publishDialogStack(session, $0.baseAddress, $0.count) }
-      #endif
-      #if DEVELOPMENT
         stackReports?.append(open.count)
         if let witness {
           stackReadings.append([
@@ -240,6 +232,8 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
           ])
           writeReadings(stackReadings, witness)
         }
+      #else
+        open.withUnsafeBufferPointer { publishDialogStack(session, $0.baseAddress, $0.count) }
       #endif
     }
   #else
@@ -827,8 +821,6 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       }
       return nil
     }
-  #endif
-  #if DEVELOPMENT || ACCEPTANCE
     func press(_ id: UInt32, deliver: AlertDelivery? = nil, finished: @escaping () -> Void = {})
       throws -> Bool
     {

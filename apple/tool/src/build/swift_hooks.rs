@@ -43,6 +43,22 @@ pub(super) fn plan_uses_gestures(plan: &exact_plan::Plan) -> bool {
     (0..plan.strings.len()).any(|i| plan.str(exact_plan::StrId(i as u32)) == "exact-gesture")
 }
 
+/// Attaches `WindowHost.swift` (all routed apps) and `SplitHost.swift` (split-route apps only, `P9`).
+pub(super) fn attach_navigation_hosts(
+    navigation: bool,
+    route_split: bool,
+    root: &std::path::Path,
+    sources: &mut Vec<std::path::PathBuf>,
+) {
+    if navigation {
+        sources.push(root.join("apple/swift/Navigation.swift"));
+        sources.push(root.join("apple/swift/WindowHost.swift"));
+    }
+    if navigation && route_split {
+        sources.push(root.join("apple/swift/SplitHost.swift"));
+    }
+}
+
 /// Appends optional Swift bridge headers and sources for selected capabilities (`P9`).
 pub(super) fn attach_optional_bridges(
     ibex_carrier: bool,
@@ -222,6 +238,8 @@ pub(super) struct SwiftHooks {
     pub ibex_carrier: bool,
     pub delivery: DeliveryHooks,
     pub gestures: bool,
+    pub window_host: bool,
+    pub route_split: bool,
 }
 
 /// The Swift function a host calls to create its session. A session keeps its turn
@@ -464,6 +482,30 @@ impl SwiftHooks {
         if !self.accessibility {
             out.push_str("  @inline(__always) func presentAccess(_ view: UIView, _ id: UInt32, inert: @autoclosure () -> Bool? = nil) {}\n");
             out.push_str("  @inline(__always) func announceModal() {}\n");
+        }
+        if self.window_host {
+            out.push_str("  private func ensureWindowHost() -> WindowHost { if let h = windowHost as? WindowHost { return h }; let h = WindowHost(); windowHost = h; return h }\n");
+            out.push_str(
+                "  func publishWindowActivity() { ensureWindowHost().publishActivity(self) }\n",
+            );
+            out.push_str("  func drainWindowIntents() { ensureWindowHost().drainIntents(self) }\n");
+            out.push_str(
+                "  func syncWindowAuthFence() { ensureWindowHost().syncAuthFence(self) }\n",
+            );
+            out.push_str("  func exportWindowRestorationActivity() -> NSUserActivity? { ensureWindowHost().exportRestorationActivity(self) }\n");
+            out.push_str("  func restoreWindowActivity(_ activity: NSUserActivity) -> Bool { ensureWindowHost().restoreActivity(self, activity) }\n");
+        } else {
+            out.push_str("  @inline(__always) func publishWindowActivity() {}\n");
+            out.push_str("  @inline(__always) func drainWindowIntents() {}\n");
+            out.push_str("  @inline(__always) func syncWindowAuthFence() {}\n");
+            out.push_str("  @inline(__always) func exportWindowRestorationActivity() -> NSUserActivity? { nil }\n");
+            out.push_str("  @inline(__always) func restoreWindowActivity(_ activity: NSUserActivity) -> Bool { false }\n");
+        }
+        if self.window_host && self.route_split {
+            out.push_str("  private func ensureSplitHost() -> SplitHost { if let h = splitHost as? SplitHost { return h }; let h = SplitHost(); splitHost = h; return h }\n");
+            out.push_str("  func syncSplitColumns(_ outlet: UInt32, _ entries: [ExactSceneEntry], _ build: (ExactSceneEntry) -> UIViewController) -> Bool { ensureSplitHost().syncColumns(self, outlet: outlet, entries: entries, buildController: build) }\n");
+        } else {
+            out.push_str("  @inline(__always) func syncSplitColumns(_ outlet: UInt32, _ entries: [ExactSceneEntry], _ build: (ExactSceneEntry) -> UIViewController) -> Bool { false }\n");
         }
         self.emit_row_recycle_hooks(out);
         if !(self.scroll && self.viewport) {

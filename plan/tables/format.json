@@ -1177,6 +1177,23 @@
         {"name": "redirect_to", "codec": "idx:routes"},
         {"name": "slot_name", "codec": "str"}
       ]
+    },
+    {
+      "name": "route_splits", "format_extension": true, "component_extension": true,
+      "_comment": "Adaptive split columns declared on parent routes (LLP 1212.000 D2; omitted when empty).",
+      "fields": [
+        {"name": "route", "codec": "idx:routes"},
+        {"name": "width", "codec": "u32"},
+        {"name": "min_width", "codec": "u32"}
+      ]
+    },
+    {
+      "name": "route_windows", "format_extension": true, "component_extension": true,
+      "_comment": "Non-default inbound window targeting policies (LLP 1212.000 D3; omitted when empty; 1=reuse, 2=single, 3=new).",
+      "fields": [
+        {"name": "route", "codec": "idx:routes"},
+        {"name": "policy", "codec": "u32"}
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",

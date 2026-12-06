@@ -55,6 +55,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 sends: scope.sends,
                 commands: scope.commands,
                 head: None,
+                did_reset: scope.did_reset,
             })
         };
         self.settle(&context, writes, before_settlement)

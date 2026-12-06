@@ -223,6 +223,43 @@ impl Lowerer<'_> {
                 })
                 .unwrap_or("");
             self.b.set_route_presentation(id, presentation, detents);
+            if row.split {
+                let width = row
+                    .fields
+                    .iter()
+                    .find(|f| f.name == "width")
+                    .and_then(|f| match f.value {
+                        Expr::Number(n, _) => Some(n as u32),
+                        _ => None,
+                    })
+                    .unwrap_or(320);
+                let min_width = row
+                    .fields
+                    .iter()
+                    .find(|f| f.name == "minWidth")
+                    .and_then(|f| match f.value {
+                        Expr::Number(n, _) => Some(n as u32),
+                        _ => None,
+                    })
+                    .unwrap_or(600);
+                self.b.route_split(id, width, min_width);
+            }
+            if let Some(policy) = row
+                .fields
+                .iter()
+                .find(|f| f.name == "window")
+                .and_then(|f| match &f.value {
+                    Expr::Ident(w, _) => match w.as_str() {
+                        "reuse" => Some(1u32),
+                        "single" => Some(2u32),
+                        "new" => Some(3u32),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+            {
+                self.b.route_window(id, policy);
+            }
             let map_kind =
                 |k: &contract_syntax::RouteParamKindAst| -> (exact_plan::RouteParamKind, String) {
                     match k {
@@ -432,8 +469,11 @@ fn route_policy(
                 paint = PaintPolicy::Boot;
                 continue;
             }
-            // Checked by types (`pages=`), `scroll=`, or `declare_routes` (`detents=`).
-            ("pages" | "scroll" | "detents", _) => continue,
+            // Checked by types (`pages=`, `width=`, `minWidth=`, `empty=`, `window=`),
+            // `scroll=`, or `declare_routes` (`detents=`).
+            ("pages" | "scroll" | "detents" | "width" | "minWidth" | "empty" | "window", _) => {
+                continue;
+            }
             ("render", _) => "`render` is a word: client, build, cached or request".to_owned(),
             ("activate", _) => "`activate` is a word: idle, never or interaction".to_owned(),
             ("paint", _) => "`paint` is a word: settled or boot".to_owned(),

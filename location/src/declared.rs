@@ -36,16 +36,18 @@ fn ancestor_tab<'a>(
     tab_contexts.first().copied()
 }
 
-/// One typed parameter declaration attached to a declared route row (`LLP 1209` D1).
+/// One typed parameter declaration attached to a declared route row (`LLP 1209` D1, `LLP 1212.000` D3).
 #[derive(Clone, Copy, Debug)]
 pub struct DeclaredParam<'a> {
     pub route_index: usize,
     pub name: &'a str,
     pub kind: Kind<'a>,
     pub required: bool,
+    pub identity: bool,
+    pub default_value: Option<&'a str>,
 }
 
-fn with_table_typed<T>(
+pub(crate) fn with_table_typed<T>(
     rows: &[Declared<'_>],
     params: &[&str],
     queries: &[&str],

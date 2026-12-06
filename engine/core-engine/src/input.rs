@@ -207,6 +207,10 @@ where
             }
             Event::Back if self.plan.router.is_none() => Verdict::Accepted,
             Event::Back => self.back(writes),
+            Event::DismissModal { .. } if self.plan.router.is_none() => Verdict::Accepted,
+            Event::DismissModal { modal_root_visit } => {
+                self.dismiss_modal_writes(*modal_root_visit, writes)
+            }
             Event::Scroll {
                 node,
                 motion,
@@ -409,6 +413,7 @@ where
                 return Verdict::CommitRefused;
             }
         };
+        let mut did_route_change = false;
         for slot in changed {
             writes.push(journal::write(
                 &self.plan,
@@ -420,14 +425,57 @@ where
                     &self.plan,
                     session,
                     self.viewport,
+                    self.dual_screen,
                     &mut self.url,
                     &mut self.entries,
                     &self.covered,
                 );
                 self.publication.changed(true);
+                did_route_change = true;
+            }
+        }
+        let did_reset = session.take_did_reset();
+        let commands = session.drain_named_commands("openWindow");
+        let mut opened_windows = Vec::new();
+        for args in commands {
+            if let Some(url) = args.first().and_then(Value::as_str) {
+                let reuse_override = match args.get(1) {
+                    Some(Value::Bool(b)) => Some(*b),
+                    _ => None,
+                };
+                let (target_id, reuse) = session
+                    .route()
+                    .map(|(routes, _)| {
+                        let key = routes
+                            .entity_key(url, reuse_override, self.webpage_origin.as_deref())
+                            .ok()
+                            .flatten();
+                        let reuse = reuse_override.unwrap_or_else(|| key.is_some());
+                        (key, reuse)
+                    })
+                    .unwrap_or((None, reuse_override.unwrap_or(false)));
+                opened_windows.push((url.to_owned(), target_id, reuse));
             }
         }
         self.publication.changed(false);
+        if did_route_change {
+            self.sync_window_target();
+        }
+        if did_reset && !self.plan.route_guards.is_empty() {
+            self.broadcast_auth_fence_if_attached();
+        }
+        #[cfg(not(exact_core_no_std))]
+        let issued_epoch = self.seen_auth_epoch;
+        #[cfg(exact_core_no_std)]
+        let issued_epoch = 0u64;
+        for (url, target_id, reuse) in opened_windows {
+            self.window_intents.push(WindowIntent::Open {
+                url,
+                target_id,
+                reuse,
+                issued_epoch,
+            });
+        }
         Verdict::Accepted
     }
 

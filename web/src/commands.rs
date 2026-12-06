@@ -31,6 +31,7 @@ pub(crate) struct Selection {
     blur: bool,
     pub(crate) scheme: bool,
     pub window: bool,
+    pub(crate) open_window: bool,
 }
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
@@ -101,6 +102,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
             match name {
                 "setMode" => seen.window = true,
                 "setScheme" => seen.scheme = true,
+                "openWindow" => seen.open_window = true,
                 _ => {
                     seen.browser = true;
                     seen.dialog |= name == "showModal";
@@ -201,6 +203,13 @@ pub(crate) fn lower(
             return Err("setMode needs an axis and a value".into());
         };
         return Ok(crate::window_mode::setter(plan, axis, value));
+    }
+    if name == "openWindow" {
+        return match args {
+            [url] => Ok(format!("routeOpenWindow({url});")),
+            [url, reuse] => Ok(format!("routeOpenWindow({url},{reuse});")),
+            _ => Err("openWindow needs a url and optional reuse flag".into()),
+        };
     }
     match (name, args) {
         ("focus", [id]) => {

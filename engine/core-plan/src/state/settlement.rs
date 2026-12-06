@@ -28,6 +28,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let publish_row =
             crate::field::repeated::<SELECT>(&self.plan, state.columns::<SELECT>(), paint_rows);
         let mut refusal = None;
+        let mut turn_did_reset = false;
         let mut refuse = |error, fault| {
             refusal = Some(error);
             fault
@@ -66,6 +67,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 sends,
                 commands,
                 head,
+                did_reset: action_did_reset,
             } = writes(&self.plan, state).map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
             let (reply, mutation_reply, member_reply) = match (reply, target) {
                 (Some((cap, value)), Some(crate::WorkTarget::Mutation { .. })) => {
@@ -110,6 +112,48 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             if !admits(state, &self.plan, &final_writes) {
                 return Err(refuse(ActionError::RouterRefused, CoreFault::InvalidPlan));
             }
+            // Detect whether this turn committed a `reset` (evaluated `reset(...)` AND
+            // committed disjoint VisitIds strictly above the prior `next` counter across
+            // every retained tab; LLP 1212.000 D4).
+            let did_reset = action_did_reset
+                && self
+                    .plan
+                    .router
+                    .and_then(|slot| {
+                        let next_val = final_writes.get(&slot)?;
+                        let routes = state.routes.as_ref()?;
+                        let old_r = routes.router(&state.graph.slots[slot.0 as usize].value)?;
+                        let new_r = routes.router(next_val)?;
+                        let disjoint = new_r.next > old_r.next
+                            && new_r
+                                .tabs
+                                .iter()
+                                .flat_map(|t| t.stack.iter())
+                                .all(|e| e.id >= old_r.next);
+                        Some(disjoint)
+                    })
+                    .unwrap_or(false);
+            // Pre-commit `openWindow` validation (`LLP 1212.000` D3, P13): canonicalize and
+            // refuse invalid URLs before commit; drop `openWindow` in the same turn as a
+            // fencing `reset` (`!route_guards.is_empty()`).
+            let mut commands = commands;
+            if let Some(routes) = state.routes.as_ref() {
+                for (cmd, args) in &mut commands {
+                    if cmd == "openWindow" {
+                        let Some(raw) = args.first().and_then(Value::as_str) else {
+                            return Err(refuse(ActionError::RouterRefused, CoreFault::InvalidPlan));
+                        };
+                        let canon = routes.canonical_url(raw).map_err(|_| {
+                            refuse(ActionError::RouterRefused, CoreFault::InvalidPlan)
+                        })?;
+                        args[0] = Value::str(&canon);
+                    }
+                }
+            }
+            if did_reset && !self.plan.route_guards.is_empty() {
+                commands.retain(|(cmd, _)| cmd != "openWindow");
+            }
+            turn_did_reset = did_reset;
             let clock = state.graph.clock_source();
             let clock_changed = state.now_ms != state.settled_ms;
             let mut affected = state.graph.clock_readers(clock_changed);
@@ -549,6 +593,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         }
         let (prepared, written) = result.map_err(|v| refusal.unwrap_or(ActionError::Core(v)))?;
+        state.last_turn_reset = turn_did_reset;
         let commit =
             || install::<DATA, SELECT>(state, &mut self.mounted, &mut self.journal, prepared);
         #[cfg(test)]

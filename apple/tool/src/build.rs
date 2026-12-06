@@ -882,6 +882,8 @@ fn build_at(
             native_callback_acceptance,
             ibex_carrier,
             gestures,
+            window_host: navigation,
+            route_split: !plan.route_splits.is_empty(),
             delivery: delivery::hooks(&delivery_json, &origin, probe),
         };
         has_acceptance = hooks.has_acceptance();
@@ -949,9 +951,12 @@ fn build_at(
                 &mut sources,
             )?;
         }
-        if navigation {
-            sources.push(root().join("apple/swift/Navigation.swift"));
-        }
+        swift_hooks::attach_navigation_hosts(
+            navigation,
+            !plan.route_splits.is_empty(),
+            &root(),
+            &mut sources,
+        );
         if resident.is_some()
             || navigation_acceptance
             || development && matches!(app, "notes" | "apple-tabs")
@@ -1443,29 +1448,7 @@ fn build_at(
             own.observed(),
         ),
     ];
-    if let Some((marker, found, _)) = markers.iter().find(|(_, found, want)| found != want) {
-        let message = if *found {
-            format!(
-                "the {flavor} {platform} executable holds {marker:?}; compile the self-open under DEVELOPMENT and the event log under OBSERVATION, and link the launch mark's report into the observed pair only"
-            )
-        } else {
-            format!(
-                "the {flavor} {platform} executable lacks {marker:?}, so its absence elsewhere proves nothing; name a marker the instrument links"
-            )
-        };
-        return Err(Failure::finding(
-            message,
-            &[
-                "cargo",
-                "run",
-                "-p",
-                "exact-apple-tool",
-                "--",
-                "build",
-                platform,
-            ],
-        ));
-    }
+    publication::check_executable_markers(flavor, platform, &markers)?;
     run("xcrun", &["strip".into(), executable.display().to_string()])?;
     let plist = own.named(plist_for_world(&identifier, images, !app_worlds.is_empty()));
     fs::write(bundle.join("Info.plist"), plist).map_err(|e| e.to_string())?;

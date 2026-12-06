@@ -46,6 +46,7 @@ grow = [
   [11, "Count each candidate shape where the shared candidate walk yields it"],
   [900, "Layer route over location, absorb WHATWG URL canonicalization, add SafeUint/SafeInt/Enum params, fragments, and statically acyclic redirects (LLP 1212 D1)."],
   [55, "Wire E5 tab contexts, canonical_resolved static redirects, and leading-zero SafeUint/SafeInt agreement in location/declared (LLP 1212 D1)."],
+  [361, "Add WindowPolicy and canonical_entity_key for cross-window targetContentIdentifier derivation in location/src/entity.rs (LLP 1212.000 D3)."],
 ]
 
 [[piece]]
@@ -86,6 +87,7 @@ grow = [
   [399, "Bring Web delivery to native trust parity, read each blob into one buffer of its signed length, advance a persisted activation epoch, and arm a boot attempt only where a staged generation runs, per LLP 1172.014."],
   [206, "Serialize Web delivery writers under the origin's lock, verify a recovery's manifest and blobs before a migration or demotion, bound decoded response bodies, compare timestamp keys on a binary upgrade, and tie pins to tab sessions, per LLP 1172.014."],
   [5, "Read the Web activation clock after the recovery is verified, persist the manifest text verified, and bound a cross-origin body by its decoded bytes, per LLP 1172.014."],
+  [261, "Add closure-local navApi, cross-tab auth-fence, declarative Target/Rel, imperative openWindow, plan.route_splits foldable CSS/runtime, and embedded memory/hash history adapters (LLP 1212.000 D2-D5)."],
 ]
 
 [[piece]]
@@ -117,6 +119,7 @@ grow = [
   [5, "Emit Wave 3 layoutRtl flag from Direction::Rtl in scene/src/walk.rs (LLP 1209.006 D1)."],
   [146, "Add no_std + alloc support for core Hello product (LLP 1190 C8)."],
   [70, "Add Entry.modal_group, FullScreen/ModalOnCompact presentations, and O(V) PresentedIndex (LLP 1212 D1/D3)."],
+  [10, "Add Entry.column field and (outlet, column, selected) EntryIndex partitioning (LLP 1212.000 D2)."],
 ]
 
 [[piece]]
@@ -181,6 +184,7 @@ grow = [
   [278, "Link Apple delivery as its own archive with build-time plan digests, file-streamed blobs, crash-marker handles that outlive the session, and a host attached to its view, per LLP 1172.014."],
   [134, "Resolve an origin product's delivered envelope before its start and hand the host to the mounted view, and read the host clock inside activation, per LLP 1172.014."],
   [18, "Take the activation clock as a callback in both Apple delivery bridges, so a test can move it while the recovery is verified, per LLP 1172.014."],
+  [684, "Add atomic DismissModal FFI, ExactApp/NavSnapshot/WindowIntent C ABI, and NON_APPLIER WindowHost/SplitHost wired via Links.swift (LLP 1212.000 D1-D4)."],
 ]
 
 [[piece]]
@@ -280,6 +284,7 @@ grow = [
   [259, "Implement Core late slots, replaced image intrinsic sizing (LayoutKind::Image), and auto-repeat/rem grid column templates with Core-vs-Interim comparison tests."],
   [262, "Implement Core commands, native modal dialog containing blocks (LayoutKind::Dialog), general commandfor/command invocations, and native dialog events with Core-vs-Interim tests."],
   [390, "Admit open computed layout/paint styles, sticky positioning, literal CSS clears, request-rendered routes, and remaining event handlers in Core with Core-vs-Interim tests."],
+  [905, "Add ExactApp multi-window handle, Arc PlanRef sharing, adaptive split column projection, WindowIntent drain, auth-fence broadcast, fenced NavSnapshot codec, and atomic Event::DismissModal (LLP 1212.000 D1-D4)."],
 ]
 
 [[piece]]

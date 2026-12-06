@@ -106,14 +106,26 @@ fn covered<'a>(
     let mut entries: Vec<_> = entries.map(|(entry, _)| entry).collect();
     entries.sort_by_key(|entry| entry.order);
     let on = |entry: &&&exact_scene::Entry| selected.is_none_or(|s| s.contains(&entry.order));
+    let has_modal = entries.iter().filter(on).any(|e| e.modal_group != 0);
     let (mut top, mut outlet) = (alloc::collections::BTreeMap::new(), 0);
+    let mut modal_top = None;
     for entry in entries.iter().filter(on) {
         if entry.node != 0 {
             outlet = entry.outlet;
         }
-        top.insert(outlet, entry.order);
+        if entry.modal_group != 0 {
+            modal_top = Some(entry.order);
+        } else {
+            top.insert((outlet, entry.column), entry.order);
+        }
     }
-    let takes = |entry: &&&exact_scene::Entry| top.get(&entry.outlet) == Some(&entry.order);
+    let takes = |entry: &&&exact_scene::Entry| {
+        if has_modal {
+            entry.modal_group != 0 && modal_top == Some(entry.order)
+        } else {
+            top.get(&(entry.outlet, entry.column)) == Some(&entry.order)
+        }
+    };
     let shown = entries.iter().filter(|entry| entry.node != 0);
     let covered = shown.filter(|entry| !(on(entry) && takes(entry)));
     covered.map(|entry| entry.node).collect()

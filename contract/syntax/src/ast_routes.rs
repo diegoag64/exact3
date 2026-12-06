@@ -98,6 +98,8 @@ pub struct RouteDecl {
     pub tab: bool,
     /// The bare fallback line.
     pub notfound: bool,
+    /// Adaptive multi-pane split modifier on a parent route (`LLP 1212.000` D2).
+    pub split: bool,
     /// Optional presentation keyword (`modal`, `fullscreen`, or `modal-on-compact`).
     pub presentation: Option<String>,
     /// Optional screen component bound to this route (LLP 1209 D2).

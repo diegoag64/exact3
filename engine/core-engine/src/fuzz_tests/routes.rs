@@ -238,6 +238,7 @@ pub(super) fn kept(e: &CoreEngine) -> Option<String> {
         &e.plan,
         e.session.as_ref()?,
         e.viewport,
+        e.dual_screen,
     )?;
     if url != e.url {
         return Some(format!("url {} kept, {url} projected", e.url));
