@@ -623,6 +623,15 @@ impl SwiftHooks {
                 out,
                 "@inline(__always) func isSceneScrollSurface(_ view: UIView) -> Bool {{ {surface} }}"
             );
+            let gesture = if self.gestures {
+                "view.gestureRecognizers?.contains(where: { $0 is ExactGestureBridge }) == true"
+            } else {
+                "false"
+            };
+            let _ = writeln!(
+                out,
+                "@inline(__always) func hasGestureBridge(_ view: UIView) -> Bool {{ {gesture} }}"
+            );
         }
         // The drive entry and the development listener read turn records from the
         // first. Only a development or acceptance product compiles either, so only
@@ -1055,7 +1064,13 @@ mod tests {
     #[test]
     fn gesture_bridge_hooks_are_empty_stubs_until_opted_in() {
         let mut plain = String::new();
-        SwiftHooks::default().emit(&mut plain);
+        SwiftHooks {
+            appearance: true,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut plain);
+        assert!(plain
+            .contains("@inline(__always) func hasGestureBridge(_ view: UIView) -> Bool { false }"));
         assert!(plain.contains("@inline(__always) func attachGestureBridge("));
         assert!(plain.contains("@inline(__always) func gestureFace(_ id: UInt32) {}"));
         assert!(plain.contains("@inline(__always) func resetRecycledGesture(_ view: UIView) {}"));
@@ -1065,11 +1080,13 @@ mod tests {
 
         let mut wired = String::new();
         SwiftHooks {
+            appearance: true,
             gestures: true,
             ..SwiftHooks::default()
         }
         .emit(&mut wired);
         assert!(wired.contains("ExactGestureBridge(nodeId: nodeId, dsl: dsl)"));
+        assert!(wired.contains("func hasGestureBridge(_ view: UIView) -> Bool { view.gestureRecognizers?.contains(where: { $0 is ExactGestureBridge }) == true }"));
         assert!(wired.contains("ExactSceneGesture?"));
         assert!(wired.contains("SceneTable.gesture.rawValue"));
         assert!(wired.contains("ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl)"));

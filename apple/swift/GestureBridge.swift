@@ -45,7 +45,10 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
       return
     }
     detach(view)
-    if let dsl { view.addGestureRecognizer(ExactGestureBridge(nodeId: nodeId, dsl: dsl)) }
+    if let dsl {
+      view.isMultipleTouchEnabled = true
+      view.addGestureRecognizer(ExactGestureBridge(nodeId: nodeId, dsl: dsl))
+    }
   }
 
   static func detach(_ view: UIView) {

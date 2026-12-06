@@ -285,6 +285,9 @@ fn build_at(
         || origin.is_some()
         || resident.is_some()
         || !standalone_drawers.is_empty()
+        || compiled
+            .as_ref()
+            .is_some_and(|((plan, _), _, _)| swift_hooks::plan_uses_gestures(plan))
     {
         root().join("target/skelios")
     } else if let Some(directory) = prepared {
