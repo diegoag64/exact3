@@ -17,6 +17,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
   private var primaryGestureId: UInt32 = 1
   private var touchIds: [ObjectIdentifier: UInt32] = [:]
   private var nextTouchId: UInt32 = 1
+  private var lastTime: Double = 0
   private var displayLink: CADisplayLink?
   weak var paintLayer: CALayer?
   private let selectionHaptic = UISelectionFeedbackGenerator()
@@ -149,6 +150,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
         pt = winPt
       }
       latestTime = touch.timestamp
+      lastTime = max(lastTime, touch.timestamp)
       let (leading, trailing) = phase == 0 ? edgeDistances(for: winPt) : (.infinity, .infinity)
       let nextState = hit.withUnsafeBufferPointer {
         exact_gesture_step_pointer(
@@ -159,16 +161,18 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
       applyState(nextState, phase: phase)
     }
     if phase >= 2 && touchIds.isEmpty && state == .possible { state = .failed }
-    applyTransform(now: latestTime)
-    drainHaptics(raw)
+    if state != .possible && state != .failed {
+      applyTransform(now: latestTime)
+      drainHaptics(raw)
+    }
   }
 
   private func applyState(_ code: UInt32, phase: UInt32) {
     switch code {
     case 1 where state == .possible: state = .began
     case 2 where state == .began || state == .changed: state = .changed
-    case 3,
-      4 where touchIds.isEmpty || phase == 3:
+    case 3, 4:
+      guard touchIds.isEmpty || phase == 3 else { break }
       if state == .began || state == .changed {
         state = code == 3 ? .ended : .cancelled
       } else if state == .possible {
@@ -205,6 +209,12 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     feed(touches, phase: 3)
   }
   override func reset() {
+    if let raw = session, !touchIds.isEmpty {
+      let now = max(lastTime, CACurrentMediaTime())
+      for id in touchIds.values {
+        _ = exact_gesture_step_pointer(raw, id, 3, 0, 0, now, .infinity, .infinity, nil, 0)
+      }
+    }
     touchIds.removeAll(keepingCapacity: true)
     super.reset()
   }

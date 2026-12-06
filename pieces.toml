@@ -154,6 +154,7 @@ grow = [
   [254, "Add launch-set HTTP preloading in apple/transport, cross-revision view/layer pooling, and per-container stacking prefix/suffix ordering."],
   [21, "Transform sibling Paint CALayer in lockstep with UIView in ExactGestureBridge (LLP 1215.002)."],
   [8, "Feed view-center-relative coordinates and guard multitouch lift transitions in GestureBridge (LLP 1215.002)."],
+  [10, "Guard transform/haptics until UIKit grants recognition and cancel speculative holds on reset in GestureBridge (LLP 1215.002)."],
 ]
 
 [[piece]]
