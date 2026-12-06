@@ -794,6 +794,7 @@ dependencies = [
  "exact-engine-interim",
  "exact-kernel",
  "exact-loader",
+ "exact-motion",
  "exact-plan",
  "exact-scene-images",
 ]

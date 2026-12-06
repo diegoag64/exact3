@@ -932,6 +932,7 @@ grow = [
   [38, "Count production Java sources in android/session under the piece-table Java extension rule."],
   [381, "Add opt-in Android hybrid gesture session and Java 8 ExactGestureBridge (LLP 1215.002)."],
   [268, "Expose feature-gated JNI gesture session entries and Java 8 ExactGestureBridge native bindings (LLP 1215.002)."],
+  [148, "Seed Android spring/transform defaults, return primary GestureId, and expose sampleTransform and handoffBounds across JNI and Java 8 (LLP 1215.002)."],
 ]
 
 [[piece]]
@@ -943,6 +944,7 @@ ceiling = 1400
 grow = [
   [130, "Support live dark-mode palette switching, single-line text drawing, nested RenderNode caching, and edge-to-edge system bars."],
   [158, "Add bitmask delta wire encoding, pooled SceneNode/UTF-8 decoding, tactile press ripple overlay, and build-std/version-script release stripping."],
+  [574, "Project Table::Gesture into hybrid deltas and add session-scoped HybridGestureSession with Choreographer spring sampling, scroll=handoff, and haptics (LLP 1215.002)."],
 ]
 
 [[piece]]
