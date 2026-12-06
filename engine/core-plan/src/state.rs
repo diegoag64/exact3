@@ -846,6 +846,7 @@ impl<const DATA: bool, const SELECT: u16> Admitted<DATA, SELECT> {
         let points = inputs
             .viewport_points
             .unwrap_or([space.width as f32 / 64., space.height as f32 / 64.]);
+        let insets = inputs.insets;
         let mut session = Session {
             plan: self.plan.clone(),
             now_ms,
@@ -863,7 +864,27 @@ impl<const DATA: bool, const SELECT: u16> Admitted<DATA, SELECT> {
             mounted: Sites::default(),
         };
         let core = &mut session.core;
-        core.set_layout_factory(links.layout);
+        if let Some(enable) = links.styles.and_then(|unit| unit.insets) {
+            enable(core, insets);
+        }
+        let driver = if let Some(factory) = links.layout {
+            let driver = match links.styles.and_then(|unit| unit.grid) {
+                Some(grid) => (grid.configure)(p, factory)?,
+                None => factory(),
+            };
+            let typography = links.styles.and_then(|unit| unit.typography);
+            Some(
+                match typography
+                    .filter(|_| links.product.is_some() || crate::measures_typography(p))
+                {
+                    Some(attach) => attach(driver)?,
+                    None => driver,
+                },
+            )
+        } else {
+            None
+        };
+        core.set_layout_driver(driver);
         let (order, marker) = translate::schedule(p, links.regions);
         let stateful = needs_session(p, used, links.opcodes);
         if SELECT & crate::MOUNTED_STYLE != 0 {

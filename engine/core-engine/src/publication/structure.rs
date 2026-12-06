@@ -83,9 +83,11 @@ pub(crate) struct Built {
     #[cfg(exact_native)]
     nav_updates: Vec<(u32, crate::native::NavUpdate)>,
     #[cfg(exact_native)]
-    dialog_updates: Vec<(u32, Option<Option<String>>)>,
+    dialog_updates: Vec<(u32, crate::native::DialogEntry)>,
     #[cfg(exact_native)]
     has_dialogs: bool,
+    #[cfg(exact_native)]
+    links: Option<exact_core_plan::native_tables::NativeTables>,
     #[cfg(test)]
     defects: Defects,
 }
@@ -374,19 +376,12 @@ impl Built {
             }
             if self.has_dialogs {
                 for &(_, node, _) in &self.removed {
-                    last.dialogs.remove(&node);
+                    last.dialogs.remove(node);
                 }
                 for (node, entry) in self.dialog_updates {
-                    match entry {
-                        Some(label) => {
-                            last.dialogs.insert(node, label);
-                        }
-                        None => {
-                            last.dialogs.remove(&node);
-                        }
-                    }
+                    last.dialogs.apply(node, entry);
                 }
-                crate::native::dialog_parts(&mut last.tables, &last.dialogs);
+                last.dialogs.publish(&mut last.tables, self.links)?;
             }
         }
         Ok(())
@@ -457,6 +452,8 @@ impl<const SELECT: u16> Sites<SELECT> {
             dialog_updates: Vec::new(),
             #[cfg(exact_native)]
             has_dialogs: SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs,
+            #[cfg(exact_native)]
+            links: self.native.copied(),
             #[cfg(test)]
             defects: self.defects,
         };
@@ -817,9 +814,12 @@ impl<const SELECT: u16> Sites<SELECT> {
             }
             #[cfg(exact_native)]
             if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-                built
-                    .dialog_updates
-                    .push((node, crate::native::dialog_entry(&host)?));
+                let entry = crate::native::Dialogs::entry(
+                    &host,
+                    self.pressed(core, &host),
+                    self.native.copied(),
+                )?;
+                built.dialog_updates.push((node, entry));
             }
             let mut sides = Sides::default();
             let item = self.row(core, host, &mut sides)?;
@@ -866,9 +866,12 @@ impl<const SELECT: u16> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-            built
-                .dialog_updates
-                .push((node, crate::native::dialog_entry(&host)?));
+            let entry = crate::native::Dialogs::entry(
+                &host,
+                self.pressed(core, &host),
+                self.native.copied(),
+            )?;
+            built.dialog_updates.push((node, entry));
         }
         let mut fresh = Sides::default();
         let record = self.row(core, host, &mut fresh)?.node;

@@ -133,6 +133,11 @@ fn binding_in<const SELECT: u16>(
                 _ => None,
             }
         }
+        (Lower::Style(id), _)
+            if id == StylePropId::GRID_COLUMNS && links.styles?.grid.is_none() =>
+        {
+            None
+        }
         (Lower::Style(id), v) if SELECT & crate::STYLED != 0 => {
             let value = match v {
                 Value::Bool(b) => styles::Literal::Bool(b),
@@ -156,6 +161,9 @@ fn binding_in<const SELECT: u16>(
                 return Some(Binding::Linked(id, value));
             }
             match styles?(plan, binding, &original)? {
+                crate::Declaration::Set(StyleValue::Inset(_)) if links.styles?.insets.is_none() => {
+                    None
+                }
                 crate::Declaration::Set(v) => Some(Binding::Linked(id, v)),
                 _ => None,
             }
@@ -216,6 +224,17 @@ pub fn names_text_style(p: &Plan, b: &exact_plan::BindingsRow, links: crate::Lin
     }
 }
 
+/// Whether a declaration changes how text measures: spacing, clamping, wrapping or
+/// overflow, which only a session's typography rows carry.
+fn measures_text(b: &exact_plan::BindingsRow) -> bool {
+    use StylePropId as P;
+    b.kind == exact_plan::BindingKind::Style
+        && matches!(
+            crate::support::lookup(&binding_name(b)).and_then(|rule| rule.style()),
+            Some(P::LETTER_SPACING | P::LINE_CLAMP | P::WHITE_SPACE | P::TEXT_OVERFLOW)
+        )
+}
+
 pub(super) fn with_support(
     p: &Plan,
     space: Constraints,
@@ -236,6 +255,16 @@ pub(super) fn with_support(
     // names say whether a plan needs one, whatever a caller's links claim.
     if crate::needs_session(p, &report.used, exact_core_eval::supports) {
         return Err("stateful format-6 plan requires a Contract session; use boot".into());
+    }
+    for b in p.bindings.iter() {
+        let resource = match linked_literal(p, &b, links) {
+            Some(StyleValue::GridColumns(_)) => "a grid template",
+            Some(StyleValue::Inset(_)) => "a safe-area inset",
+            // The program below measures text with no typography rows.
+            _ if measures_text(&b) => "measurement typography",
+            _ => continue,
+        };
+        return Err(format!("{resource} requires a Contract session; use boot"));
     }
     scene::<{ u16::MAX }>(
         p,

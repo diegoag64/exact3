@@ -5,13 +5,14 @@
 #![forbid(unsafe_code)]
 use exact_core::layout_seam::Constraints;
 use exact_core_plan::{
-    Admission, Declaration, Direction, Links, Session, StyleColumn, StyleUnit, StyleValue, CLIPS,
-    ROUTES,
+    Admission, Declaration, Direction, GridLink, Links, Session, StyleColumn, StyleUnit,
+    StyleValue, CLIPS, ROUTES,
 };
 use exact_plan::{Plan, Value};
 use std::{collections::BTreeSet, fmt::Write};
 
-use exact_core_plan::{paint, style_operand, THEME};
+use exact_core_plan::{grid_literal, grid_literals, paint, style_operand, THEME};
+mod grid;
 mod style;
 
 /// Emit the native collection entries named by the admitted plan's census.
@@ -48,13 +49,17 @@ pub const DYNAMIC: Links = Links {
         | exact_core_plan::UNREAD_ROWS
         | exact_core_plan::GUARD_CALLS
         | exact_core_plan::NATIVE_BAR
-        | exact_core_plan::TABS,
+        | exact_core_plan::TABS
+        | exact_core_plan::PAINT_ORDER,
     style_column: None,
     layout: Some(exact_core_layout::driver_all_without_inline),
     body: exact_core_eval::lower,
     run: Some(exact_core_eval::run),
     styles: Some(&StyleUnit {
         borders: Some(exact_core_plan::read_border),
+        grid: Some(grid::LINK),
+        typography: Some(exact_core_layout::with_typography),
+        insets: Some(exact_core::layout_seam::enable_insets),
         named: Some(exact_core_plan::NAMED_STYLES),
         metric: Some(style::metric),
         baked: Some(exact_core_plan::baked::prepare_guarded),
@@ -85,6 +90,7 @@ pub const DYNAMIC: Links = Links {
     )),
     theme: Some(exact_core_plan::THEME),
     columns: Some(&exact_core_plan::TAB_COLUMNS),
+    native: Some(const { &exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() }),
 };
 
 /// The regions of a delivered list and their resources, found in the plan as it runs: the
@@ -95,7 +101,8 @@ fn delivered(p: &Plan) -> impl Iterator<Item = (u32, u32)> {
 
 /// The paint unit of a session that can load any plan: its walk passes by every row of
 /// the admission table with no unit.
-const BOUND_PAINT: paint::PaintUnit = paint::bound_with::<{ exact_core_plan::UNREAD_ROWS }>();
+const BOUND_PAINT: paint::PaintUnit =
+    paint::bound_with::<{ exact_core_plan::UNREAD_ROWS | exact_core_plan::GUARD_CALLS }>();
 
 /// The columns a session may be given.
 const METRIC_COLUMNS: [StyleColumn; 6] = [
@@ -127,6 +134,9 @@ pub const fn dynamic(column: StyleColumn) -> Links {
     const fn unit<const COLUMN: usize>() -> StyleUnit {
         StyleUnit {
             borders: Some(exact_core_plan::read_border),
+            grid: Some(grid::LINK),
+            typography: Some(exact_core_layout::with_typography),
+            insets: Some(exact_core::layout_seam::enable_insets),
             named: Some(exact_core_plan::NAMED_STYLES),
             metric: Some(style::metric),
             baked: Some(exact_core_plan::baked::prepare_guarded),
@@ -150,6 +160,19 @@ pub const fn dynamic(column: StyleColumn) -> Links {
     }
 }
 
+const TERMINAL_STYLES: StyleUnit = StyleUnit {
+    borders: Some(exact_core_plan::read_border),
+    grid: Some(grid::TERMINAL_LINK),
+    typography: Some(exact_core_layout::terminal::with_typography),
+    insets: Some(exact_core::layout_seam::enable_insets),
+    named: Some(exact_core_plan::NAMED_STYLES),
+    metric: Some(style::metric),
+    baked: Some(exact_core_plan::baked::prepare_guarded),
+    paint: Some(&BOUND_PAINT),
+    parse: parse_in::<5>,
+    bind: Some(exact_core_plan::bind_painted_style),
+};
+
 const TERMINAL_DATA: exact_core_plan::SourceLinks = exact_core_plan::SOURCES
     .with_members()
     .with_viewport()
@@ -162,6 +185,7 @@ const TERMINAL_DATA: exact_core_plan::SourceLinks = exact_core_plan::SOURCES
 pub const fn terminal() -> Links {
     Links {
         layout: Some(exact_core_layout::driver_terminal),
+        styles: Some(&TERMINAL_STYLES),
         data: Some(&TERMINAL_DATA),
         ..dynamic(StyleColumn::Terminal)
     }
@@ -394,12 +418,21 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     } else {
         "Some(exact_core_plan::THEME)"
     };
+    let native = match exact_core_plan::native_tables::selection(p) {
+        0 => "None".to_owned(),
+        mask => format!(
+            "Some(const {{ &exact_core_plan::native_tables::NativeTables::select::<{mask}>() }})"
+        ),
+    };
     let columns = if panels {
-        "Some(&exact_core_plan::TAB_COLUMNS)"
-    } else if exact_core_plan::needs_columns(p) {
-        "Some(&exact_core_plan::COLUMNS)"
+        "exact_core_plan::TAB_COLUMNS"
     } else {
-        "None"
+        "exact_core_plan::COLUMNS"
+    };
+    let columns = if exact_core_plan::needs_columns(p) {
+        format!("Some(&{columns})")
+    } else {
+        "None".into()
     };
     let edges: Vec<_> = edges.into_iter().collect();
     let mut property_mask = 0;
@@ -414,9 +447,12 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     }
     // The navigation choices, by what the plan sets and declares.
     property_mask |= rows | exact_core_plan::native_bar(p) | exact_core_plan::tabs(p);
+    if exact_core_plan::needs_paint_order(&admission.used) {
+        property_mask |= exact_core_plan::PAINT_ORDER;
+    }
     writeln!(
         out,
-        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    property_mask: {property_mask},\n    style_column: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n}}"
+        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    property_mask: {property_mask},\n    style_column: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}"
     )
     .unwrap();
     Ok(out)
@@ -430,6 +466,8 @@ pub fn linked_styles(p: &Plan) -> Option<String> {
 fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Option<String> {
     use std::fmt::Write;
     let mut arms = std::collections::BTreeSet::new();
+    let mut templates = BTreeSet::new();
+    let mut insets = false;
     let mut metrics = BTreeSet::new();
     let mut styled = false;
     let mut borders = false;
@@ -449,6 +487,14 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
                 && b.id == exact_kernel::PropId::FontShorthand as u16;
             continue;
         }
+        if let Some((_, word)) = exact_core_plan::grid_literal(p, &b) {
+            let tracks = grid::tracks(word)?;
+            templates.insert(format!("{word:?} => Some(&{tracks:?}),"));
+            arms.insert(format!("{} if b.written == {} && v.as_str() == Some({word:?}) => exact_core_plan::grid_literal(p, b).map(|(id, _)| Set(GridColumns(id))),", b.id, b.written));
+            baked = true;
+            styled = true;
+            continue;
+        }
         let mut arm = |guard: String, d: Declaration| {
             let expr = match d {
                 Declaration::Set(StyleValue::Direction(d)) => format!("Set(Direction(Dir::{d:?}))"),
@@ -463,6 +509,10 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
                 }
                 Declaration::Set(StyleValue::Calc(c)) => {
                     format!("Set(Calc(exact_core::style_ir::{c:?}))")
+                }
+                Declaration::Set(StyleValue::Inset(v)) => {
+                    insets = true;
+                    format!("Set(Inset(exact_core::style_ir::{v:?}))")
                 }
                 Declaration::Set(v) => format!("Set({v:?})"),
                 Declaration::Paint(op) => {
@@ -485,6 +535,8 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
                         (F::Tint, V::Pair(c)) => {
                             format!("tint(exact_core_plan::paint::Tint::Pair({c:?}))")
                         }
+                        (F::ZIndex, V::Index(z)) => format!("z_index({z:?})"),
+                        (F::Opacity, V::Opacity(bits)) => format!("opacity({bits})"),
                         (F::ObjectFit, V::Fit(i)) => format!("fit({i})"),
                         (F::Corner(i), V::Em(n)) => format!("em({i}, {n})"),
                         (F::Corner(i), V::Points(n)) => format!("points({i}, {n})"),
@@ -598,7 +650,8 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
     let mut out = format!("Some(&exact_core_plan::StyleUnit {{ borders: {borders}, {named}");
     // A unit whose every literal is a column's has no arm to read the value.
     let value = if arms.is_empty() { "_" } else { "v" };
-    write!(out, "parse: |_, b, {value}| {{ #[allow(unused_imports)] use exact_core_plan::{{Declaration::*, StyleValue::*, Direction as Dir, paint::{{ShadowLayer, ShadowColour::*}}}}; match b.id {{\n").unwrap();
+    let plan = if templates.is_empty() { "_" } else { "p" };
+    write!(out, "parse: |{plan}, b, {value}| {{ #[allow(unused_imports)] use exact_core_plan::{{Declaration::*, StyleValue::*, Direction as Dir, paint::{{ShadowLayer, ShadowColour::*}}}}; match b.id {{\n").unwrap();
     for arm in arms {
         writeln!(out, "        {arm}").unwrap();
     }
@@ -620,7 +673,12 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
             .map(u16::to_string)
             .collect::<Vec<_>>()
             .join(" | ");
-        write!(out, "Some(|p,b,parse| match b.id {{ {fields} => exact_core_plan::bind_border(p,b,parse), _ => exact_core_plan::{bind}(p,b,parse) }})").unwrap();
+        let edge = if guarded {
+            "bind_guarded_border"
+        } else {
+            "bind_border"
+        };
+        write!(out, "Some(|p,b,parse| match b.id {{ {fields} => exact_core_plan::{edge}(p,b,parse), _ => exact_core_plan::{bind}(p,b,parse) }})").unwrap();
     }
     if metrics.is_empty() {
         out.push_str(", metric: None");
@@ -636,23 +694,49 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
         (true, false) => ", baked: Some(exact_core_plan::baked::prepare)",
         (false, _) => ", baked: None",
     });
-    let paint = match (bound_paint, paints, unread) {
+    let paint_guards = if guarded && bound_paint {
+        exact_core_plan::GUARD_CALLS
+    } else {
+        0
+    };
+    let paint = match (bound_paint, paints, unread | paint_guards) {
         (false, false, _) => "None".to_owned(),
         (true, _, 0) => "Some(&exact_core_plan::paint::BOUND)".to_owned(),
         (false, true, 0) => "Some(&exact_core_plan::paint::FIXED)".to_owned(),
-        (true, ..) => {
-            format!("Some(const {{ &exact_core_plan::paint::bound_with::<{unread}>() }})")
+        (true, _, selection) => {
+            format!("Some(const {{ &exact_core_plan::paint::bound_with::<{selection}>() }})")
         }
         (false, ..) => {
             format!("Some(const {{ &exact_core_plan::paint::fixed_with::<{unread}>() }})")
         }
     };
-    write!(out, ", paint: {paint} }})").unwrap();
+    write!(out, ", paint: {paint}, grid: ").unwrap();
+    if templates.is_empty() {
+        out.push_str("None");
+    } else {
+        out.push_str("Some({ const TRACKS: fn(&str) -> Option<&'static [exact_core_layout::templates::Track]> = |word| { use exact_core_layout::templates::{Breadth::*, Track::*}; match word {");
+        for template in templates {
+            out.push_str(&template);
+        }
+        out.push_str("_ => None, } }; exact_core_plan::GridLink { columns: |word| TRACKS(word).map(|t| t.len()), configure: |p, factory| { let rows = exact_core_plan::grid_literals(p).map(|(id, word)| Ok((id, TRACKS(word).ok_or(\"unlinked grid-template-columns value\")?.to_vec()))).collect::<Result<_, String>>()?; exact_core_layout::templates::install(factory, rows) } } })");
+    }
+    let insets = if insets {
+        "Some(exact_core::layout_seam::enable_insets)"
+    } else {
+        "None"
+    };
+    let typography = if exact_core_plan::measures_typography(p) {
+        "Some(exact_core_layout::with_typography)"
+    } else {
+        "None"
+    };
+    write!(out, ", insets: {insets}, typography: {typography} }})").unwrap();
     Some(out)
 }
 
 fn style_guard(v: &Value) -> Option<String> {
     Some(match v {
+        Value::Option(None) => "matches!(v, exact_plan::Value::Option(None))".into(),
         Value::Number(n) => format!(
             "matches!(v, exact_plan::Value::Number(n) if n.to_bits() == {})",
             n.to_bits()

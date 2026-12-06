@@ -154,7 +154,14 @@ pub(crate) fn panel_sites(p: &Plan) -> Vec<u32> {
     };
     let panel = |n: NodesId| {
         let role = bound(n, PropId::AccessibilityRole).last();
-        let role = role.and_then(|b| crate::direct(p.code(b.expr), Opcode::Str));
+        let role = role.and_then(|b| {
+            let code = p.code(b.expr);
+            crate::direct(code, Opcode::Str).or_else(|| {
+                let id = crate::direct(code, Opcode::LoadDerive)?;
+                let derive = p.derives.get(id as usize)?;
+                crate::direct(p.code(derive.body), Opcode::Str)
+            })
+        });
         if role.map(|id| p.str(StrId(id))) != Some("tabpanel") {
             return false;
         }

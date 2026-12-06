@@ -10,6 +10,7 @@ pub mod vocab;
 #[allow(unused_imports)]
 use vocab::no_std_prelude::*;
 mod catalog;
+pub mod native_tables;
 /// The suffix of the census and ledger recorded for the selected admission catalogue.
 pub use catalog::CATALOGUE;
 /// Whether the selected scene catalogue publishes image nodes.
@@ -21,9 +22,9 @@ mod computed;
 pub mod paint;
 mod paint_field;
 pub use computed::{
-    bind_border, bind_guarded_style, bind_painted_style, bind_style, display_forms, flex_columns,
-    forms, guard_calls, guarded_forms, literal_value, solvers, BoundStyle, Declaration, StyleLink,
-    StyleUnit, SCALAR_STYLES,
+    bind_border, bind_guarded_border, bind_guarded_style, bind_painted_style, bind_style,
+    display_forms, flex_columns, forms, guard_calls, guarded_forms, literal_value, solvers,
+    BoundStyle, Declaration, GridLink, StyleLink, StyleUnit, SCALAR_STYLES,
 };
 pub use exact_core::style_ir::{Direction, StyleValue};
 pub use exact_core_data::{
@@ -200,6 +201,7 @@ pub struct Links {
     pub theme: Option<ThemeLink>,
     /// Present exactly when a node carries a property as a column.
     pub columns: Option<&'static ColumnLink>,
+    pub native: Option<&'static native_tables::NativeTables>,
 }
 mod columns;
 /// A repeated row's or an arm's field, published on its node.
@@ -454,8 +456,10 @@ pub const NATIVE_BAR: u16 = 1 << 14;
 /// The bit of a plan that declares a tab among its routes. An entry compiled without it reads
 /// no route declaration to learn which entries its scrollers are under.
 pub const TABS: u16 = 1 << 13;
+/// The plan needs subtree stacking ranks in the scene.
+pub const PAINT_ORDER: u16 = 1 << 12;
 const _: () = assert!(
-    (UNREAD_ROWS | GUARD_CALLS | NATIVE_BAR | TABS)
+    (UNREAD_ROWS | GUARD_CALLS | NATIVE_BAR | TABS | PAINT_ORDER)
         & (CARRIED
             | SCHEDULED
             | STATEFUL
@@ -466,7 +470,7 @@ const _: () = assert!(
             | PROPERTY_WORDS
             | LISTS)
         == 0
-        && (UNREAD_ROWS | DELIVERED) & (GUARD_CALLS | NATIVE_BAR | TABS) == 0
+        && (UNREAD_ROWS | DELIVERED) & (GUARD_CALLS | NATIVE_BAR | TABS | PAINT_ORDER) == 0
 );
 
 fn word_property(b: &exact_plan::BindingsRow) -> bool {
@@ -508,6 +512,7 @@ impl Links {
                     | DELIVERED
                     | GUARD_CALLS
                     | NATIVE_BAR
+                    | PAINT_ORDER
                     | TABS))
             | (if matches!(self.data, Some(d) if d.schedule) {
                 SCHEDULED
@@ -590,7 +595,7 @@ use rows::{Rows, Sources};
 pub use translate::mount_order;
 
 use exact_core::layout_seam::Constraints;
-use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, SlotsId};
+use exact_plan::{BindingKind, Opcode, Plan, SlotsId};
 use support::Lower;
 
 pub use exact_core::vm::{Admission, Counts};
@@ -609,47 +614,15 @@ pub fn require_supported<const SELECT: u16>(admission: &Admission) -> Result<(),
     })
 }
 
-/// The core operand for a schema style row, from the same table admission and mount read.
+pub use style_selection::{
+    grid_literal, grid_literals, needs_paint_order, style_operand, unread_rows, unread_style,
+};
 pub use translate::{linked_literal, names_text_style};
+mod style_selection;
 
+pub use style_selection::measures_typography;
+use style_selection::{binding_name, ordinal};
 pub(crate) use terminal::style as terminal_style;
-
-pub fn style_operand(id: crate::vocab::StyleId) -> Option<exact_core::style_ir::StylePropId> {
-    let key = format!("style.{}", id.name());
-    support::lookup(&key)
-        .or_else(|| terminal::style(&key))?
-        .style()
-}
-
-/// Whether the whole table admits a schema style row and lowers nothing for it: a
-/// declaration another host honours, which a product links no style for.
-pub fn unread_style(id: crate::vocab::StyleId) -> bool {
-    support::unread_row(id as u16).is_some()
-}
-
-/// The rows with no unit a plan declares, as the bits of [`UNREAD_ROWS`]: what the
-/// plan's product selects of them. A product's links are made from its own plan, so a
-/// plan that declares a row its product did not select is another plan than the
-/// product's, and admission refuses it by the row's key.
-pub fn unread_rows(p: &Plan) -> u16 {
-    let styles = p.bindings.iter().filter(|b| b.kind == BindingKind::Style);
-    styles.fold(0, |rows, b| rows | support::unread_row(b.id).unwrap_or(0))
-}
-
-fn binding_name(b: &BindingsRow) -> String {
-    let (kind, rows) = match b.kind {
-        BindingKind::Prop => ("prop", catalog::PROPS),
-        BindingKind::Style => ("style", catalog::STYLES),
-    };
-    ordinal(kind, rows, b.id)
-}
-
-fn ordinal(kind: &str, rows: &[(u16, &'static str)], id: u16) -> String {
-    match catalog::name(rows, id) {
-        Some(name) => format!("{kind}.{name}"),
-        None => format!("{kind}.unknown-{id}"),
-    }
-}
 
 fn inspect(
     p: &Plan,
@@ -666,6 +639,8 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
     scan: &mut code::Scan,
     links: Links,
 ) -> Result<Admission, String> {
+    #[cfg(exact_native)]
+    let native_tables = links.native.map_or(0, |unit| unit.mask());
     let (shape, styles, clips) = (
         links.selected_regions::<SELECT>(p).map(|r| r.shape),
         links.styles,
@@ -947,7 +922,24 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
         }
     }
     let mut bindings = Vec::with_capacity(p.bindings.len());
+    let mut need_typography = styles.and_then(|unit| unit.typography).is_none();
+    let mut need_stacking = SELECT & links.property_mask & PAINT_ORDER == 0;
+    let (mut missing_typography, mut missing_stacking) = (false, false);
+    #[cfg(exact_native)]
+    let mut native_required = 0;
     for b in p.bindings.iter() {
+        if need_typography && style_selection::typography_style(&b) {
+            missing_typography = true;
+            need_typography = false;
+        }
+        if need_stacking && style_selection::stacking_style(&b) {
+            missing_stacking = true;
+            need_stacking = false;
+        }
+        #[cfg(exact_native)]
+        {
+            native_required |= native_tables::binding(&b);
+        }
         let key = binding_name(&b);
         mapped(key.clone(), 1);
         if b.kind == BindingKind::Style && !b.written {
@@ -1068,7 +1060,7 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
                             }
                         }
                     }
-                    let paint = matches!(rule, Lower::Paint(_));
+                    let paint = matches!(rule, Lower::Paint(_) | Lower::PlaceholderColour);
                     let edge_missing = SELECT & BOUND_STYLE != 0
                         && links.product.is_some_and(|product| {
                             rule.style().is_some_and(|p| {
@@ -1076,8 +1068,25 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
                             }) && !product.bound_edges.contains(&b.id)
                         });
                     // The entry's own selection reads the guard, whatever binder its links name.
+                    let without_insets =
+                        styles.filter(|unit| rule.style().is_some() && unit.insets.is_none());
+                    let mut inset = false;
                     let closed = SELECT & BOUND_STYLE != 0
-                        && code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_some();
+                        && code::guarded_values::<SELECT>(p, &b, |v| {
+                            inset |= without_insets.is_some_and(|unit| {
+                                matches!(
+                                    (unit.parse)(p, &b, &v),
+                                    Some(Declaration::Set(
+                                        exact_core::style_ir::StyleValue::Inset(_)
+                                    ))
+                                )
+                            });
+                            Some(())
+                        })
+                        .is_some();
+                    if closed && inset {
+                        mapped("style.inset-unlinked".into(), 1);
+                    }
                     computed_style = !edge_missing
                         && SELECT & BOUND_STYLE != 0
                         && (rule.style().is_some() && closed || paint)
@@ -1115,8 +1124,18 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
         }
         bindings.push((key, rule, constant, computed_style));
     }
+    if missing_typography {
+        mapped("layout.typography-unlinked".into(), 1);
+    }
+    #[cfg(exact_native)]
+    if native_required & !native_tables != 0 {
+        mapped(
+            "prop.native-tables-unlinked".into(),
+            (native_required & !native_tables).count_ones() as usize,
+        );
+    }
     use exact_core::layout_seam::eligibility::{
-        caption_gaps, paint_gaps, solver_gaps, tree_gaps, BindingUse, BoxKind, BoxStyle,
+        caption_gaps, tree_gaps, BindingUse, BoxKind, BoxStyle,
     };
     if links.layout.is_none() && needs_layout(p) {
         mapped("layout.container-unlinked".into(), 1);
@@ -1161,9 +1180,9 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
                 let (_, rule, _, computed) = &bindings[id.0 as usize];
                 *computed
                     && match rule.and_then(Lower::style) {
+                        Some(P::COLOR) => !style_selection::plain_button_colour(p, i as u32, &n),
                         Some(
-                            P::COLOR
-                            | P::FONT_SIZE
+                            P::FONT_SIZE
                             | P::WEIGHT
                             | P::TEXT_ALIGN
                             | P::DIRECTION
@@ -1246,6 +1265,7 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
         // (checkbox, radio, switch, range, select, date/time) are still refused here.
         let button = sites::button(p, &n);
         let progress = sites::progress(p, &n).is_some();
+        sites::timed_progress(p, &n, &mut mapped);
         let button_box = sites::button_box(p, &n);
         if name == Some("Control") && !button && !progress {
             mapped("layout.control-metrics".into(), 1);
@@ -1295,12 +1315,14 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
             control: name == Some("Control"),
             field: name == Some("TextInput"),
             image: name == Some("Image"),
+            metadata: name == Some("Head"),
         };
         if kind.button_box && links.product.is_some_and(|g| !g.buttons) {
             mapped("layout.button-frame-unlinked".into(), 1);
         }
         let declarations = n.bindings.iter().map(|id| {
-            let (key, rule, literal, _) = &bindings[id.0 as usize];
+            let (key, rule, literal, computed) = &bindings[id.0 as usize];
+            let binding = p.binding(id);
             let value = match literal {
                 Some(translate::Binding::Style(_, v) | translate::Binding::Linked(_, v)) => {
                     Some(*v)
@@ -1309,11 +1331,16 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
             };
             BindingUse {
                 name: key,
-                computed: matches!(rule, Some(Lower::Style(_) | Lower::Paint(_)))
-                    .then_some(literal.is_none()),
+                computed: matches!(
+                    rule,
+                    Some(Lower::Style(_) | Lower::Paint(_) | Lower::PlaceholderColour)
+                )
+                .then_some(literal.is_none()),
+                computed_block_offset: *computed
+                    && style_selection::percent_block_offset::<SELECT>(p, &binding, styles),
                 style: rule.and_then(|r| r.style()).map(|p| (p, value)),
                 text: matches!(rule, Some(Lower::Property(support::Field::Text))),
-                written: p.binding(id).written,
+                written: binding.written,
             }
         });
         let parent = exact_core_regions::template::layout_parent;
@@ -1333,39 +1360,18 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
         let n = p.node(exact_plan::NodesId(i as u32));
         exact_core_regions::template::layout_parent(p, &n).map(|id| id.0 as usize)
     };
-    paint_gaps(&boxes, layout_parent, |node| {
-        // Along a chain of only children a positioned box has no box outside its
-        // parent to lie under.
-        let declaration = exact_plan::NodesId(node as u32);
-        let window_children = SELECT & links.property_mask & LISTS != 0
-            && lists::enabled(p, declaration)
-            && p.regions
-                .iter()
-                .all(|region| region.parent == Some(declaration));
-        // A region inside the window cannot create a sibling of its ancestors.
-        if p.regions.is_empty() || window_children {
-            let mut at = p.node(exact_plan::NodesId(node as u32)).parent;
-            let mut depth = 0;
-            while let Some(parent) = at {
-                at = p.node(parent).parent;
-                if at.is_some_and(|id| children[id.0 as usize] != 1) {
-                    break;
-                }
-                if at.is_none() {
-                    return;
-                }
-                depth += 1;
-                if depth >= exact_core::layout_seam::MAX_LAYOUT_DEPTH {
-                    break;
-                }
-            }
-        }
-        mapped("layout.positioned-paint-order".into(), 1)
+    style_selection::positioned_gaps::<SELECT>(p, links, &boxes, &children, layout_parent, |key| {
+        mapped(key.into(), 1)
     });
+    if missing_stacking {
+        mapped(style_selection::paint_order_key::<SELECT>(links).into(), 1);
+    }
     caption_gaps(&boxes, layout_parent, |_| {
         mapped("layout.button-text-direction".into(), 1)
     });
-    solver_gaps(&boxes, layout_parent, |key| mapped(key.into(), 1));
+    style_selection::solver_gaps(p, styles, &boxes, layout_parent, |key| {
+        mapped(key.into(), 1)
+    });
     tree_gaps(
         &boxes,
         |i| {
@@ -1381,6 +1387,10 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
     );
     if let Some(columns) = links.selected_columns::<SELECT>() {
         (columns.admit)(p, &mut a);
+    }
+    #[cfg(exact_native)]
+    if let Some(native) = links.native.filter(|_| native_required != 0) {
+        native.admit(p, &mut a);
     }
     if DATA
         && !p.fetches.is_empty()
@@ -1406,39 +1416,9 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
     Ok(state::delivered::admitted::<SELECT>(p, &links, a))
 }
 
-/// A refused boot's detail: a solver's refusal by its public name, which the host maps to
-/// its fix, and any other by its verdict.
-pub(crate) fn boot_refused(e: exact_core::CoreVerdict) -> String {
-    use exact_core::{CoreFault, CoreVerdict, RefusalCause};
-    match e {
-        CoreVerdict::Refused(RefusalCause::Fault(CoreFault::LayoutRefused(key))) => {
-            key.key().into()
-        }
-        e => format!("core boot refused: {e:?}"),
-    }
-}
-
-/// A resource or fetch declaration needs a work book independently of action bodies.
-pub fn needs_data(plan: &Plan) -> bool {
-    !plan.resources.is_empty() || !plan.fetches.is_empty()
-}
-
-/// The work book is also needed when a decoded action sends to an app source.
-pub fn uses_data(plan: &Plan, used: &Counts) -> bool {
-    needs_data(plan) || used.contains_key("opcode.Send")
-}
-
-/// Compile a complete admitted stateless plan to the core wire format with the
-/// product's links. Root constraints are supplied by the host in 1/64 px.
-pub fn translate(plan: &Plan, space: Constraints, links: Links) -> Result<Vec<u8>, String> {
-    translate::with_support(
-        plan,
-        space,
-        links.lookup::<{ u16::MAX }>(),
-        &mut code::Scan::default(),
-        links,
-    )
-}
+mod admission_support;
+pub(crate) use admission_support::boot_refused;
+pub use admission_support::{needs_data, translate, uses_data};
 
 mod tabs;
 #[cfg(test)]

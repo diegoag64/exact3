@@ -1346,3 +1346,33 @@ mod family;
 
 #[path = "lists/work.rs"]
 mod work;
+
+#[test]
+fn review_resize_reflows_synthetic_list_wrappers_beside_stacking_content() {
+    let plan = contract::compile(
+        r#"component App
+  state rows = range(16)
+  view
+    column
+      list listStyle="none" virtualized=true estimated-item-height=24 height=96 width="100%" testId="list"
+        for i in rows key=i
+          view height=24 width="100%" testId=`row-${i}`
+      view opacity=0.5 width=32 height=24
+"#,
+    )
+    .unwrap();
+    let (mut host, _) = hosts(&plan, false).unwrap();
+    host.engine.open("/").unwrap();
+    assert_eq!(host.receive().unwrap(), Some(Verdict::Accepted));
+    let row = generated::find(&mut host, "row-0").unwrap();
+    assert_eq!(host.scene.item(row).unwrap().node.width, VIEWPORT.width);
+    assert_eq!(
+        host.engine.resize(Viewport {
+            width: 240.,
+            ..VIEWPORT
+        }),
+        Verdict::Accepted
+    );
+    assert_eq!(host.receive().unwrap(), Some(Verdict::Accepted));
+    assert_eq!(host.scene.item(row).unwrap().node.width, 240.);
+}

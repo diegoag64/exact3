@@ -172,6 +172,13 @@ grow = [
   [62, "Check partition launch admission before taking the next epoch"],
   [19, "Check origin layout ownership under the next writer lease and identify conflicting sources"],
   [251, "Merge of main: this lane's partition writer admission took 251 of the base's spare lines, which main's rows also took"],
+  [1500, "Core Grid templates, positioned paint, computed styles, safe-area samples and native scene tables."],
+  [219, "Native link selection, dialog invocation resolution, typed grid counts and optional leaf typography."],
+  [193, "Main's engine growth meeting the lane at merge, with 57 lines of single-instance close targets, measurement-typography refusal, negated literals, grid resolver refusal, the stacking counter and the right-to-left text flag main's scene walk sets."],
+  [88, "Main's Core program meeting the lane at merge, with 65 lines of this pass: dialogs kept by node beside main's incremental native publication, the stacking stand-in for a product without the standard library, and counted clones of the retained stacking map."],
+  [2, "Main's bounded layout meeting the lane at merge: the line-length summary answers only for a leaf without typography rows, and main's text-edit tests ask the grid with plain measurement fonts."],
+  [21, "A styled hostless leaf measures from the retained summary with its collapsed length, and a timed progress is refused by name."],
+  [242, "Terminal layout wrappers for typography and grid templates, terminal dialog viewport-geometry scoping, O(changed) paint-opacity empty-delta check in TerminalCompanion, and unit tests."],
 ]
 
 [[piece]]
@@ -730,7 +737,10 @@ check = "cargo test -p exact-core"
 seeded = "cargo test -p exact-core --test slot_identity seeded_refused_turn"
 interface = "engine/api"
 ceiling = 28000
-grow = [[24, "Check current turn text before allocating an equal replacement."]]
+grow = [
+  [24, "Check current turn text before allocating an equal replacement."],
+  [49, "Safe-area visibility subscriptions, per-axis grid limits and compact text measurement."],
+]
 
 [[piece]]
 path = "canvas-painter"

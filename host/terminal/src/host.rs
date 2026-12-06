@@ -381,7 +381,11 @@ impl<C: CallHandler, H: HttpHandler> Host<C, H> {
         // turn dirtied the scene, release the superseded revision so CoreEngine publishes
         // the latest snapshot; `shown_at_frame` still only arms nodes after `commit_presented`.
         if let Some(prev_rev) = self.pending_ack {
-            if self.engine.take_revision_with_terminal()?.is_none() {
+            if self
+                .engine
+                .take_revision_with_terminal(Some(&self.companion))?
+                .is_none()
+            {
                 self.engine.acknowledge(Acknowledgement {
                     session: self.snapshot.header.session,
                     generation: self.snapshot.header.generation,
@@ -390,7 +394,10 @@ impl<C: CallHandler, H: HttpHandler> Host<C, H> {
                 self.pending_ack = None;
             }
         }
-        if let Some((rev, companion)) = self.engine.take_revision_with_terminal()? {
+        if let Some((rev, companion)) = self
+            .engine
+            .take_revision_with_terminal(Some(&self.companion))?
+        {
             let rev_num = rev.header.revision;
             let prev_focus_val = self.focus.map(|f| self.current_field_text(f));
             self.snapshot.apply(&rev)?;

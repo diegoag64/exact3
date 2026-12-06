@@ -30,32 +30,17 @@ fn shape<const LISTS: bool, const ROWS: u16>(
                     .or(Err("regions.style-binding.computed"));
             }
             match crate::rule_of(b, columns) {
-                Some(Lower::ControlType | Lower::PlaceholderColour) => Ok(None),
-                // A paint row's literal is the host's: an arm publishes none.
-                // On terminal plans, a computed paint row with closed alternatives publishes its choice index.
-                Some(Lower::Paint(id)) => {
+                Some(Lower::ControlType) => Ok(None),
+                Some(Lower::PlaceholderColour) => super::literal_value(p, b)
+                    .map(|_| None)
+                    .ok_or("regions.style-binding.computed"),
+                Some(Lower::Paint(ordinal)) => {
                     if super::literal_value(p, b).is_some() {
-                        Ok(None)
-                    } else if p.surface == "terminal" {
-                        let unit = unit.ok_or("regions.style-binding.computed")?;
-                        if unit.paint.and_then(|paint| paint.bind).is_none() {
-                            return Err("regions.style-binding.computed");
-                        }
-                        super::code::guarded_values::<ROWS>(p, b, |v| {
-                            let decl = (unit.parse)(p, b, &v)?;
-                            matches!(
-                                decl,
-                                crate::Declaration::Paint(_)
-                                    | crate::Declaration::Shadows(_)
-                                    | crate::Declaration::EmptyShadow
-                            )
-                            .then_some(())
-                        })
-                        .ok_or("regions.style-binding.computed")?;
-                        Ok(Some(Field::HostStyle(id)))
-                    } else {
-                        Err("regions.style-binding.computed")
+                        return Ok(None);
                     }
+                    unit.and_then(|unit| unit.prepare(p, b, true))
+                        .map(|_| Some(Field::HostStyle(ordinal)))
+                        .ok_or("regions.style-binding.computed")
                 }
                 Some(rule) => {
                     let f = rule.field(b.written).ok_or("regions.arm-bindings")?;

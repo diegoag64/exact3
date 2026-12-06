@@ -4,22 +4,33 @@ use std::{collections::BTreeSet, path::Path};
 
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
+#[path = "../../core-link/src/grid.rs"]
+mod grid;
 
 /// The dynamic loader's links, for this crate's own tests.
 pub(crate) const DYNAMIC: Links = Links {
     product: None,
     opcodes: exact_core_eval::supports,
-    property_mask: PROPERTY_WORDS | LISTS | UNREAD_ROWS | GUARD_CALLS | NATIVE_BAR | TABS,
+    property_mask: PAINT_ORDER
+        | PROPERTY_WORDS
+        | LISTS
+        | UNREAD_ROWS
+        | GUARD_CALLS
+        | NATIVE_BAR
+        | TABS,
     style_column: Some(StyleColumn::Web),
     layout: Some(exact_core_layout::driver_all_without_inline),
     body: exact_core_eval::lower,
     run: Some(exact_core_eval::run),
     styles: Some(&StyleUnit {
         borders: Some(exact_core::layout_seam::read_border),
+        grid: Some(grid::LINK),
+        typography: Some(exact_core_layout::with_typography),
+        insets: Some(exact_core::layout_seam::enable_insets),
         named: Some(NAMED_STYLES),
         metric: Some(dynamic_style::metric),
         baked: Some(baked::prepare_guarded),
-        paint: Some(const { &paint::bound_with::<UNREAD_ROWS>() }),
+        paint: Some(const { &paint::bound_with::<{ UNREAD_ROWS | GUARD_CALLS }>() }),
         parse: dynamic_style::parse,
         bind: Some(bind_painted_style),
     }),
@@ -30,6 +41,7 @@ pub(crate) const DYNAMIC: Links = Links {
     fetches: None,
     theme: Some(THEME),
     columns: Some(&COLUMNS),
+    native: Some(const { &native_tables::NativeTables::select::<{ u8::MAX }>() }),
 };
 
 pub(crate) fn admit(plan: &Plan) -> Result<Admission, String> {

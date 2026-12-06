@@ -8,8 +8,8 @@ use std::{env, fmt::Write, fs, path::PathBuf};
 mod paint_field;
 
 macro_rules! admission {
-    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_tables { $($shown:ident,)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } guards { $(($guarded:ident, $call:ident),)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
-        fn admission(image_nodes: bool, native: bool, field_events: bool) -> String {
+    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_readers { $(($bit:literal, [$($reader:ident),*]),)* } scene_readers { $(($scene_bit:literal, [$($scene_reader:ident),*]),)* } native_tables { $($shown:ident,)* } scene_nodes { $($node:ident => $kind:ident,)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } guards { $(($guarded:ident, $call:ident),)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
+        fn admission(image_nodes: bool, native: bool, field_events: bool, metadata: bool) -> String {
             let mut out = String::from("pub(crate) const SUPPORT: &[(&str, Lower)] = &[\n");
             // A property with no row of its own is carried as a column of the schema's
             // kind for it: its ordinal and kind, in ordinal order.
@@ -20,6 +20,7 @@ macro_rules! admission {
                     $(PropId::$prop => stringify!($rule),)*
                     p if [$(PropId::$no),*].contains(&p) => continue,
                     p if native && [$(PropId::$shown),*].contains(&p) => continue,
+                    $($(PropId::$scene_reader if native && !metadata => continue,)*)*
                     // The kernel's table of attribute lengths: a value outside a
                     // property's grammar is unset by the current engine.
                     p if exact_kernel::svg::length::AttributeLength::of(p).is_some() => continue,
@@ -49,8 +50,17 @@ macro_rules! admission {
                 writeln!(out, "({:?}, {}),", $key, stringify!($lower)).unwrap();
             })*
             if native { $(writeln!(out,"({:?}, Metadata),",$native).unwrap();)* }
+            if metadata { $(writeln!(out, "(\"node.{}\", Node(LayoutKind::{})),", NodeType::$node.name(), stringify!($kind)).unwrap();)* }
             if field_events { $(writeln!(out,"({:?}, Metadata),",$field).unwrap();)* }
             out.push_str("];\n");
+            out.push_str("#[cfg(exact_native)] pub(crate) fn native_reader(prop: u16) -> u8 { match prop {\n");
+            if native {
+                $($(writeln!(out, "{} => {},", PropId::$reader as u16, $bit).unwrap();)*)*
+            }
+            if metadata {
+                $($(writeln!(out, "{} => {},", PropId::$scene_reader as u16, $scene_bit).unwrap();)*)*
+            }
+            out.push_str("_ => 0, } }\n");
             out.push_str("pub(crate) const LIST_SUPPORT: &[(&str, Lower)] = &[\n");
             $(writeln!(out, "({:?}, {}),", $list, stringify!($list_rule)).unwrap();)*
             out.push_str("];\n");
@@ -93,7 +103,9 @@ fn main() {
     let bounds = &level[2];
     writeln!(out, "pub const HEADING_LEVEL: [u32; 2] = {bounds};").unwrap();
     println!("cargo:rustc-check-cfg=cfg(exact_native)");
+    println!("cargo:rustc-check-cfg=cfg(exact_scene_admission)");
     let native = env::var_os("CARGO_CFG_EXACT_NATIVE").is_some();
+    let metadata = native && env::var_os("CARGO_CFG_EXACT_SCENE_ADMISSION").is_some();
     let field_events = native && env::var_os("CARGO_CFG_EXACT_CANVAS_FIELD_EVENTS").is_some();
     let images = env::var_os("CARGO_CFG_EXACT_CANVAS_IMAGES").is_some();
     let image_nodes = images
@@ -101,7 +113,7 @@ fn main() {
             || env::var_os("CARGO_CFG_EXACT_VECTOR_IMAGES").is_some());
     fs::write(
         output.join("admission.rs"),
-        admission(image_nodes, native, field_events),
+        admission(image_nodes, native, field_events, metadata),
     )
     .unwrap();
     writeln!(out, "pub const IMAGE_NODES: bool = {image_nodes};").unwrap();
