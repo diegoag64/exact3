@@ -127,6 +127,18 @@ grow = [
   [6, "Implement FrameExecutor generation-end hooks on HeadlessPacer after merging surface-scoped FrameExecutor trait updates."],
   [114, "Merge of main: this lane's checked origin open and its inline tests took 117 of the base's spare lines, which main's rows also took; the merge drops 3 lines of parent preparation"],
   [38, "Add SessionView syncGestureBridge and detachGestureBridge lifecycle hooks (LLP 1215.002)."],
+  [27, "Use the keyed compiler wrapper and a private resident archive for each link."],
+  [132, "Bind the wrapper and isolate resident intermediates in 23 lines, with 109 lines from the integrated carrier."],
+  [93, "Reuse resident intermediates only after the key check, and run core, origin and host-input builds through the keyed wrapper snapshot, with their commands open to the check."],
+  [118, "Hold resident intermediates under a checkout lock until a file-identity check marks them, and read the host check's inputs from Cargo's records."],
+  [57, "Refuse resident intermediates compiled with a Cargo configuration the key did not read, and know the u32 formatter with any crate disambiguators."],
+  [93, "Watch .cargo directories and symlink metadata and freeze CARGO_HOME configuration bytes for resident compiles."],
+  [47, "Watch ancestor $HOME/.cargo without double-loading its config and preserve parent relative paths for frozen external CARGO_HOME."],
+  [268, "Watch .cargo directory rename/delete via kqueue/inotify without sibling-file false positives and share cache lock symlinks in frozen external CARGO_HOME."],
+  [37, "Pin child CARGO_HOME to the watched canonical ancestor .cargo path and watch every directory and symlink in the configuration resolution chain."],
+  [42, "Track symlink components using symlink-only metadata and read_link targets so sibling file churn in symlinked target directories never causes false refusals."],
+  [3, "Watch toolchain/device/release.toml directory and symlink chain in ReadFiles::read."],
+  [44, "Reconcile apple headroom shared with main and move app_product to products.rs to keep build.rs under 1,500 lines."],
 ]
 
 [[piece]]
@@ -199,7 +211,17 @@ check = "cargo test -p exact-loop --lib units::table_checks::blocking_"
 seeded = "cargo test -p exact-loop --lib seeded_"
 interface = "loop/src/lib.rs"
 ceiling = 11750
-grow = [[917, "Execute declared seeded checks as hourly runs their rows, derive wrapper deadlines from candidate phase allowances, verify supervised group identities and propagate cleanup failures, recheck tree identity and pending stops before spawn and qualification, and record the check's own witnesses."]]
+grow = [
+  [917, "Execute declared seeded checks as hourly runs their rows, derive wrapper deadlines from candidate phase allowances, verify supervised group identities and propagate cleanup failures, recheck tree identity and pending stops before spawn and qualification, and record the check's own witnesses."],
+  [27, "Admit a device build only through the checkout's wrapper snapshot named by RUSTC_WRAPPER, refuse other build-table spellings, and keep shared snapshots in the inherited target."],
+  [4, "Require an isolated checkout to use its own remapping wrapper snapshot rather than the outer guard checkout's."],
+  [3, "Walk upward to the nearest checkout containing toolchain/device/remap-rustc so nested isolated checkouts keep their own wrapper snapshot."],
+  [22, "Resolve --manifest-path checkout root before walking upward for the nearest remapping wrapper snapshot."],
+  [2, "Stop find_checkout_root at a [workspace] boundary so nested workspaces without a wrapper cannot fall back to the outer guard checkout."],
+  [14, "Match whitespace-tolerant [ workspace ] boundaries and .git roots while admitting generated single-package target opt-out shims."],
+  [1, "Require target opt-out shims to reference a checkout-owned path dependency under guard_root."],
+  [139, "Reconcile loop headroom shared with main after merging origin/main."],
+]
 
 [[piece]]
 path = "piece-table"
@@ -864,6 +886,14 @@ check = "cargo test -p exact-android-tool --lib"
 seeded = "cargo test -p exact-android-tool --lib seeded_"
 interface = "android/tool/src/lib.rs"
 ceiling = 1250
+grow = [[13, "Give the release wrapper and staged plan precedence in Cargo."], [42, "Bind the wrapper and handle both Cargo plan settings in 41 lines, with one line from the integrated catalogue check."], [14, "Read the Cargo plan setting from the resolved env table as JSON."], [2, "Take the app and ceiling an APK is built from, and the manifest its library is exported for."], [30, "Sign an APK only when Hello's build script admitted the plan it stages."], [2, "Enable android+relr dynamic relocation packing in android/tool/src/build.rs."]]
+
+[[piece]]
+path = "android/hello"
+check = "cargo test --locked -p exact-android-tool --test apk -- --include-ignored --nocapture"
+seeded = "cargo test --locked -p exact-android-tool --test apk -- --include-ignored --nocapture"
+interface = "android/hello/src/lib.rs"
+ceiling = 85
 
 [[piece]]
 path = "delivery"

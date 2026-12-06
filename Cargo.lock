@@ -799,6 +799,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-android-hello"
+version = "0.1.0"
+dependencies = [
+ "exact-android-session",
+ "exact-engine-interim",
+ "exact-kernel",
+ "exact-motion",
+ "exact-plan",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "exact-android-session"
 version = "0.1.0"
 dependencies = [
@@ -834,9 +846,11 @@ dependencies = [
 name = "exact-android-tool"
 version = "0.1.0"
 dependencies = [
+ "exact-piece-table",
  "libc",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "toml 0.8.23",
 ]

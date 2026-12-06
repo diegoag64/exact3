@@ -35,6 +35,13 @@ pub fn prebuild(simulator: bool) -> Result<()> {
 pub(crate) fn prepare_catalogue(simulator: bool) -> Result<PathBuf> {
     catalogue::prepare(simulator)
 }
+/// The optimized host inputs `input-check` reads, where Cargo put them.
+pub fn prebuild_host() -> Result<HostInputs> {
+    catalogue::prepare_host()
+}
+#[cfg(test)]
+pub(crate) use catalogue::device_cargo;
+pub use catalogue::HostInputs;
 pub fn prebuild_resident() -> Result<()> {
     prebuilt::prepare(|_| Ok(())).map(|_| ())
 }
@@ -63,6 +70,7 @@ mod origin;
 mod origin_product;
 pub use origin_product::{build as build_origin_product, build_probe as build_origin_probe};
 mod products;
+use products::app_product;
 pub use products::{
     build, build_app, build_app_from, build_image_field_probe, build_resident, build_resident_from,
     compile_app, product_directory,
@@ -78,19 +86,6 @@ pub use publication::outcome;
 use publication::{directory_bytes, launch_link, plist, plist_for_world, worlds};
 pub mod resident;
 mod vectors;
-fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Result<Product> {
-    let source = root().join(format!("apps/{app}/app.contract"));
-    let action = BuildAction::Link;
-    app_product_at(
-        options,
-        (app, &source),
-        transport,
-        unused,
-        None,
-        action,
-        None,
-    )
-}
 const SWIFT_OPTIMIZATION: &str = "-Osize";
 const SWIFT_FRAMEWORKS: &[&str] = &[
     "-framework",
@@ -124,7 +119,10 @@ enum BuildAction<'a> {
     },
     LinkImageFieldProbe,
     LinkScrollOnlyAutomationSeed,
-    RecordSwift(&'a mut String),
+    RecordSwift {
+        selection: &'a mut String,
+        archive: Option<&'a Path>,
+    },
     PrepareAndLink(fn(bool) -> Result<PathBuf>),
 }
 
@@ -1219,9 +1217,7 @@ fn build_at(
             })
             .map(|path| path.display().to_string()),
     );
-    let piece = if resident.is_some() {
-        "development"
-    } else if image_reports {
+    let piece = if image_reports {
         "image_reports"
     } else if vectors && clock {
         "vectors"
@@ -1255,6 +1251,17 @@ fn build_at(
     }
     if let Some(canvas) = canvas_product {
         args.push(canvas.archive.display().to_string());
+    } else if resident.is_some() {
+        let BuildAction::RecordSwift {
+            archive: Some(archive),
+            ..
+        } = &action
+        else {
+            return Err(
+                "resident link needs its private archive; prepare the resident host".into(),
+            );
+        };
+        args.push(archive.display().to_string());
     } else if !reference {
         let target = catalogue::target(simulator);
         let catalogue = if vectors && scene_admission {
@@ -1274,9 +1281,7 @@ fn build_at(
         } else {
             "rust"
         };
-        let catalogue = if let Some((_, _, kind)) = resident {
-            prebuilt::Recipe::new(kind).archive().into()
-        } else if vectors && images {
+        let catalogue = if vectors && images {
             format!("{catalogue}-images")
         } else {
             catalogue.into()
@@ -1355,7 +1360,7 @@ fn build_at(
         edit(&mut args)?;
     }
     run_swift(&args, &out)?;
-    if let BuildAction::RecordSwift(selection) = action {
+    if let BuildAction::RecordSwift { selection, .. } = action {
         *selection = prebuilt::swift_flag_selection(&args);
     }
     let symbols = run("xcrun", &["nm".into(), executable.display().to_string()])?;
