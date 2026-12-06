@@ -78,6 +78,7 @@ grow = [
   [15, "Reconcile web ceiling after merging inline emphasis runs from main"],
   [1050, "Compile per-app Web typed route codec, non-precommit protocol, cold/keyed/typed launch sets, reset, and P9 checks (LLP 1212 D4)."],
   [64, "Add opt-in .well-known/exact-agent.json static web sidecar emission and tests (LLP 1213.001 D3)."],
+  [64, "Reconcile web ceiling after merging main and adding lazy composite virtualized list windows, slot scope retirement, and shape-matched DOM slot reuse."],
 ]
 
 [[piece]]
@@ -149,6 +150,8 @@ grow = [
   [112, "Merging main meets the account lane's 411 qualified lines (account admission, origin start refusals, selection); this pass adds none."],
   [7, "Check the mounted Contract revision before resolving a native position."],
   [14, "Merge with main: the native-position revision check and main's Apple growth both used the base's 146 unused lines; this lane's part is 14."],
+  [30, "Clip image views to painted corner geometry and match partial-shape children during virtualized row reuse."],
+  [254, "Add launch-set HTTP preloading in apple/transport, cross-revision view/layer pooling, and per-container stacking prefix/suffix ordering."],
 ]
 
 [[piece]]
@@ -494,7 +497,10 @@ check = "cargo test -p exact-loader --no-fail-fast"
 seeded = "cargo test -p exact-loader seeded_"
 interface = "loader/src/lib.rs"
 ceiling = 900
-grow = [[1, "Add no_std + alloc support for core Hello product (LLP 1190 C8)."]]
+grow = [
+  [1, "Add no_std + alloc support for core Hello product (LLP 1190 C8)."],
+  [46, "Add encoded-plan launch-set request derivation helper and unit test."],
+]
 
 [[piece]]
 path = "painted"
@@ -910,6 +916,10 @@ check = "cargo test -p exact-android"
 seeded = "cargo test -p exact-android"
 interface = "engine/api/src/lib.rs"
 ceiling = 1400
+grow = [
+  [130, "Support live dark-mode palette switching, single-line text drawing, nested RenderNode caching, and edge-to-edge system bars."],
+  [158, "Add bitmask delta wire encoding, pooled SceneNode/UTF-8 decoding, tactile press ripple overlay, and build-std/version-script release stripping."],
+]
 
 [[piece]]
 path = "android/tool"
