@@ -157,6 +157,7 @@ impl Engine for RustVm {
             // A turn is bounded by fuel; nothing in a realm waits.
             can_block: false,
             unsupported: &["Atomics", "cross-realm", "IsHTMLDDA", "host-gc-required"],
+            refused_calls: &[],
         }
     }
     fn compile(&self, program: &Program<'_>) -> Result<Unit, Refused> {

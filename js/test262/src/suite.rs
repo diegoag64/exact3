@@ -219,26 +219,55 @@ pub fn sample(root: &Path, selected: &[String]) -> Vec<String> {
     out
 }
 
-/// A test fits when it, the module fixtures it names and the harness files
-/// it includes each have at most 1,500 lines and no [`flagged`] line.
+/// A test fits when it, the module fixtures it needs ([`fixtures`]) and the
+/// harness files it includes each have at most 1,500 lines and no
+/// [`flagged`] line.
 fn fits(root: &Path, path: &str, text: &str, includes: &[String]) -> bool {
     let ok = |t: &str| t.lines().count() <= 1500 && !t.lines().any(flagged);
-    let dir = root.join(path);
-    let dir = dir.parent().unwrap();
-    let fixtures = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            name.contains("_FIXTURE") && text.contains(&name)
-        });
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
     ok(text)
-        && fixtures.into_iter().all(|e| ok(&read(e.path())))
+        && fixtures(root, path, text)
+            .iter()
+            .all(|f| ok(&read(root.join(f))))
         && includes
             .iter()
             .all(|h| ok(&read(root.join("harness").join(h))))
+}
+
+/// The module fixtures the test at `path` needs, by path below `root`, in
+/// the order they are found: each `_FIXTURE` file beside a file whose name
+/// that file's text holds, and each `./` or `../` specifier naming one,
+/// followed through every fixture found.
+pub fn fixtures(root: &Path, path: &str, text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut pending = vec![(path.to_string(), text.to_string())];
+    while let Some((file, text)) = pending.pop() {
+        let dir = Path::new(&file).parent().unwrap_or(Path::new(""));
+        let mut named: Vec<String> = std::fs::read_dir(root.join(dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("_FIXTURE") && text.contains(name.as_str()))
+            .map(|name| format!("{}/{name}", dir.display()))
+            .collect();
+        named.sort();
+        named.extend(
+            text.split(['\'', '"'])
+                .filter(|s| s.contains("_FIXTURE"))
+                .filter_map(|s| resolve(&file, s)),
+        );
+        for next in named {
+            if next == path || found.contains(&next) {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(root.join(&next)) {
+                found.push(next.clone());
+                pending.push((next, text));
+            }
+        }
+    }
+    found
 }
 
 /// Engines other than the ones this repository runs, by name.

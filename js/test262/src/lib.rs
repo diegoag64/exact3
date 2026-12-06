@@ -6,6 +6,7 @@
 //! test includes, the strict and sloppy runs, the asynchronous protocol and
 //! the phase and type of a negative test. An engine supplies only [`Engine`].
 pub mod cli;
+pub mod ibex3;
 pub mod meta;
 pub mod run;
 pub mod rust_vm;
@@ -77,6 +78,21 @@ pub struct Profile {
     pub can_block: bool,
     /// `features` entries the engine declares unsupported.
     pub unsupported: &'static [&'static str],
+    /// Global functions the realm refuses to call (a capability-safe realm
+    /// refuses `eval` and `Function`), which no `features` entry names: a
+    /// test whose own text calls one is counted unsupported, unless it is
+    /// negative at parse or resolution, which the compiler decides before
+    /// anything runs. A call by any other route is found at run time
+    /// ([`Engine::called`]).
+    pub refused_calls: &'static [&'static str],
+}
+
+/// A builtin the realm refuses to call, entered while the program ran: its
+/// name, and the length of the program's printed log when it was entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Called {
+    pub name: &'static str,
+    pub printed: usize,
 }
 
 /// An engine under test.
@@ -95,6 +111,12 @@ pub trait Engine: Sync {
     fn compile(&self, program: &Program<'_>) -> Result<Self::Unit, Refused>;
     /// A fresh realm under `limits` with `unit` loaded.
     fn instantiate(&self, unit: Self::Unit, limits: Limits) -> Result<Self::Realm, Failure>;
+    /// The last of [`Profile::refused_calls`] the realm saw the program
+    /// enter, however it was reached and whether or not its refusal was
+    /// caught. An engine that refuses none answers `None`.
+    fn called(&self, _: &Self::Realm) -> Option<Called> {
+        None
+    }
     /// A thrown value's constructor name, when the engine reports it, and
     /// its message, from the thrown value or text at the door.
     fn thrown(

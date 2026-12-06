@@ -51,8 +51,13 @@ Each test file ends in one state:
 - `trapped`: a limit, a panic, a crash, or a worker reply for another test.
 - `timed-out`: past 20 s.
 - `unsupported`: a `features` entry the engine declares it does not run, a
-  `CanBlock` flag it does not match, or a file flagged `noStrict` on an engine
-  without sloppy mode.
+  `CanBlock` flag it does not match, a file flagged `noStrict` on an engine
+  without sloppy mode, or a call of a global function the engine's realm
+  refuses (`calls eval`): a call or `new` in the test's own text whose callee,
+  through parentheses and a comma sequence's last operand, is that global
+  unshadowed. A test negative at parse or resolution is judged by the
+  compiler before anything runs, and is never counted unsupported for a
+  call.
 
 A run passes only on the suite's terms. An early error counts for a negative
 test only at its phase and type and only when its offset lies in the test's
@@ -69,7 +74,8 @@ The design's percentage bars (LLP 1189 §7) are read as `passed` plus
 
 `tests/sample/` holds one selected test in 128, in path order from the first,
 and every test whose negative phase is runtime or resolution, with the
-harness files and module fixtures they name and the suite's licence. Each
+harness files they include, the module fixtures they need (each fixture a
+fixture names, followed through, `suite::fixtures`) and the suite's licence. Each
 file is the suite's text with its metadata `author` line dropped. A drawn
 test is replaced by the next selected test that fits when it, a module
 fixture it names or a harness file it includes has more than 1,500 lines, or
@@ -77,7 +83,30 @@ a line with a pull-request, issue or bug-tracker link, a code-hosting link to
 an account other than `github.com/tc39/`, another engine named outside a
 copyright line, or an address in a private range (`suite::flagged`). `cargo test
 --manifest-path js/Cargo.toml -p exact-js-test262` runs it without the checkout and compares it with
-`tests/sample/ledger-rust-vm.txt`. `sample OUT` draws it again.
+`tests/sample/ledger-rust-vm.txt` and, over `ibex3`, with
+`tests/sample/ledger-ibex3.txt`. `sample OUT` draws it again. `sample` with
+no directory runs the checked-in sample in worker processes, prints the
+totals and compares them with the engine's sample ledger, or records it
+with `--write-ledger`.
+
+## The engines
+
+- `test262-rust-vm`: the Rust VM (`src/rust_vm.rs`).
+- `test262-ibex3`: the `ibex3` VM at the revision the root workspace pins
+  (`src/ibex3.rs`, LLP 1208 Bar 2), in the carrier's production profile:
+  strict code only, `eval` and `Function` refused, and the intrinsics locked
+  down after the `$262` host object and before the harness and the test.
+  `Temporal` is outside Bar 2's ES2024 denominator and counted unsupported,
+  as is a test that calls `eval` or `Function`.
+  A module test's harness runs as a script before the module graph, so it
+  has loaded before any module of the graph evaluates; a module test ends
+  when its evaluation promise settles once its jobs drain, and one still
+  pending is refused. Only the compiler rejects a program; the compiler's
+  own front end then places an early error. A rejection of the module graph
+  is classified by where it arose: a static fixture's early error, a link
+  error in a module the graph served, or a JSON fixture that fails to parse
+  is the test's resolution error, at its first module request; a fixture the
+  resolver cannot serve is refused.
 
 ## Another engine
 

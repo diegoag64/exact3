@@ -113,6 +113,7 @@ pub struct IbexEngine {
     cached: Option<CachedEntry>,
     template_resets: u64,
     fresh_fallbacks: u64,
+    template_captures: u64,
     last_used_template: bool,
     last_fuel_spent: u64,
     last_charged_bytes: usize,
@@ -138,6 +139,7 @@ impl IbexEngine {
             cached: None,
             template_resets: 0,
             fresh_fallbacks: 0,
+            template_captures: 0,
             last_used_template: false,
             last_fuel_spent: 0,
             last_charged_bytes: 0,
@@ -216,6 +218,11 @@ impl IbexEngine {
     /// Number of calls executed via fresh `.ibc` evaluation fallback.
     pub fn fresh_fallbacks(&self) -> u64 {
         self.fresh_fallbacks
+    }
+
+    /// Number of `RealmTemplate`s captured: one per module evaluation the cache kept.
+    pub fn template_captures(&self) -> u64 {
+        self.template_captures
     }
 
     /// Whether the most recent stateless call used a cached `RealmTemplate` reset.
@@ -405,10 +412,13 @@ impl IbexEngine {
                 let cached_mod = match init_vm
                     .capture_realm_template_with_prelude_caps(exports_val, &prelude_slots)
                 {
-                    Ok(template) => CachedModule::Template {
-                        template,
-                        prelude_slots,
-                    },
+                    Ok(template) => {
+                        self.template_captures += 1;
+                        CachedModule::Template {
+                            template,
+                            prelude_slots,
+                        }
+                    }
                     Err(_) => CachedModule::FreshEval,
                 };
                 self.cached = Some(CachedEntry {

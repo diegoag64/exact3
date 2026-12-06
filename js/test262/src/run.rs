@@ -1,9 +1,15 @@
 //! One test file, run by the suite's rules over one engine, ending in exactly
 //! one [`State`].
 use crate::meta::{self, Meta};
-use crate::{Engine, Failure, JsRealm, Kind, Limits, Phase, Program, Refused};
+use crate::{Called, Engine, Failure, JsRealm, Kind, Limits, Phase, Program, Refused};
 use exact_js_value::Shape;
 use exact_js_vm_api::{CallOutcome, Host, HostArg, HostValue, LimitKind, RequestId};
+use oxc_allocator::Allocator;
+use oxc_ast::ast::Expression;
+use oxc_ast::AstKind;
+use oxc_parser::Parser;
+use oxc_semantic::SemanticBuilder;
+use oxc_span::SourceType;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// The line the runner prints between the harness and the test, so a failure
@@ -78,13 +84,15 @@ pub enum End {
 }
 
 /// What one run produced: how it ended, what it printed when the realm
-/// could still answer `printed`, and where the test's own text begins in the
-/// program text (after the harness prelude).
+/// could still answer `printed`, where the test's own text begins in the
+/// program text (after the harness prelude), and the last builtin the realm
+/// refuses that the run entered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub end: End,
     pub printed: Option<String>,
     pub test_start: usize,
+    pub called: Option<Called>,
 }
 
 /// Decides one run's state from the metadata. The suite's rule is [`judge`];
@@ -195,6 +203,9 @@ pub fn execute<E: Engine>(engine: &E, files: &dyn Files, path: &str, source: &st
             return Err(State::Unsupported("sloppy mode".into()));
         }
     }
+    if let Some(name) = refused_call(&meta, source, profile.refused_calls) {
+        return Err(State::Unsupported(format!("calls {name}")));
+    }
     let mut prelude = String::new();
     // Where each harness file ends in the prelude, for attributing a refusal.
     let mut ends = Vec::new();
@@ -249,6 +260,56 @@ pub fn execute<E: Engine>(engine: &E, files: &dyn Files, path: &str, source: &st
     })
 }
 
+/// The first of `names` the test's own text calls as a global function: a
+/// call or `new` whose callee, through parentheses and a comma sequence's
+/// last operand, is a reference to the global of that name that no
+/// declaration in the text shadows. `None` for a test negative at parse or
+/// resolution, whose state the compiler decides before anything runs, and
+/// for a text that does not parse, which the engine judges.
+pub fn refused_call(meta: &Meta, source: &str, names: &[&'static str]) -> Option<&'static str> {
+    let judged_before_run = meta
+        .negative
+        .as_ref()
+        .is_some_and(|n| n.phase != Phase::Runtime);
+    if names.is_empty() || judged_before_run {
+        return None;
+    }
+    let source_type = match meta.flag("module") {
+        true => SourceType::mjs(),
+        false => SourceType::script(),
+    };
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    if !parsed.diagnostics.is_empty() {
+        return None;
+    }
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&parsed.program)
+        .semantic;
+    let scoping = semantic.scoping();
+    let called = semantic.nodes().iter().find_map(|node| {
+        let mut callee = match node.kind() {
+            AstKind::CallExpression(call) => call.callee.without_parentheses(),
+            AstKind::NewExpression(new) => new.callee.without_parentheses(),
+            _ => return None,
+        };
+        while let Expression::SequenceExpression(sequence) = callee {
+            callee = sequence.expressions.last()?.without_parentheses();
+        }
+        let Expression::Identifier(id) = callee else {
+            return None;
+        };
+        let global = scoping
+            .get_reference(id.reference_id())
+            .symbol_id()
+            .is_none();
+        let name = names.iter().find(|name| **name == id.name.as_str())?;
+        global.then_some(*name)
+    });
+    called
+}
+
 /// Compile and run one program text in a fresh realm.
 pub fn run_program<E: Engine>(
     engine: &E,
@@ -277,6 +338,7 @@ fn run_program_with_prelude<E: Engine>(
         fixture: &fixture,
     };
     let mut printed = None;
+    let mut called = None;
     let end = catch_unwind(AssertUnwindSafe(|| {
         let unit = match engine.compile(&program) {
             Ok(u) => u,
@@ -296,39 +358,9 @@ fn run_program_with_prelude<E: Engine>(
             Ok(r) => r,
             Err(f) => return failure(engine, None, f),
         };
-        let mut host = Refusing;
-        let end = match realm.start_call("run", &[], &[], &Shape::Unit, &mut host) {
-            CallOutcome::Settled(Ok(_)) => End::Completed,
-            CallOutcome::Settled(Err(f)) => failure(engine, Some(&mut realm), f),
-            CallOutcome::Pending(_) => End::Trapped("run left pending".into()),
-        };
-        if matches!(end, End::Trapped(_)) || realm.is_retired() {
-            return end;
-        }
-        if images {
-            if let Err(e) = round_trip(&realm, limits) {
-                return End::Trapped(format!("image after the run: {e}"));
-            }
-        }
-        let turn = realm.step_task(&mut host);
-        if images && !realm.is_retired() {
-            if let Err(e) = round_trip(&realm, limits) {
-                return End::Trapped(format!("image after the task: {e}"));
-            }
-        }
-        // The log is read before a task's failure is returned, so the
-        // failure is attributed to the harness or the test by its marker.
-        if !realm.is_retired() {
-            if let CallOutcome::Settled(Ok(v)) =
-                realm.start_call("printed", &[], &[], &Shape::String, &mut host)
-            {
-                printed = Some(v.as_str().unwrap_or_default().to_string());
-            }
-        }
-        match turn.failed {
-            Some(f) if end == End::Completed => failure(engine, Some(&mut realm), f),
-            _ => end,
-        }
+        let end = run_realm(engine, &mut realm, limits, images, &mut printed);
+        called = engine.called(&realm);
+        end
     }))
     .unwrap_or_else(|p| {
         let text = p
@@ -342,6 +374,51 @@ fn run_program_with_prelude<E: Engine>(
         end,
         printed,
         test_start,
+        called,
+    }
+}
+
+/// The program's run in `realm`, then its task, reading the log into
+/// `printed` while the realm can answer.
+fn run_realm<E: Engine>(
+    engine: &E,
+    realm: &mut E::Realm,
+    limits: Limits,
+    images: bool,
+    printed: &mut Option<String>,
+) -> End {
+    let mut host = Refusing;
+    let end = match realm.start_call("run", &[], &[], &Shape::Unit, &mut host) {
+        CallOutcome::Settled(Ok(_)) => End::Completed,
+        CallOutcome::Settled(Err(f)) => failure(engine, Some(realm), f),
+        CallOutcome::Pending(_) => End::Trapped("run left pending".into()),
+    };
+    if matches!(end, End::Trapped(_)) || realm.is_retired() {
+        return end;
+    }
+    if images {
+        if let Err(e) = round_trip(realm, limits) {
+            return End::Trapped(format!("image after the run: {e}"));
+        }
+    }
+    let turn = realm.step_task(&mut host);
+    if images && !realm.is_retired() {
+        if let Err(e) = round_trip(realm, limits) {
+            return End::Trapped(format!("image after the task: {e}"));
+        }
+    }
+    // The log is read before a task's failure is returned, so the
+    // failure is attributed to the harness or the test by its marker.
+    if !realm.is_retired() {
+        if let CallOutcome::Settled(Ok(v)) =
+            realm.start_call("printed", &[], &[], &Shape::String, &mut host)
+        {
+            *printed = Some(v.as_str().unwrap_or_default().to_string());
+        }
+    }
+    match turn.failed {
+        Some(f) if end == End::Completed => failure(engine, Some(realm), f),
+        _ => end,
     }
 }
 
@@ -409,11 +486,11 @@ pub fn judge(meta: &Meta, run: &Run) -> State {
             .printed
             .as_ref()
             .is_some_and(|p| p.lines().any(|l| l == HARNESS_LOADED));
+    let called = called_by_test(meta, run);
     match &run.end {
         End::Refused(Refused::Unsupported { code, detail, .. }) => {
             State::Refused(code.clone(), detail.clone())
         }
-        End::RunRefused(code, detail) => State::Refused(code.clone(), detail.clone()),
         End::Trapped(why) => State::Trapped(why.clone()),
         End::Refused(Refused::Error {
             phase,
@@ -434,6 +511,8 @@ pub fn judge(meta: &Meta, run: &Run) -> State {
             let n = expected.unwrap();
             State::Failed(format!("expected {:?} {}, compiled", n.phase, n.name))
         }
+        _ if called.is_some() => State::Unsupported(format!("calls {}", called.unwrap_or(""))),
+        End::RunRefused(code, detail) => State::Refused(code.clone(), detail.clone()),
         End::Threw { name, message } => {
             let thrown = format!("{}: {message}", name.as_deref().unwrap_or("unnamed"));
             match expected {
@@ -452,6 +531,18 @@ pub fn judge(meta: &Meta, run: &Run) -> State {
             None => State::Passed,
         },
     }
+}
+
+/// The refused builtin the run entered once the harness had loaded: from
+/// the test's own text, or a harness function it called. Its refusal may
+/// have been caught, so the run's end says nothing of the code it would
+/// have run. A call while the harness loads is the harness's, judged by how
+/// the run ended.
+fn called_by_test(meta: &Meta, run: &Run) -> Option<&'static str> {
+    let called = run.called?;
+    let before = run.printed.as_deref()?.get(..called.printed)?;
+    let loaded = meta.flag("raw") || before.lines().any(|l| l == HARNESS_LOADED);
+    loaded.then_some(called.name)
 }
 
 fn async_state(printed: &str) -> State {

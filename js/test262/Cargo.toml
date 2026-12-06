@@ -15,6 +15,10 @@ test = false
 name = "test262-rust-vm"
 test = false
 
+[[bin]]
+name = "test262-ibex3"
+test = false
+
 [dependencies]
 exact-plan = { path = "../../plan" }
 exact-js-value = { path = "../value" }
@@ -29,3 +33,15 @@ exact-js-bigint = { path = "../builtins/bigint" }
 exact-js-normalize = { path = "../builtins/normalize" }
 exact-js-structured-clone = { path = "../builtins/structured-clone" }
 exact-js-intl = { path = "../builtins/intl" }
+# The ibex3 revision the root workspace pins (LLP 1208), with the VM
+# features the carrier selects.
+ibex-bc = { git = "https://github.com/expo/ibex3", rev = "e44d7322d9a27ce756a3f3980ac3f8b872496805" }
+ibex-compile = { git = "https://github.com/expo/ibex3", rev = "e44d7322d9a27ce756a3f3980ac3f8b872496805" }
+ibex-value = { git = "https://github.com/expo/ibex3", rev = "e44d7322d9a27ce756a3f3980ac3f8b872496805" }
+ibex-vm = { git = "https://github.com/expo/ibex3", rev = "e44d7322d9a27ce756a3f3980ac3f8b872496805", features = ["web-apis"] }
+oxc_allocator = "0.158"
+oxc_ast = "0.158"
+oxc_diagnostics = "0.158"
+oxc_parser = "0.158"
+oxc_semantic = "0.158"
+oxc_span = "0.158"

@@ -4,7 +4,7 @@
 use exact_js_test262::cli::{read_reply, reply};
 use exact_js_test262::meta::{opens_strict, parse, Negative};
 use exact_js_test262::run::{judge, verdict, End, Made, Run, State, HARNESS_LOADED};
-use exact_js_test262::suite::{flagged, resolve};
+use exact_js_test262::suite::{fixtures, flagged, resolve};
 use exact_js_test262::totals::{directory, reason, Totals};
 use exact_js_test262::{Phase, Refused};
 
@@ -13,6 +13,7 @@ fn run(end: End, printed: &str) -> Run {
         end,
         printed: Some(printed.to_string()),
         test_start: 0,
+        called: None,
     }
 }
 
@@ -185,6 +186,7 @@ fn a_throw_before_the_harness_loaded_is_the_harness() {
         end: threw("TypeError"),
         printed: None,
         test_start: 0,
+        called: None,
     };
     assert!(matches!(judge(&meta, &unread), State::Failed(d) if d.starts_with("harness: ")));
 }
@@ -207,6 +209,7 @@ fn a_runtime_negative_passes_only_after_the_harness_loaded() {
             end: threw("ReferenceError"),
             printed,
             test_start: 0,
+            called: None,
         };
         assert!(
             matches!(judge(&meta, &before), State::Failed(d) if d.starts_with("harness: ")),
@@ -238,6 +241,7 @@ fn an_early_error_passes_only_inside_the_tests_own_text() {
         }),
         printed: None,
         test_start: 100,
+        called: None,
     };
     assert_eq!(judge(&meta, &at(Some(100))), State::Passed);
     assert_eq!(judge(&meta, &at(Some(250))), State::Passed);
@@ -304,6 +308,39 @@ fn a_relative_specifier_resolves_below_the_root() {
     );
     assert_eq!(resolve(t, "bare"), None);
     assert_eq!(resolve("a.js", "../../x.js"), None);
+}
+
+/// A sample takes every fixture a test needs: a fixture's own fixtures,
+/// beside it or in another directory, and not a fixture nothing names.
+#[test]
+fn a_tests_fixtures_are_followed_through_each_fixture() {
+    let root = std::env::temp_dir().join(format!("exact-test262-fixtures-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let files = [
+        ("test/dir/t.js", "import { x } from './a_FIXTURE.js';\n"),
+        ("test/dir/a_FIXTURE.js", "export * from './b_FIXTURE.js';\n"),
+        (
+            "test/dir/b_FIXTURE.js",
+            "import \"../other/c_FIXTURE.js\";\nexport var x;\n",
+        ),
+        ("test/other/c_FIXTURE.js", "export {};\n"),
+        ("test/dir/unused_FIXTURE.js", "export {};\n"),
+    ];
+    for (path, text) in files {
+        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        std::fs::write(root.join(path), text).unwrap();
+    }
+    let mut found = fixtures(&root, "test/dir/t.js", files[0].1);
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "test/dir/a_FIXTURE.js",
+            "test/dir/b_FIXTURE.js",
+            "test/other/c_FIXTURE.js"
+        ]
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -381,4 +418,55 @@ fn the_sample_refuses_lines_naming_people_trackers_or_engines() {
     ] {
         assert!(!flagged(good), "{good}");
     }
+}
+
+/// A refused builtin the run entered once the harness loaded puts the test
+/// outside the denominator however the run ended: a test that catches the
+/// refusal completes, or throws the type it expected, without running the
+/// code it would have evaluated.
+#[test]
+fn a_refused_call_after_the_harness_is_unsupported() {
+    use exact_js_test262::Called;
+    let printed = format!("{LOADED}after\n");
+    let called = |at: usize| Run {
+        called: Some(Called {
+            name: "eval",
+            printed: at,
+        }),
+        ..run(End::Completed, &printed)
+    };
+    let plain = parse("/*---\n---*/").unwrap();
+    let thrown = |at: usize| Run {
+        end: threw("TypeError"),
+        ..called(at)
+    };
+    let runtime = negative(Phase::Runtime, "TypeError");
+    let unsupported = State::Unsupported("calls eval".into());
+    for at in [LOADED.len(), printed.len()] {
+        assert_eq!(judge(&plain, &called(at)), unsupported, "{at}");
+        assert_eq!(judge(&plain, &thrown(at)), unsupported, "{at}");
+        assert_eq!(judge(&runtime, &thrown(at)), unsupported, "{at}");
+    }
+    // A call while the harness loads is the harness's: the run's end decides.
+    assert_eq!(judge(&plain, &called(0)), State::Passed);
+    assert_eq!(judge(&runtime, &thrown(0)), State::Passed);
+    // A raw test has no harness: any call is the test's.
+    let raw = parse("/*---\nflags: [raw]\n---*/").unwrap();
+    let bare = Run {
+        printed: Some(String::new()),
+        ..called(0)
+    };
+    assert_eq!(judge(&raw, &bare), unsupported);
+    // A test negative at parse that compiled fails, whatever it then called.
+    let parse_negative = negative(Phase::Parse, "SyntaxError");
+    assert!(matches!(
+        judge(&parse_negative, &called(printed.len())),
+        State::Failed(d) if d.starts_with("expected Parse")
+    ));
+    // Unread, the log cannot place the call; the run's end decides.
+    let unread = Run {
+        printed: None,
+        ..thrown(printed.len())
+    };
+    assert!(matches!(judge(&plain, &unread), State::Failed(d) if d.starts_with("harness: ")));
 }
