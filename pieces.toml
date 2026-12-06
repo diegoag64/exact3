@@ -160,6 +160,7 @@ grow = [
   [170, "Add interactive list window slicing and quiet-interval caching in engine/interim."],
   [370, "Wire keyed modal Entry projection, responsive resize, reset, static redirects, dynamic backGuarded, and declarative scene tests (LLP 1212 D3)."],
   [1018, "Add terminal surface sample, companion snapshot, cell-quantized layout, and terminal admission helpers (LLP 1211)."],
+  [14, "Reconcile engine piece ceiling after combining LLP 1212 Imaged::run helpers with LLP 1211 terminal additions."],
 ]
 
 [[piece]]
