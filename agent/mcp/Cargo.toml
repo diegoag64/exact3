@@ -1,0 +1,13 @@
+[package]
+name = "exact-agent-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Session-scoped progressive-discovery stdio MCP bridge over declared Exact 3 operations (LLP 1213.002)"
+publish = false
+
+[dependencies]
+contract = { path = "../../contract/cli" }
+exact-operation = { path = "../../store/operation" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

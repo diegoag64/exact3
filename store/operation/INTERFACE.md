@@ -127,9 +127,29 @@ The caller commits the proposed changes.
 
 `reads()` borrows the ordered records. Each read gives the collection,
 key terms and `Held<Option<Row>>` answer. Each change gives the collection,
-key and row handle and exposes changed fields in order. Decoding,
-`Checked::form` and evaluation use fixed-capacity storage. The builder
-and initial construction of a Checked may allocate.
+key and row handle and exposes changed fields in order (`fields()`) or
+`(field, before, after)` pairs against the immutable snapshot (`diffs(reads)`).
+Decoding, `Checked::form` and evaluation use fixed-capacity storage. The
+builder and initial construction of a Checked may allocate.
+
+## Agent footprints, dry-run receipts, probing and delegation (LLP 1213.000)
+
+`Form::bytes()` borrows the validated packet bytes. `Form::footprint()`
+returns a `Copy` static `Footprint` (`EffectClass::ReadOnly` or
+`EffectClass::Mutating`, deduplicated ascending read and write collections,
+key/set counts and domain-separated SHA-256 `form_digest`) with zero
+allocations.
+
+`dry_run(form, arguments, reads, out)` runs the interpreter without mutating
+storage and streams key reads, field reads, `Set` pre-check old values,
+verdict and net changes into a 32-byte `CommitReceipt` without growing
+`Evaluation<Row>`. `verify_receipt(form, arguments, reads, expected, out)`
+fails closed on TOCTOU drift and clears proposed changes while preserving
+`reads()`. `dry_run_authorized` and `probe_affordances` enforce
+`DelegationPolicy::allowed_collections` statically before calling `reads`.
+`authorize_and_evaluate` enforces `EffectCeiling`, `allowed_collections`,
+`CommitReceipt` verification and row/field mutation caps fail-closed before
+commit.
 
 Evaluation reaches each instruction at most once and calls the snapshot
 at most once per Key, Field and named Set field. The table bounds rows,

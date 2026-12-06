@@ -775,6 +775,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-agent-mcp"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-operation",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "exact-android"
 version = "0.1.0"
 dependencies = [

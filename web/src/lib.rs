@@ -5,6 +5,8 @@ pub(crate) mod active;
 pub(crate) use active::events;
 mod address_check;
 pub(crate) mod admission;
+mod agent_manifest;
+pub use agent_manifest::build_with_agent_manifest;
 mod app_data;
 mod baked_arms;
 #[doc(hidden)]
@@ -345,6 +347,7 @@ fn prepare_for(
             "The navigation bindings emitted no cold activation".into()
         };
         census.asset_cache = previous.asset_cache;
+        census.agent_manifest = previous.agent_manifest;
         #[cfg(test)]
         {
             census.omit = previous.omit;
@@ -772,6 +775,9 @@ fn prepare_inner(
     digest.update([u8::from(options.development)]);
     if census.session_selection {
         digest.update(b"exact-session-selection\0");
+    }
+    if census.agent_manifest && options.fragment.is_none() {
+        digest.update(b"exact-agent-manifest\0");
     }
     digest.update(options.fragment.as_deref().unwrap_or("").as_bytes());
     let hash = format!("{:x}", digest.finalize());
@@ -1416,6 +1422,9 @@ fn prepare_inner(
                 .into_bytes()
         });
     }
+    if census.agent_manifest && options.fragment.is_none() && !census.edit_only {
+        agent_manifest::attach(&compiled, &mut files, &collected.fingerprints)?;
+    }
     if options.development && !census.edit_only {
         let table = provenance::Provenance {
             version: 1,
@@ -1484,5 +1493,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 pub(crate) mod route_tests;
 
+#[cfg(test)]
+mod agent_manifest_tests;
 #[cfg(test)]
 mod mode_census_tests;

@@ -48,6 +48,13 @@ grow = [
 ]
 
 [[piece]]
+path = "agent"
+check = "cargo test -p exact-agent-mcp"
+seeded = "cargo test -p exact-agent-mcp seeded_"
+interface = "agent/mcp/src/lib.rs"
+ceiling = 1600
+
+[[piece]]
 path = "web"
 check = "cargo test -p exact-static-web --lib"
 seeded = "cargo test -p exact-static-web seeded_"
@@ -67,6 +74,7 @@ grow = [
   [10, "Declare the press loader's address first in each boot that opens it, for the host to bind"],
   [15, "Reconcile web ceiling after merging inline emphasis runs from main"],
   [1050, "Compile per-app Web typed route codec, non-precommit protocol, cold/keyed/typed launch sets, reset, and P9 checks (LLP 1212 D4)."],
+  [64, "Add opt-in .well-known/exact-agent.json static web sidecar emission and tests (LLP 1213.001 D3)."],
 ]
 
 [[piece]]
@@ -431,6 +439,7 @@ ceiling = 30500
 grow = [
   [250, "Wire unified IBSL v1 TypedSlab viewport projection and tests into store/collection-host per LLP 1208 D6."],
   [57, "Add sole-copy durability class, permanent field-number validation, directional FormatRange, and Web OPFS sole-copy refusal (LLP 1209.000 D1/D3)."],
+  [724, "Add static operation footprints, streaming dry-run SHA-256 receipts, affordance probing, and delegation gating in store/operation (LLP 1213.000)."],
   [65, "Separate canonical and projected collection Wasm builds, retire pending cancels and refused canonical open leases, and guard canonical frames against projected envelopes (LLP 1208 D6)."],
 ]
 

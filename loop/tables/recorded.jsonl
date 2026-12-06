@@ -1263,3 +1263,4 @@
 {"command":"cargo test -p exact-auth-oauth","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-auth-test-idp","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-android","seconds":0.25,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-agent-mcp","seconds":0.328,"build_seconds":0.0,"evidence":"apportioned"}

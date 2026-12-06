@@ -3,7 +3,15 @@
 
 extern crate alloc;
 
+pub mod agent;
 pub mod form;
+mod sha256;
+
+pub use agent::{
+    authorize_and_evaluate, dry_run, dry_run_authorized, probe_affordances, verify_receipt,
+    Affordance, Candidate, CommitReceipt, DelegationDenial, DelegationPolicy, DryRun,
+    EffectCeiling, EffectClass, Footprint, ProbeEntry, ReceiptCheck,
+};
 
 use form::{
     Compare, Form, Instruction, Type, MAX_FIELDS, MAX_KEY_ARITY, MAX_READS, MAX_SETS, MAX_STACK,
@@ -100,12 +108,22 @@ pub struct Change<'view, 'a, Row> {
     proposals: &'view [Proposal<'a>],
 }
 
-impl<'a, Row> Change<'_, 'a, Row> {
+impl<'a, Row: Copy> Change<'_, 'a, Row> {
     pub fn fields(&self) -> impl Iterator<Item = (u32, Value<'a>)> + '_ {
         self.proposals.iter().filter_map(|proposal| {
             (proposal.group == self.group && proposal.changed)
                 .then_some((proposal.field, proposal.value))
         })
+    }
+
+    /// Yield `(field, before, after)` for each net changed field against the immutable snapshot
+    /// (LLP 1213.000 D2).
+    pub fn diffs<'r, R: Reads<'a, Row = Row>>(
+        &'r self,
+        reads: &'r R,
+    ) -> impl Iterator<Item = (u32, Option<Value<'a>>, Value<'a>)> + 'r {
+        self.fields()
+            .map(move |(field, after)| (field, reads.field(self.row, field), after))
     }
 }
 
@@ -212,6 +230,22 @@ impl<'a, Row: Copy> Evaluation<'a, Row> {
                     proposals,
                 })
             })
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.verdict = None;
+        self.read_count = 0;
+        self.group_count = 0;
+        self.proposal_count = 0;
+        #[cfg(test)]
+        {
+            self.steps = 0;
+        }
+    }
+
+    pub(crate) fn clear_changes(&mut self) {
+        self.group_count = 0;
+        self.proposal_count = 0;
     }
 
     fn record_key<E>(
@@ -341,15 +375,18 @@ pub fn evaluate<'a, R: Reads<'a>>(
     reads: &R,
     out: &mut Evaluation<'a, R::Row>,
 ) -> Result<Verdict, R::Error> {
-    out.verdict = None;
-    out.read_count = 0;
-    out.group_count = 0;
-    out.proposal_count = 0;
-    #[cfg(test)]
-    {
-        out.steps = 0;
-    }
-    let verdict = match run(form, arguments, reads, out) {
+    evaluate_observed(form, arguments, reads, out, None)
+}
+
+pub(crate) fn evaluate_observed<'a, R: Reads<'a>>(
+    form: &Form<'a>,
+    arguments: &[Value<'a>],
+    reads: &R,
+    out: &mut Evaluation<'a, R::Row>,
+    observer: Option<&mut sha256::Sha256>,
+) -> Result<Verdict, R::Error> {
+    out.reset();
+    let verdict = match run(form, arguments, reads, out, observer) {
         Ok(()) => {
             if out.proposals[..out.proposal_count]
                 .iter()
@@ -361,8 +398,7 @@ pub fn evaluate<'a, R: Reads<'a>>(
             }
         }
         Err(stop) => {
-            out.group_count = 0;
-            out.proposal_count = 0;
+            out.clear_changes();
             match stop {
                 Stop::Verdict(verdict) => verdict,
                 Stop::Invalid => Verdict::Fault,
@@ -382,6 +418,7 @@ fn run<'a, R: Reads<'a>>(
     arguments: &[Value<'a>],
     reads: &R,
     out: &mut Evaluation<'a, R::Row>,
+    mut observer: Option<&mut sha256::Sha256>,
 ) -> Result<(), Stop<R::Error>> {
     let params = form.params();
     if arguments.len() != params.count()
@@ -405,7 +442,21 @@ fn run<'a, R: Reads<'a>>(
             Instruction::Int(int) => Value::Int(int),
             Instruction::Bool(bool) => Value::Bool(bool),
             Instruction::Field { slot, field, ty } => {
-                stored(reads, out.row(usize::from(slot))?, slot, field, ty)?
+                let row = out.row(usize::from(slot))?;
+                match stored(reads, row, slot, field, ty) {
+                    Ok(value) => {
+                        if let Some(hasher) = observer.as_deref_mut() {
+                            agent::hash_field_read(hasher, slot, field, Some(value));
+                        }
+                        value
+                    }
+                    Err(err) => {
+                        if let Some(hasher) = observer.as_deref_mut() {
+                            agent::hash_field_read(hasher, slot, field, None);
+                        }
+                        return Err(err);
+                    }
+                }
             }
             Instruction::Bytes => {
                 let Value::Text(text) = stack.one().ok_or(Stop::Invalid)? else {
@@ -447,6 +498,9 @@ fn run<'a, R: Reads<'a>>(
                 }
                 let found = reads.key(collection, key).map_err(Stop::Key)?;
                 out.record_key(collection, key, found)?;
+                if let Some(hasher) = observer.as_deref_mut() {
+                    agent::hash_key_read(hasher, collection, key, found);
+                }
                 match found {
                     Held::Yes(Some(_)) => {}
                     Held::Yes(None) => return Err(Stop::Verdict(Verdict::Refused(absent))),
@@ -467,7 +521,26 @@ fn run<'a, R: Reads<'a>>(
                 }
                 let group = out.group(index)?;
                 for (field, &value) in fields.iter().zip(values) {
-                    let old = stored(reads, row, slot, field, value.ty())?;
+                    let old = match stored(reads, row, slot, field, value.ty()) {
+                        Ok(old) => {
+                            if let Some(hasher) = observer.as_deref_mut() {
+                                agent::hash_set_precheck(
+                                    hasher,
+                                    collection,
+                                    slot,
+                                    field,
+                                    Some(old),
+                                );
+                            }
+                            old
+                        }
+                        Err(err) => {
+                            if let Some(hasher) = observer.as_deref_mut() {
+                                agent::hash_set_precheck(hasher, collection, slot, field, None);
+                            }
+                            return Err(err);
+                        }
+                    };
                     out.propose(Proposal {
                         group,
                         field,

@@ -55,6 +55,7 @@ impl PublicationWork {
 #[derive(Default)]
 pub(crate) struct Census {
     pub(crate) address_refusals: Vec<exact_diag::Diagnostic>,
+    pub(crate) agent_manifest: bool,
     pub(crate) drawings: crate::drawing::Drawings,
     pub(crate) length_stops: crate::bindings::stops::Stops,
     pub(crate) authored_tab_keys: BTreeSet<u32>,

@@ -18,6 +18,8 @@ pub use collection::{
 };
 
 mod activities;
+/// Build-time agent capability manifest and platform projections (LLP 1213.001).
+pub mod agent_manifest;
 mod excerpt;
 #[doc(hidden)]
 pub mod testing;

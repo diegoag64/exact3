@@ -12,6 +12,10 @@ array = "copy"
 key = "path"
 
 [[owner]]
+path = "agent/mcp"
+owner = "contract"
+
+[[owner]]
 path = "android/hybrid"
 owner = "android"
 

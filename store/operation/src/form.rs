@@ -202,6 +202,7 @@ struct Params {
 
 #[derive(Debug)]
 pub struct Form<'a> {
+    bytes: &'a [u8],
     params: Params,
     codes: u8,
     code: [Instruction<'a>; MAX_INSTRUCTIONS],
@@ -227,11 +228,16 @@ impl<'a> Form<'a> {
             return Err(Kind::TrailingBytes.header());
         }
         Ok(Self {
+            bytes,
             params,
             codes,
             code,
             count: usize::from(count),
         })
+    }
+
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
     }
 
     pub fn params(&self) -> impl Iterator<Item = Type> + '_ {
@@ -348,6 +354,7 @@ impl Checked {
             };
         }
         Form {
+            bytes: &self.bytes,
             params: self.params,
             codes: self.codes,
             count: self.code.len(),

@@ -3,6 +3,7 @@
 //! allocator.
 
 mod action_related;
+mod agent_manifest;
 mod ahead;
 mod alert_parts;
 mod anatomy;
