@@ -362,9 +362,16 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func headingFont(_ id: UInt32) -> UIFont? { nil }\n");
         }
         if self.gestures {
-            out.push_str("  @MainActor func gestureFace(_ id: UInt32) { guard let view = views[id], let s = snapshot else { return }; let dsl: String? = (s.row(id, .gesture) as ExactSceneGesture?).map { _ in stringBytes { exact_snapshot_side_text(s.raw, SceneTable.gesture.rawValue, UInt64(id), $0) } }; ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl) }\n");
+            let paint = if self.appearance { "layers[id]" } else { "nil" };
+            let _ = writeln!(
+                out,
+                "  @MainActor func gestureFace(_ id: UInt32) {{ guard let view = views[id], let s = snapshot else {{ return }}; let dsl: String? = (s.row(id, .gesture) as ExactSceneGesture?).map {{ _ in stringBytes {{ exact_snapshot_side_text(s.raw, SceneTable.gesture.rawValue, UInt64(id), $0) }} }}; ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl, paintLayer: {paint}) }}"
+            );
             out.push_str("  @MainActor func resetRecycledGesture(_ view: UIView) { ExactGestureBridge.detach(view) }\n");
-            out.push_str("  @MainActor func syncGestureBridge(_ id: UInt32, dsl: String?) { if let view = views[id] { ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl) } }\n");
+            let _ = writeln!(
+                out,
+                "  @MainActor func syncGestureBridge(_ id: UInt32, dsl: String?) {{ if let view = views[id] {{ ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl, paintLayer: {paint}) }} }}"
+            );
             out.push_str("  @MainActor func detachGestureBridge(_ id: UInt32) { if let view = views[id] { ExactGestureBridge.detach(view) } }\n");
             out.push_str("  @MainActor func detachAllGestureBridges() { views.values.forEach { ExactGestureBridge.detach($0) } }\n");
         } else {
@@ -1109,7 +1116,9 @@ mod tests {
         assert!(wired.contains("func hasGestureBridge(_ view: UIView) -> Bool { view.gestureRecognizers?.contains(where: { $0 is ExactGestureBridge }) == true }"));
         assert!(wired.contains("ExactSceneGesture?"));
         assert!(wired.contains("SceneTable.gesture.rawValue"));
-        assert!(wired.contains("ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl)"));
+        assert!(wired.contains(
+            "ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl, paintLayer: layers[id])"
+        ));
         assert!(wired.contains("ExactGestureBridge.detach(view)"));
         assert!(wired.contains("(bridge as? ExactGestureBridge)?.close()"));
         assert!(super::GESTURE_BRIDGE_C_HEADER.contains("exact_gesture_sample_transform"));

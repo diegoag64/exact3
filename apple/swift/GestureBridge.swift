@@ -18,6 +18,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
   private var touchIds: [ObjectIdentifier: UInt32] = [:]
   private var nextTouchId: UInt32 = 1
   private var displayLink: CADisplayLink?
+  weak var paintLayer: CALayer?
   private let selectionHaptic = UISelectionFeedbackGenerator()
   private let impactHaptics = [
     UIImpactFeedbackGenerator(style: .light),
@@ -39,15 +40,18 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     cancelsTouchesInView = false
   }
 
-  static func sync(_ view: UIView, nodeId: UInt64, dsl: String?) {
+  static func sync(_ view: UIView, nodeId: UInt64, dsl: String?, paintLayer: CALayer? = nil) {
     let existing = (view.gestureRecognizers ?? []).compactMap { $0 as? ExactGestureBridge }
     if let dsl, existing.count == 1, existing[0].nodeId == nodeId, existing[0].dsl == dsl {
+      existing[0].paintLayer = paintLayer
       return
     }
     detach(view)
     if let dsl {
       view.isMultipleTouchEnabled = true
-      view.addGestureRecognizer(ExactGestureBridge(nodeId: nodeId, dsl: dsl))
+      let bridge = ExactGestureBridge(nodeId: nodeId, dsl: dsl)
+      bridge.paintLayer = paintLayer
+      view.addGestureRecognizer(bridge)
     }
   }
 
@@ -58,10 +62,19 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     }
   }
 
+  private func setVisual(_ transform: CGAffineTransform, alpha: CGFloat) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    view?.transform = transform
+    paintLayer?.setAffineTransform(transform)
+    if let view, abs(view.alpha - alpha) > 1e-4 { view.alpha = alpha }
+    paintLayer?.opacity = Float(alpha)
+    CATransaction.commit()
+  }
+
   func close() {
     setDisplayLink(false)
-    view?.transform = .identity
-    view?.alpha = 1.0
+    setVisual(.identity, alpha: 1.0)
     guard let raw = session else { return }
     session = nil
     exact_gesture_detach_node(raw, nodeId)
@@ -96,11 +109,10 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     let active = vals.withUnsafeMutableBufferPointer {
       exact_gesture_sample_transform(raw, nodeId, now, $0.baseAddress)
     }
-    view.transform = CGAffineTransform(translationX: CGFloat(vals[0]), y: CGFloat(vals[1]))
+    let transform = CGAffineTransform(translationX: CGFloat(vals[0]), y: CGFloat(vals[1]))
       .rotated(by: CGFloat(vals[3] * .pi / 180.0))
       .scaledBy(x: CGFloat(vals[2]), y: CGFloat(vals[2]))
-    let alpha = CGFloat(min(1.0, max(0.0, vals[4])))
-    if abs(view.alpha - alpha) > 1e-4 { view.alpha = alpha }
+    setVisual(transform, alpha: CGFloat(min(1.0, max(0.0, vals[4]))))
     setDisplayLink(active)
   }
 

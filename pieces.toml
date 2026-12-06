@@ -152,6 +152,7 @@ grow = [
   [14, "Merge with main: the native-position revision check and main's Apple growth both used the base's 146 unused lines; this lane's part is 14."],
   [30, "Clip image views to painted corner geometry and match partial-shape children during virtualized row reuse."],
   [254, "Add launch-set HTTP preloading in apple/transport, cross-revision view/layer pooling, and per-container stacking prefix/suffix ordering."],
+  [21, "Transform sibling Paint CALayer in lockstep with UIView in ExactGestureBridge (LLP 1215.002)."],
 ]
 
 [[piece]]
