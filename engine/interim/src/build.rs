@@ -130,7 +130,7 @@ impl<S: Answering> Interim<S> {
             .ok_or("open the app before editing")?
             .replace_design_plan(plan.clone())
             .map_err(|e| format!("{e:?}"))?;
-        self.plan = plan;
+        self.plan = plan.into();
         self.finish_host_commit(true);
         Ok(())
     }
@@ -255,7 +255,7 @@ pub fn never_wakes(plan: &Plan) -> bool {
         && plan.hatches.is_empty()
         && plan.sources.iter().all(|row| {
             let name = plan.str(row.name);
-            fetched(name) || exact_plan::runner_owned_source(name)
+            fetched(name) || exact_plan::host_owned_source(name)
         })
         && plan.resources.iter().all(|row| !row.reader && quiet_read(plan.str(row.source)))
         && plan.actions.iter().all(|row| {
@@ -281,4 +281,55 @@ pub fn never_wakes(plan: &Plan) -> bool {
         })
         && plan.sequences.is_empty()
         && !exact_runner::uses::uses_midi(plan)
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+
+    #[test]
+    fn account_sources_are_host_work_and_refused_before_interim_dispatch() {
+        let plan = contract::compile(
+            "shape Account\n  state: string\ncomponent App\n  resource account = exactAccount() as shape Account\n  resource own = appSource() as shape Account\n  view\n    text account.state + own.state\n",
+        )
+        .unwrap();
+        assert_eq!(Interim::app_sources(&plan.encode()).unwrap(), ["appSource"]);
+        let refused = Interim::<Declared>::planned(
+            plan,
+            1,
+            Box::new(|| panic!("refused plans must not ask the host to measure")),
+            DEFAULT_VIEWPORT,
+            SelectedLinks::for_answers(Links::ALL.into()),
+            Interim::<Declared>::select_input::<true>(Interim::<Declared>::input),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            refused.contains("cannot answer `exactAccount`"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn precompiled_account_work_without_source_signatures_is_refused() {
+        struct Host;
+        impl Platform for Host {
+            fn measure(&self, _: &str, _: f32, _: f32) -> Metrics {
+                panic!("a refused plan must not reach the platform")
+            }
+        }
+        for (used, source) in [
+            ("exactAccount", "shape Account\n  state: string\ncomponent App\n  resource account = exactAccount() as shape Account\n  view\n    text account.state\n"),
+            ("exactSignIn", "shape Attempt\n  ok: bool\ncomponent App\n  mutation attempt as shape Attempt\n  action signIn\n    send attempt = exactSignIn()\n  view\n    button \"Sign\" press=signIn\n"),
+        ] {
+            let mut plan = contract::compile(source).unwrap();
+            assert!(!plan.sources.is_empty());
+            plan.sources.clear();
+            let bytes = plan.encode();
+            assert!(Plan::decode(&bytes).unwrap().sources.is_empty());
+            let refused = Interim::from_plan(&bytes, 1, Box::new(Host), DEFAULT_VIEWPORT, Links::ALL)
+                .err().expect("the executable source requires an account host");
+            assert!(refused.contains(&format!("cannot answer `{used}`")), "{refused}");
+        }
+    }
 }

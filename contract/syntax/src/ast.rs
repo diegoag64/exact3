@@ -9,8 +9,8 @@ use std::num::NonZeroU32;
 mod collections;
 pub(crate) use collections::CollectionSyntax;
 pub use collections::{
-    CollectionDecl, CollectionFieldPath, CollectionOp, CollectionWrite, ServedForm, ServedFrom,
-    SourceForm, SourceWord, COMPOSITE_KEY,
+    CollectionDecl, CollectionFieldPath, CollectionForm, CollectionOp, CollectionPartition,
+    CollectionWrite, ServedFrom, SourceForm, SourceWord, COMPOSITE_KEY,
 };
 #[cfg(test)]
 mod extent_tests;

@@ -95,7 +95,7 @@ pub use logic::{
     apple_linked, linux_entry, native_storage_constructor, rust_entry, rust_entry_naming,
     web_linked, web_rust_mode,
 };
-pub use manifest::{Activity, Configuration, Manifest, Parameter, Widget};
+pub use manifest::{Activity, AuthManifest, Configuration, Manifest, Parameter, Widget};
 pub use map::{
     compile_path_mapped_with_omissions, paint_row, plan_digest, DevelopmentLocation,
     DevelopmentTable, SourceMap,
@@ -942,7 +942,7 @@ fn compile_file_output(
     compile_file_once(file, asset_root, strings, mapped.into(), profile, None)
 }
 
-/// Boot the plan once against `data` and write every resource's boot value
+/// Boot the plan once against `data` and write eligible resource boot values
 /// into the plan as compiled data. The result still validates and its bytes
 /// are a pure function of (source, data).
 pub fn bake<D: DataSource>(plan: Plan, data: D) -> Result<Plan, BakeError> {
@@ -960,13 +960,15 @@ pub fn bake_with_warnings<D: DataSource>(
         plan.app_id = data.app_id().to_string();
     }
     let runner = first_frame(&plan, data, true)?;
+    let sources = runner.resource_sources();
+    plan.clear_account_initials(sources);
     let mut b = PlanBuilder::from_plan(plan);
     let pending: Vec<String> = runner.pending().into_iter().map(|(n, _)| n).collect();
     let dated = runner.resources_reading_clock();
     // A resource over a list compiles nothing: its elements are the
     // launch's to ask (LLP 1017.000 P4c), and they follow the plan's rows.
-    for i in 0..runner.declared_resources().len() {
-        if runner.plan().resources[i].each.len != 0 {
+    for (i, row) in runner.plan().resources.iter().enumerate() {
+        if sources.get(i).is_some_and(|source| source.account_scoped()) || row.each.len != 0 {
             continue;
         }
         let name = runner
@@ -1314,6 +1316,21 @@ fn hidden(kernel: &Kernel, node: exact_kernel::NodeRef<'_>) -> bool {
 }
 
 mod module_targets;
-pub use module_targets::{
-    check_plan_target, module_plan_map, reached_module_slices, MODULE_TARGETS,
-};
+pub use module_targets::{module_plan_map, reached_module_slices, MODULE_TARGETS};
+
+/// Check the reached package declarations for the build's target; the web
+/// target also refuses account sign-in ([`Manifest::web_account`]).
+pub fn check_plan_target(
+    plan: &Plan,
+    target: &str,
+    map: Option<&SourceMap>,
+    input: &Path,
+) -> Result<(), Vec<CompileError>> {
+    if let Some(refusal) = (target == "web")
+        .then(|| Manifest::web_account(plan, input))
+        .flatten()
+    {
+        return Err(vec![refusal]);
+    }
+    module_targets::check_plan_target(plan, target, map, input)
+}

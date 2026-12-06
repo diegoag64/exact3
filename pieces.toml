@@ -146,6 +146,7 @@ grow = [
   [30, "Wire Table::Gesture side-table text lookup, SessionView gestureFace, RowRecycle reset, and optional bridge attachment helper (LLP 1215.002)."],
   [172, "Wire live UIKit transform and CADisplayLink sampling in GestureBridge and on-demand gestures staticlib in apple/tool (LLP 1215.002)."],
   [24, "Allow gesture-attached SceneBox hit-testing via hasGestureBridge, enable multitouch on attached gesture views, and skip prebuilt catalogue check for on-demand gesture builds (LLP 1215.002)."],
+  [112, "Merging main meets the account lane's 411 qualified lines (account admission, origin start refusals, selection); this pass adds none."],
 ]
 
 [[piece]]
@@ -161,6 +162,7 @@ grow = [
     [28, "Check the session directory before attaching and keep each recorded reply with its ticket."],
     [15, "Refuse relative data paths, special files and dangling links before startup creates anything."],
     [170, "Merge main: both sides spent the 246 lines the row held below its base, 157 over; 12 refuse a symbolic link to nothing among a data path's missing ancestors, and 1 lists the VM's logging table among the runtime's statics."],
+    [43, "Wire account-scoped origin startup, admission, and carrier handoff after merging main (LLP 1172.026.006)."],
 ]
 
 [[piece]]
@@ -210,6 +212,7 @@ grow = [
   [135, "Merge main's core program with the retained windows in shared core-plan files (127 lines), and measure a re-rendered row before a scroll that would be clamped (8 lines); the pass's persistent indexes shrink the piece by about 250 lines of that."],
   [97, "A tab whole render reads untouched windows' panel facts through the hook instead of previewing their rows (84 lines, with the window selection split into its own module), the selection-cells seed (11), and the 32-bit product selection at the merge (2)."],
   [112, "Add product-scoped terminal Links emitter (emit_terminal / emit_terminal_module), terminal image intrinsics/publication admission, and DataPath::released_calls (LLP 1211)."],
+  [201, "Merging main meets the account lane's 437 lines (origin start refusals, account kept and link checks), 34 of them this pass's admitted-plan classification."],
 ]
 
 [[piece]]

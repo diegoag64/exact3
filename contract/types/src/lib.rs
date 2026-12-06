@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod account;
 mod actions;
 mod activities;
 pub use activities::option_type as activity_option_type;
@@ -514,10 +515,9 @@ pub(crate) fn record_source(
     result: Ty,
     span: Span,
 ) -> Result<(), TypeError> {
-    // The runner fills each reader's own shape for the sources it answers, so
-    // their uses are not one signature; the plan's source table still names
-    // them (LLP 1030 D7), with the first reader's row.
-    if exact_plan::runner_owned_source(source) {
+    // Runner sources and the host account reader each fill their reader's shape.
+    // The source table names the source with the first reader's signature.
+    if source == "exactAccount" || exact_plan::runner_owned_source(source) {
         ct.sources
             .entry(source.to_string())
             .or_insert((params, result));
@@ -1244,6 +1244,7 @@ fn check_with_sites(
         }]);
     }
     let mut shapes = check_declarations(file, strings).map_err(|e| vec![e])?;
+    account::partition(file).map_err(|e| vec![e])?;
     shapes.style_attr = Some(style_attr);
     // A call naming both a host command and an action in its component's
     // scope, refused before anything expands (LLP 1089 D1).

@@ -301,7 +301,9 @@ pub struct Interim<S: Answering = Declared> {
     app: PathBuf,
     replies: Option<Box<ReplyBook<S::Clock>>>,
     reply_links: Option<ReplyLinks<S>>,
-    plan: Plan,
+    /// The plan every boot of this engine runs, with what its boots share:
+    /// its account classification requirement, computed once for it.
+    plan: exact_runner::Program,
     links: RunnerSelection<S>,
     input: Input<S>,
     canonical: Option<host::Url>,
@@ -510,7 +512,7 @@ fn app_source_names(plan: &Plan) -> impl Iterator<Item = &str> {
     plan.sources.iter().map(|s| plan.str(s.name)).filter(|n| {
         plan.fetch_named(n).is_none()
             && plan.module_named(n).is_none()
-            && !exact_plan::runner_owned_source(n)
+            && !exact_plan::host_owned_source(n)
     })
 }
 impl<S: Answering> Interim<S> {
@@ -559,7 +561,7 @@ impl<S: Answering> Interim<S> {
         )
     }
     fn planned(
-        plan: Plan,
+        plan: impl Into<exact_runner::Program>,
         session: u64,
         measure: Box<dyn Fn() -> Box<dyn exact_kernel::TextMeasurer>>,
         viewport: Viewport,
@@ -572,6 +574,7 @@ impl<S: Answering> Interim<S> {
             runner,
             replies,
         } = links;
+        let plan: exact_runner::Program = plan.into();
         let router = links::resolve_router(router, &plan);
         let links = runner.with_router(router.as_ref().map(|selected| selected.factory), &plan)?;
         if !host::valid(viewport) {

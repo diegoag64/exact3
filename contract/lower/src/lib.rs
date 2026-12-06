@@ -44,11 +44,13 @@ mod edits;
 mod entry;
 pub use entry::{
     lower, lower_all, lower_all_inline, lower_inline, lower_with_collection_port,
-    lower_with_collection_port_captured, lower_with_collection_port_mapped, LoweredPlan,
+    lower_with_collection_port_captured, lower_with_collection_port_finalizing_account,
+    lower_with_collection_port_mapped, LoweredPlan,
 };
 mod error;
 pub mod expr;
 mod fetches;
+pub use fetches::{header_secrets, send_using};
 mod fields;
 mod font_axes;
 mod fonts;
@@ -169,19 +171,12 @@ pub fn package_references(
 ) -> Vec<LowerError> {
     theme::packages::references(folding, packages, all, identities)
 }
-/// Package `band`'s `line` as a joined design numbers it, and a message's
-/// `line N` in a band as its file's line (LLP 1121 D11).
-pub fn package_band_line(band: usize, line: u32) -> u32 {
-    theme::packages::banded(band, line)
-}
-
-/// A message with each `line N` in a package's band as that file's line.
-pub fn package_unband(message: &str) -> String {
-    theme::packages::unband(message)
-}
 pub use termination::{
     termination_bounds, Assumptions, Bound, Input, Inputs, Site, SiteBound, LIST_STEP_LIMIT,
 };
+/// Package `band`'s `line` as a joined design numbers it, and a message's
+/// `line N` in a band as its file's line (LLP 1121 D11).
+pub use theme::packages::{banded as package_band_line, unband as package_unband};
 /// What a design is checked against (LLP 1121 D2): the schema's roles.
 pub use theme::retained::{
     before_view, first_refusal, offer_design_scan, retention_only, take_design_scan,
@@ -237,7 +232,7 @@ pub(crate) struct Lowerer<'a> {
     pub theme: Vec<theme::ThemeEntry>,
     inherited_dials: Vec<(String, exact_forma::Kind)>,
     sites: Option<Sites>,
-    origin: Option<&'a mut origin::Origin>,
+    origin: Option<&'a mut origin::OriginState>,
     text_styles: Option<&'a mut warnings::TextStyles>,
     pub types: &'a Types,
     sharing: sharing::Sharing<'a>,
@@ -382,7 +377,7 @@ fn lower_with_sites(
     capture: CaptureSites,
     profile: Profile,
     text_styles: Option<&mut warnings::TextStyles>,
-    origin: Option<&mut origin::Origin>,
+    origin: Option<&mut origin::Origin<'_>>,
     selective: Option<&components::Prepared>,
     #[cfg(test)] svg_meter: Option<&mut sharing::SvgFold>,
 ) -> Result<(Plan, Option<Sites>), Vec<LowerError>> {
@@ -409,7 +404,7 @@ fn lower_with_sites(
         inherited_dials: Vec::new(),
         sites: capture.is_mapped().then(|| Sites::declared(file, full_ex, capture)),
         text_styles,
-        origin,
+        origin: origin.map(|origin| &mut origin.state),
         types,
         sharing: sharing::Sharing::new(ex),
         root,

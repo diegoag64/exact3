@@ -541,7 +541,9 @@ pub(crate) fn launch_prepared<D: Door, A: Application>(
         exact_origin_start::ProductLinks { collection, writer }
     };
     let starting = exact_origin_start::start_reading(
-        CollectionPlan::decode_extended,
+        |bytes, admission| {
+            CollectionPlan::decode_with_account(bytes, admission, CollectionPlan::decode_extended)
+        },
         order_entries,
         &envelope,
         path.clone(),
@@ -617,6 +619,12 @@ pub(crate) fn rendered(app: &Path, app_id: &str, refused: StartRefused) -> Strin
         Why::Links => {
             exact_plan::collection::Error::ProductLinks { name: refused.name }.to_string()
         }
+        Why::AccountDirectory => format!(
+            "the collection `{name}` cannot open {path}: select a host with an account-capable directory"
+        ),
+        Why::AccountSource(source) => format!(
+            "the collection `{name}` uses `{source}`. Declare `partition account keep-sealed` and select a host with account support."
+        ),
         Why::NoAppId => {
             format!("the collection `{name}` is kept under the app's id; state `id` in app.json")
         }
@@ -939,5 +947,42 @@ impl<D: Door, A: Application> Provenance for Collected<D, A> {
     }
     fn excluded(&self, test_id: &str) -> Option<Vec<exact_engine_interim::Exclusion>> {
         self.engine.interim().excluded(test_id)
+    }
+}
+
+#[cfg(test)]
+mod account_launch_tests {
+    use super::*;
+
+    #[test]
+    fn launch_admits_flat_and_projected_account_envelopes_before_refusing_the_directory() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../contract/tests/fixtures/account");
+        let source = std::fs::read_to_string(fixture.join("app.contract")).unwrap();
+        let manifest = std::fs::read(fixture.join("app.json")).unwrap();
+        assert_eq!(source.matches("order (id)").count(), 1);
+        for (order, projected) in [("order (id)", false), ("order (title desc)", true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let app = temp.path().canonicalize().unwrap();
+            let entry = app.join("app.contract");
+            std::fs::write(&entry, source.replace("order (id)", order)).unwrap();
+            std::fs::write(app.join("app.json"), &manifest).unwrap();
+            let compiled = contract::compile_path_collection_mapped(&entry).unwrap();
+            assert_eq!(
+                compiled.plan.declaration().projected_order().is_some(),
+                projected
+            );
+            for (data, parent) in [
+                (Some(app.join("stores/notes")), app.join("stores")),
+                (None, app.join(".exact/data")),
+            ] {
+                let (send, receive) = mpsc::channel();
+                let reason = launch(&receive, send, &app, data, || Ok(()), |writer| writer)
+                    .err()
+                    .expect("an installation directory must refuse the account");
+                assert!(reason.contains("account-capable directory"), "{reason}");
+                assert!(!parent.exists());
+            }
+        }
     }
 }

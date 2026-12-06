@@ -189,6 +189,21 @@ fn lower_selected(
     lower_origin(checked, asset_root, capture, &mut origin)
 }
 
+/// Lower a collection target, finalizing an account plan before it is encoded.
+pub fn lower_with_collection_port_finalizing_account(
+    checked: &Checked<'_>,
+    analysis: &Analysis,
+    asset_root: Option<&Path>,
+    capture: CaptureSites,
+    finalize_account: &mut dyn FnMut(&mut Plan) -> Result<(), LowerError>,
+) -> Result<(LoweredPlan, Option<Sites>), Vec<LowerError>> {
+    let Some(mut origin) = Origin::new(checked.file)? else {
+        return lower_with_collection_port_captured(checked, analysis, asset_root, capture);
+    };
+    origin.finalize_account = Some(finalize_account);
+    lower_origin(checked, asset_root, capture, &mut origin)
+}
+
 pub(super) fn lower_origin(
     checked: &Checked<'_>,
     asset_root: Option<&Path>,

@@ -472,6 +472,7 @@ fn prepare_inner(
             "Repair the JSON manifest",
         )
     })?;
+    admission::authored_account(&manifest)?;
     census.edit_scheme = match manifest
         .get("userInterfaceStyle")
         .and_then(|style| style.as_str())
@@ -515,31 +516,8 @@ fn prepare_inner(
         checked
     } else {
         let compiling = timed();
-        let (compiled, map) = compile_publication(&entry, census).map_err(|e| {
-            let mut d = refusal(
-                INPUT,
-                e.message.clone(),
-                "Repair the Contract source at the compiler's range",
-            );
-            if e.id == "contract-module-target-unsupported" {
-                d.id = e.id;
-            }
-            let file = e.file.as_deref().unwrap_or(&entry);
-            if let Ok(text) = std::fs::read_to_string(file) {
-                let start = text
-                    .split_inclusive('\n')
-                    .take(e.span.line.saturating_sub(1) as usize)
-                    .map(str::len)
-                    .sum::<usize>();
-                d.range = Some(exact_diag::Range::in_text(
-                    file.strip_prefix(&app).unwrap_or(file).to_string_lossy(),
-                    &text,
-                    start + e.span.col.saturating_sub(1) as usize,
-                    start + e.span.end_col.saturating_sub(1) as usize,
-                ));
-            }
-            d
-        })?;
+        let (compiled, map) = compile_publication(&entry, census)
+            .map_err(|e| admission::compile_refusal(e, &entry, &app))?;
 
         if compiling.is_some() {
             edit_timing::finish(
@@ -551,6 +529,7 @@ fn prepare_inner(
         compiled_here = (compiled, map);
         &compiled_here
     };
+    admission::account_sources(compiled, map, &app)?;
     let mut addresses = address_check::diagnostics(compiled, map, &app)
         .map_err(|why| refusal(INPUT, why, "Repair the plan expression or URL template"))?;
     if let Some(last) = addresses.pop() {
