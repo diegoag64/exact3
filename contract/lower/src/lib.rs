@@ -355,8 +355,8 @@ struct DeclaredFont {
 }
 
 #[derive(Debug, Clone)]
-struct FontUse {
-    font: DeclaredFont,
+struct FontUse<F = DeclaredFont> {
+    font: F,
     /// `None` when `font-style` computes and the compiler cannot inspect it.
     italic: Option<bool>,
 }
@@ -539,7 +539,7 @@ fn lower_body<'a>(
     let _profiles = l.declare_color_profiles(file);
     let _theme = l.declare_theme(
         file,
-        root,
+        &full_ex.root,
         names_tokens_outside_views(file, root_types),
         asset_root,
     );
@@ -1313,13 +1313,6 @@ impl<'a> Lowerer<'a> {
                 let message = format!("`markup` belongs to `text` (the reader) or `textarea` (the editor), not `{tag}`");
                 return err("lower-attr-tag", message, a.span);
             }
-            if matches!(&a.value, Expr::Str(s, _) if s != "markdown" && s != "none") {
-                return err(
-                    "lower-attr-value",
-                    "`markup` is \"markdown\" or \"none\"",
-                    a.span,
-                );
-            }
         }
         match target {
             tags::AttrTarget::Shorthand => self.bind_shorthand(a, scope, locals, font, bindings)?,
@@ -1339,7 +1332,9 @@ impl<'a> Lowerer<'a> {
                 }
             }
             tags::AttrTarget::Styles(rows) => {
-                if rows == [StyleId::FontFamily] {
+                use values::StyleSyntax;
+                let syntax = values::style_syntax(&target);
+                if syntax == StyleSyntax::FontFamily {
                     if self.family_token(a, scope, locals, bindings)? {
                         return Ok(());
                     }
@@ -1357,7 +1352,7 @@ impl<'a> Lowerer<'a> {
                     return Ok(());
                 }
                 // CSS's one-to-four-value box shorthands: a binding a side.
-                if values::four_sided(rows) {
+                if syntax == StyleSyntax::Sides {
                     let fns = &self.fns;
                     shorthands::computed_list(&a.name, &a.value, &|f| fns.get(f).map(|(_, b)| *b))?;
                     if let Some(sides) = shorthands::sides(&a.name, &a.value)? {
@@ -1373,27 +1368,16 @@ impl<'a> Lowerer<'a> {
                 // @ref LLP 1121 D3 — a duration or easing token is written into its `transition` or
                 // `animation` before the codec reads it (the loader wrote a literal's in; this is an
                 // expansion's), and a length token into grid tracks.
-                let written = rows
-                    .iter()
-                    .any(|r| {
-                        matches!(
-                            r,
-                            StyleId::Transition
-                                | StyleId::Animation
-                                | StyleId::ExitAnimation
-                                | StyleId::LayoutTransition
-                        )
-                    })
-                    .then(|| {
-                        crate::motion::attrs(
-                            std::slice::from_ref(a),
-                            &crate::theme::motion_tokens(),
-                        )
-                    })
-                    .flatten()
-                    .or_else(|| values::grid_tokens(a, rows).map(|g| vec![g]));
+                let written = match syntax {
+                    StyleSyntax::Motion => crate::motion::attrs(
+                        std::slice::from_ref(a),
+                        &crate::theme::motion_tokens(),
+                    ),
+                    StyleSyntax::Grid => values::grid_tokens(a).map(|g| vec![g]),
+                    _ => None,
+                };
                 let a = written.as_ref().map_or(a, |m| &m[0]);
-                let code = if rows == [StyleId::ContainIntrinsicHeight] {
+                let code = if syntax == StyleSyntax::IntrinsicHeight {
                     let ty = contract_types::infer(&a.value, scope, &self.types.shapes)
                         .unwrap_or(Ty::Unknown);
                     self.check_style(a, rows, &ty, font, scope)?;
@@ -1420,30 +1404,18 @@ impl<'a> Lowerer<'a> {
                 bindings.push(prop_row(prop, code, a.written));
             }
             tags::AttrTarget::Prop(prop) => {
-                let glass;
-                let aria_bool = values::aria_bool_literal(&a.name, prop, &a.value);
-                let value = if prop == exact_kernel::PropId::GlassGroup {
-                    glass = values::glass_group(&a.value)?;
-                    &glass
-                } else if prop == exact_kernel::PropId::IntersectMargin {
-                    glass = crate::intersect::margin(&a.value, a.span)?;
-                    &glass
-                } else if let Some(width) = values::split_width(prop, &a.value) {
-                    glass = width;
-                    &glass
-                // @ref LLP 1116.007 D3.1 — a symbol by another spelling is its role.
-                } else if let Some(role) = matches!(
-                    prop,
-                    exact_kernel::PropId::ImageSource | exact_kernel::PropId::TipImage
-                )
-                .then(|| symbols::roles(&a.value))
-                .flatten()
-                {
-                    glass = role;
-                    &glass
-                } else {
-                    aria_bool.as_ref().unwrap_or(&a.value)
+                use values::PropSyntax;
+                let rewritten = match values::prop_syntax(&a.name, prop) {
+                    PropSyntax::GlassGroup => Some(values::glass_group(&a.value)?),
+                    PropSyntax::IntersectMargin => {
+                        Some(crate::intersect::margin(&a.value, a.span)?)
+                    }
+                    PropSyntax::SplitWidth => values::split_width(&a.value),
+                    PropSyntax::Symbol => symbols::roles(&a.value),
+                    PropSyntax::AriaBool => values::aria_bool_literal(&a.value),
+                    _ => None,
                 };
+                let value = rewritten.as_ref().unwrap_or(&a.value);
                 let (mut asm, mut depth) = (Asm::new(), locals);
                 let mut ty = expr::compile(self, &mut asm, value, scope, &mut depth)?;
                 // @ref LLP 1125 D8 — `midiinputs=[…]` as the prop carries it, joined by newlines.

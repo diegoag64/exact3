@@ -350,22 +350,35 @@ fn compile_file_lowered(
     // expansion when the program is what they were checked from
     // (`retained`); any other build checks them.
     let held = strings.clone();
-    let checked = match retained::reuse(file, &held, mapped) {
+    let verification = capture == CaptureSites::Verification;
+    let reused = if verification {
+        None
+    } else {
+        retained::reuse(file, &held, mapped)
+    };
+    let checked = match reused {
         Some((types, expanded)) if !retained::verifying() => contract_types::Checked {
             file,
             types,
             expanded,
         },
         reused => {
-            let fresh =
+            let fresh = if verification {
+                contract_types::check_all_for_verification(
+                    file,
+                    contract_lower::tags::style,
+                    strings,
+                )
+            } else {
                 contract_types::check_all(file, mapped, contract_lower::tags::style, strings)
-                    .map_err(|all| {
-                        // Reused types where checking again refuses: stale.
-                        if reused.is_some() {
-                            retained::refused_fresh();
-                        }
-                        with_lint(each(all, hint))
-                    })?;
+            }
+            .map_err(|all| {
+                // Reused types where checking again refuses: stale.
+                if reused.is_some() {
+                    retained::refused_fresh();
+                }
+                with_lint(each(all, hint))
+            })?;
             if let Some((types, expanded)) = &reused {
                 retained::verify((&fresh.types, &fresh.expanded), (types, expanded));
             }

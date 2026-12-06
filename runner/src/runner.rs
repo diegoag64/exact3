@@ -1352,22 +1352,6 @@ impl<D: DataSource> Runner<D> {
         self.now_ms
     }
 
-    /// The plan site a view was instantiated from and the instance path to
-    /// it — the `for` keys and active arms crossed — for `layout <node>`
-    /// (LLP 1035.002 D6). `None` for a view the instance tree does not own.
-    pub fn site_of(&self, view: ViewId) -> Option<(NodesId, Vec<InstanceStep>)> {
-        self.tree.as_ref().and_then(|t| t.site(view))
-    }
-
-    /// [`Self::site_of`] for every view the instance tree owns, in one traversal.
-    pub fn sites_all(&self) -> Vec<(ViewId, NodesId, Vec<InstanceStep>)> {
-        self.tree.as_ref().map_or(vec![], |t| t.sites_all())
-    }
-
-    pub(crate) fn plan_site_of(&self, view: ViewId) -> Option<NodesId> {
-        self.ids.site(view)
-    }
-
     /// The event kinds a view handles, for a host that attaches listeners.
     pub fn handlers_of(&self, view: ViewId) -> Vec<EventKind> {
         let Some(node) = self
@@ -1466,6 +1450,7 @@ mod origin;
 mod pairs;
 #[cfg(test)]
 mod set_capture_tests;
+mod sites;
 #[cfg(test)]
 mod staged_tests;
 #[cfg(test)]

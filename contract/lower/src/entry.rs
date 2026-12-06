@@ -91,13 +91,18 @@ fn lower_for_port(
             span: checked.expanded.root.span,
         }]);
     }
-    let (mut asset_errors, mut asset_warnings) = asset_root
+    let (mut asset_errors, asset_warnings) = asset_root
         .filter(|_| !theme::retained::stops_at_retention())
         .map(|root| bundled::check(&checked.expanded.root.view, root))
         .unwrap_or_default();
     let mut text_styles = warnings::TextStyles::new();
     let selective = if compile_components && origin.is_none() {
-        crate::components::prepare(checked, warned.is_some().then_some(&mut asset_warnings))
+        crate::components::prepare(
+            checked,
+            capture != CaptureSites::Verification,
+            #[cfg(test)]
+            &mut crate::components::AdmissionWork::default(),
+        )
     } else {
         None
     };

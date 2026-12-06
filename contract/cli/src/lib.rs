@@ -51,6 +51,7 @@ mod orientationlock;
 mod package_views;
 pub mod picker;
 mod resolve;
+pub mod resolved_use;
 mod retained;
 pub mod root;
 mod shape_schema;
@@ -65,7 +66,8 @@ mod symbols;
 mod termination;
 pub use contract_analyze::SuggestionCheck;
 pub use properties::{
-    check_properties_path, check_suggestions_path, load_program, properties, tests,
+    check_properties_path, check_suggestions_path, load_program, load_program_for_verification,
+    properties, tests,
 };
 use termination::compile_file_warned;
 pub use termination::{
@@ -97,8 +99,8 @@ pub use logic::{
 };
 pub use manifest::{Activity, AuthManifest, Configuration, Manifest, Parameter, Widget};
 pub use map::{
-    compile_path_mapped_with_omissions, paint_row, plan_digest, DevelopmentLocation,
-    DevelopmentTable, SourceMap,
+    compile_path_mapped_with_omissions, contract_revision, contract_revision_label, paint_row,
+    plan_digest, ComponentLocations, DevelopmentLocation, DevelopmentTable, SourceMap,
 };
 pub use module_rust::module_rust;
 pub use preload::preload_expression;
@@ -418,8 +420,50 @@ pub fn compile_path(path: &Path) -> Result<Plan, CompileError> {
 }
 /// Compile a file with the development map of the nodes it produces.
 pub fn compile_path_mapped(path: &Path) -> Result<(Plan, SourceMap), CompileError> {
-    compile_path_source_mapped(path, &read_source(path)?)
+    if sources::is_verification_edit(path) {
+        compile_path_for_verification(path)
+    } else {
+        compile_path_source_mapped(path, &read_source(path)?)
+    }
 }
+/// Compile with declaration sites for verification, omitting component caller locations.
+pub fn compile_path_for_verification(path: &Path) -> Result<(Plan, SourceMap), CompileError> {
+    let source = read_source(path)?;
+    compile_path_warned(
+        path,
+        &source,
+        CaptureSites::Verification,
+        true,
+        contract_lower::Profile::Web,
+        None,
+    )
+    .map(|(plan, map)| {
+        let map = map.expect("verification requests a map");
+        debug_assert_eq!(
+            map.caller_record_count(),
+            0,
+            "verification omits caller records"
+        );
+        (plan, map)
+    })
+    .map_err(first)
+}
+
+/// Check and publish a token edit with verification's declaration-only capture.
+pub fn edit_design_token_for_verification(
+    app: &Path,
+    name: &str,
+    value: &str,
+    publish: impl FnOnce(Plan, SourceMap) -> Result<(), String>,
+) -> Result<exact_forma::FileEdit, String> {
+    // Only the edit's own checked compile captures for verification: what `publish` compiles
+    // is its caller's, an independent development engine included.
+    let publish = |plan, map| sources::outside_verification_edit(|| publish(plan, map));
+    sources::with_verification_edit(app, || {
+        forma_params::edit_design_token(app, name, value, publish)
+    })
+}
+
 fn read_source(path: &Path) -> Result<String, CompileError> {
     let read = sources::contract_text(path).map_or_else(|| std::fs::read_to_string(path), Ok);
     let src = read.map_err(|e| CompileError {

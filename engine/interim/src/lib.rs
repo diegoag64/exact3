@@ -22,7 +22,7 @@ pub use publication::ImagePublicationOwner;
 use publication::{PublicationClaim, Publisher};
 pub use record::{Declaration, Detail, Place};
 mod why;
-pub use why::Exclusion;
+pub use why::{Exclusion, SelectionMount};
 #[cfg(test)]
 mod token_tests;
 #[cfg(test)]
@@ -699,7 +699,12 @@ impl<S: Answering> Interim<S> {
             back_guard: reading.as_ref().map(|_| &read as &dyn Fn(u32, u32) -> bool),
             ..facts
         };
-        self.scene.walk(runner.kernel(), &facts).map(Some)
+        let tables = self.scene.walk(runner.kernel(), &facts)?;
+        #[cfg(debug_assertions)]
+        if let Some(visits) = self.map.as_ref().and_then(|map| map.visits()) {
+            visits.set(visits.get() + tables.items.len());
+        }
+        Ok(Some(tables))
     }
     /// The links a runner of this session is built with: under a native host, with its check
     /// of each commit's tree.
@@ -770,18 +775,6 @@ impl<S: Answering> Interim<S> {
             }
         }
         Ok(out)
-    }
-    fn site(&mut self, node: Node) -> Option<Site> {
-        let runner = self.runner.as_ref()?;
-        let at = build::At::Node(runner.site_of(node)?.0 .0 as usize);
-        let source = self.map.as_ref()?.at(at, &mut self.at.files)?;
-        let style: Json = serde_json::from_str(&agent::node(runner, node)).ok()?;
-        let tokens = style["style"]
-            .as_object()?
-            .iter()
-            .filter_map(|(k, v)| Some((k.clone(), v["token"]["text"].as_str()?.into())))
-            .collect();
-        Some(Site { source, tokens })
     }
 }
 #[inline(never)]

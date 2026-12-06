@@ -1214,7 +1214,7 @@ pub fn check_declarations(
 /// Check a file: shared declarations, then every component. The first
 /// refusal, as [`check_all`] orders them.
 pub fn check(file: &File, style_attr: fn(&str) -> bool) -> Result<Checked<'_>, TypeError> {
-    check_with_sites(file, false, style_attr, None).map_err(|mut all| all.swap_remove(0))
+    check_with_sites(file, (false, true), style_attr, None).map_err(|mut all| all.swap_remove(0))
 }
 
 /// Check a file and report every independent refusal (at most
@@ -1227,12 +1227,21 @@ pub fn check_all(
     style_attr: fn(&str) -> bool,
     strings: Option<Arc<strings::Strings>>,
 ) -> Result<Checked<'_>, Vec<TypeError>> {
-    check_with_sites(file, mapped, style_attr, strings)
+    check_with_sites(file, (mapped, true), style_attr, strings)
+}
+
+/// Check with declaration provenance and ownership identities, omitting caller spans.
+pub fn check_all_for_verification(
+    file: &File,
+    style_attr: fn(&str) -> bool,
+    strings: Option<Arc<strings::Strings>>,
+) -> Result<Checked<'_>, Vec<TypeError>> {
+    check_with_sites(file, (true, false), style_attr, strings)
 }
 
 fn check_with_sites(
     file: &File,
-    capture_sites: bool,
+    (capture_sites, capture_callers): (bool, bool),
     style_attr: fn(&str) -> bool,
     strings: Option<Arc<strings::Strings>>,
 ) -> Result<Checked<'_>, Vec<TypeError>> {
@@ -1299,7 +1308,11 @@ fn check_with_sites(
     // child's own declarations, lifted in — what lowering will lower.
     // A use that cannot be expanded is refused and left out; the rest of the
     // root is still checked, what it lacked reading as `?`.
-    let (mut expanded, refused) = contract_syntax::expand_checked(&called, capture_sites);
+    let (mut expanded, refused) = if capture_callers {
+        contract_syntax::expand_checked(&called, capture_sites)
+    } else {
+        contract_syntax::inline::expand_checked_for_verification(&called)
+    };
     for e in refused {
         sink.push(TypeError {
             id: e.id,

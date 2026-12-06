@@ -147,6 +147,8 @@ grow = [
   [172, "Wire live UIKit transform and CADisplayLink sampling in GestureBridge and on-demand gestures staticlib in apple/tool (LLP 1215.002)."],
   [24, "Allow gesture-attached SceneBox hit-testing via hasGestureBridge, enable multitouch on attached gesture views, and skip prebuilt catalogue check for on-demand gesture builds (LLP 1215.002)."],
   [112, "Merging main meets the account lane's 411 qualified lines (account admission, origin start refusals, selection); this pass adds none."],
+  [7, "Check the mounted Contract revision before resolving a native position."],
+  [14, "Merge with main: the native-position revision check and main's Apple growth both used the base's 146 unused lines; this lane's part is 14."],
 ]
 
 [[piece]]
@@ -163,6 +165,18 @@ grow = [
     [15, "Refuse relative data paths, special files and dangling links before startup creates anything."],
     [170, "Merge main: both sides spent the 246 lines the row held below its base, 157 over; 12 refuse a symbolic link to nothing among a data path's missing ancestors, and 1 lists the VM's logging table among the runtime's statics."],
     [43, "Wire account-scoped origin startup, admission, and carrier handoff after merging main (LLP 1172.026.006)."],
+    [149, "Checked component argument edits keep the authored use through selection and replay."],
+    [186, "Held selections retain the caller revision and typed edits replay their checked declaration addresses."],
+    [119, "Held shared selections check the source graph and verification replay omits caller locations."],
+    [163, "Shared lookup checks publication revisions, refusals name public sources, and verification replay omits caller locations."],
+    [214, "Bind lookup to the active carrier and rebind held selections using their saved caller text."],
+    [108, "Resolve lookups at the mounted carrier and retain proof of enclosing callers across source revisions."],
+    [121, "Prove authored identity across revisions and rebind mounted ordinals in one traversal."],
+    [50, "Check the mounted source snapshot and resolve held callers independently of visibility."],
+    [82, "Bind selections to the mounted plan and preserve verification capture through collection replay."],
+    [143, "Held edits prove their node and keep their own selection, replay cites mounts by the rebuilt plan, and argument edits replay as their splice."],
+    [167, "Merge with main: the held-edit and lookup growth and main's session-path growth both used the base's 246 unused lines; this lane's part is 167."],
+    [97, "Merge with main: thread CompileMode through startup::prepare and PreparedCollection::compile_in, and reconcile the base slack spent by both branches."],
 ]
 
 [[piece]]
@@ -213,6 +227,12 @@ grow = [
   [97, "A tab whole render reads untouched windows' panel facts through the hook instead of previewing their rows (84 lines, with the window selection split into its own module), the selection-cells seed (11), and the 32-bit product selection at the merge (2)."],
   [112, "Add product-scoped terminal Links emitter (emit_terminal / emit_terminal_module), terminal image intrinsics/publication admission, and DataPath::released_calls (LLP 1211)."],
   [201, "Merging main meets the account lane's 437 lines (origin start refusals, account kept and link checks), 34 of them this pass's admitted-plan classification."],
+  [45, "Development lookup joins each shared node to its use and defers the authored locations."],
+  [-70, "Compact caller offsets replace the retained source reader and its lazy cache."],
+  [29, "Resolve mounted positions and absence explanations from the development table."],
+  [79, "Read mounted Contract revisions and retain lexical dependencies and plain mount traversal."],
+  [238, "Merge with main: the development lookup growth and main's Core growth both used the base's 252 unused lines; this lane's part is 238."],
+  [2, "Initialize contract_revision and instance in core-engine DevelopmentSites::node_site."],
 ]
 
 [[piece]]
