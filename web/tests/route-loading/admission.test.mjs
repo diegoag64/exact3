@@ -157,7 +157,7 @@ for (const dev of [false, true]) {
       await page.getByTestId('item').waitFor({timeout: 4000});
       assert.equal(await page.getByTestId('count').textContent(), '1', 'the request route reads the same counter');
       assert.deepEqual(documents, ['/']);
-    }, {init: () => { delete window.navigation; }});
+    }, {init: () => { delete window.NavigationPrecommitController; }});
   });
 }
 
@@ -375,7 +375,7 @@ test('the request kernel delivers nothing the cold page delivered', async () => 
   });
   assert.deepEqual(await delivered(s => s), ['1', '1', 'abc']);
   // Replaying the adopted input runs the cold document’s reader a second time.
-  const replay='patch(r,source);for(const [n]of controlEarly)if(n._input&&n.value!==n.defaultValue)n._input.call(n,{target:n,stopPropagation(){}});controlEarly=null;';
+  const replay='patch(r,source);const items=controlEarly;controlEarly=null;for(const [n]of items)if(n._input&&n.value!==n.defaultValue)n._input.call(n,{target:n,stopPropagation(){}});';
   assert.deepEqual(await delivered(s => s.replace(leaveEarly, replay)), ['1', '2', 'abc']);
   console.info('A kernel that delivers again is refused');
 });

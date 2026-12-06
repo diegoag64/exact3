@@ -2,36 +2,36 @@
   "apps/web-fixture/turn-shop": {
     "files": {
       "404.html": {
-        "raw": 48173,
-        "sha256": "ee33c66cf1718a6553d840865a4b0668046a7abee64b38a3fd7291026b9b8ad7"
+        "raw": 48675,
+        "sha256": "78d1a5e6e457447be6d130f18ba86719daa629d681ba7956b62020358c1738e9"
       },
       "cart/index.html": {
-        "raw": 50153,
-        "sha256": "ec97e37fa1d671f04b8b86afb34f16b300f63e43d3d307036be000e0d0abe7e9"
+        "raw": 50655,
+        "sha256": "1c69f5be41ef3ce050b0bc168f1965b3b2e8462053b985efa59b54fa94becd06"
       },
       "index.html": {
-        "raw": 50153,
-        "sha256": "7644a4b6d79cbabec25a6839f67c02d5efc61def4350cf759209cdc5f4b9e762"
+        "raw": 50655,
+        "sha256": "9d4092d16f787426ce48b2880089825480a7ac1062b442624cdf8c8a9df54c83"
       },
       "other/index.html": {
-        "raw": 50155,
-        "sha256": "3fa7c08044c094275a9a78831d26f70d185c3915a6f5202b3564d366e849b676"
+        "raw": 50657,
+        "sha256": "c29d8ddb903b3b60c8defa12df4a330f7f013c97d2c668639a755fa495d72ccb"
       },
       "routes.json": {
         "raw": 597,
         "sha256": "2b6e6d4e6d7fbaca6f0dcae96dde410a4ab233a6a7e61c6cc35dfb94b9cc1634"
       },
       "routes/1.html": {
-        "raw": 50165,
-        "sha256": "fded6ac8ad4af06db8772a0732767728dd9ac1bc12371023ec820ee0167e0424"
+        "raw": 50667,
+        "sha256": "97e4d682c2f079d521cfcfdb0578acea1e56a420d1b1aeebc8f80cdb319874e2"
       },
       "routes/2.html": {
-        "raw": 50309,
-        "sha256": "7381ae6b9c348203ea78782d65a0b71c044d2294f236489969a0f35480b1f6e0"
+        "raw": 50811,
+        "sha256": "347eeb369f7d92127896c89b1026d7b7256e304eee037bc60065e89da9533ea3"
       },
       "search/index.html": {
-        "raw": 50157,
-        "sha256": "6310d66aac661379b50f9ed52b1f5931758dd02f40ebd695e8476203bb30ff0b"
+        "raw": 50659,
+        "sha256": "e2d82e867a99bbe51bd0d5a246d170df8cef83f2d83db505f1552057c302832b"
       }
     },
     "inputs_sha256": "4ba3421559ee726befdbe5e3b2067691ef9abe67c50b8f9d88e02ed7a37e479c"

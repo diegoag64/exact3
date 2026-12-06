@@ -238,7 +238,7 @@ used	opcode.Unit	465
 used	opcode.Unwrap	159
 used	pool.code	94186
 used	pool.data	485
-used	pool.strings	7502
+used	pool.strings	7505
 used	prop.accessibilityBusy	5
 used	prop.accessibilityChecked	20
 used	prop.accessibilityControls	25
@@ -377,9 +377,10 @@ used	stdlib.push	36
 used	stdlib.range	19
 used	stdlib.replace	4
 used	stdlib.replaceAll	2
+used	stdlib.reset	1
 used	stdlib.round	4
 used	stdlib.searchParam	4
-used	stdlib.select	19
+used	stdlib.select	18
 used	stdlib.slice	17
 used	stdlib.sortBy	3
 used	stdlib.split	2
@@ -508,6 +509,7 @@ used	table.mutations	28
 used	table.nodes	3713
 used	table.params	313
 used	table.query_params	4
+used	table.redirects	2
 used	table.regions	598
 used	table.resources	97
 used	table.routes	162

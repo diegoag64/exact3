@@ -273,7 +273,7 @@ extension SessionView: UINavigationControllerDelegate, UIAdaptivePresentationCon
       let guarded = item.entries.contains { $0.backGuarded }
       nav.isModalInPresentation = guarded
       switch item.presentation {
-      case .fullScreen:
+      case .fullscreen:
         nav.modalPresentationStyle = .fullScreen
       default:
         nav.modalPresentationStyle = .pageSheet

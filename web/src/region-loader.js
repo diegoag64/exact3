@@ -10,6 +10,7 @@ const regionDoor=event=>{
   regionState.entry=location.pathname+location.search;
   regionState.depart={key:navigation.currentEntry?.key,state:navigation.currentEntry?.getState(),focus:dp,window:[scrollX,scrollY]};
   event.intercept({focusReset:'manual',async handler(){
+    let loaded=false;
     try{
     /*redirect{*/const source=regionTarget(regionState.entry.split('?')[0]);
     const clickPath=regionPaths[name],sourcePath=regionPaths[source];
@@ -20,6 +21,7 @@ const regionDoor=event=>{
     /*}redirect*/
     /*redirect{*//*region.redirects*//*}else{*//*}redirect*/
     const [kernel,...initial]=await Promise.all(/*redirect{*/[continuation,clicked,current]/*}else{*/[get(/*region.kernel*/),/*literal{*/get(regionPaths.get(name)),get(regionPaths.get(regionTarget(regionState.entry.split('?')[0])))/*}else{*/get(regionPaths[name]),get(regionPaths[regionTarget(regionState.entry.split('?')[0])])/*}literal*/]/*}redirect*/);
+    loaded=true;
     event.signal.throwIfAborted();
     /*redirect{*/const prepare=kernel.default;
     const requests=new Map(),fetchCode=path=>{
@@ -36,6 +38,6 @@ const regionDoor=event=>{
     /*}else{*/const activate=kernel.default({r,regionState,destination:url.pathname+url.search,regionInitial:initial,signal:event.signal,regionFallback});
     navigation.removeEventListener('navigate',regionDoor);
     activate();/*}redirect*/
-    }catch(error){regionFallback(event,error);}
+    }catch(error){if(loaded)regionFallback(event,error);if(!event.signal.aborted&&regionState.entry){const entry=regionState.entry,st=regionState.depart?.state??null;navigation.addEventListener('navigateerror',()=>{if(location.pathname+location.search!==entry){regionState.native=true;try{history.replaceState(st,'',entry);}finally{regionState.native=false;}}},{once:true});}throw error;}
   }});};
 navigation.addEventListener('navigate',regionDoor);

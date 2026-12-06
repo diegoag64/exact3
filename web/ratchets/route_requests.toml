@@ -9,8 +9,8 @@
 # Resource replies preserve the original commit verdict through failure settlement.
 # A development launch script counts the errors it catches: 36 raw bytes more on each development launch document.
 
-# Static <meta http-equiv="Content-Security-Policy"> and O(1) tab lookup update ceilings (LLP 1210.004 D3).
-# Compiled route codec #fragment support (LLP 1210.004 D2): +25 B raw, ~+10-40 B Brotli.
+# Static <meta http-equiv="Content-Security-Policy"> and O(1) tab lookup update ceilings (LLP 1212 D4).
+# Compiled route codec #fragment support (LLP 1212 D4): +25 B raw, ~+10-40 B Brotli.
 [route_requests.control.development]
 "index.html" = [51167, 14659]
 "protected/index.html" = [50882, 14627]

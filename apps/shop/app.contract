@@ -10,6 +10,8 @@ routes nav
     product "/product/:handle"
   tab search "/search"
   tab cart "/cart"
+  redirect "/collections/:handle" -> collection
+  redirect "/products/:handle" -> product
 
 source homeRequest(operationName: string, query: string, variables: NoVariables) as shape HomeData
   url "https://shop.example/api"
@@ -217,7 +219,7 @@ component App
       case none
         alertText = "The quantity could not be updated."
   action shop
-    nav = select(nav, "home")
+    nav = reset(nav, path("home"))
 
   view
     main viewport-fit="cover" navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow testId="app"

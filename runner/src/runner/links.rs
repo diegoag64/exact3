@@ -341,7 +341,10 @@ fn requirements(p: &Plan) -> Required {
             || !p.resources.is_empty(),
         router: p.router.is_some(),
         lists,
-        components: !p.component_defs.is_empty(),
+        components: !p.component_defs.is_empty()
+            || !p.route_params.is_empty()
+            || !p.redirects.is_empty()
+            || !p.route_guards.is_empty(),
         // A seek command in a plan with no list is refused as a missing list, as it was.
         seek: seek && lists,
         canvas: node(Canvas),

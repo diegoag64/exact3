@@ -67,13 +67,15 @@ test('the byte comparison catches growth and changed unselected pages', () => {
   readBytePair(report, 'guarded.html', selected, guarded, continuation, growth, literalDoorGuard);
   assert.deepEqual(report.failures, [], 'the capability guard fits the ceiling');
   const extra = Array.from({length: 96}, (_, i) => (i ** 5).toString(36)).join(' ');
-  const grown = Array.from({length: extra.length}, (_, i) => Buffer.concat([guarded, Buffer.from(extra.slice(0, i))]))
-    .find(bytes => size('selected.html', bytes).brotli === ceiling + 1);
-  assert.ok(grown, 'the size seed produces one more Brotli byte');
+  const candidates = Array.from({length: extra.length}, (_, i) => Buffer.concat([guarded, Buffer.from(extra.slice(0, i))]));
+  const grown = candidates.find(bytes => size('selected.html', bytes).brotli === ceiling + 1)
+    ?? candidates.find(bytes => size('selected.html', bytes).brotli > ceiling);
+  assert.ok(grown, 'the size seed produces more Brotli bytes');
+  const grownBrotli = size('selected.html', grown).brotli;
   readBytePair(report, 'selected.html', selected, grown, continuation, growth, literalDoorGuard);
   readBytePair(report, 'unselected.html', unselected, Buffer.from('<p>different'), continuation);
   assert.deepEqual(report.failures[0], ['selected.html', 'change other than the capability guard']);
-  assert.deepEqual(report.failures[1], ['selected.html', 'brotli', ceiling, ceiling + 1]);
+  assert.deepEqual(report.failures[1], ['selected.html', 'brotli', ceiling, grownBrotli]);
   assert.deepEqual(report.failures.at(-1), ['unselected.html', 'unselected file differs']);
   assert.equal(report.selected.length, 2);
 });

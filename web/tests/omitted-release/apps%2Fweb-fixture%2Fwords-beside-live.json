@@ -2,24 +2,24 @@
   "apps/web-fixture/words-beside-live": {
     "files": {
       "404.html": {
-        "raw": 37083,
-        "sha256": "e331c4832ee13cbb5497f91e6f1f4b00545f33d91480950ff51d62fa426dfb56"
+        "raw": 37142,
+        "sha256": "a8ec9edc233e66ee04d72ea03b6e3edae0c17e44fcc5bea36f95868c0100d5cc"
       },
       "about/index.html": {
-        "raw": 37094,
-        "sha256": "94ee66f885cfbaea432676fd1dad74f4cb7ae5c2d1b7d3ee54e2f18f64361252"
+        "raw": 37153,
+        "sha256": "ea5ed18719da8ee6ea16cec407763d1f4ee5a5a8d46e3d9aef615d276cc51e43"
       },
       "index.html": {
-        "raw": 38990,
-        "sha256": "6b410ae8633d331e8bffa42a0333567430218449acc7d3d8c90c29475f527339"
+        "raw": 39049,
+        "sha256": "8ca1b23ad4d45ab5206e32f485bd249146cc65dd1985633a002ff4d3f3e2fb40"
       },
       "routes.json": {
         "raw": 238,
         "sha256": "bb3a2cdf46299dbbf21af1c7682db8d2417c3aa19b61bbd5bb73196bfa85b726"
       },
       "routes/2.html": {
-        "raw": 39944,
-        "sha256": "93ef8b9f809ee8db6ddc21dc6643c89e43b7cea65509c2c920f76b95a61cac5f"
+        "raw": 40003,
+        "sha256": "721f777c24d4de187e8a7002e1bf47e2775a892843573dc7b31ce4d04405604e"
       }
     },
     "inputs_sha256": "d11810389f4a2e6779e591eb6c40ac60b6f3c6b23bffbbef4c72b29b35dfb3ba"

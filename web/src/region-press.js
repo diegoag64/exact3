@@ -13,6 +13,7 @@ const door=e=>{
   regionState.entry=location.pathname+location.search;
   regionState.depart={key:navigation.currentEntry?.key,state:navigation.currentEntry?.getState(),focus:dp,window:[scrollX,scrollY]};
   e.intercept({focusReset:'manual',async handler(){
+    let loaded=false;
     try{
     const hold=(path,load)=>(held.add(path),load.finally(()=>held.delete(path)));
     /*redirect{*/const get=path=>hold(path,read(path,rows[path],e.signal)),[clickPath,sourcePath]=need;
@@ -23,6 +24,7 @@ const door=e=>{
     /*redirect{*//*region.redirects*//*}else{*//*}redirect*/
     const /*single{*/[kernel,text]/*}else{*/[kernel,...initial]/*}single*/=await Promise.all(/*redirect{*/[continuation,clicked,current]/*}else{*/need.map(get)/*}redirect*/);
     /*single{*/const initial=[text,text];/*}else{*//*}single*/
+    loaded=true;
     e.signal.throwIfAborted();
     /*redirect{*/const prepare=kernel.default;
     const requests=new Map(),fetchCode=path=>{
@@ -39,7 +41,7 @@ const door=e=>{
     /*}else{*/const activate=kernel.default({r,regionState,destination:url.pathname+url.search,regionInitial:initial,signal:e.signal,regionFallback});
     press('removeEventListener');rows.length=0;
     activate();/*}redirect*/
-    }catch(error){regionFallback(e,error);}
+    }catch(error){if(loaded)regionFallback(e,error);if(!e.signal.aborted&&regionState.entry){const entry=regionState.entry,st=regionState.depart?.state??null;navigation.addEventListener('navigateerror',()=>{if(location.pathname+location.search!==entry){regionState.native=true;try{history.replaceState(st,'',entry);}finally{regionState.native=false;}}},{once:true});}throw error;}
   }});};
 const warm=e=>{if(!e.isTrusted||e.key!='Enter'&&e.button!=0||navigator.connection?.saveData)return;try{const a=e.target.closest('a');if(a?.origin!==location.origin||a.closest('[hidden]')||!a.checkVisibility())return;const name=target(a.pathname);/*redirect{*/const path=name?.[1];if(!path)return;const w=rows[path]=read(path);w.catch(()=>rows[path]=0)/*}else{*/if(!name)return;const w=name[2]=read(name[1]);w.catch(()=>name[2]=0)/*}redirect*/}catch{}};
 const press=m=>{navigation[m]('navigate',door);r[m]('keydown',warm);r[m]('pointerdown',warm)};press('addEventListener');

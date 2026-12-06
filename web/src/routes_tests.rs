@@ -412,7 +412,7 @@ fn check_route_source_contract(
     violations
 }
 
-/// Source-contract test (LLP 1210.004 D2):
+/// Source-contract test (LLP 1212 D4):
 /// - zero `precommitHandler` / `NavigationPrecommitController` references in `web/src/`
 /// - zero `exact_route::canonical` in `web/src/routes.rs`
 /// - `web/src/route-url.js`, `host/web-js/router.js`, and `host/web/navigation/routes.js` deleted

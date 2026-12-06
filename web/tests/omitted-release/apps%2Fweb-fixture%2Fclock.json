@@ -2,16 +2,16 @@
   "apps/web-fixture/clock": {
     "files": {
       "404.html": {
-        "raw": 25663,
-        "sha256": "b5770d902bc26bd0448e0a99aad369b0427dbd1647f9448cd0200b01d33180c5"
+        "raw": 25726,
+        "sha256": "cca6cc547087434a260fcd5919930d12ec72fe136ca7647ca3fd7e5161231a9b"
       },
       "away/index.html": {
-        "raw": 25709,
-        "sha256": "8919915550bb0ca50bb7f2b87b53e739e5d313f6b75be947f45681e3c83e7901"
+        "raw": 25772,
+        "sha256": "47f953ffba5e6cb856759c6996b37fce0e53c3c4eb88309b09716922d5f0737a"
       },
       "index.html": {
-        "raw": 27354,
-        "sha256": "1f5eee594fd2cd09fb7df08c07dea43103f8595399ef693ac736f8b5f5da7c92"
+        "raw": 27417,
+        "sha256": "c68d79711e863954e99a60e41b4dda6a4c26f0ed8fe99f074cab2693e6d22572"
       },
       "routes.json": {
         "raw": 179,

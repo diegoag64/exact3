@@ -1,4 +1,4 @@
-//! Compiled per-app typed URL, static-redirect, and synchronous-guard codec (LLP 1210.004 D2).
+//! Compiled per-app typed URL, static-redirect, and synchronous-guard codec (LLP 1212 D4).
 //!
 //! Replaces the legacy comment-macro `route-url.js` template by emitting one compact JavaScript
 //! codec directly from the validated route IR. Supports `#fragment` (aligned with

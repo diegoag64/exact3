@@ -2,34 +2,34 @@
   "apps/shop": {
     "files": {
       "404.html": {
-        "raw": 276552,
-        "sha256": "bd80fe756aff29e692495b0575acffe0eabd37b2f8c24f8e60f52ca35ec73c55"
+        "raw": 277878,
+        "sha256": "1c92a77bb780ef7db36eef8bb1bc1fa4894d19161ccf3e4ec9aec99e9e4882b7"
       },
       "cart/index.html": {
-        "raw": 273877,
-        "sha256": "8fac8b2e42251b2101341d16fa7076bd39115cc6175a72e6f06d07bd677721b9"
+        "raw": 275203,
+        "sha256": "632623d4b6a222d16b80cd3b15e965c3e421ee9a5b2881eed80c11a6e8d48ebf"
       },
       "index.html": {
-        "raw": 274990,
-        "sha256": "81e70c1a5e2e8fb506cef2aff467737a22fc0e6aa8423485621c276d9aba88e1"
+        "raw": 276316,
+        "sha256": "fab65e001951274dff5f73b9c68e571cc22d755823de6a7d088dfd0d7de60c54"
       },
       "routes.json": {
         "raw": 450,
         "sha256": "d0299c6e2d68b0bda1da45d5d4ebcad2338769edbc7ee4104ad20023cc2b1876"
       },
       "routes/1.html": {
-        "raw": 284090,
-        "sha256": "dbea5b39b57c40860fd4c62afbbbc1bb27dc7ab3243c9eeb980bfcfbefde9f92"
+        "raw": 285416,
+        "sha256": "e1d73c842f5f8c9cc8ba345595f621cc289c997fe722bb343b785a076fa9d833"
       },
       "routes/2.html": {
-        "raw": 276777,
-        "sha256": "7f9bb60dd14d711070fa27782674fc3b6ce6c6fdb1c7013b0f3f4003832e5256"
+        "raw": 278103,
+        "sha256": "a523bef4bbbd788633ceea8a3bf299c7611dbfb06f5c4f6246667b7428c0c9f1"
       },
       "search/index.html": {
-        "raw": 275159,
-        "sha256": "e172ee82bef49f3dc99e5ce86650317ac94447d4812b89e83e956dca1603aba0"
+        "raw": 276485,
+        "sha256": "ae9548bb83b2d11483d1ec5788a06d495192732f7d878327294e123496e67a84"
       }
     },
-    "inputs_sha256": "5440e4092cedab66cfac61f7b0258225171bd5903edab7d9507f543d0c979d31"
+    "inputs_sha256": "e1981b9a539a9f7f9a52ae27393d8d3287db2db6489a78d2f05320687561a659"
   }
 }

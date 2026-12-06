@@ -1,5 +1,5 @@
 // DOM projection, bar marking, title, and sheet helpers retained after retiring
-// the legacy duplicate web router (LLP 1210.004 D2).
+// the legacy duplicate web router (LLP 1212 D4).
 import { viewChildren, unwrapListItem } from "./lists.js";
 import { fold, launched } from "./environment.js";
 
@@ -301,7 +301,7 @@ export function pageTitle(said = saidTitle) {
   if (document.title !== title) document.title = title;
 }
 
-// Legacy history router retired per LLP 1210.004 D2; stateless projection adapter kept for host/web-js compatibility.
+// Legacy history router retired per LLP 1212 D4; stateless projection adapter kept for host/web-js compatibility.
 const queue = [];
 let root = null, log = () => {}, pop = null, last = null;
 const commit = () => {};

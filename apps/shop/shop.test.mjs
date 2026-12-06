@@ -219,6 +219,24 @@ describe('shop publication', () => {
     for (const list of lists) {
       test(`${mode}: Retry repeats the failed ${list.file} page and appends its cards`, () => paging(mode, list), 20_000);
     }
+
+    test(`${mode}: Start shopping resets Home tab to root from a deep collection stack`, async () => {
+      await visit(mode, '/', (name, variables) => {
+        if (name === 'Home') return {json: {data: read('home')}};
+        if (name === 'CollectionProducts') return {json: {data: read('collection-1')}};
+        return {json: {data: read('product-breakwater')}};
+      }, async page => {
+        await shown(page, 'best-seller-0', 'Breakwater Jacket');
+        await page.getByTestId('collection-chip-0').click();
+        await shown(page, 'product-card-0', 'Hearthline Jacket');
+        expect(new URL(page.url()).pathname).toBe('/collection/outer-layers');
+        await page.getByTestId('tab-cart').click();
+        await shown(page, 'cart-empty', 'Your cart is empty');
+        await page.getByTestId('start-shopping').click();
+        await shown(page, 'best-seller-0', 'Breakwater Jacket');
+        expect(new URL(page.url()).pathname).toBe('/');
+      });
+    }, 20_000);
   }
 
   for (const list of lists) {

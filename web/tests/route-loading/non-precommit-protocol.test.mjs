@@ -1,4 +1,4 @@
-// Non-precommit cold navigation protocol tests (LLP 1210.004 D2 item 2).
+// Non-precommit cold navigation protocol tests (LLP 1212 D4).
 // Exercises static redirects, synchronous `when` guards, `traverse` (Back/Forward) in-place
 // replacement, dynamic post-commit redirects, and chunk-load failure fallback with zero
 // `precommitHandler` or `NavigationPrecommitController` dependency.
@@ -63,7 +63,7 @@ function makeNavigationHarness(initialUrl) {
         preventDefault() { prevented = true; },
         intercept(options) {
           if (Object.hasOwn(options, 'precommitHandler')) {
-            throw new Error('precommitHandler is forbidden by LLP 1210.004 D2');
+            throw new Error('precommitHandler is forbidden by LLP 1212 D4');
           }
           interceptCalls.push({navigationType, keys: Object.keys(options)});
           intercepted = options;
@@ -104,7 +104,7 @@ function makeNavigationHarness(initialUrl) {
   return api;
 }
 
-describe('non-precommit cold navigation protocol (LLP 1210.004 D2)', () => {
+describe('non-precommit cold navigation protocol (LLP 1212 D4)', () => {
   test('source files contain zero precommitHandler / NavigationPrecommitController and legacy routers are deleted', () => {
     const walk = dir => readdirSync(dir, {withFileTypes: true}).flatMap(entry => {
       const full = join(dir, entry.name);

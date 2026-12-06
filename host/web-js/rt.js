@@ -934,7 +934,7 @@ export { onResize, onIntersect } from './observers.js';
 export { decorationRecord, atomFacesRecord } from './shape.js';
 // ---------------------------------------------------------------- the roster (runner/src/stdlib.rs)
 export * from './roster.js'; // the roster's pure entries
-// Legacy duplicate JS router retired (LLP 1210.004 D2); pure pattern helpers stay in route-pattern.js.
+// Legacy duplicate JS router retired (LLP 1212 D4); pure pattern helpers stay in route-pattern.js.
 export { canonical, locationOf, segmentOf, routes, routeAt, routeMatches, Routes } from './route-pattern.js';
 const retiredRouter = name => () => { throw new Refusal(`legacy host/web-js router (${name}) is retired; use exact-static-web compiled route codec`); };
 export const routerValid = () => true;

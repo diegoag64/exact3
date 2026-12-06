@@ -2,16 +2,16 @@
   "apps/web-fixture/list-window": {
     "files": {
       "404.html": {
-        "raw": 41423,
-        "sha256": "3af436c654c6607e6c21e5386073885decfd602b5e351bdb576be06818d558b7"
+        "raw": 41951,
+        "sha256": "0814d2844fd8e055da2e8ccdebbb9c9af21f372d182fa36f2d991f650ca99b7a"
       },
       "detail/index.html": {
-        "raw": 40056,
-        "sha256": "bcd73eb3fc09d9f2a0b1ddcfd0269c554ec708f0ce59a448197dec5cccdd42d3"
+        "raw": 40584,
+        "sha256": "6167372c99cfa427d91452c7a6488aedb85a843a7b7340d8c418727b88a34e62"
       },
       "index.html": {
-        "raw": 41423,
-        "sha256": "3af436c654c6607e6c21e5386073885decfd602b5e351bdb576be06818d558b7"
+        "raw": 41951,
+        "sha256": "0814d2844fd8e055da2e8ccdebbb9c9af21f372d182fa36f2d991f650ca99b7a"
       },
       "routes.json": {
         "raw": 193,
