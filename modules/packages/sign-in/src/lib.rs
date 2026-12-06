@@ -5,6 +5,8 @@
 //! using only Sign in with Apple links zero Google provider code or grants (P9).
 #![forbid(unsafe_code)]
 
+pub mod native;
+
 #[cfg(test)]
 mod tests;
 
@@ -16,6 +18,18 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 pub const PACKAGE_ID: &str = "@exact/sign-in";
+
+/// Required by the `google` slice: the server (web) OAuth client the slice's grant names.
+pub const GOOGLE_SERVER_CLIENT_ID_KEY: &str = "google.serverClientId";
+
+/// Optional `google` slice key: the iOS OAuth client the default iOS presenter runs
+/// `ASWebAuthenticationSession` under, through its reversed-client-id redirect. The schema
+/// lists required keys only, so this key stays out of `required_config_keys`; without it the
+/// default iOS presenter refuses the call and an injected bridge is unaffected.
+pub const GOOGLE_IOS_CLIENT_ID_KEY: &str = "google.iosClientId";
+
+/// The optional config keys each slice reads, beside its `required_config_keys`.
+pub const OPTIONAL_CONFIG_KEYS: &[(&str, &str)] = &[("google", GOOGLE_IOS_CLIENT_ID_KEY)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -50,6 +64,7 @@ pub enum SignInError {
     },
     NonceMismatch,
     InvalidNonce,
+    Unavailable(String),
     UnsupportedOnTarget(Target),
 }
 
@@ -182,8 +197,11 @@ pub fn schema() -> ModuleSchema {
                     name: "signin.google".into(),
                 }],
                 contributions: vec![],
-                required_config_keys: vec!["google.serverClientId".into()],
-                doc: "Native Sign in with Google capability slice.".into(),
+                required_config_keys: vec![GOOGLE_SERVER_CLIENT_ID_KEY.into()],
+                doc: "Native Sign in with Google capability slice. Optional config key \
+                      google.iosClientId names the iOS OAuth client the default iOS \
+                      presenter needs."
+                    .into(),
             },
         ],
         providers: vec![ProviderDecl {

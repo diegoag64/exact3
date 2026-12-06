@@ -1,5 +1,91 @@
 use super::*;
+use crate::native::{FinishRefreshError, ForeignRefreshFlight, OAuthEdge, UnboundOAuthEdge};
 use exact_module_schema::codegen::generate_typescript_dts;
+
+struct TestOAuthEdge {
+    issuer: String,
+    exchange_count: u64,
+    refresh_exchange_count: u64,
+    revoked_count: u64,
+    seen_states: Vec<String>,
+    seen_verifiers: Vec<String>,
+    destroyed: bool,
+}
+
+impl TestOAuthEdge {
+    fn new(issuer: impl Into<String>) -> Self {
+        Self {
+            issuer: issuer.into(),
+            exchange_count: 0,
+            refresh_exchange_count: 0,
+            revoked_count: 0,
+            seen_states: Vec::new(),
+            seen_verifiers: Vec::new(),
+            destroyed: false,
+        }
+    }
+
+    fn refresh_exchange_count(&self) -> u64 {
+        self.refresh_exchange_count
+    }
+
+    fn revoked_count(&self) -> u64 {
+        self.revoked_count
+    }
+}
+
+impl OAuthEdge for TestOAuthEdge {
+    fn exchange_code(
+        &mut self,
+        _authorize_url: &str,
+        code_verifier: &str,
+        expected_state: &str,
+        now_unix_secs: i64,
+    ) -> Result<(BTreeMap<String, String>, TokenSet), OAuthError> {
+        let _ = pkce_s256_challenge(code_verifier)?;
+        self.seen_states.push(expected_state.into());
+        self.seen_verifiers.push(code_verifier.into());
+        self.exchange_count += 1;
+        let mut params = BTreeMap::new();
+        params.insert("state".into(), expected_state.into());
+        params.insert("code".into(), format!("auth-code-{}", self.exchange_count));
+        params.insert("iss".into(), self.issuer.clone());
+        let tokens = TokenSet {
+            access_token: format!("access-tok-{}", self.exchange_count),
+            refresh_token: Some(format!("refresh-tok-{}", self.exchange_count)),
+            id_token: None,
+            expires_at_secs: now_unix_secs + 3600,
+            rotation_epoch: 0,
+        };
+        Ok((params, tokens))
+    }
+
+    fn exchange_refresh(
+        &mut self,
+        _token_endpoint: &str,
+        _refresh_token: &str,
+        now_unix_secs: i64,
+    ) -> Result<TokenSet, OAuthError> {
+        self.refresh_exchange_count += 1;
+        let n = self.exchange_count + self.refresh_exchange_count;
+        Ok(TokenSet {
+            access_token: format!("access-tok-rot-{n}"),
+            refresh_token: Some(format!("refresh-tok-rot-{n}")),
+            id_token: None,
+            expires_at_secs: now_unix_secs + 3600,
+            rotation_epoch: 0,
+        })
+    }
+
+    fn revoke_token(&mut self, _revocation_endpoint: &str, _token: &str) -> Result<(), OAuthError> {
+        self.revoked_count += 1;
+        Ok(())
+    }
+
+    fn destroy(&mut self) {
+        self.destroyed = true;
+    }
+}
 
 fn sample_config() -> ProviderConfig {
     ProviderConfig {
@@ -155,4 +241,572 @@ fn seeded_refuses_rfc9207_mismatch_expired_token_without_date_and_premature_logo
         client.build_logout_url("myapp://done"),
         Err(OAuthError::RevocationRequiredBeforeLogout)
     );
+}
+
+#[test]
+fn native_oauth_host_matches_l1_parity_coalesces_refresh_redacts_debug_and_isolates_sessions() {
+    use crate::native::OAuthNativeHost;
+    use exact_module_door::lease::HostCoordinatorRegistry;
+    use exact_module_door::{
+        Binding, CallOrigin, DoorError, ModuleDoor, PermissionState, SessionGrants,
+    };
+    use exact_module_doubles::{compare_door_traces, L0Interpreter, L1SessionHost};
+
+    let l0 = L0Interpreter::new(schema());
+    assert!(l0.evaluate_operation("signIn").is_ok());
+    assert!(l0.evaluate_operation("refresh").is_ok());
+
+    let cfg = ProviderConfig {
+        issuer: "https://idp.exact.example".into(),
+        authorization_endpoint: "https://idp.exact.example/authorize".into(),
+        token_endpoint: "https://idp.exact.example/token".into(),
+        revocation_endpoint: Some("https://idp.exact.example/revoke".into()),
+        end_session_endpoint: Some("https://idp.exact.example/logout".into()),
+        client_id: "notes-app".into(),
+        redirect_uri: "exactapp://auth/cb".into(),
+        require_rfc9207_iss: true,
+        allow_lan_dev_http: false,
+    };
+    let origin = Origin::new("https", "idp.exact.example", 443);
+    let granted_origins = BTreeSet::from([origin.clone()]);
+
+    let make_door = |session_id: u64, binding: Binding| {
+        let mut grants = SessionGrants::default();
+        grants
+            .url_origins
+            .insert("net.fetch".into(), vec![origin.clone()]);
+        let mut door =
+            ModuleDoor::new(session_id, 1, Target::Ios, vec![schema()], grants, false).unwrap();
+        door.bind_package(
+            PACKAGE_ID,
+            "default",
+            binding,
+            BTreeSet::from(["protocol".into()]),
+            true,
+            PermissionState::Granted,
+        )
+        .unwrap();
+        door
+    };
+
+    // Canonical scenario under Binding::Double (L1SessionHost).
+    let mut coords_d = HostCoordinatorRegistry::default();
+    let mut door_d = make_door(1, Binding::Double);
+    let mut l1 = L1SessionHost::new(PACKAGE_ID, "default", Binding::Double, OAuthReducer);
+    l1.call(
+        &mut door_d,
+        &mut coords_d,
+        "signIn",
+        BTreeMap::from([("issuer".into(), json!("https://idp.exact.example"))]),
+        1,
+        CallOrigin::App,
+        false,
+        true,
+        None,
+    )
+    .unwrap();
+    l1.call(
+        &mut door_d,
+        &mut coords_d,
+        "refresh",
+        BTreeMap::from([("issuer".into(), json!("https://idp.exact.example"))]),
+        1,
+        CallOrigin::App,
+        false,
+        true,
+        None,
+    )
+    .unwrap();
+    door_d.destroy(&mut coords_d);
+
+    // Canonical scenario under Binding::Real (OAuthNativeHost).
+    let mut coords_r = HostCoordinatorRegistry::default();
+    let mut door_r = make_door(2, Binding::Real);
+    let mut native = OAuthNativeHost::new(
+        cfg.clone(),
+        TestOAuthEdge::new(&cfg.issuer),
+        granted_origins.clone(),
+        1_700_000_000,
+    );
+    let (signed, refreshed) = native
+        .run_canonical_scenario(&mut door_r, &mut coords_r)
+        .unwrap();
+    assert_ne!(signed["accessToken"], refreshed["accessToken"]);
+    assert!(native.is_destroyed());
+    compare_door_traces(door_d.trace(), door_r.trace()).unwrap();
+
+    // Single-flight refresh coalescing, zero Debug token leak, sign-out revocation, two-session isolation.
+    let mut coords_a = HostCoordinatorRegistry::default();
+    let mut coords_b = HostCoordinatorRegistry::default();
+    let mut door_a = make_door(10, Binding::Real);
+    let mut door_b = make_door(11, Binding::Real);
+    let mut host_a = OAuthNativeHost::new(
+        cfg.clone(),
+        TestOAuthEdge::new(&cfg.issuer),
+        granted_origins.clone(),
+        1_700_000_000,
+    );
+    let mut host_b = OAuthNativeHost::new(
+        cfg.clone(),
+        TestOAuthEdge::new(&cfg.issuer),
+        granted_origins,
+        1_700_000_000,
+    );
+
+    let tok_a = host_a
+        .sign_in(&mut door_a, &mut coords_a, 1, "https://idp.exact.example")
+        .unwrap();
+    let epoch_before = host_a.rotation_epoch();
+    let dbg = format!("{host_a:?}");
+    assert!(!dbg.contains(tok_a["accessToken"].as_str().unwrap()));
+    assert!(!dbg.contains("refresh-tok"));
+
+    // First refresh rotates epoch; second coalesced caller observing stale epoch reuses rotated token without second exchange.
+    let r1 = host_a
+        .refresh_coalesced(&mut door_a, &mut coords_a, 1, Some(epoch_before))
+        .unwrap();
+    let r2 = host_a
+        .refresh_coalesced(&mut door_a, &mut coords_a, 1, Some(epoch_before))
+        .unwrap();
+    assert_eq!(r1, r2);
+    assert_eq!(host_a.edge().refresh_exchange_count(), 1);
+
+    // Sign out revokes and clears refresh token.
+    host_a.sign_out().unwrap();
+    assert_eq!(host_a.edge().revoked_count(), 1);
+    assert!(matches!(
+        host_a.refresh_coalesced(&mut door_a, &mut coords_a, 1, None),
+        Err(DoorError::Custom { code, .. }) if code == "NoRefreshToken"
+    ));
+
+    // Destroying A leaves B live.
+    host_a.destroy(&mut door_a, &mut coords_a);
+    assert!(matches!(
+        host_a.sign_in(&mut door_a, &mut coords_a, 1, "https://idp.exact.example"),
+        Err(DoorError::SessionDestroyed { session_id: 10 })
+    ));
+    assert!(host_b
+        .sign_in(&mut door_b, &mut coords_b, 1, "https://idp.exact.example")
+        .is_ok());
+    host_b.destroy(&mut door_b, &mut coords_b);
+}
+
+#[test]
+fn seeded_oauth_refuses_ungranted_issuer_origin() {
+    use crate::native::OAuthNativeHost;
+    use exact_module_door::lease::HostCoordinatorRegistry;
+    use exact_module_door::{Binding, DoorError, ModuleDoor, PermissionState, SessionGrants};
+
+    let cfg = ProviderConfig {
+        issuer: "https://evil.example".into(),
+        authorization_endpoint: "https://evil.example/authorize".into(),
+        token_endpoint: "https://evil.example/token".into(),
+        revocation_endpoint: None,
+        end_session_endpoint: None,
+        client_id: "notes-app".into(),
+        redirect_uri: "exactapp://auth/cb".into(),
+        require_rfc9207_iss: true,
+        allow_lan_dev_http: false,
+    };
+    let mut coords = HostCoordinatorRegistry::default();
+    let mut door = ModuleDoor::new(
+        30,
+        1,
+        Target::Web,
+        vec![schema()],
+        SessionGrants::default(),
+        false,
+    )
+    .unwrap();
+    door.bind_package(
+        PACKAGE_ID,
+        "default",
+        Binding::Real,
+        BTreeSet::from(["protocol".into()]),
+        true,
+        PermissionState::Granted,
+    )
+    .unwrap();
+    let mut host = OAuthNativeHost::new(
+        cfg.clone(),
+        TestOAuthEdge::new(&cfg.issuer),
+        BTreeSet::new(),
+        1_700_000_000,
+    );
+    assert!(matches!(
+        host.sign_in(&mut door, &mut coords, 1, "https://evil.example"),
+        Err(DoorError::UrlScopeDenied { .. })
+    ));
+
+    // Unbound production edge honestly refuses without fabricating tokens.
+    let origin = Origin::new("https", "idp.exact.example", 443);
+    let mut ok_grants = SessionGrants::default();
+    ok_grants
+        .url_origins
+        .insert("net.fetch".into(), vec![origin.clone()]);
+    let mut door_u = ModuleDoor::new(31, 1, Target::Ios, vec![schema()], ok_grants, false).unwrap();
+    door_u
+        .bind_package(
+            PACKAGE_ID,
+            "default",
+            Binding::Real,
+            BTreeSet::from(["protocol".into()]),
+            true,
+            PermissionState::Granted,
+        )
+        .unwrap();
+    let mut ok_cfg = sample_config();
+    ok_cfg.issuer = "https://idp.exact.example".into();
+    ok_cfg.authorization_endpoint = "https://idp.exact.example/authorize".into();
+    ok_cfg.token_endpoint = "https://idp.exact.example/token".into();
+    ok_cfg.revocation_endpoint = Some("https://idp.exact.example/revoke".into());
+    let mut unbound = OAuthNativeHost::new(
+        ok_cfg,
+        UnboundOAuthEdge::default(),
+        BTreeSet::from([origin]),
+        1_700_000_000,
+    );
+    assert!(matches!(
+        unbound.sign_in(&mut door_u, &mut coords, 1, "https://idp.exact.example"),
+        Err(DoorError::Custom { code, .. }) if code == "Unavailable"
+    ));
+}
+
+#[test]
+fn oauth_csprng_pkce_epoch_fencing_revocation_origin_and_queue_cancel_no_deadlock() {
+    use crate::native::OAuthNativeHost;
+    use exact_module_door::lease::HostCoordinatorRegistry;
+    use exact_module_door::{Binding, DoorError, ModuleDoor, PermissionState, SessionGrants};
+
+    let origin = Origin::new("https", "idp.exact.example", 443);
+    let granted_origins = BTreeSet::from([origin.clone()]);
+    let mut grants = SessionGrants::default();
+    grants
+        .url_origins
+        .insert("net.fetch".into(), vec![origin.clone()]);
+    let mut coords = HostCoordinatorRegistry::default();
+    let mut door = ModuleDoor::new(50, 1, Target::Ios, vec![schema()], grants, false).unwrap();
+    door.bind_package(
+        PACKAGE_ID,
+        "default",
+        Binding::Real,
+        BTreeSet::from(["protocol".into()]),
+        true,
+        PermissionState::Granted,
+    )
+    .unwrap();
+
+    let cfg = ProviderConfig {
+        issuer: "https://idp.exact.example".into(),
+        authorization_endpoint: "https://idp.exact.example/authorize".into(),
+        token_endpoint: "https://idp.exact.example/token".into(),
+        revocation_endpoint: Some("https://idp.exact.example/revoke".into()),
+        end_session_endpoint: None,
+        client_id: "notes-app".into(),
+        redirect_uri: "exactapp://auth/cb".into(),
+        require_rfc9207_iss: true,
+        allow_lan_dev_http: false,
+    };
+
+    let mut host = OAuthNativeHost::new(
+        cfg.clone(),
+        TestOAuthEdge::new(&cfg.issuer),
+        granted_origins.clone(),
+        1_700_000_000,
+    );
+
+    // 1. OS CSPRNG generates independent, unpredictable 43-char state and PKCE code_verifier.
+    host.sign_in(&mut door, &mut coords, 1, "https://idp.exact.example")
+        .unwrap();
+    host.sign_in(&mut door, &mut coords, 1, "https://idp.exact.example")
+        .unwrap();
+    assert_eq!(host.edge().seen_states.len(), 2);
+    assert_eq!(host.edge().seen_verifiers.len(), 2);
+    assert_eq!(host.edge().seen_states[0].len(), 43);
+    assert_eq!(host.edge().seen_verifiers[0].len(), 43);
+    assert_ne!(host.edge().seen_states[0], host.edge().seen_states[1]);
+    assert_ne!(host.edge().seen_verifiers[0], host.edge().seen_verifiers[1]);
+    assert_ne!(host.edge().seen_states[0], host.edge().seen_verifiers[0]);
+    assert!(!host.edge().seen_states[0].starts_with("exact-oauth-st-"));
+
+    // 2. Admission::Queued cancellation prevents lease deadlock:
+    // Call 1 acquires the session lease via begin_refresh; call 2 gets Busy & cancels its waiter;
+    // Call 1 finishes and call 3 immediately acquires the lease without deadlocking!
+    let flight1 = host
+        .begin_refresh(&mut door, &mut coords, 1, None)
+        .unwrap()
+        .expect_err("expected in-flight refresh handle");
+    assert!(matches!(
+        host.refresh_coalesced(&mut door, &mut coords, 1, None),
+        Err(DoorError::Busy { .. })
+    ));
+    let fresh1 = host
+        .edge_mut()
+        .exchange_refresh(
+            flight1.token_endpoint(),
+            flight1.refresh_token(),
+            1_700_000_000,
+        )
+        .unwrap();
+    host.finish_refresh(&mut door, &mut coords, flight1, Ok(fresh1))
+        .unwrap();
+    // Call 3 must NOT deadlock on a ghost queued waiter from call 2.
+    assert!(host
+        .refresh_coalesced(&mut door, &mut coords, 1, None)
+        .is_ok());
+
+    // 3. In-flight refresh completing after sign_out() CANNOT resurrect credentials (auth_epoch fence).
+    let stale_flight = host
+        .begin_refresh(&mut door, &mut coords, 1, None)
+        .unwrap()
+        .expect_err("expected in-flight refresh handle");
+    let slow_tokens = host
+        .edge_mut()
+        .exchange_refresh(
+            stale_flight.token_endpoint(),
+            stale_flight.refresh_token(),
+            1_700_000_000,
+        )
+        .unwrap();
+    host.sign_out().unwrap();
+    assert!(!host.has_tokens());
+    assert!(matches!(
+        host.finish_refresh(&mut door, &mut coords, stale_flight, Ok(slow_tokens)),
+        Err(FinishRefreshError::Door(DoorError::Custom { code, .. })) if code == "AuthEpochStale"
+    ));
+    assert!(
+        !host.has_tokens(),
+        "stale refresh must never resurrect tokens after sign_out"
+    );
+    assert_eq!(host.rotation_epoch(), 0);
+
+    // 4. W1 seeded test: ungranted revocation_endpoint origin MUST be refused BEFORE calling edge.revoke_token.
+    let mut bad_revoke_cfg = cfg;
+    bad_revoke_cfg.revocation_endpoint = Some("https://evil.attacker.example/revoke".into());
+    let mut host_bad = OAuthNativeHost::new(
+        bad_revoke_cfg.clone(),
+        TestOAuthEdge::new(&bad_revoke_cfg.issuer),
+        granted_origins,
+        1_700_000_000,
+    );
+    host_bad
+        .sign_in(&mut door, &mut coords, 1, "https://idp.exact.example")
+        .unwrap();
+    assert!(matches!(
+        host_bad.sign_out(),
+        Err(OAuthError::UngrantedOrigin(_))
+    ));
+    assert_eq!(
+        host_bad.edge().revoked_count(),
+        0,
+        "token must NEVER be transmitted to an ungranted revocation endpoint"
+    );
+}
+
+#[test]
+fn seeded_refresh_flight_is_bound_to_its_session_and_redacts_its_token() {
+    use crate::native::OAuthNativeHost;
+    use exact_module_door::lease::HostCoordinatorRegistry;
+    use exact_module_door::{Binding, DoorError, ModuleDoor, PermissionState, SessionGrants};
+
+    let origin = Origin::new("https", "idp.exact.example", 443);
+    let granted_origins = BTreeSet::from([origin.clone()]);
+    let open_door = |session_id: u64| {
+        let mut grants = SessionGrants::default();
+        grants
+            .url_origins
+            .insert("net.fetch".into(), vec![origin.clone()]);
+        let mut door =
+            ModuleDoor::new(session_id, 1, Target::Ios, vec![schema()], grants, false).unwrap();
+        door.bind_package(
+            PACKAGE_ID,
+            "default",
+            Binding::Real,
+            BTreeSet::from(["protocol".into()]),
+            true,
+            PermissionState::Granted,
+        )
+        .unwrap();
+        door
+    };
+    let cfg = ProviderConfig {
+        issuer: "https://idp.exact.example".into(),
+        authorization_endpoint: "https://idp.exact.example/authorize".into(),
+        token_endpoint: "https://idp.exact.example/token".into(),
+        revocation_endpoint: None,
+        end_session_endpoint: None,
+        client_id: "notes-app".into(),
+        redirect_uri: "exactapp://auth/cb".into(),
+        require_rfc9207_iss: true,
+        allow_lan_dev_http: false,
+    };
+    let mut coords_a = HostCoordinatorRegistry::default();
+    let mut coords_b = HostCoordinatorRegistry::default();
+    let mut door_a = open_door(71);
+    let mut door_b = open_door(72);
+    let mut host_a = OAuthNativeHost::new(
+        cfg.clone(),
+        TestOAuthEdge::new(&cfg.issuer),
+        granted_origins.clone(),
+        1_700_000_000,
+    );
+    let mut host_b = OAuthNativeHost::new(
+        cfg.clone(),
+        TestOAuthEdge::new(&cfg.issuer),
+        granted_origins,
+        1_700_000_000,
+    );
+    host_a
+        .sign_in(&mut door_a, &mut coords_a, 1, &cfg.issuer)
+        .unwrap();
+    host_b
+        .sign_in(&mut door_b, &mut coords_b, 1, &cfg.issuer)
+        .unwrap();
+
+    let flight_a = host_a
+        .begin_refresh(&mut door_a, &mut coords_a, 1, None)
+        .unwrap()
+        .expect_err("expected in-flight refresh handle");
+    let flight_b = host_b
+        .begin_refresh(&mut door_b, &mut coords_b, 1, None)
+        .unwrap()
+        .expect_err("expected in-flight refresh handle");
+    assert_eq!(flight_a.session_id(), 71);
+    assert_eq!(flight_a.generation(), 1);
+
+    // The refresh token never appears in Debug output.
+    let printed = format!("{flight_a:?}");
+    assert!(printed.contains("<redacted>"), "{printed}");
+    assert!(!printed.contains(flight_a.refresh_token()), "{printed}");
+
+    // Session A's flight replayed into session B is refused, leaves B untouched, and comes
+    // back with its outcome.
+    let rotation_a = host_a.rotation_epoch();
+    let rotation_b = host_b.rotation_epoch();
+    let forged = host_a
+        .edge_mut()
+        .exchange_refresh(flight_a.token_endpoint(), flight_a.refresh_token(), 1)
+        .unwrap();
+    let Err(FinishRefreshError::Foreign(foreign)) =
+        host_b.finish_refresh(&mut door_b, &mut coords_b, flight_a, Ok(forged))
+    else {
+        panic!("session B must hand session A's flight back");
+    };
+    let ForeignRefreshFlight {
+        flight: flight_a,
+        outcome,
+        error: DoorError::Custom { code, .. },
+    } = *foreign
+    else {
+        panic!("expected a custom door error");
+    };
+    assert_eq!(code, "ForeignRefreshFlight");
+    let printed = format!(
+        "{:?}",
+        FinishRefreshError::Door(DoorError::Busy {
+            resource: "x".into()
+        })
+    );
+    assert!(printed.starts_with("Door("), "{printed}");
+    assert_eq!(host_b.rotation_epoch(), rotation_b);
+    // B's own flight is still the active one and completes normally.
+    let fresh_b = host_b
+        .edge_mut()
+        .exchange_refresh(flight_b.token_endpoint(), flight_b.refresh_token(), 1)
+        .unwrap();
+    host_b
+        .finish_refresh(&mut door_b, &mut coords_b, flight_b, Ok(fresh_b))
+        .unwrap();
+    assert_eq!(host_b.rotation_epoch(), rotation_b + 1);
+
+    // A flight from a previous generation of the same session is refused, and the request it
+    // held is released: a fresh refresh on the same door succeeds.
+    let flight_old = host_b
+        .begin_refresh(&mut door_b, &mut coords_b, 1, None)
+        .unwrap()
+        .expect_err("expected in-flight refresh handle");
+    door_b.advance_generation();
+    let rotation_b = host_b.rotation_epoch();
+    let late = host_b
+        .edge_mut()
+        .exchange_refresh(flight_old.token_endpoint(), flight_old.refresh_token(), 1)
+        .unwrap();
+    assert!(matches!(
+        host_b.finish_refresh(&mut door_b, &mut coords_b, flight_old, Ok(late)),
+        Err(FinishRefreshError::Door(DoorError::Custom { code, .. })) if code == "StaleRefreshFlight"
+    ));
+    assert_eq!(host_b.rotation_epoch(), rotation_b);
+    host_b
+        .refresh_coalesced(&mut door_b, &mut coords_b, 1, None)
+        .unwrap();
+    assert_eq!(host_b.rotation_epoch(), rotation_b + 1);
+
+    // A stale flight that never comes back does not strand the door either: the next refresh
+    // retires it, and its late arrival is refused without touching the tokens.
+    let flight_lost = host_b
+        .begin_refresh(&mut door_b, &mut coords_b, 1, None)
+        .unwrap()
+        .expect_err("expected in-flight refresh handle");
+    door_b.advance_generation();
+    host_b
+        .refresh_coalesced(&mut door_b, &mut coords_b, 1, None)
+        .unwrap();
+    let rotation_b = host_b.rotation_epoch();
+    let lost = host_b
+        .edge_mut()
+        .exchange_refresh(flight_lost.token_endpoint(), flight_lost.refresh_token(), 1)
+        .unwrap();
+    assert!(matches!(
+        host_b.finish_refresh(&mut door_b, &mut coords_b, flight_lost, Ok(lost)),
+        Err(FinishRefreshError::Door(DoorError::Custom { code, .. })) if code == "StaleRefreshFlight"
+    ));
+    assert_eq!(host_b.rotation_epoch(), rotation_b);
+
+    // Sign-out keeps the pending refresh's handle, so after the generation passes a fresh
+    // sign-in retires the lost flight's request instead of finding the door busy.
+    let flight_signed_out = host_b
+        .begin_refresh(&mut door_b, &mut coords_b, 1, None)
+        .unwrap()
+        .expect_err("expected in-flight refresh handle");
+    host_b.sign_out().unwrap();
+    assert!(!host_b.has_tokens());
+    door_b.advance_generation();
+    host_b
+        .sign_in(&mut door_b, &mut coords_b, 1, &cfg.issuer)
+        .expect("sign-in after sign-out must not be Busy");
+    let rotation_b = host_b.rotation_epoch();
+    let late = host_b
+        .edge_mut()
+        .exchange_refresh(
+            flight_signed_out.token_endpoint(),
+            flight_signed_out.refresh_token(),
+            1,
+        )
+        .unwrap();
+    assert!(matches!(
+        host_b.finish_refresh(&mut door_b, &mut coords_b, flight_signed_out, Ok(late)),
+        Err(FinishRefreshError::Door(DoorError::Custom { code, .. })) if code == "StaleRefreshFlight"
+    ));
+    assert_eq!(host_b.rotation_epoch(), rotation_b);
+
+    // A destroyed host still hands another session's flight back intact.
+    host_b.destroy(&mut door_b, &mut coords_b);
+    let Err(FinishRefreshError::Foreign(foreign)) =
+        host_b.finish_refresh(&mut door_b, &mut coords_b, flight_a, outcome)
+    else {
+        panic!("destroyed session B must hand session A's flight back");
+    };
+    let ForeignRefreshFlight {
+        flight: flight_a,
+        outcome,
+        ..
+    } = *foreign;
+    // Session A can still finish its own flight on its own door.
+    host_a
+        .finish_refresh(&mut door_a, &mut coords_a, flight_a, outcome)
+        .unwrap();
+    assert_eq!(host_a.rotation_epoch(), rotation_a + 1);
+    assert!(host_a
+        .refresh_coalesced(&mut door_a, &mut coords_a, 1, None)
+        .is_ok());
 }

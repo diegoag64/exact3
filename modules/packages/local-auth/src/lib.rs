@@ -6,6 +6,8 @@
 //! with `protectSecret` / `unprotectSecret`.
 #![forbid(unsafe_code)]
 
+pub mod native;
+
 #[cfg(test)]
 mod tests;
 
@@ -70,6 +72,7 @@ pub enum LocalAuthError {
     UserCancelled,
     BiometryLockedOut,
     SecretUnavailable(String),
+    Unavailable(String),
     NotFound,
 }
 

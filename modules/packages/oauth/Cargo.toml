@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 exact-grants = { path = "../../../grants" }
+exact-module-door = { path = "../../door" }
 exact-module-doubles = { path = "../../doubles" }
 exact-module-schema = { path = "../../schema" }
 serde = { version = "1", features = ["derive"] }

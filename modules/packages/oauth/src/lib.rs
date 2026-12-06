@@ -3,6 +3,8 @@
 //! `@exact/auth-session` (LLP 1172.008.000 §3.3, LLP 1172.008 E3).
 #![forbid(unsafe_code)]
 
+pub mod native;
+
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +34,8 @@ pub enum OAuthError {
     },
     InvalidIdToken(String),
     NoRefreshToken,
+    AuthEpochStale,
+    Unavailable(String),
     RevocationRequiredBeforeLogout,
     RevocationFailed(String),
 }
@@ -149,6 +153,14 @@ pub fn validate_endpoint_origin(
         )));
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(OAuthError::UngrantedOrigin(url.into()));
+    }
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) => (
             h,

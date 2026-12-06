@@ -6,6 +6,8 @@
 //! layered directly over `@exact/local-server`.
 #![forbid(unsafe_code)]
 
+pub mod native;
+
 #[cfg(test)]
 mod tests;
 
@@ -46,6 +48,7 @@ pub enum AuthSessionError {
     StateMismatch { expected: String, actual: String },
     CallbackMismatch { expected: String, actual: String },
     Cancelled,
+    Unavailable(String),
     Loopback(LocalServerError),
 }
 
@@ -55,7 +58,76 @@ impl From<LocalServerError> for AuthSessionError {
     }
 }
 
-/// Validates that `auth_url` uses HTTPS (or localhost HTTP for dev) and `callback_url`
+/// Validates that `auth_url` uses `https:` or strict loopback `http:` (`127.0.0.1`,
+/// `localhost`, or `[::1]`) with zero URL userinfo (`@`).
+pub fn validate_auth_url(url: &str) -> Result<(), AuthSessionError> {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err(AuthSessionError::InvalidUrl(format!(
+            "auth URL must include a scheme: {url}"
+        )));
+    };
+    let scheme_lc = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(AuthSessionError::InvalidUrl(format!(
+            "auth URL authority must not be empty or contain userinfo: {url}"
+        )));
+    }
+    match scheme_lc.as_str() {
+        "https" => Ok(()),
+        "http" => {
+            if is_strict_loopback_authority(authority) {
+                Ok(())
+            } else {
+                Err(AuthSessionError::InvalidUrl(format!(
+                    "non-loopback http auth URL refused: {url}"
+                )))
+            }
+        }
+        _ => Err(AuthSessionError::InvalidUrl(format!(
+            "auth URL must use https or loopback http: {url}"
+        ))),
+    }
+}
+
+fn is_strict_loopback_authority(authority: &str) -> bool {
+    if authority.contains('@') {
+        return false;
+    }
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_bracket.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty() {
+            let Some(port) = tail.strip_prefix(':') else {
+                return false;
+            };
+            if port.parse::<u16>().is_err() {
+                return false;
+            }
+        }
+        if ipv6 != "::1" {
+            return false;
+        }
+        return true;
+    } else if let Some((h, port)) = authority.rsplit_once(':') {
+        if port.parse::<u16>().is_err() {
+            return false;
+        }
+        h
+    } else {
+        authority
+    };
+    let host_lc = host.to_ascii_lowercase();
+    host_lc == "127.0.0.1" || host_lc == "localhost"
+}
+
+/// Validates that `auth_url` uses HTTPS (or strict loopback HTTP for dev) and `callback_url`
 /// matches one of the session's granted `auth.callback` URIs.
 pub fn validate_request(
     req: &AuthSessionRequest,
@@ -70,17 +142,7 @@ pub fn validate_request(
             "auth session requires non-empty state <= 512 bytes".into(),
         ));
     }
-    let url_lc = req.auth_url.to_ascii_lowercase();
-    let allowed_auth_scheme = url_lc.starts_with("https://")
-        || url_lc.starts_with("http://127.0.0.1:")
-        || url_lc.starts_with("http://localhost:")
-        || url_lc.starts_with("http://[::1]:");
-    if !allowed_auth_scheme {
-        return Err(AuthSessionError::InvalidUrl(format!(
-            "auth URL must use https or loopback http: {}",
-            req.auth_url
-        )));
-    }
+    validate_auth_url(&req.auth_url)?;
     let matched = granted_callbacks
         .iter()
         .any(|grant| callback_matches_grant(&req.callback_url, grant));
@@ -93,19 +155,26 @@ pub fn validate_request(
     Ok(())
 }
 
-/// Exact scheme + authority + path prefix match for an `auth.callback` grant, supporting
-/// dynamic loopback ports (`http://127.0.0.1:<port>/...`).
+/// Exact scheme + authority + path match for an `auth.callback` grant, supporting
+/// dynamic loopback ports (`http://127.0.0.1:<port>/...`, `http://localhost:<port>/...`,
+/// `http://[::1]:<port>/...`).
 pub fn callback_matches_grant(callback: &str, grant: &str) -> bool {
     if callback == grant {
         return true;
     }
-    if let Some(grant_path) = grant.strip_prefix("http://127.0.0.1") {
-        if let Some(rest) = callback.strip_prefix("http://127.0.0.1:") {
-            if let Some((port_str, cb_path)) = rest.split_once('/') {
-                if port_str.parse::<u16>().is_ok() {
-                    let normalized = format!("/{cb_path}");
-                    return normalized == grant_path
-                        || (grant_path.is_empty() && normalized == "/");
+    for prefix in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
+        if let Some(grant_path) = grant.strip_prefix(prefix) {
+            if !grant_path.is_empty() && !grant_path.starts_with('/') {
+                continue;
+            }
+            let with_colon = format!("{prefix}:");
+            if let Some(rest) = callback.strip_prefix(&with_colon) {
+                if let Some((port_str, cb_path)) = rest.split_once('/') {
+                    if port_str.parse::<u16>().is_ok() {
+                        let normalized = format!("/{cb_path}");
+                        return normalized == grant_path
+                            || (grant_path.is_empty() && normalized == "/");
+                    }
                 }
             }
         }
@@ -123,7 +192,7 @@ pub fn verify_callback_redirect(
         .split(['?', '#'])
         .next()
         .unwrap_or(redirect_url);
-    if base != expected_callback {
+    if !callback_matches_grant(base, expected_callback) {
         return Err(AuthSessionError::CallbackMismatch {
             expected: expected_callback.into(),
             actual: base.into(),
@@ -249,9 +318,12 @@ impl AuthSessionCore {
         self.active_request.as_ref().map(|a| a.ephemeral)
     }
 
-    /// Accepts one real HTTP callback over the bound `@exact/local-server` loopback socket,
-    /// returns an HTML completion response to the browser, closes the listener, and verifies state.
+    /// Accepts incoming HTTP requests over the bound `@exact/local-server` loopback socket until
+    /// a valid callback with matching base path and CSRF `state` arrives (up to a bounded attempt
+    /// cap). Wrong-path (`/favicon.ico`) and wrong-state requests receive `404`/`400` without
+    /// terminating the listener prematurely.
     pub fn accept_loopback_callback(&mut self) -> Result<AuthSessionResult, AuthSessionError> {
+        const MAX_LOOPBACK_ATTEMPTS: usize = 16;
         let active = self
             .active_request
             .take()
@@ -261,16 +333,68 @@ impl AuthSessionCore {
                 "active session has no loopback listener".into(),
             ));
         };
-        let req = srv.serve_one_http(listener_id, |_| {
-            (
-                200,
-                vec![("Content-Type".into(), "text/plain; charset=utf-8".into())],
-                b"Authentication complete. You may close this window.".to_vec(),
-            )
-        })?;
+        let mut last_err = AuthSessionError::Cancelled;
+        for _ in 0..MAX_LOOPBACK_ATTEMPTS {
+            let expected_cb = active.callback_url.clone();
+            let expected_state = active.state.clone();
+            let mut outcome: Option<Result<AuthSessionResult, AuthSessionError>> = None;
+            let serve_res = srv.serve_one_http(listener_id, |req| {
+                let full_url = format!("http://127.0.0.1:{}{}", addr.port(), req.target);
+                match verify_callback_redirect(&expected_cb, &expected_state, &full_url) {
+                    Ok(res) => {
+                        outcome = Some(Ok(res));
+                        (
+                            200,
+                            vec![
+                                ("Content-Type".into(), "text/plain; charset=utf-8".into()),
+                                ("Cache-Control".into(), "no-store".into()),
+                            ],
+                            b"Authentication complete. You may close this window.".to_vec(),
+                        )
+                    }
+                    Err(err @ AuthSessionError::CallbackMismatch { .. }) => {
+                        outcome = Some(Err(err));
+                        (
+                            404,
+                            vec![("Content-Type".into(), "text/plain; charset=utf-8".into())],
+                            b"Not found.".to_vec(),
+                        )
+                    }
+                    Err(err) => {
+                        outcome = Some(Err(err));
+                        (
+                            400,
+                            vec![("Content-Type".into(), "text/plain; charset=utf-8".into())],
+                            b"Invalid authentication state.".to_vec(),
+                        )
+                    }
+                }
+            });
+            match serve_res {
+                Ok(_) => {}
+                Err(LocalServerError::Io(msg)) => {
+                    // Tolerate speculative browser TCP preconnects that close without sending HTTP.
+                    last_err = AuthSessionError::Loopback(LocalServerError::Io(msg));
+                    continue;
+                }
+                Err(err) => {
+                    srv.destroy();
+                    return Err(AuthSessionError::Loopback(err));
+                }
+            }
+            match outcome {
+                Some(Ok(res)) => {
+                    srv.destroy();
+                    return Ok(res);
+                }
+                Some(Err(err)) => {
+                    last_err = err;
+                }
+                None => {}
+            }
+        }
         srv.destroy();
-        let full_url = format!("http://127.0.0.1:{}{}", addr.port(), req.target);
-        verify_callback_redirect(&active.callback_url, &active.state, &full_url)
+        Err(last_err)
     }
 
     /// Completes a non-loopback (custom scheme / universal link / popup) session with `redirect_url`.

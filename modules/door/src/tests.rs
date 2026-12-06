@@ -874,3 +874,87 @@ fn prewarm_deferral_stale_callback_cross_binding_handles_and_two_session_isolati
         0
     );
 }
+
+#[test]
+fn retiring_a_stale_generation_call_releases_its_lease() {
+    let (mut door, mut coords) = make_door(Target::Ios, Binding::Double);
+    let args = BTreeMap::from([("rate".into(), json!(10))]);
+    let admit = |door: &mut ModuleDoor, coords: &mut HostCoordinatorRegistry| {
+        door.admit_call(
+            coords,
+            "@exact/demo",
+            "outerRetained",
+            &args,
+            1,
+            CallOrigin::App,
+            false,
+            true,
+            false,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let (old, adm) = admit(&mut door, &mut coords);
+    assert!(matches!(adm, Admission::Acquired(_)));
+    // A call of the current generation is never retired.
+    assert!(!door.retire_stale_call(&mut coords, old.request_id));
+
+    door.advance_generation();
+    let (next, adm) = admit(&mut door, &mut coords);
+    assert!(
+        matches!(adm, Admission::Queued(_)),
+        "the old generation's lease still holds the resource"
+    );
+    assert!(door.retire_stale_call(&mut coords, old.request_id));
+    assert!(!door.retire_stale_call(&mut coords, old.request_id));
+    assert!(!door.retire_stale_call(&mut coords, next.request_id));
+    // The queued call was granted the released lease and completes.
+    let auth = door.issue_callback_authority(next.request_id).unwrap();
+    assert!(auth.lease_id.is_some());
+    door.complete_call(&mut coords, next.request_id, false)
+        .unwrap();
+    let (_, adm) = admit(&mut door, &mut coords);
+    assert!(matches!(adm, Admission::Acquired(_)));
+}
+
+#[test]
+fn retiring_a_stale_queued_call_leaves_the_lease_queue() {
+    let (mut door, mut coords) = make_door(Target::Ios, Binding::Double);
+    let args = BTreeMap::from([("rate".into(), json!(10))]);
+    let admit = |door: &mut ModuleDoor, coords: &mut HostCoordinatorRegistry| {
+        door.admit_call(
+            coords,
+            "@exact/demo",
+            "outerRetained",
+            &args,
+            1,
+            CallOrigin::App,
+            false,
+            true,
+            false,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let (a, adm) = admit(&mut door, &mut coords);
+    assert!(matches!(adm, Admission::Acquired(_)));
+    let (b, adm) = admit(&mut door, &mut coords);
+    assert!(matches!(adm, Admission::Queued(_)));
+
+    door.advance_generation();
+    // B is retired while still queued behind A, before A releases.
+    assert!(door.retire_stale_call(&mut coords, b.request_id));
+    door.complete_call(&mut coords, a.request_id, false)
+        .unwrap();
+    // No lease went to the retired waiter, so a third call takes the resource at once.
+    let (c, adm) = admit(&mut door, &mut coords);
+    assert!(
+        matches!(adm, Admission::Acquired(_)),
+        "the retired waiter must not hold the released lease"
+    );
+    door.complete_call(&mut coords, c.request_id, false)
+        .unwrap();
+    assert_eq!(door.pending_call_count(), 0);
+}

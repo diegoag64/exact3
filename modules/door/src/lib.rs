@@ -1132,6 +1132,44 @@ impl ModuleDoor {
         self.generation += 1;
     }
 
+    /// Retires a call still pending from an earlier generation of this session: removes it and
+    /// releases its lease, or takes it out of the lease queue if it is still waiting, so a caller whose generation has passed cannot strand later calls.
+    /// Returns false, and changes nothing, for a call of the current generation or one that is
+    /// no longer pending (LLP 1172.008 E9).
+    pub fn retire_stale_call(
+        &mut self,
+        coordinators: &mut HostCoordinatorRegistry,
+        request_id: u64,
+    ) -> bool {
+        let stale = self
+            .pending_calls
+            .get(&request_id)
+            .is_some_and(|call| call.context.generation < self.generation);
+        if !stale {
+            return false;
+        }
+        let Some(call) = self.pending_calls.remove(&request_id) else {
+            return false;
+        };
+        self.resolved_calls.insert(request_id);
+        match call.lease {
+            Some(lease) => {
+                for (_, req_id, new_lease) in self.leases.release(coordinators, lease, false) {
+                    if let Some(pending) = self.pending_calls.get_mut(&req_id) {
+                        pending.lease = Some(new_lease);
+                    }
+                }
+            }
+            // A call still queued for its lease leaves the queue, so it is never granted one.
+            None => {
+                self.leases.cancel_without_lease(request_id);
+            }
+        }
+        self.trace
+            .push(DoorTraceEvent::CallCancelled { request_id });
+        true
+    }
+
     pub fn is_destroyed(&self) -> bool {
         self.destroyed
     }

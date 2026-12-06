@@ -2926,6 +2926,7 @@ name = "exact-pkg-oauth"
 version = "0.1.0"
 dependencies = [
  "exact-grants",
+ "exact-module-door",
  "exact-module-doubles",
  "exact-module-schema",
  "serde",
@@ -3070,6 +3071,7 @@ dependencies = [
 name = "exact-pkg-sign-in"
 version = "0.1.0"
 dependencies = [
+ "exact-module-door",
  "exact-module-doubles",
  "exact-module-schema",
  "serde",
