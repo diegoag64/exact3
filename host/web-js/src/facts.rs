@@ -196,8 +196,13 @@ pub fn extensions(plan: &Plan) -> Vec<String> {
 /// the build writes beside the app, LLP 1133.002 D15); then each package
 /// view, by its tag, `[extension, displayed, binding props, agent vocabulary]` (views.js);
 /// then the events the root hears.
+/// Whether the plan calls `$modules`, whose `$mounted` the mount then calls with its root.
+pub fn has_modules(plan: &Plan) -> bool {
+    !(plan.modules.is_empty() && plan.views.is_empty() && plan.module_events.is_empty())
+}
+
 fn modules(plan: &Plan, body: &mut String) -> String {
-    if plan.modules.is_empty() && plan.views.is_empty() && plan.module_events.is_empty() {
+    if !has_modules(plan) {
         return String::new();
     }
     let rows: Vec<String> = plan
@@ -273,7 +278,7 @@ fn modules(plan: &Plan, body: &mut String) -> String {
         .collect();
     let _ = write!(
         body,
-        "$modules({{{}}},{{{}}},{{{}}},{{{}}});",
+        "const $mounted=$modules({{{}}},{{{}}},{{{}}},{{{}}});",
         rows.join(","),
         loaders.join(","),
         views.join(","),
@@ -377,4 +382,22 @@ fn frozen_is_a_valid_page_field_and_unknown_names_refuse() {
     assert!(reserved(&plan, &mut String::new())
         .unwrap_err()
         .contains("has no `freezing`"));
+}
+
+#[test]
+fn the_mount_tells_the_sessions_modules_its_root_and_a_plan_without_modules_pays_nothing() {
+    let plain = contract::compile("component App\n  view\n    text `hi`\n").unwrap();
+    let mut plan = plain.clone();
+    plan.add_view("words-panel", ("words", "@fixture/words"), false, &[], "{}");
+    let js = crate::emit::emit(&plan, false, false).unwrap().js;
+    let entry = js.find("export default function($root){").expect(&js);
+    let call = js.find("const $mounted=$modules({").expect(&js);
+    let mount = js.find("($R=>{$mounted($R);").expect(&js);
+    assert!(entry < call && call < mount, "{js}");
+    assert!(js[mount..].contains("},$root);"), "{js}");
+    let js = crate::emit::emit(&plain, false, false).unwrap().js;
+    assert!(
+        !js.contains("$modules") && !js.contains("$mounted") && !js.contains("$root"),
+        "{js}"
+    );
 }

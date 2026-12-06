@@ -244,6 +244,8 @@ grow = [
   [1, "The core's documentation examples are a row of their own and build in the shared game directory."],
   [2, "The iOS UIKit world host link unit and the Plant Life Web world bridge check add two hourly rows."],
   [1, "The reusable game/native-ui Contract UI and ibex3 test unit adds one hourly row."],
+  [1, "The keyboard Web host row runs the web host's modules and mount under Bun in the working tree."],
+  [1, "The clipboard Web vectors row runs under Bun in the working tree."],
 ]
 
 [measured_seconds]

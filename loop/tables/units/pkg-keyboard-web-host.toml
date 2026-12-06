@@ -1,0 +1,10 @@
+check = "bun test modules/packages/keyboard/web/keyboard-host.test.mjs"
+measured_ms = 275
+budget_ms = 600
+readings_ms = [134, 108, 114, 275, 135]
+
+gate = true
+
+paths = ["host/web-js/modules.js", "host/web-js/mount.js", "host/web-js/src/facts.rs", "modules/packages/keyboard/web/keyboard.mjs", "modules/packages/keyboard/web/keyboard-host.test.mjs"]
+
+reason = "Two @exact/keyboard sessions in one document, each started as the emitted app starts (modules' mounted hook called by mount with its root), dismiss only their own root's focused input, with the seeds of no root, a document-element root and a mount that never tells the modules: a change to the web host's modules, its mount, the emitter's modules call or the keyboard's Web adapter blocks on it."

@@ -502,9 +502,9 @@ function slice() {
 const post = f =>
   globalThis.scheduler?.postTask ? scheduler.postTask(f, { priority: 'user-visible' }) : setTimeout(f);
 // ---------------------------------------------------------------- boot
-/** Build the view into `#exact-root` and start the clock. */
-export function mount(f) {
-  const root = document.getElementById('exact-root');
+/** Build the view into `el` (defaulting to `#exact-root`) and start the clock. */
+export function mount(f, el) {
+  const root = el ?? document.getElementById('exact-root');
   // A press on a `retainFocus` node keeps the focus where it is (an
   // editor's), as the web host's glue does: the browser's focus move on
   // pointerdown is prevented, unless the contact is on an editor.

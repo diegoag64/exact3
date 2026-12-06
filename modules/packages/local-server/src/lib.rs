@@ -3,8 +3,24 @@
 //!
 //! Promotes exact2's `local-listener` out of core hosts into a removable link unit
 //! that `@exact/auth-session` and companion tools build upon.
-#![forbid(unsafe_code)]
+//!
+//! Only `ffi` (the C ABI and JNI entry points the Apple and Android adapters call), its
+//! tests, and `wake` (one `poll` or `WSAPoll` call) hold unsafe code; the crate denies it
+//! elsewhere.
+#![deny(unsafe_code)]
 
+pub mod callback;
+pub mod ffi;
+pub mod server;
+#[doc(hidden)]
+pub mod wake;
+
+#[cfg(test)]
+mod callback_tests;
+#[cfg(test)]
+mod ffi_tests;
+#[cfg(test)]
+mod host_tests;
 #[cfg(test)]
 mod tests;
 
@@ -16,6 +32,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener};
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
 pub const PACKAGE_ID: &str = "@exact/local-server";
@@ -238,18 +255,59 @@ pub enum LocalServerError {
     InvalidPipeName(String),
     InvalidSocketPath(String),
     Destroyed,
+    InvalidArgument(String),
     Io(String),
 }
 
-/// Validates that a bind address is strictly loopback (`127.0.0.0/8` or `::1`).
-pub fn validate_loopback_ip(host: &str) -> Result<IpAddr, LocalServerError> {
-    let ip: IpAddr = host
-        .parse()
-        .map_err(|_| LocalServerError::NonLoopbackRefused(host.into()))?;
-    if !ip.is_loopback() {
-        return Err(LocalServerError::NonLoopbackRefused(host.into()));
+/// The three loopback literals a listener binds to. A name is never resolved: `localhost`
+/// binds `127.0.0.1` on every host, so no host consults a resolver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LoopbackHost {
+    Ipv4 = 0,
+    Ipv6 = 1,
+    Localhost = 2,
+}
+
+impl LoopbackHost {
+    /// Parses exactly `127.0.0.1`, `::1` or `localhost`; anything else is refused.
+    pub fn parse(host: &str) -> Result<Self, LocalServerError> {
+        match host {
+            "127.0.0.1" => Ok(Self::Ipv4),
+            "::1" => Ok(Self::Ipv6),
+            "localhost" => Ok(Self::Localhost),
+            _ => Err(LocalServerError::NonLoopbackRefused(host.into())),
+        }
     }
-    Ok(ip)
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Ipv4),
+            1 => Some(Self::Ipv6),
+            2 => Some(Self::Localhost),
+            _ => None,
+        }
+    }
+
+    pub fn ip(self) -> IpAddr {
+        match self {
+            Self::Ipv4 | Self::Localhost => IpAddr::from([127, 0, 0, 1]),
+            Self::Ipv6 => IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 1]),
+        }
+    }
+}
+
+/// Validates a bind host against the three loopback literals and returns its address.
+pub fn validate_loopback_ip(host: &str) -> Result<IpAddr, LocalServerError> {
+    LoopbackHost::parse(host).map(LoopbackHost::ip)
+}
+
+/// The URL origin of a bound loopback address (`http://127.0.0.1:port`, `http://[::1]:port`).
+pub fn loopback_origin(addr: SocketAddr) -> String {
+    match addr {
+        SocketAddr::V4(v4) => format!("http://{}:{}", v4.ip(), v4.port()),
+        SocketAddr::V6(v6) => format!("http://[{}]:{}", v6.ip(), v6.port()),
+    }
 }
 
 /// Validates Windows named-pipe syntax (`\\.\pipe\exact-<slug>` with zero traversal).
@@ -306,11 +364,19 @@ impl LocalServerSession {
         host: &str,
         port: u16,
     ) -> Result<(u64, SocketAddr), LocalServerError> {
+        self.bind_loopback_at(LoopbackHost::parse(host)?, port)
+    }
+
+    /// Binds a TCP listener on one of the three loopback literals.
+    pub fn bind_loopback_at(
+        &mut self,
+        host: LoopbackHost,
+        port: u16,
+    ) -> Result<(u64, SocketAddr), LocalServerError> {
         if self.destroyed {
             return Err(LocalServerError::Destroyed);
         }
-        let ip = validate_loopback_ip(host)?;
-        let listener = TcpListener::bind(SocketAddr::new(ip, port))
+        let listener = TcpListener::bind(SocketAddr::new(host.ip(), port))
             .map_err(|e| LocalServerError::Io(e.to_string()))?;
         let addr = listener
             .local_addr()
@@ -419,6 +485,11 @@ impl LocalServerSession {
         Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
     }
 
+    /// The address a live TCP listener of this session is bound to.
+    pub fn listener_addr(&self, id: u64) -> Option<SocketAddr> {
+        self.tcp_listeners.get(&id).map(|(_, addr)| *addr)
+    }
+
     pub fn close_listener(&mut self, id: u64) -> bool {
         let removed_tcp = self.tcp_listeners.remove(&id).is_some();
         #[cfg(unix)]
@@ -485,21 +556,21 @@ impl L1Reducer for LocalServerReducer {
             match operation.as_str() {
                 "bindLoopback" => {
                     let host = args.get("host").and_then(Json::as_str).unwrap_or("");
-                    if validate_loopback_ip(host).is_err() {
-                        effects.push(ReducerEffect::Reply {
-                            request_id: *request_id,
-                            result: Err("NON_LOOPBACK_REFUSED".into()),
-                        });
-                    } else {
+                    if let Ok(ip) = validate_loopback_ip(host) {
                         let id = next.session["nextId"].as_u64().unwrap_or(1);
                         let port = args.get("port").and_then(Json::as_u64).unwrap_or(0);
                         let assigned = if port == 0 { 40_000 + id } else { port };
-                        let addr = format!("http://{host}:{assigned}");
+                        let addr = loopback_origin(SocketAddr::new(ip, assigned as u16));
                         next.session["nextId"] = json!(id + 1);
                         next.session["listeners"][id.to_string()] = json!(addr.clone());
                         effects.push(ReducerEffect::Reply {
                             request_id: *request_id,
                             result: Ok(json!({"listenerId": id, "address": addr})),
+                        });
+                    } else {
+                        effects.push(ReducerEffect::Reply {
+                            request_id: *request_id,
+                            result: Err("NON_LOOPBACK_REFUSED".into()),
                         });
                     }
                 }

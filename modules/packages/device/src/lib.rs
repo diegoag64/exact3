@@ -5,6 +5,8 @@
 //! bug, Android `charging`/`saveData` inversion, and missing `destroy()`.
 #![forbid(unsafe_code)]
 
+pub mod native;
+
 #[cfg(test)]
 mod tests;
 
@@ -15,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub const PACKAGE_ID: &str = "@exact/device";
-/// Maximum settle wait before resolving `unknown` network readiness cleanly (fixes Apple hang).
+/// Longest a network read waits for the monitor's first callback (fixes the Apple hang).
 pub const NETWORK_SETTLE_BOUND_MS: u64 = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +82,8 @@ pub fn normalize_android_battery(
 pub struct DeviceMonitorSession {
     destroyed: bool,
     started_at_ms: u64,
+    /// Set by the monitor's first callback, whatever transport it reports.
+    settled: bool,
     current_network: NetworkSnapshot,
     network_stream: LatestValueStream<NetworkSnapshot>,
     battery_stream: LatestValueStream<BatterySnapshot>,
@@ -90,6 +94,7 @@ impl DeviceMonitorSession {
         Self {
             destroyed: false,
             started_at_ms,
+            settled: false,
             current_network: NetworkSnapshot {
                 connection: ConnectionKind::Unknown,
                 is_internet_reachable: None,
@@ -105,6 +110,7 @@ impl DeviceMonitorSession {
         if self.destroyed {
             return;
         }
+        self.settled = true;
         self.current_network = snapshot.clone();
         self.network_stream.push(now_ms, snapshot);
     }
@@ -116,21 +122,30 @@ impl DeviceMonitorSession {
         self.battery_stream.push(now_ms, snapshot);
     }
 
-    /// Resolves network readiness without getting stuck forever on `unknown` (fixes Apple `settle()` bug):
-    /// returns `Some(snapshot)` as soon as a concrete connection arrives OR once `NETWORK_SETTLE_BOUND_MS` elapses.
+    /// The network state a read answers, or `None` while it must still wait.
+    ///
+    /// Once the monitor has called back, its latest snapshot is the answer as reported,
+    /// including a reachable path whose transport is `unknown` (a VPN or Bluetooth link),
+    /// which stays online however long the session runs. Before the first callback a read
+    /// waits; at `NETWORK_SETTLE_BOUND_MS` without one it answers `unknown` with
+    /// reachability `None`: the monitor has not said, and the read does not claim offline.
     pub fn settled_network(&self, now_ms: u64) -> Option<NetworkSnapshot> {
-        if self.current_network.connection != ConnectionKind::Unknown {
+        if self.settled {
             return Some(self.current_network.clone());
         }
         if now_ms.saturating_sub(self.started_at_ms) >= NETWORK_SETTLE_BOUND_MS {
             return Some(NetworkSnapshot {
-                connection: ConnectionKind::None,
-                is_internet_reachable: Some(false),
-                save_data: self.current_network.save_data,
-                expensive: self.current_network.expensive,
+                connection: ConnectionKind::Unknown,
+                is_internet_reachable: None,
+                save_data: false,
+                expensive: false,
             });
         }
         None
+    }
+
+    pub fn is_settled(&self) -> bool {
+        self.settled
     }
 
     pub fn poll_network_clock(&mut self, now_ms: u64) -> Option<NetworkSnapshot> {
@@ -242,7 +257,10 @@ pub fn schema() -> ModuleSchema {
             shared_rust_core: Some("exact_pkg_device".into()),
             host_services: vec![],
             grants: vec![],
-            contributions: vec![],
+            // `ConnectivityManager` network callbacks need it on Android.
+            contributions: vec![BundleContribution::AndroidPermission {
+                name: "android.permission.ACCESS_NETWORK_STATE".into(),
+            }],
             required_config_keys: vec![],
             doc: "Device info, battery, and network monitor.".into(),
         }],

@@ -1,55 +1,176 @@
+use crate::ffi::{
+    exact_clipboard_buffer_free, exact_clipboard_sanitize_html, exact_clipboard_sanitize_png,
+    exact_clipboard_status_code, ExactClipboardBuffer, ExactClipboardStatus,
+};
 use crate::*;
+use serde_json::Value as Json;
 
-fn make_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+const VECTORS: &str = include_str!("../vectors/sanitize.json");
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+pub(crate) fn make_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     out.extend_from_slice(kind);
     out.extend_from_slice(data);
-    let mut crc_input = Vec::with_capacity(4 + data.len());
-    crc_input.extend_from_slice(kind);
-    crc_input.extend_from_slice(data);
-    out.extend_from_slice(&crc32_ieee(&crc_input).to_be_bytes());
+    out.extend_from_slice(&crc32_ieee(&out[4..]).to_be_bytes());
     out
 }
 
-#[test]
-fn html_sanitizer_strips_xss_scripts_events_and_unsafe_urls_while_keeping_safe_markup() {
-    schema().validate().unwrap();
-    let dirty = r#"<div onclick="alert(1)"><script>steal()</script><p>Hello <a href="https://exact.example/ok" onmouseover="x()">world</a> and <a href="javascript:alert(2)">bad</a></p><iframe src="https://evil.example"></iframe></div>"#;
-    let clean = sanitize_html(dirty).unwrap();
-    assert!(!clean.contains("script"));
-    assert!(!clean.contains("steal"));
-    assert!(!clean.contains("onclick"));
-    assert!(!clean.contains("onmouseover"));
-    assert!(!clean.contains("javascript:"));
-    assert!(!clean.contains("iframe"));
-    assert!(clean.contains("<a href=\"https://exact.example/ok\">world</a>"));
-    assert!(clean.contains("<p>Hello"));
+fn hex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// A vector's chunk bytes, built with this side's CRC.
+fn vector_chunk(chunk: &Json) -> Vec<u8> {
+    let kind: [u8; 4] = chunk[0].as_str().unwrap().as_bytes().try_into().unwrap();
+    let mut bytes = make_chunk(&kind, &hex(chunk[1].as_str().unwrap()));
+    if chunk.get(2).and_then(Json::as_str) == Some("bad-crc") {
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+    }
+    bytes
+}
+
+fn vector_png(v: &Json) -> Vec<u8> {
+    let mut bytes = v["signature"].as_str().map_or(PNG_SIGNATURE.to_vec(), hex);
+    for chunk in v["chunks"].as_array().unwrap() {
+        bytes.extend(vector_chunk(chunk));
+    }
+    bytes.extend(hex(v["trailing"].as_str().unwrap_or("")));
+    let cut = v["truncate"].as_u64().unwrap_or(0) as usize;
+    bytes.truncate(bytes.len() - cut);
+    bytes
+}
+
+/// The answer a vector expects: the kept chunks after the signature, or an error code.
+fn vector_expected(v: &Json) -> Result<Vec<u8>, String> {
+    if let Some(code) = v["error"].as_str() {
+        return Err(code.into());
+    }
+    let chunks = v["chunks"].as_array().unwrap();
+    let mut out = PNG_SIGNATURE.to_vec();
+    for index in v["kept"].as_array().unwrap() {
+        out.extend(vector_chunk(&chunks[index.as_u64().unwrap() as usize]));
+    }
+    Ok(out)
+}
+
+/// Every vector the sanitizers disagree with, by name.
+fn vector_mismatches(vectors: &Json) -> Vec<String> {
+    let mut mismatches = Vec::new();
+    for v in vectors["html"].as_array().unwrap() {
+        let got = sanitize_html(v["input"].as_str().unwrap()).unwrap();
+        if got != v["output"].as_str().unwrap() {
+            mismatches.push(format!("html {:?}: got {got:?}", v["name"]));
+        }
+    }
+    for v in vectors["png"].as_array().unwrap() {
+        let got = sanitize_png(&vector_png(v)).map_err(|e| e.code().to_string());
+        if got != vector_expected(v) {
+            mismatches.push(format!(
+                "png {:?}: got {:?}",
+                v["name"],
+                got.map(|b| b.len())
+            ));
+        }
+    }
+    mismatches
+}
+
+fn vectors() -> Json {
+    serde_json::from_str(VECTORS).unwrap()
 }
 
 #[test]
-fn png_sanitizer_preserves_apng_chunks_strips_exif_and_refuses_bad_crc() {
-    let mut png = Vec::new();
-    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-    png.extend_from_slice(&make_chunk(b"IHDR", &[0u8; 13]));
-    png.extend_from_slice(&make_chunk(b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]));
-    png.extend_from_slice(&make_chunk(b"eXIf", b"GPS-SECRET-LOCATION"));
-    png.extend_from_slice(&make_chunk(b"IDAT", b"imgdata"));
-    png.extend_from_slice(&make_chunk(b"IEND", b""));
+fn rust_sanitizers_answer_every_shared_vector() {
+    let vectors = vectors();
+    assert!(vectors["html"].as_array().unwrap().len() >= 30);
+    assert!(vectors["png"].as_array().unwrap().len() >= 13);
+    let mismatches = vector_mismatches(&vectors);
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
 
-    let clean = sanitize_png(&png).unwrap();
-    assert!(clean.windows(4).any(|w| w == b"acTL"));
-    assert!(!clean.windows(4).any(|w| w == b"eXIf"));
-    assert!(!clean.windows(10).any(|w| w == b"GPS-SECRET"));
+/// Seed: an expectation changed to the unsanitized input is refused by the comparison.
+#[test]
+fn seeded_wrong_vector_expectations_are_refused() {
+    let mut vectors = vectors();
+    let html = &mut vectors["html"][1];
+    html["output"] = html["input"].clone();
+    let png = &mut vectors["png"][0];
+    png["kept"] = serde_json::json!([0, 1, 2, 3, 4, 5, 6, 7]);
+    let mismatches = vector_mismatches(&vectors);
+    assert_eq!(mismatches.len(), 2, "{mismatches:#?}");
+    assert!(mismatches[0].contains("single-quoted javascript href"));
+    assert!(mismatches[1].contains("keeps image and APNG chunks"));
+}
 
-    // Seeded tamper: corrupt one byte of CRC -> refused!
-    let mut bad = png.clone();
-    let last = bad.len() - 1;
-    bad[last] ^= 0xff;
-    assert!(matches!(
-        sanitize_png(&bad),
-        Err(SanitizeError::BadChunkCrc { .. })
-    ));
+/// An instrument simpler than the sanitizer: every `<` opens an allowed tag, the only
+/// attribute is an `href` with an allowed scheme, and no executable scheme survives.
+fn unsafe_markup(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    for bad in ["javascript:", "vbscript:", "data:"] {
+        if lower.contains(bad) {
+            return Some(bad.into());
+        }
+    }
+    for tag in lower.split('<').skip(1) {
+        let body = &tag[..tag.find('>')?];
+        let body = body.strip_prefix('/').unwrap_or(body);
+        let (name, attrs) = body.split_once(' ').unwrap_or((body, ""));
+        if !ALLOWED_TAGS.contains(&name) {
+            return Some(format!("tag <{name}>"));
+        }
+        let safe_href = ["href=\"http://", "href=\"https://", "href=\"mailto:"];
+        if !attrs.is_empty() && (name != "a" || !safe_href.iter().any(|h| attrs.starts_with(h))) {
+            return Some(format!("attributes {attrs:?} on <{name}>"));
+        }
+    }
+    None
+}
+
+#[test]
+fn every_sanitized_vector_passes_the_independent_markup_check() {
+    for v in vectors()["html"].as_array().unwrap() {
+        let out = sanitize_html(v["input"].as_str().unwrap()).unwrap();
+        assert_eq!(unsafe_markup(&out), None, "{:?} -> {out:?}", v["name"]);
+    }
+}
+
+/// Seed: the markup check refuses what a filtering sanitizer used to let through.
+#[test]
+fn seeded_unsafe_markup_is_refused_by_the_markup_check() {
+    for leaked in [
+        "<a href='javascript:alert(1)'>x</a>",
+        "<img src=x onerror=alert(1)>",
+        "<p onclick=\"x()\">p</p>",
+        "<a href=\"java&#x73;cript:x\">x</a>",
+    ] {
+        assert!(unsafe_markup(leaked).is_some(), "{leaked}");
+    }
+}
+
+#[test]
+fn html_sanitizer_refuses_input_over_the_cap() {
+    let big = "a".repeat(MAX_CLIPBOARD_BYTES + 1);
+    assert_eq!(
+        sanitize_html(&big),
+        Err(SanitizeError::PayloadTooLarge {
+            bytes: MAX_CLIPBOARD_BYTES + 1,
+            max: MAX_CLIPBOARD_BYTES
+        })
+    );
+}
+
+#[test]
+fn deep_nesting_is_capped_and_closed() {
+    let deep = "<b>".repeat(MAX_DEPTH + 10) + "x";
+    let out = sanitize_html(&deep).unwrap();
+    assert_eq!(out.matches("<b>").count(), MAX_DEPTH);
+    assert_eq!(out.matches("</b>").count(), MAX_DEPTH);
 }
 
 #[test]
@@ -67,6 +188,105 @@ fn seeded_temp_file_tracker_removes_files_on_ttl_and_destroy() {
     assert!(f2.exists());
     assert_eq!(tracker.destroy(), 1);
     assert!(!f2.exists());
+}
+
+#[allow(unsafe_code)]
+fn call_ffi(
+    f: unsafe extern "C" fn(*const u8, usize, *mut ExactClipboardBuffer) -> i32,
+    input: &[u8],
+) -> (i32, Vec<u8>) {
+    let mut out = ExactClipboardBuffer {
+        ptr: std::ptr::null_mut(),
+        len: 0,
+    };
+    // SAFETY: `input` is a live slice and `out` a local the call writes.
+    let status = unsafe { f(input.as_ptr(), input.len(), &mut out) };
+    let bytes = if out.ptr.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: a sanitize call lent `len` bytes at `ptr` until freed below.
+        unsafe { std::slice::from_raw_parts(out.ptr, out.len) }.to_vec()
+    };
+    // SAFETY: `out` holds what the call wrote; freeing twice is allowed.
+    unsafe {
+        exact_clipboard_buffer_free(&mut out);
+        exact_clipboard_buffer_free(&mut out);
+    }
+    assert!(out.ptr.is_null() && out.len == 0);
+    (status, bytes)
+}
+
+#[allow(unsafe_code)]
+fn status_code(status: i32) -> String {
+    // SAFETY: the function returns a static NUL-terminated string.
+    unsafe { std::ffi::CStr::from_ptr(exact_clipboard_status_code(status)) }
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn c_abi_runs_the_same_sanitizer_on_every_vector() {
+    for v in vectors()["html"].as_array().unwrap() {
+        let input = v["input"].as_str().unwrap().as_bytes();
+        let (status, out) = call_ffi(exact_clipboard_sanitize_html, input);
+        assert_eq!(status, 0);
+        assert_eq!(
+            out,
+            v["output"].as_str().unwrap().as_bytes(),
+            "{:?}",
+            v["name"]
+        );
+    }
+    for v in vectors()["png"].as_array().unwrap() {
+        let (status, out) = call_ffi(exact_clipboard_sanitize_png, &vector_png(v));
+        match vector_expected(v) {
+            Ok(expected) => assert_eq!((status, out), (0, expected), "{:?}", v["name"]),
+            Err(code) => {
+                assert_eq!(status_code(status), code, "{:?}", v["name"]);
+                assert!(out.is_empty());
+            }
+        }
+    }
+    assert_eq!(call_ffi(exact_clipboard_sanitize_html, &[0xff, 0xfe]).0, 9);
+    assert_eq!(call_ffi(exact_clipboard_sanitize_html, b"").0, 0);
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn c_abi_refuses_null_arguments_and_names_every_status() {
+    let mut out = ExactClipboardBuffer {
+        ptr: std::ptr::null_mut(),
+        len: 0,
+    };
+    // SAFETY: null arguments are refused before any access.
+    let status = unsafe { exact_clipboard_sanitize_png(std::ptr::null(), 4, &mut out) };
+    assert_eq!(status, ExactClipboardStatus::NullArgument as i32);
+    // SAFETY: as above.
+    let status = unsafe { exact_clipboard_sanitize_html(b"x".as_ptr(), 1, std::ptr::null_mut()) };
+    assert_eq!(status, ExactClipboardStatus::NullArgument as i32);
+    for status in ExactClipboardStatus::ALL {
+        assert_eq!(status_code(status as i32), status.code());
+    }
+    assert_eq!(status_code(99), "UNKNOWN_STATUS");
+    for error in [
+        SanitizeError::PayloadTooLarge { bytes: 2, max: 1 },
+        SanitizeError::InvalidPngSignature,
+        SanitizeError::TruncatedChunk,
+        SanitizeError::InvalidChunkType {
+            chunk_type: *b"ID4T",
+        },
+        SanitizeError::BadChunkCrc {
+            chunk_type: *b"IDAT",
+        },
+        SanitizeError::MissingIhdr,
+        SanitizeError::MissingIend,
+        SanitizeError::UnknownCriticalChunk {
+            chunk_type: *b"PrVt",
+        },
+    ] {
+        assert_eq!(ExactClipboardStatus::of(&error).code(), error.code());
+    }
 }
 
 #[test]

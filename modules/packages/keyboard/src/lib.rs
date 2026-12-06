@@ -3,6 +3,8 @@
 //! (LLP 1172.008.000 §3.7).
 #![forbid(unsafe_code)]
 
+pub mod native;
+
 #[cfg(test)]
 mod tests;
 
@@ -256,24 +258,34 @@ impl L1Reducer for KeyboardReducer {
         _env: &StepEnv,
     ) -> (ReducerState, Vec<ReducerEffect>) {
         let mut next = state.clone();
-        if let ReducerInput::Call {
-            request_id,
-            operation,
-            ..
-        } = input
-        {
-            if operation == "dismiss" {
+        match input {
+            ReducerInput::Call {
+                request_id,
+                operation,
+                ..
+            } if operation == "dismiss" => {
                 next.session["visible"] = json!(false);
                 next.session["heightPx"] = json!(0);
-                return (
+                (
                     next,
                     vec![ReducerEffect::Reply {
                         request_id: *request_id,
                         result: Ok(Json::Null),
                     }],
-                );
+                )
             }
+            // One frame's coalesced metrics, as the host's display frame emits them.
+            ReducerInput::Stimulus { kind, payload } if kind == "keyboard-metrics" => {
+                next.session = payload.clone();
+                (
+                    next,
+                    vec![ReducerEffect::EmitStream {
+                        stream_name: "metrics".into(),
+                        item: payload.clone(),
+                    }],
+                )
+            }
+            _ => (next, vec![]),
         }
-        (next, vec![])
     }
 }

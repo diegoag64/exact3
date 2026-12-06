@@ -2658,6 +2658,7 @@ dependencies = [
  "exact-module-door",
  "exact-module-doubles",
  "exact-module-schema",
+ "jni",
  "serde",
  "serde_json",
 ]
@@ -2861,9 +2862,11 @@ dependencies = [
  "exact-module-door",
  "exact-module-doubles",
  "exact-module-schema",
+ "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

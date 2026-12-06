@@ -94,6 +94,9 @@
   },
   "slices": {
     "core": {
+      "androidPermissions": [
+        "android.permission.ACCESS_NETWORK_STATE"
+      ],
       "grants": [],
       "linkUnit": "exact_device_core"
     }

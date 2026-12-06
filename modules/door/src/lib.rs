@@ -8,6 +8,7 @@
 //! deterministic `destroy()`.
 #![forbid(unsafe_code)]
 
+mod bytes;
 pub mod handles;
 pub mod lease;
 pub mod streams;
@@ -15,6 +16,8 @@ pub mod views;
 
 #[cfg(test)]
 mod tests;
+
+pub use bytes::ByteArgs;
 
 use exact_engine_api::{DurableCompletion, Recovery};
 use exact_grants::{Origin, PathPrefix};
@@ -651,6 +654,30 @@ impl ModuleDoor {
         parent_lease: Option<LeaseId>,
         presentation_id: Option<u64>,
     ) -> Result<(CallContext, Admission), DoorError> {
+        let call = (package_id, operation_name, args, &[] as &ByteArgs);
+        let gates = (user_activation, foreground, from_owner_sync);
+        self.admit_traced(
+            coordinators,
+            call,
+            owner,
+            origin,
+            gates,
+            parent_lease,
+            presentation_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn admit_traced(
+        &mut self,
+        coordinators: &mut HostCoordinatorRegistry,
+        (package_id, operation_name, args, bytes): (&str, &str, &BTreeMap<String, Json>, &ByteArgs),
+        owner: u64,
+        origin: CallOrigin,
+        (user_activation, foreground, from_owner_sync): (bool, bool, bool),
+        parent_lease: Option<LeaseId>,
+        presentation_id: Option<u64>,
+    ) -> Result<(CallContext, Admission), DoorError> {
         if self.destroyed {
             return Err(DoorError::SessionDestroyed {
                 session_id: self.session_id,
@@ -665,6 +692,7 @@ impl ModuleDoor {
             package_id,
             operation_name,
             args,
+            bytes,
             owner,
             origin,
             user_activation,
@@ -692,6 +720,7 @@ impl ModuleDoor {
         package_id: &str,
         operation_name: &str,
         args: &BTreeMap<String, Json>,
+        bytes: &ByteArgs,
         owner: u64,
         origin: CallOrigin,
         user_activation: bool,
@@ -770,7 +799,7 @@ impl ModuleDoor {
         }
 
         // 4. Typed argument validation (range, finiteness, enum membership, max_bytes, E3).
-        validate_operation_args(&schema, op, args)?;
+        validate_operation_args(&schema, op, args, bytes)?;
 
         // 5. Globally ordered resource + OS-coordinator reservations & 4-way reentrancy (E2).
         let resources = effective_resources(&schema, op);
@@ -867,6 +896,18 @@ impl ModuleDoor {
         request_id: u64,
         reply: &Result<Json, String>,
     ) -> Result<Vec<(u64, LeaseId)>, DoorError> {
+        let (result, woken) = self.deliver_reply_waking(coordinators, request_id, reply);
+        result.map(|()| woken)
+    }
+
+    /// `deliver_reply`, returning the calls woken by the released lease whether the reply
+    /// was accepted or refused by a response predicate, so a host runs them either way.
+    pub fn deliver_reply_waking(
+        &mut self,
+        coordinators: &mut HostCoordinatorRegistry,
+        request_id: u64,
+        reply: &Result<Json, String>,
+    ) -> (Result<(), DoorError>, Vec<(u64, LeaseId)>) {
         if let Ok(reply_json) = reply {
             if let Some(call) = self.pending_calls.get(&request_id) {
                 let schema = &self.schemas[&call.package_id];
@@ -875,7 +916,9 @@ impl ModuleDoor {
                     .iter()
                     .find(|op| op.name == call.operation)
                     .expect("admitted operation");
-                validate_json_value(schema, "result", &op.result, reply_json)?;
+                if let Err(err) = validate_json_value(schema, "result", &op.result, reply_json) {
+                    return (Err(err), Vec::new());
+                }
                 let key = (call.package_id.clone(), call.operation.clone());
                 if let Some(preds) = self.response_predicates.get(&key).cloned() {
                     for pred in preds.iter().filter(|p| p.admission) {
@@ -886,6 +929,7 @@ impl ModuleDoor {
                                 "{PROTOCOL_VIOLATION}: response predicate `{}` failed for `{pkg}.{op}`",
                                 pred.name
                             );
+                            let mut woken = Vec::new();
                             if let Some(removed) = self.pending_calls.remove(&request_id) {
                                 self.resolved_calls.insert(request_id);
                                 if let Some(lease) = removed.lease {
@@ -895,6 +939,7 @@ impl ModuleDoor {
                                         if let Some(pending) = self.pending_calls.get_mut(&req_id) {
                                             pending.lease = Some(new_lease);
                                         }
+                                        woken.push((req_id, new_lease));
                                     }
                                 }
                             }
@@ -904,19 +949,23 @@ impl ModuleDoor {
                                 operation: op.clone(),
                                 error: reason.clone(),
                             });
-                            return Err(DoorError::ProtocolViolation {
+                            let refused = DoorError::ProtocolViolation {
                                 code: PROTOCOL_VIOLATION.into(),
                                 package_id: pkg,
                                 operation: op,
                                 predicate: pred.name.clone(),
                                 reason,
-                            });
+                            };
+                            return (Err(refused), woken);
                         }
                     }
                 }
             }
         }
-        self.complete_call(coordinators, request_id, reply.is_ok())
+        match self.complete_call(coordinators, request_id, reply.is_ok()) {
+            Ok(woken) => (Ok(()), woken),
+            Err(err) => (Err(err), Vec::new()),
+        }
     }
 
     /// Completes a pending call once, releasing its lease and waking queued contenders (E2, E9, E12).
@@ -1187,8 +1236,14 @@ fn validate_operation_args(
     schema: &ModuleSchema,
     op: &OperationDecl,
     args: &BTreeMap<String, Json>,
+    bytes: &ByteArgs,
 ) -> Result<(), DoorError> {
-    for field in &op.args {
+    bytes::validate_byte_args(op, args, bytes)?;
+    for field in op
+        .args
+        .iter()
+        .filter(|f| !bytes.iter().any(|(n, _)| *n == f.name))
+    {
         let Some(val) = args.get(&field.name) else {
             if field.optional {
                 continue;

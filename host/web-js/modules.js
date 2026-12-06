@@ -50,11 +50,12 @@ import { sheets } from "./sheets.js";
 // (LLP 1133.001 D4), which answers outside the agent;
 // `views`: a package view's tag → [extension, displayed, binding props, agent vocabulary] (views.js);
 // `events`: extension.event → [its action, taken when heard; activation | emit | wake; hold; its parameters' types; its
-// name; a wake's budget].
+// name; a wake's budget]. Returns `mounted(root)`, which the session's mount calls with the element it builds into.
 // Who a call comes from, least privileged first (the runner's `CallOrigin`)
 const RANK = ["device", "wake", "tool", "action", "app"];
 export function modules(rows, bound = {}, views = {}, events = {}) {
   const byKey = new Map(), preferred = new Map(), permission = new Map(), held = [];
+  let mountRoot = null;
   const covers = row => (!Array.isArray(row.sub.implementationTargets) || row.sub.implementationTargets.includes("web")) && !row.sub.implementationOverrides?.includes("web");
   const ownedKey = (key, owner) => key + (owner ? `#${owner}` : "");
   const declaredOf = row => row.key.slice(row.key.indexOf(".") + 1).split("#")[0];
@@ -472,6 +473,8 @@ export function modules(rows, bound = {}, views = {}, events = {}) {
       const context = { changed: key => reask([...byKey.values()].filter(r => r.key.split("#")[0] === key && route(r) !== "substitute").map(r => r.key)), agent: clock.agent, config: m.config ?? {}, now: () => { time(); return clock.now; }, foreground: shown, log: say, tracks, files, audioSession,
         // The app's grant lines, and the host's auth session for an implementation (LLP 1133.014 D10 item 3).
         grants: data.grants ?? "", get authSession() { return globalThis.exact?.authSession; },
+        // The element this session mounted in (`mounted`; none before), so a package acts only inside its own root.
+        get root() { return mountRoot; },
         revokePicture: source => pictures?.revokePicture(source), pictureChanged: source => pictures?.pictureChanged(source), invoke: invoker(extension),
         // A package's own raising has the device's origin; a person's is the host's to give (LLP 1133.004 D6).
         emit: (name, args) => raise(`${extension}.${name}`, args, "device"),
@@ -1349,6 +1352,7 @@ export function modules(rows, bound = {}, views = {}, events = {}) {
       return { extension: Object.fromEntries(preferred), permission: Object.fromEntries(permission) };
     },
   };
+  return root => { mountRoot = root; };
 }
 
 /** Whether `c` is a CSS colour: the browser's own parse, else its common forms. */

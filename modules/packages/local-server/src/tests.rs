@@ -82,3 +82,241 @@ fn seeded_non_loopback_bind_and_bad_pipe_names_are_refused() {
     assert!(validate_windows_pipe_name(r"\\.\pipe\other").is_err());
     assert!(validate_windows_pipe_name(r"\\.\pipe\exact-..\escape").is_err());
 }
+
+fn http_exchange(addr: std::net::SocketAddr, request: &[u8]) -> String {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    stream.write_all(request).unwrap();
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).unwrap();
+    resp
+}
+
+#[test]
+fn threaded_oauth_callback_server_validates_nonce_rejects_replay_and_cleans_up() {
+    use crate::server::{LoopbackOAuthServer, MAX_HTTP_REQUEST_BYTES};
+    use std::time::Duration;
+
+    let mut srv_a = LoopbackOAuthServer::bind("127.0.0.1", 0, "/oauth/cb", "nonce-alpha").unwrap();
+    let mut srv_b = LoopbackOAuthServer::bind("127.0.0.1", 0, "/oauth/cb", "nonce-beta").unwrap();
+    assert_ne!(srv_a.local_addr().port(), srv_b.local_addr().port());
+    assert!(srv_a.redirect_uri().ends_with("/oauth/cb"));
+
+    // 1. Wrong path -> 404 Not Found.
+    let r404 = http_exchange(
+        srv_a.local_addr(),
+        b"GET /wrong HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    assert!(r404.starts_with("HTTP/1.1 404"), "{r404}");
+
+    // 2. Wrong OAuth state nonce -> 400 Bad Request.
+    let r400 = http_exchange(
+        srv_a.local_addr(),
+        b"GET /oauth/cb?code=c1&state=wrong-nonce HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    assert!(r400.starts_with("HTTP/1.1 400"), "{r400}");
+
+    // 3. Oversized request head (> 16 KiB) -> 413 Payload Too Large.
+    let huge = format!(
+        "GET /oauth/cb?state=nonce-alpha&pad={} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "x".repeat(MAX_HTTP_REQUEST_BYTES + 256)
+    );
+    let r413 = http_exchange(srv_a.local_addr(), huge.as_bytes());
+    assert!(r413.starts_with("HTTP/1.1 413"), "{r413}");
+
+    // 4. Valid nonce on session A and session B independently -> 200 OK.
+    let r200_a = http_exchange(
+        srv_a.local_addr(),
+        b"GET /oauth/cb?code=code%20a&state=nonce-alpha HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    assert!(r200_a.starts_with("HTTP/1.1 200"), "{r200_a}");
+    let hit_a = srv_a.await_callback(Duration::from_secs(2)).unwrap();
+    assert_eq!(hit_a.code.as_deref(), Some("code a"));
+    assert_eq!(hit_a.state, "nonce-alpha");
+
+    // 5. Replay against already-consumed single-use callback -> 410 Gone.
+    let r410 = http_exchange(
+        srv_a.local_addr(),
+        b"GET /oauth/cb?code=replayed&state=nonce-alpha HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    assert!(r410.starts_with("HTTP/1.1 410"), "{r410}");
+
+    // 6. Shutting down session A leaves session B completely operational.
+    let addr_a = srv_a.local_addr();
+    srv_a.shutdown();
+    assert!(TcpStream::connect(addr_a).is_err());
+
+    let r200_b = http_exchange(
+        srv_b.local_addr(),
+        b"GET /oauth/cb?code=code-b&state=nonce-beta HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    assert!(r200_b.starts_with("HTTP/1.1 200"), "{r200_b}");
+    let hit_b = srv_b.await_callback(Duration::from_secs(2)).unwrap();
+    assert_eq!(hit_b.code.as_deref(), Some("code-b"));
+    srv_b.shutdown();
+}
+
+#[test]
+fn native_local_server_host_matches_l1_trace_parity_and_enforces_web_refusal() {
+    use crate::server::{HostReply, LocalServerNativeHost};
+    use exact_module_door::lease::HostCoordinatorRegistry;
+    use exact_module_door::{
+        Binding, CallOrigin, DoorError, ModuleDoor, PermissionState, SessionGrants,
+    };
+    use exact_module_doubles::{compare_door_traces, L0Interpreter, L1SessionHost};
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    let l0 = L0Interpreter::new(schema());
+    assert!(l0.evaluate_operation("bindLoopback").is_ok());
+    assert!(l0.evaluate_operation("closeListener").is_ok());
+
+    let make_door = |session_id: u64, target: Target, binding: Binding| {
+        let mut grants = SessionGrants::default();
+        grants.capabilities.insert("net.listen.loopback".into());
+        let mut door =
+            ModuleDoor::new(session_id, 1, target, vec![schema()], grants, false).unwrap();
+        door.bind_package(
+            PACKAGE_ID,
+            "default",
+            binding,
+            BTreeSet::from(["loopback".into()]),
+            true,
+            PermissionState::Granted,
+        )
+        .unwrap();
+        door
+    };
+
+    // Canonical scenario under Binding::Double (L1SessionHost).
+    let mut coords_d = HostCoordinatorRegistry::default();
+    let mut door_d = make_door(1, Target::Ios, Binding::Double);
+    let mut l1 = L1SessionHost::new(PACKAGE_ID, "default", Binding::Double, LocalServerReducer);
+    l1.call(
+        &mut door_d,
+        &mut coords_d,
+        "bindLoopback",
+        BTreeMap::from([
+            ("host".into(), json!("127.0.0.1")),
+            ("port".into(), json!(0)),
+        ]),
+        1,
+        CallOrigin::App,
+        false,
+        true,
+        None,
+    )
+    .unwrap();
+    l1.call(
+        &mut door_d,
+        &mut coords_d,
+        "closeListener",
+        BTreeMap::from([("listenerId".into(), json!(1))]),
+        1,
+        CallOrigin::App,
+        false,
+        true,
+        None,
+    )
+    .unwrap();
+    door_d.destroy(&mut coords_d);
+
+    // Canonical scenario under Binding::Real (LocalServerNativeHost).
+    let mut coords_r = HostCoordinatorRegistry::default();
+    let mut door_r = make_door(2, Target::Ios, Binding::Real);
+    let mut native = LocalServerNativeHost::new_real();
+    let (bound, closed) = native
+        .run_canonical_scenario(&mut door_r, &mut coords_r)
+        .unwrap();
+    assert!(bound["address"]
+        .as_str()
+        .unwrap()
+        .starts_with("http://127.0.0.1:"));
+    assert_eq!(closed, json!(true));
+    assert!(native.is_destroyed());
+    assert_eq!(native.active_listener_count(), 0);
+
+    compare_door_traces(door_d.trace(), door_r.trace()).unwrap();
+
+    // End-to-end OAuth callback capture through LocalServerNativeHost + ModuleDoor.
+    let mut coords_o = HostCoordinatorRegistry::default();
+    let mut door_o = make_door(3, Target::Android, Binding::Real);
+    let mut oauth_host = LocalServerNativeHost::new_real();
+    let HostReply::Done(listener) = oauth_host
+        .bind_oauth_callback(
+            &mut door_o,
+            &mut coords_o,
+            1,
+            "127.0.0.1",
+            "/auth",
+            "st-123",
+        )
+        .unwrap()
+    else {
+        panic!("an OAuth bind with no held lease must not wait");
+    };
+    let lid = listener["listenerId"].as_u64().unwrap();
+    let uri = listener["address"].as_str().unwrap().to_string();
+    let addr: SocketAddr = uri
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap()
+        .0
+        .parse()
+        .unwrap();
+    let resp = http_exchange(
+        addr,
+        b"GET /auth?code=auth-ok&state=st-123 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    assert!(resp.starts_with("HTTP/1.1 200"));
+    let hit = oauth_host
+        .await_oauth_callback(lid, Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(hit.code.as_deref(), Some("auth-ok"));
+    oauth_host.destroy(&mut door_o, &mut coords_o);
+    assert_eq!(oauth_host.active_listener_count(), 0);
+    assert!(matches!(
+        oauth_host.bind_loopback(&mut door_o, &mut coords_o, 1, "127.0.0.1", 0),
+        Err(DoorError::SessionDestroyed { session_id: 3 })
+    ));
+
+    // Seeded: Target::Web Binding::Real refuses without fallback; Binding::Double still sees DeclaredRefusal!
+    let mut grants_web = SessionGrants::default();
+    grants_web.capabilities.insert("net.listen.loopback".into());
+    let mut door_web_real =
+        ModuleDoor::new(4, 1, Target::Web, vec![schema()], grants_web.clone(), false).unwrap();
+    assert!(matches!(
+        door_web_real.bind_package(
+            PACKAGE_ID,
+            "default",
+            Binding::Real,
+            BTreeSet::from(["loopback".into()]),
+            true,
+            PermissionState::Granted,
+        ),
+        Err(DoorError::ProviderFallbackRefused { .. })
+    ));
+
+    let mut coords_web = HostCoordinatorRegistry::default();
+    let mut door_web_dbl =
+        ModuleDoor::new(5, 1, Target::Web, vec![schema()], grants_web, false).unwrap();
+    door_web_dbl
+        .bind_package(
+            PACKAGE_ID,
+            "default",
+            Binding::Double,
+            BTreeSet::from(["loopback".into()]),
+            true,
+            PermissionState::Granted,
+        )
+        .unwrap();
+    let mut web_host = LocalServerNativeHost::new_real();
+    assert!(matches!(
+        web_host.bind_loopback(&mut door_web_dbl, &mut coords_web, 1, "127.0.0.1", 0),
+        Err(DoorError::DeclaredRefusal { .. })
+    ));
+}

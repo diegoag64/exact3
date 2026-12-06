@@ -27,7 +27,7 @@ fn all_targets(supported: &[Target]) -> Vec<TargetSupport> {
         .collect()
 }
 
-fn door_test_schema() -> ModuleSchema {
+pub(crate) fn door_test_schema() -> ModuleSchema {
     ModuleSchema {
         package_id: "@exact/demo".into(),
         kind: ModuleKind::FirstParty,

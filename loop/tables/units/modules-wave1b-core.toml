@@ -1,7 +1,7 @@
 check = "cargo test -p exact-pkg-local-server -p exact-pkg-clipboard -p exact-pkg-background -p exact-pkg-device"
-measured_ms = 552
-budget_ms = 1200
-readings_ms = [503, 528, 539, 543, 552]
+measured_ms = 3183
+budget_ms = 6400
+readings_ms = [2938, 2867, 3159, 3183, 3064]
 
 gate = true
 
