@@ -4,3 +4,4 @@ node_modules/
 LANE-REPORT.md
 *.log
 .lake/
+.cargo/config.toml

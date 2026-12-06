@@ -278,6 +278,24 @@ edition = "2021"
 version = "0.1.0"
 license = "MIT"
 
+# Pinned ibex3 crates from https://github.com/expo/ibex3 (LLP 1208).
+# For local development against a sibling checkout (e.g. ../ibex3), add a
+# gitignored .cargo/config.toml with:
+#   [patch."https://github.com/expo/ibex3"]
+#   ibex-bc = { path = "../ibex3/crates/ibex-bc" }
+#   ibex-compile = { path = "../ibex3/crates/ibex-compile" }
+#   ibex-heap = { path = "../ibex3/crates/ibex-heap" }
+#   ibex-seam = { path = "../ibex3/crates/ibex-seam" }
+#   ibex-value = { path = "../ibex3/crates/ibex-value" }
+#   ibex-vm = { path = "../ibex3/crates/ibex-vm" }
+[workspace.dependencies]
+ibex-bc = { git = "https://github.com/expo/ibex3", rev = "e44d7322d9a27ce756a3f3980ac3f8b872496805" }
+ibex-compile = { git = "https://github.com/expo/ibex3", rev = "e44d7322d9a27ce756a3f3980ac3f8b872496805" }
+ibex-heap = { git = "https://github.com/expo/ibex3", rev = "e44d7322d9a27ce756a3f3980ac3f8b872496805" }
+ibex-seam = { git = "https://github.com/expo/ibex3", rev = "e44d7322d9a27ce756a3f3980ac3f8b872496805" }
+ibex-value = { git = "https://github.com/expo/ibex3", rev = "e44d7322d9a27ce756a3f3980ac3f8b872496805" }
+ibex-vm = { git = "https://github.com/expo/ibex3", rev = "e44d7322d9a27ce756a3f3980ac3f8b872496805" }
+
 # Taffy 0.14.0 with this repository's patches, listed in
 # vendor/taffy/EXACT-PATCHES.md.
 [patch.crates-io]

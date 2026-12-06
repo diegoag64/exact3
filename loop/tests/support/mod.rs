@@ -39,6 +39,12 @@ pub fn link_registry(root: &Path) -> std::io::Result<()> {
     for name in ["index", "cache"] {
         symlink(source.join("registry").join(name), registry.join(name))?;
     }
+    let git_db = source.join("git").join("db");
+    if git_db.is_dir() {
+        let git = cargo_home(root).join("git");
+        std::fs::create_dir_all(&git)?;
+        symlink(git_db, git.join("db"))?;
+    }
     Ok(())
 }
 

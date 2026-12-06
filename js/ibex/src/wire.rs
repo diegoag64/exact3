@@ -1047,7 +1047,7 @@ fn read_array_elem(
             Some(CellKind::Object) => {
                 let next_proto = unsafe { (*(raw as *const ObjectCell)).proto };
                 if let Some(prim) =
-                    ibex_vm::func_meta::unbox_primitive(vm, JsValue::from_object(cur))
+                    ibex_vm::es2024_ops::unbox_primitive(vm, JsValue::from_object(cur))
                 {
                     if prim.is_string() {
                         match ibex_vm::string_ops::string_get_index(vm, prim.as_ptr().unwrap(), idx)
@@ -1069,7 +1069,7 @@ fn read_array_elem(
             Some(CellKind::TypedArray) => {
                 // Out-of-range canonical numeric index on a TypedArray stops prototype walk per ES spec.
                 if let Some(ta_idx) =
-                    ibex_vm::typed_array::valid_ta_integer_index(vm, cur, idx as f64)
+                    ibex_vm::typed_array_es2024::valid_ta_index(vm, cur, idx as f64)
                 {
                     return ibex_vm::typed_array::typed_array_get_val(vm, cur, ta_idx)
                         .map_err(|exc| map_vm_exc(vm, exc));

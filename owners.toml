@@ -56,10 +56,6 @@ path = "vendor/taffy"
 owner = "kernel"
 
 [[owner]]
-path = "vendor/ibex3"
-owner = "runner"
-
-[[owner]]
 path = "kernel"
 owner = "kernel"
 

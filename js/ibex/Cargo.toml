@@ -17,16 +17,16 @@ exact-js-api = { path = "../api" }
 exact-js-intl-catalogue = { path = "../intl", optional = true }
 exact-js-value = { path = "../value" }
 exact-plan = { path = "../../plan" }
-ibex-bc = { path = "../../vendor/ibex3/crates/ibex-bc" }
-ibex-heap = { path = "../../vendor/ibex3/crates/ibex-heap" }
-ibex-seam = { path = "../../vendor/ibex3/crates/ibex-seam" }
-ibex-value = { path = "../../vendor/ibex3/crates/ibex-value" }
-ibex-vm = { path = "../../vendor/ibex3/crates/ibex-vm" }
+ibex-bc.workspace = true
+ibex-heap.workspace = true
+ibex-seam.workspace = true
+ibex-value.workspace = true
+ibex-vm = { workspace = true, features = ["web-apis"] }
 
 [target.'cfg(not(unix))'.dependencies]
 getrandom = "0.3"
 
 [dev-dependencies]
-ibex-compile = { path = "../../vendor/ibex3/crates/ibex-compile" }
+ibex-compile.workspace = true
 exact-js-ibex-compile = { path = "../ibex-compile" }
 exact-js-intl-pack = { path = "../intl-pack" }

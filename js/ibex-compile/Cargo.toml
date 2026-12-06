@@ -9,4 +9,4 @@ publish = false
 [dependencies]
 exact-js-api = { path = "../api" }
 exact-js-prelude = { path = "../prelude" }
-ibex-compile = { path = "../../vendor/ibex3/crates/ibex-compile" }
+ibex-compile.workspace = true

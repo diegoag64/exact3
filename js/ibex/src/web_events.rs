@@ -16,7 +16,7 @@ use ibex_vm::collections::{
     alloc_collection, map_get, map_set, symbol_to_prop_key, SYM_TO_STRING_TAG,
 };
 use ibex_vm::descriptor::alloc_accessor_pair;
-use ibex_vm::func_meta::put_own_prop_with_attrs;
+use ibex_vm::object::put_own_prop_with_attrs;
 use ibex_vm::object::{
     alloc_array, alloc_object_with_proto, array_get, array_len, array_push, array_set,
     array_set_length, get_prop_result, put_own_prop_unchecked, put_prop_with_ic,
