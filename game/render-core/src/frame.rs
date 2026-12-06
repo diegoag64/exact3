@@ -1,16 +1,97 @@
 //! Frames: one view's schedule of passes as device commands, the look report of
 //! the same view with no device, and what is kept of the last frame drawn.
 
-use crate::gpu::{Gpu, TargetKey, Writer, GLOBALS_BYTES, MAX_READS};
+use crate::gpu::{self, Gpu, TargetKey};
+use crate::mirror::Mirror;
 use crate::poses::{Scope, ScopeKey, ViewKey};
 use crate::producer::{CheckedBatch, Pass, Reported, Role, Sampled, Seen};
 use crate::renderer::{RenderFault, Renderer, Seat};
 use crate::view::ViewMath;
 use exact_game_core::{Camera, Sim, Tick, View, ViewId};
 use exact_gpu_device::{
-    ColorAttachment, ColorLoad, Command, DepthAttachment, DepthLoad, Format, Frame, PassDesc,
-    PresentTarget, SampleCount, Scalar, Store as Keep,
+    Binding, BindingResource, Buffer, ByteRange, ColorAttachment, ColorLoad, Command,
+    DepthAttachment, DepthLoad, Format, Frame, Handle, Kind, PassDesc, PresentTarget, SampleCount,
+    Scalar, Store as Keep, Texture,
 };
+
+/// A frame being written.
+#[derive(Default)]
+pub(crate) struct Writer {
+    pub commands: Vec<Command>,
+    pub bytes: Vec<u8>,
+    /// Bytes written to buffers and textures.
+    pub written: u64,
+}
+
+impl Writer {
+    #[inline(never)]
+    pub fn push(&mut self, command: Command) {
+        self.commands.push(command);
+    }
+
+    pub(crate) fn arena(&mut self, data: &[u8]) -> ByteRange {
+        let offset = u32::try_from(self.bytes.len()).expect("a frame's bytes fit 4 GiB");
+        self.bytes.extend_from_slice(data);
+        let length = data.len() as u32;
+        ByteRange { offset, length }
+    }
+
+    /// Writes bytes into a buffer at a byte offset.
+    #[inline]
+    pub fn write(&mut self, buffer: Handle<Buffer>, offset: u64, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let bytes = self.arena(data);
+        self.written += data.len() as u64;
+        self.commands.push(Command::WriteBuffer {
+            buffer,
+            offset,
+            bytes,
+        });
+    }
+
+    /// Writes the runs of a mirror that were marked, where the mirror's first
+    /// element is the buffer's element `base`.
+    pub(crate) fn upload(&mut self, buffer: Handle<Buffer>, base: u32, mirror: &mut Mirror) {
+        let stride = mirror.stride() as u64;
+        for (start, end) in mirror.take() {
+            let offset = (base + start) as u64 * stride;
+            self.write(buffer, offset, mirror.bytes(start, end));
+        }
+    }
+
+    pub(crate) fn destroy<K>(&mut self, kind: Kind, handle: Handle<K>) {
+        let handle = Handle::new(handle.index, handle.generation);
+        self.push(Command::Destroy(kind, handle));
+    }
+}
+
+pub(crate) fn whole(binding: u32, buffer: Handle<Buffer>, bytes: u64) -> Binding {
+    Binding {
+        binding,
+        resource: BindingResource::Buffer(buffer, 0, bytes),
+    }
+}
+
+pub(crate) fn extent([width, height]: [u32; 2]) -> exact_gpu_device::Size {
+    exact_gpu_device::Size { width, height }
+}
+
+impl Gpu {
+    /// What a target is known by, and its texture.
+    pub fn key(target: &PresentTarget) -> (TargetKey, Handle<Texture>) {
+        match target {
+            PresentTarget::Surface { surface, texture } => {
+                (TargetKey::Surface(surface.0), *texture)
+            }
+            PresentTarget::SharedTexture(texture) => (TargetKey::Texture(texture.index), *texture),
+            PresentTarget::CompletedImage(image) => {
+                (TargetKey::Texture(image.texture.index), image.texture)
+            }
+        }
+    }
+}
 
 /// The camera a pass is drawn from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +104,15 @@ pub enum PassCamera {
     Matrix([f32; 16]),
 }
 
+impl PassCamera {
+    pub(crate) fn resolve<'a>(&'a self, view: &'a [f32; 16]) -> &'a [f32; 16] {
+        match self {
+            Self::View => view,
+            Self::Matrix(matrix) => matrix,
+        }
+    }
+}
+
 /// What a pass draws into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -32,14 +122,30 @@ pub enum PassTarget {
     /// A depth texture the schedule names, of a size in pixels. The renderer
     /// makes it; a later pass may read it.
     Depth(&'static str, [u32; 2]),
-    /// A colour texture the schedule names, of [`crate::TARGET_FORMAT`] and a
-    /// size in pixels, drawn against a depth texture of its own. A later pass
+    /// A colour texture the schedule names, in the renderer's encoded target
+    /// format and a size in pixels, with its own depth texture. A later pass
     /// may read the colour.
     Color(&'static str, [u32; 2]),
     /// A colour texture of [`crate::LINEAR_FORMAT`], otherwise as `Color`: it
     /// carries linear light from one pass to the next, drawn by pipelines made
     /// with [`crate::Pipeline::linear`].
     Linear(&'static str, [u32; 2]),
+}
+
+impl PassTarget {
+    pub(crate) fn extent(self, pixels: [u32; 2]) -> [u32; 2] {
+        match self {
+            Self::View => pixels,
+            Self::Depth(_, size) | Self::Color(_, size) | Self::Linear(_, size) => size,
+        }
+    }
+
+    pub(crate) fn color_format(self, encoded: Format) -> Format {
+        match self {
+            Self::Linear(..) => crate::LINEAR_FORMAT,
+            _ => encoded,
+        }
+    }
 }
 
 /// The ordinary tag is one. Higher tags select registered pipelines, leaving the
@@ -81,6 +187,7 @@ pub struct ScheduledPass {
     /// Whether the pass clears depth before it draws, or keeps what the pass
     /// before it into the same target wrote. Depth does not outlive a frame: the
     /// first pass of a frame into a target draws over a cleared depth either way.
+    /// The clear depth is fixed at zero. Scheduled passes have no stencil attachment.
     pub clear_depth: bool,
     pub(crate) color_only: bool,
     /// The textures of earlier passes it samples, by name: at most
@@ -216,29 +323,59 @@ impl Pass<'_> {
 /// depth buffer.
 pub const SCHEDULE: [ScheduledPass; 1] = [ScheduledPass::color()];
 
-fn check_depth<const MULTI: bool>(passes: &[ScheduledPass], pixels: [u32; 2]) {
-    let size = |target| match target {
-        PassTarget::View => pixels,
-        PassTarget::Depth(_, size) | PassTarget::Color(_, size) | PassTarget::Linear(_, size) => {
-            size
-        }
+fn depth_ops(
+    passes: &[ScheduledPass],
+    n: usize,
+    source: PassTarget,
+    depth_source: impl Fn(usize, &ScheduledPass) -> PassTarget,
+    seeded: bool,
+) -> Option<(DepthLoad, Keep)> {
+    let pass = &passes[n];
+    if pass.color_only {
+        return None;
+    }
+    let same_depth = |(at, other): (usize, &ScheduledPass)| {
+        !other.color_only && depth_source(at, other) == source
     };
+    let load =
+        if pass.clear_depth || (!seeded && !passes.iter().enumerate().take(n).any(same_depth)) {
+            DepthLoad::Clear(Scalar::new(0.0))
+        } else {
+            DepthLoad::Load
+        };
+    let next = passes
+        .iter()
+        .enumerate()
+        .skip(n + 1)
+        .find(|&(at, pass)| same_depth((at, pass)));
+    let store = if seeded
+        || matches!(source, PassTarget::Depth(..))
+        || next.is_some_and(|(_, p)| !p.clear_depth)
+    {
+        Keep::Store
+    } else {
+        Keep::Discard
+    };
+    Some((load, store))
+}
+
+fn check_depth(passes: &[ScheduledPass], pixels: [u32; 2]) {
     for (at, pass) in passes.iter().enumerate() {
         let Some(source) = pass.depth_from else {
             continue;
         };
-        let earlier = passes[..at].iter().rposition(|p| {
-            p.target == source && p.depth_from.is_none() && !(MULTI && p.color_only)
-        });
+        let earlier = passes[..at]
+            .iter()
+            .rposition(|p| p.target == source && p.depth_from.is_none() && !p.color_only);
         let live = earlier.is_some_and(|first| {
             !passes[first + 1..at]
                 .iter()
                 .any(|p| p.depth_from == Some(source) && p.clear_depth)
         });
         if !live
-            || MULTI && pass.color_only
+            || pass.color_only
             || pass.clear_depth
-            || size(source) != size(pass.target)
+            || source.extent(pixels) != pass.target.extent(pixels)
         {
             crate::refusal::shared_depth(pass.name);
         }
@@ -246,12 +383,12 @@ fn check_depth<const MULTI: bool>(passes: &[ScheduledPass], pixels: [u32; 2]) {
 }
 
 pub(crate) struct PlainFrame {
-    pub draw: crate::phases::Draw,
+    pub draw: fn(&mut Renderer, &Sim, &View, f32, PresentTarget) -> Frame,
     pub upload: fn(&mut Renderer, &mut Writer),
 }
 
 pub(crate) const PLAIN: PlainFrame = PlainFrame {
-    draw: Renderer::draw_schedule::<false, false>,
+    draw: Renderer::draw_plain,
     upload: Renderer::prepare_upload::<false>,
 };
 
@@ -337,6 +474,7 @@ pub struct Totals {
 /// A view as a frame or a report draws it.
 pub(crate) struct Facts {
     pixels: [u32; 2],
+    pixel: Option<crate::producer::PixelView>,
     camera: Camera,
     before: Option<Camera>,
 }
@@ -344,6 +482,43 @@ pub(crate) struct Facts {
 pub(crate) struct Plan {
     pub producer: usize,
     pub batches: Vec<CheckedBatch>,
+}
+
+impl CheckedBatch {
+    /// Whether the batch draws a primitive. Every pipeline lists triangles, so a
+    /// range of fewer than three elements writes no pixel and no depth.
+    pub(crate) fn emits(&self) -> bool {
+        self.range.1 >= 3 && !self.spans.is_empty()
+    }
+}
+
+fn has_draws(plans: &[Plan]) -> bool {
+    plans
+        .iter()
+        .flat_map(|plan| &plan.batches)
+        .any(CheckedBatch::emits)
+}
+
+fn check_colour_reads(passes: &[ScheduledPass], plans: &[Vec<Plan>]) {
+    let mut colour_targets = Vec::new();
+    for (pass, draws) in passes.iter().zip(plans) {
+        for name in pass.reads {
+            if colour_targets.contains(&(*name, false)) {
+                crate::refusal::pass_reads_missing(pass.name, name);
+            }
+        }
+        if let PassTarget::Color(name, _) | PassTarget::Linear(name, _) = pass.target {
+            let wrote = pass.clear_color.is_some() || has_draws(draws);
+            if let Some((_, written)) = colour_targets
+                .iter_mut()
+                .find(|(target, _)| *target == name)
+            {
+                *written |= wrote;
+            } else {
+                colour_targets.push((name, wrote));
+            }
+        }
+    }
 }
 
 impl Renderer {
@@ -369,7 +544,8 @@ impl Renderer {
         if !(same && sim.looks().serial() == self.serial) {
             crate::refusal::sim_unsynced();
         }
-        let seat = self.seats.get(ViewKey(self.id(view)));
+        let id = self.id(view);
+        let seat = self.seats.get(ViewKey(id));
         let read = |seat: &&Seat| {
             seat.tick == Some(sim.tick()) && seat.serial == Some(view.looks().serial())
         };
@@ -385,6 +561,11 @@ impl Renderer {
         }
         let facts = Facts {
             pixels: seat.pixels,
+            pixel: self
+                .pixel
+                .as_ref()
+                .filter(|_| seat.has_pixel)
+                .map(|pixel| pixel.config(id)),
             camera,
             before: seat.before,
         };
@@ -393,15 +574,16 @@ impl Renderer {
 
     /// Collects every draw and refuses the schedule before any upload is consumed.
     #[inline(never)]
-    fn plan<const LIT: bool, const MULTI: bool>(
+    fn plan<const LIT: bool, const MULTI: bool, const FIXED: bool>(
         &self,
         passes: &[ScheduledPass],
         scopes: &[Scope],
         pixels: [u32; 2],
         lit: bool,
     ) -> Vec<Vec<Plan>> {
-        if LIT && lit {
-            check_depth::<MULTI>(passes, pixels);
+        let passes = if FIXED { &SCHEDULE } else { passes };
+        if !FIXED {
+            check_depth(passes, pixels);
         }
         // Both lists are bounded by the declared pass targets (never ordered).
         // A target's kind is 0 for depth, 1 for colour and 2 for linear colour.
@@ -409,6 +591,16 @@ impl Renderer {
         let mut drawn: Vec<&'static str> = Vec::new();
         for pass in passes {
             let name = pass.name;
+            if !FIXED
+                && pass
+                    .clear_color
+                    .is_some_and(|rgba| !rgba.into_iter().all(f32::is_finite))
+            {
+                crate::refusal::pass_clear_nonfinite(name);
+            }
+            if !FIXED && pass.color_only && pass.role == Role::DepthOnly {
+                crate::refusal::pass_role_target(name, name);
+            }
             let own = match pass.target {
                 PassTarget::View => None,
                 PassTarget::Color(target, size)
@@ -438,11 +630,15 @@ impl Renderer {
                     Some(target)
                 }
             };
-            if pass.reads.len() > MAX_READS {
-                crate::refusal::pass_too_many_reads(name, MAX_READS);
+            if pass.reads.len() > gpu::MAX_READS {
+                crate::refusal::pass_too_many_reads(name, gpu::MAX_READS);
             }
+            let depth = pass.depth_from.unwrap_or(pass.target);
             for read in pass.reads {
-                if own == Some(*read) {
+                if (pass.role != Role::DepthOnly && own == Some(*read))
+                    || (!pass.color_only
+                        && matches!(depth, PassTarget::Depth(name, _) if name == *read))
+                {
                     crate::refusal::pass_reads_own(name, read);
                 }
                 if !drawn.contains(read) {
@@ -450,7 +646,9 @@ impl Renderer {
                 }
             }
             if let Some(own) = own {
-                if !drawn.contains(&own) {
+                let aliases_depth = pass.role == Role::DepthOnly
+                    && pass.depth_from.is_some_and(|source| source != pass.target);
+                if !aliases_depth && !drawn.contains(&own) {
                     drawn.push(own);
                 }
             }
@@ -486,11 +684,16 @@ impl Renderer {
                 }
                 for batch in &batches {
                     let pipeline = &slot.registered.pipelines[batch.pipeline as usize];
-                    if MULTI
-                        && crate::StepPipelines::get(slot.producer.step_pipelines(), batch.pipeline)
-                            .color_only
-                            != pass.color_only
-                    {
+                    let wrong_color = pipeline.role == Role::Color
+                        && pipeline.linear != matches!(pass.target, PassTarget::Linear(..));
+                    let wrong_depth = MULTI
+                        && crate::StepPipelines::get(
+                            slot.producer.step_pipelines(),
+                            batch.pipeline,
+                        )
+                        .color_only
+                            != pass.color_only;
+                    if wrong_color || wrong_depth {
                         crate::refusal::pipeline_target(slot.registered.name);
                     }
                     for (_, texture, kind) in &pipeline.samples {
@@ -517,10 +720,10 @@ impl Renderer {
     }
 
     #[inline(never)]
-    fn view_math(&self, id: ViewId, facts: &Facts, phase: f32) -> ViewMath {
-        match &self.pixel {
-            Some(pixel) => pixel.view_math(
-                id,
+    fn view_math(&self, facts: &Facts, phase: f32) -> ViewMath {
+        match self.pixel.as_ref().zip(facts.pixel) {
+            Some((pixel, config)) => pixel.view_math(
+                config,
                 &facts.camera,
                 facts.before.as_ref(),
                 facts.pixels,
@@ -536,8 +739,8 @@ impl Renderer {
     /// carries what syncs marked since the last frame, so frames are submitted in
     /// the order they are made.
     ///
-    /// The target's texture is the host's: [`crate::TARGET_FORMAT`], the view's
-    /// size in pixels, a render attachment.
+    /// The host supplies a render attachment of the view's pixel size in
+    /// [`Renderer::target_format`].
     ///
     /// # Panics
     /// When the simulation presented or the view ran since the last sync, when
@@ -547,13 +750,15 @@ impl Renderer {
             (hooks.frame)(self, sim, view, phase, target)
         } else {
             (self.plain.expect("add the renderer's post producer").draw)(
-                self, sim, view, phase, target, &SCHEDULE,
+                self, sim, view, phase, target,
             )
         }
     }
 
     /// As [`Renderer::frame`], through the passes given, in their order. Each
     /// producer draws in the passes it takes part in ([`crate::Registrar::passes`]).
+    /// Once two views are seated, it tracks which views draw each world geometry
+    /// ([`Renderer::track_view_geometry`]), so a rewrite wakes only those.
     ///
     /// # Panics
     /// As [`Renderer::frame`]; and when a pass's role and target disagree, a pass
@@ -568,10 +773,21 @@ impl Renderer {
         target: PresentTarget,
         passes: &[ScheduledPass],
     ) -> Frame {
+        self.record_view_geometry();
+        if self.seats.len() > 1
+            && !self.tracks_view_geometry()
+            && !self.fault(RenderFault::TrackingLeftToHost)
+        {
+            self.track_view_geometry();
+        }
         if let Some(draw) = self.post.and_then(|(_, hooks)| hooks.scheduled) {
             return draw(self, sim, view, phase, target, passes);
         }
         self.draw_schedule::<true, false>(sim, view, phase, target, passes)
+    }
+
+    fn draw_plain(&mut self, sim: &Sim, view: &View, phase: f32, target: PresentTarget) -> Frame {
+        self.frame_with::<false, false, true>(sim, view, phase, target, &SCHEDULE, false)
     }
 
     pub(crate) fn draw_schedule<const LIT: bool, const MULTI: bool>(
@@ -583,13 +799,13 @@ impl Renderer {
         passes: &[ScheduledPass],
     ) -> Frame {
         if MULTI {
-            self.frame_with::<true, true>(sim, view, phase, target, passes, LIT)
+            self.frame_with::<true, true, false>(sim, view, phase, target, passes, LIT)
         } else {
-            self.frame_with::<LIT, false>(sim, view, phase, target, passes, LIT)
+            self.frame_with::<LIT, false, false>(sim, view, phase, target, passes, LIT)
         }
     }
 
-    fn frame_with<const LIT: bool, const MULTI: bool>(
+    fn frame_with<const LIT: bool, const MULTI: bool, const FIXED: bool>(
         &mut self,
         sim: &Sim,
         view: &View,
@@ -598,6 +814,7 @@ impl Renderer {
         passes: &[ScheduledPass],
         lit: bool,
     ) -> Frame {
+        let passes = if FIXED { &SCHEDULE } else { passes };
         if !(0.0..=1.0).contains(&phase) {
             crate::refusal::frame_phase(phase);
         }
@@ -607,7 +824,7 @@ impl Renderer {
         );
         let (id, (seat, facts)) = (self.id(view), self.seat(sim, view));
         let arena = seat.arena;
-        let math = self.view_math(id, &facts, phase);
+        let math = self.view_math(&facts, phase);
         let mut w = self.writer(arena);
         let reserved = w.bytes.capacity();
         if self.fault(RenderFault::PrepareBeforeCheck) {
@@ -618,26 +835,73 @@ impl Renderer {
                 self.pixel.as_deref_mut(),
             );
         }
+        let encoded = self.gpu.target_format;
+        let configured_samples = self.gpu.samples();
         let scopes = self.scopes(id);
-        let mut planned = self.plan::<LIT, MULTI>(passes, &scopes, facts.pixels, lit);
+        let mut planned = self.plan::<LIT, MULTI, FIXED>(passes, &scopes, facts.pixels, lit);
+        let integer_grid = facts.pixel.filter(|pixel| pixel.integer_scale);
+        if let Some((pixel, grid)) = self.pixel.as_ref().zip(integer_grid) {
+            pixel.check_viewports(grid, passes, facts.pixels, math.matrix());
+        }
         if let Some(hooks) = self.culling {
             (hooks.plan)(self, passes, math.matrix(), &mut planned);
         }
+        if !FIXED {
+            check_colour_reads(passes, &planned);
+        }
+        let post_depth = (LIT && lit && self.gpu.has_lit_post)
+            .then(|| self.gpu.post_depth())
+            .flatten()
+            .and_then(|resolve| resolve(self, passes, &planned));
+        let depth_source = |at, pass: &ScheduledPass| {
+            if let Some((encoded, depth)) = post_depth {
+                if encoded == at {
+                    return depth;
+                }
+            }
+            pass.depth_from.unwrap_or(pass.target)
+        };
+        #[cfg(debug_assertions)]
+        let scan = self.fault(RenderFault::ScanGeometryScopes);
         for slot in &mut self.slots {
             for geometry in &mut slot.registered.geometry {
-                geometry.scopes.retain(|scope| !scopes.contains(&scope.0));
+                #[cfg(debug_assertions)]
+                if scan {
+                    geometry.scopes.retain(|scope| {
+                        self.counters.geometry_scope_probes += 1;
+                        !scopes.contains(&scope.0)
+                    });
+                    continue;
+                }
+                for &scope in scopes.iter().filter(|scope| scope.is_some()) {
+                    #[cfg(debug_assertions)]
+                    {
+                        self.counters.geometry_scope_probes += 1;
+                    }
+                    geometry.scopes.remove(ScopeKey(scope));
+                }
             }
         }
         for plan in planned.iter().flatten() {
             for batch in plan
                 .batches
                 .iter()
-                .filter(|b| !b.spans.is_empty() && b.geometry != u32::MAX)
+                .filter(|b| b.emits() && b.geometry != u32::MAX && b.scope.is_some())
             {
-                self.slots[plan.producer].registered.geometry[batch.geometry as usize]
-                    .scopes
-                    .insert(ScopeKey(batch.scope));
+                let geometry =
+                    &mut self.slots[plan.producer].registered.geometry[batch.geometry as usize];
+                geometry.scopes.insert(ScopeKey(batch.scope));
             }
+        }
+        if self.fault(RenderFault::GeometryUserSet) && !self.tracks_view_geometry() {
+            self.track_view_geometry();
+        }
+        let faults = [
+            self.fault(RenderFault::GeometryUsersRebuilt),
+            self.fault(RenderFault::GeometryUserSetKept),
+        ];
+        if let Some(views) = &mut self.world_views {
+            views.update(ViewKey(id), &planned, faults, &mut self.counters);
         }
         if let Some((_, hooks)) = self.post {
             (hooks.prepare)(self, &mut w, id, passes);
@@ -652,7 +916,7 @@ impl Renderer {
             write(self, &mut w);
         }
         if let Some(pixel) = &mut self.pixel {
-            pixel.prepare_frame(id, &mut self.gpu, &mut w, &math, passes);
+            pixel.prepare_frame(&mut w, &math);
         }
         let producer_moving = self
             .frame_step
@@ -666,53 +930,66 @@ impl Renderer {
         // Each texture a pass of this frame drew, and the matrix it drew through.
         let mut drawn: Vec<(&'static str, [f32; 16])> = Vec::new();
         for (n, pass) in passes.iter().enumerate() {
-            let matrix = match pass.camera {
-                PassCamera::Matrix(matrix) if !self.fault(RenderFault::PassFromViewCamera) => {
-                    matrix
-                }
-                _ => *math.matrix(),
+            let matrix = if self.fault(RenderFault::PassFromViewCamera) {
+                *math.matrix()
+            } else {
+                *pass.camera.resolve(math.matrix())
             };
             let depth_only = pass.role == Role::DepthOnly;
-            let (colour, depth, size) = match pass.target {
-                PassTarget::View => (color, self.gpu.depth(&mut w, facts.pixels), facts.pixels),
-                PassTarget::Depth(name, size) => (
+            let source = depth_source(n, pass);
+            let depth_ops = depth_ops(
+                passes,
+                n,
+                source,
+                depth_source,
+                self.fault(RenderFault::SharedDepth),
+            );
+            let mut clear = pass.clear_color;
+            if let Some((pixel, grid)) = self.pixel.as_ref().zip(integer_grid) {
+                pixel.adjust_clear(grid, passes, n, &mut clear);
+            }
+            // A depth chain stays single-sample so every load sees its last store.
+            // MSAA only resolves color, and its temporary depth is discarded.
+            let pass_msaa = configured_samples != SampleCount::One
+                && !depth_only
+                && pass.post.is_none()
+                && !pass.encoded_only
+                && clear.is_some()
+                && (!self.gpu.has_lit_post || matches!(pass.target, PassTarget::Linear(..)))
+                && depth_ops.as_ref().is_none_or(|(load, store)| {
+                    matches!(load, DepthLoad::Clear(_)) && *store == Keep::Discard
+                });
+            let samples = if pass_msaa {
+                configured_samples
+            } else {
+                SampleCount::One
+            };
+            let selection = (samples, !FIXED && !MULTI && pass.color_only);
+            let alternate = (!FIXED && (configured_samples != SampleCount::One || selection.1))
+                .then(|| crate::producer::variant_index(selection));
+            let size = pass.target.extent(facts.pixels);
+            let own_depth = source == pass.target && depth_ops.is_some() && !pass_msaa;
+            let (colour, target_depth) = match pass.target {
+                PassTarget::View => (color, own_depth.then(|| self.gpu.depth(&mut w, size))),
+                PassTarget::Depth(name, _) => (
                     color,
-                    self.gpu
-                        .named::<MULTI>(&mut w, id.0, name, size, Format::Depth32Float, false)
-                        .1,
-                    size,
-                ),
-                PassTarget::Color(name, size) | PassTarget::Linear(name, size) => {
-                    let format = match pass.target {
-                        PassTarget::Linear(..) => crate::LINEAR_FORMAT,
-                        _ => self.gpu.target_format(),
-                    };
-                    let (colour, depth) =
+                    own_depth.then(|| {
                         self.gpu
-                            .named::<MULTI>(&mut w, id.0, name, size, format, pass.color_only);
-                    (colour, depth, size)
-                }
+                            .named(&mut w, id.0, name, size, Format::Depth32Float, true)
+                            .1
+                            .expect("a named depth target")
+                    }),
+                ),
+                PassTarget::Color(name, _) | PassTarget::Linear(name, _) => self.gpu.named(
+                    &mut w,
+                    id.0,
+                    name,
+                    size,
+                    pass.target.color_format(encoded),
+                    own_depth,
+                ),
             };
-            let depth = match if LIT && lit { pass.depth_from } else { None } {
-                Some(PassTarget::Color(name, size)) | Some(PassTarget::Linear(name, size)) => {
-                    let format = if matches!(pass.depth_from, Some(PassTarget::Linear(..))) {
-                        crate::LINEAR_FORMAT
-                    } else {
-                        self.gpu.target_format()
-                    };
-                    self.gpu
-                        .named::<MULTI>(&mut w, id.0, name, size, format, false)
-                        .1
-                }
-                Some(PassTarget::Depth(name, size)) => {
-                    self.gpu
-                        .named::<MULTI>(&mut w, id.0, name, size, Format::Depth32Float, false)
-                        .1
-                }
-                Some(PassTarget::View) => self.gpu.depth(&mut w, facts.pixels),
-                None => depth,
-            };
-            let mut globals = [0u8; GLOBALS_BYTES as usize];
+            let mut globals = [0u8; gpu::GLOBALS_BYTES as usize];
             let mut at = 0usize;
             let mut put_u32 = |word: u32| {
                 globals[at..at + 4].copy_from_slice(&word.to_le_bytes());
@@ -723,6 +1000,14 @@ impl Renderer {
             }
             let globals_size = if pass.post.is_some() {
                 facts.pixels
+            } else if let Some(pixel) = self.pixel.as_ref().filter(|_| facts.pixel.is_some()) {
+                // The grid's raster decision, so a depth pass snaps its vertices
+                // as the pass that loads its depth does.
+                if pixel.raster(passes, n, math.matrix()) {
+                    math.virtual_size()
+                } else {
+                    size
+                }
             } else if matches!(pass.target, PassTarget::View)
                 || matches!(pass.name, "post.scene" | "post.depth")
             {
@@ -751,16 +1036,24 @@ impl Renderer {
 
             for plan in &planned[n] {
                 let i = plan.producer;
-                let registered = &self.slots[i].registered;
+                let slot = &self.slots[i];
                 let mut pipelines = Vec::new();
                 for batch in &plan.batches {
                     if !batch.spans.is_empty() {
-                        self.gpu
-                            .ensure_pipeline::<MULTI>(&mut w, i, batch.pipeline, registered);
+                        // A variant is made, or a lazy pipeline created, only when
+                        // a batch draws on it.
+                        let p = batch.pipeline;
+                        match alternate {
+                            Some(_) => self
+                                .gpu
+                                .prepare_variant::<MULTI>(&mut w, i, p, slot, selection),
+                            None => self.gpu.ensure_pipeline(&mut w, i, p, slot),
+                        }
                     }
-                    if !registered.pipelines[batch.pipeline as usize]
-                        .samples
-                        .is_empty()
+                    if !FIXED
+                        && !slot.registered.pipelines[batch.pipeline as usize]
+                            .samples
+                            .is_empty()
                     {
                         pipelines.push(batch.pipeline);
                     }
@@ -782,146 +1075,103 @@ impl Renderer {
                     }
                 }
             }
-            let mut clear = pass.clear_color;
-            if let Some(pixel) = &self.pixel {
-                pixel.adjust_clear(id, passes, n, &mut clear);
-            }
-            let pass_msaa = self.gpu.samples != SampleCount::One
-                && !depth_only
-                && pass.post.is_none()
-                && !pass.encoded_only
-                && clear.is_some()
-                && (!self.gpu.has_lit_post || matches!(pass.target, PassTarget::Linear(..)));
-            let (colors, depth) = if pass_msaa {
-                let color_format = match pass.target {
-                    PassTarget::Linear(..) => crate::LINEAR_FORMAT,
-                    _ => self.gpu.target_format(),
-                };
-                let msaa_color = self.gpu.msaa_attachment(&mut w, size, color_format);
-                let msaa_depth = self.gpu.msaa_attachment(&mut w, size, Format::Depth32Float);
-                let Some([r, g, b, a]) = clear else {
-                    unreachable!("pass_msaa requires a cleared color target");
-                };
-                (
-                    vec![ColorAttachment {
-                        view: msaa_color,
-                        resolve: Some(colour),
-                        load: ColorLoad::Clear([
-                            Scalar::new(r),
-                            Scalar::new(g),
-                            Scalar::new(b),
-                            Scalar::new(a),
-                        ]),
-                        store: Keep::Discard,
-                    }],
-                    DepthAttachment {
-                        view: msaa_depth,
-                        load: DepthLoad::Clear(Scalar::new(0.0)),
-                        store: Keep::Discard,
-                    },
-                )
+            let colors = if depth_only {
+                Vec::new()
             } else {
-                let colors = match depth_only {
-                    true => Vec::new(),
-                    false => vec![ColorAttachment {
-                        view: colour,
-                        resolve: None,
-                        load: match clear {
-                            Some([r, g, b, a]) => ColorLoad::Clear([
-                                Scalar::new(r),
-                                Scalar::new(g),
-                                Scalar::new(b),
-                                Scalar::new(a),
-                            ]),
-                            None => ColorLoad::Load,
-                        },
-                        store: Keep::Store,
-                    }],
-                };
-                let encoded_after_msaa = pass.encoded_only
-                    && self.gpu.samples != SampleCount::One
-                    && self.gpu.has_lit_post;
-                let depth = if encoded_after_msaa {
-                    if drawn.iter().any(|(name, _)| *name == "post.depth") {
-                        let shared = self
-                            .gpu
-                            .named::<MULTI>(
-                                &mut w,
-                                id.0,
-                                "post.depth",
-                                size,
-                                Format::Depth32Float,
-                                false,
-                            )
-                            .1;
-                        DepthAttachment {
-                            view: shared,
-                            load: DepthLoad::Load,
-                            store: Keep::Store,
-                        }
-                    } else {
-                        DepthAttachment {
-                            view: self.gpu.depth(&mut w, size),
-                            load: DepthLoad::Clear(Scalar::new(0.0)),
-                            store: Keep::Discard,
-                        }
-                    }
+                let (view, resolve, store) = if pass_msaa {
+                    let format = pass.target.color_format(encoded);
+                    let msaa = self.gpu.msaa_attachment(&mut w, id.0, size, format);
+                    (msaa, Some(colour), Keep::Discard)
                 } else {
-                    // A named depth texture is stored for whoever reads it. Any other depth
-                    // is stored for the next pass into the same target, when that pass
-                    // keeps it, and for no one else; so a pass that keeps depth loads what
-                    // was stored for it, and the first pass into a target, which has
-                    // nothing to keep, clears.
-                    let attachment = if LIT && lit {
-                        pass.depth_from.unwrap_or(pass.target)
-                    } else {
-                        pass.target
+                    (colour, None, Keep::Store)
+                };
+                vec![ColorAttachment {
+                    view,
+                    resolve,
+                    load: clear.map_or(ColorLoad::Load, |rgba| {
+                        ColorLoad::Clear(rgba.map(Scalar::new))
+                    }),
+                    store,
+                }]
+            };
+            let records_depth = matches!(source, PassTarget::Depth(..))
+                && depth_ops.as_ref().is_some_and(|(load, store)| {
+                    *store == Keep::Store
+                        && (matches!(load, DepthLoad::Clear(_))
+                            || planned[n].iter().any(|plan| {
+                                plan.batches.iter().any(|batch| {
+                                    let pipeline = &self.slots[plan.producer].registered.pipelines
+                                        [batch.pipeline as usize];
+                                    batch.emits()
+                                        && pipeline
+                                            .writes_depth(self.fault(RenderFault::DepthOnlyDry))
+                                })
+                            }))
+                });
+            let depth = depth_ops.map(|(load, store)| {
+                if pass_msaa {
+                    return DepthAttachment {
+                        view: self
+                            .gpu
+                            .msaa_attachment(&mut w, id.0, size, Format::Depth32Float),
+                        load,
+                        store,
                     };
-                    let same = |other: &&ScheduledPass| {
-                        (if LIT && lit {
-                            other.depth_from.unwrap_or(other.target)
-                        } else {
-                            other.target
-                        }) == attachment
-                    };
-                    let first = !passes[..n].iter().any(|earlier| same(&earlier))
-                        && !self.fault(RenderFault::SharedDepth);
-                    let next = passes[n + 1..].iter().find(same);
-                    let kept = self.fault(RenderFault::SharedDepth)
-                        || matches!(pass.target, PassTarget::Depth(..))
-                        || next.is_some_and(|next| !next.clear_depth);
-                    DepthAttachment {
-                        view: depth,
-                        load: match pass.clear_depth || first {
-                            true => DepthLoad::Clear(Scalar::new(0.0)),
-                            false => DepthLoad::Load,
-                        },
-                        store: match kept {
-                            true => Keep::Store,
-                            false => Keep::Discard,
-                        },
+                }
+                let view = if let Some(depth) = target_depth.filter(|_| source == pass.target) {
+                    depth
+                } else {
+                    match source {
+                        PassTarget::Color(name, _)
+                        | PassTarget::Linear(name, _)
+                        | PassTarget::Depth(name, _) => {
+                            let format = match source {
+                                PassTarget::Depth(..) => Format::Depth32Float,
+                                _ => source.color_format(encoded),
+                            };
+                            self.gpu
+                                .named(&mut w, id.0, name, size, format, true)
+                                .1
+                                .expect("a pass loading depth has an attachment")
+                        }
+                        PassTarget::View => self.gpu.depth(&mut w, size),
                     }
                 };
-                (colors, depth)
-            };
-            w.push(Command::BeginRenderPass(PassDesc {
+                DepthAttachment { view, load, store }
+            });
+            let desc = PassDesc {
                 colors,
-                depth: (!(MULTI && pass.color_only)).then_some(depth),
+                depth,
                 reads,
                 pass: n as u32,
-            }));
-            if let Some(pixel) = &self.pixel {
-                pixel.begin_pass(id, &mut w, &math, pass, n);
+            };
+            if let Some((pixel, grid)) = self.pixel.as_mut().zip(integer_grid) {
+                pixel.begin_pass(
+                    grid,
+                    &mut self.gpu,
+                    &mut w,
+                    size,
+                    (passes, n, math.matrix()),
+                    (desc, samples),
+                );
+            } else {
+                w.push(Command::BeginRenderPass(desc));
             }
             // A blended phase is a scheduled frame's: an ordinary frame draws
             // every batch in its order.
             if let Some(draw) = self.blended.as_ref().filter(|_| LIT && lit).map(|b| b.0) {
-                draw(self, &mut w, (id.0, n, &matrix, phase, now), &planned[n]);
+                draw(
+                    self,
+                    &mut w,
+                    (id.0, n, &matrix, phase, now),
+                    alternate,
+                    &planned[n],
+                );
             } else {
                 for plan in &planned[n] {
-                    let mut emit = self.gpu.emit(&mut w, id.0, plan.producer, now);
+                    let mut emit = self.gpu.emit(&mut w, id.0, plan.producer, now, alternate);
                     for batch in &plan.batches {
-                        emit.batch(
+                        emit.batch::<FIXED>(
                             batch.pipeline,
                             batch.geometry,
                             batch.indexed,
@@ -934,13 +1184,26 @@ impl Renderer {
             }
             w.push(Command::EndRenderPass);
             self.counters.passes += 1;
-            if let PassTarget::Depth(name, _)
-            | PassTarget::Color(name, _)
-            | PassTarget::Linear(name, _) = pass.target
-            {
-                drawn.retain(|(made, _)| *made != name);
-                drawn.push((name, matrix));
+            let mut record = |name| {
+                if let Some((_, last)) = drawn.iter_mut().find(|(made, _)| *made == name) {
+                    *last = matrix;
+                } else {
+                    drawn.push((name, matrix));
+                }
+            };
+            if let PassTarget::Color(name, _) | PassTarget::Linear(name, _) = pass.target {
+                if pass.clear_color.is_some() || has_draws(&planned[n]) {
+                    record(name);
+                }
             }
+            if let PassTarget::Depth(name, _) = source {
+                if records_depth {
+                    record(name);
+                }
+            }
+        }
+        if !FIXED {
+            self.gpu.enable_named_retirement();
         }
         let key = Gpu::key(&target).0;
         w.push(Command::Present { target });
@@ -1058,11 +1321,15 @@ impl Renderer {
     ) -> LookReport {
         let phased = lit && self.blended.is_some();
         let (id, (_, facts)) = (self.id(view), self.seat(sim, view));
-        let math = self.view_math(id, &facts, phase);
-        let pixel_grid = self
+        let math = self.view_math(&facts, phase);
+        if let Some((pixel, grid)) = self
             .pixel
             .as_ref()
-            .and_then(|pixel| pixel.report_grid(id, &math));
+            .zip(facts.pixel.filter(|p| p.integer_scale))
+        {
+            pixel.check_viewports(grid, passes, facts.pixels, math.matrix());
+        }
+        let pixel_grid = facts.pixel.map(|_| (math.virtual_size(), math.viewport()));
         let pair = |slot: u32| self.poses.drawn_pair(slot);
         let all = self.fault(RenderFault::PassNamesIgnored);
         let mut report = LookReport {
@@ -1128,22 +1395,87 @@ impl Renderer {
         report
     }
 
-    /// The frame that destroys what the renderer made for a target: its view of
-    /// the target's texture and, when no other target is its size, the depth
-    /// texture of that size. A host submits it before it destroys the texture,
-    /// and after the frames drawn to it. A view last drawn to it wants a frame.
+    /// The frame that destroys what the renderer made for a target a view
+    /// replaces, as on a resize: its view of the target's texture and, when no
+    /// other target is its size, the depth texture of that size. The view keeps
+    /// the attachments its schedules named for its next target. A host submits it
+    /// before it destroys the texture, and after the frames drawn to it. A view
+    /// last drawn to it wants a frame. A view that is going away retires its last
+    /// target with [`Renderer::retire_view_target`] instead.
     pub fn retire(&mut self, target: PresentTarget) -> Frame {
+        self.retire_target(target, None, false)
+    }
+
+    /// The frame that retires a view for good: what [`Renderer::retire`]
+    /// destroys for its last target, and every attachment its schedules named
+    /// (their textures and texture views, the groups that sample them), and the
+    /// multisampled attachments it drew through that no other view did. A host
+    /// submits it after the view's last frame, then calls [`Renderer::forget`].
+    pub fn retire_view_target(&mut self, target: PresentTarget, view: ViewId) -> Frame {
+        self.retire_target(target, Some(view), true)
+    }
+
+    /// Retires a replaced presentation target, keeping the view's schedule; the
+    /// multisampled attachments the view drew through at the target's size go
+    /// when no other view did.
+    #[doc(hidden)]
+    pub fn retire_resized_view_target(&mut self, target: PresentTarget, view: ViewId) -> Frame {
+        self.retire_target(target, Some(view), false)
+    }
+
+    fn retire_target(
+        &mut self,
+        target: PresentTarget,
+        view: Option<ViewId>,
+        detach: bool,
+    ) -> Frame {
         let mut w = self.writer(0);
-        self.gpu.retire(&mut w, &target);
+        let pixels = self.gpu.retire(&mut w, &target);
         let key = Gpu::key(&target).0;
-        self.seats.for_each_mut(|_, seat| {
+        let clear = |seat: &mut Seat| {
             if seat.stamp.as_ref().is_some_and(|stamp| stamp.target == key) {
                 seat.stamp = None;
             }
-        });
+        };
+        if let Some(view) = view {
+            if detach {
+                self.gpu.detach_named(&mut w, view.0);
+                self.gpu.release_msaa(&mut w, view.0, None);
+            } else if pixels.is_some() {
+                self.gpu.release_msaa(&mut w, view.0, pixels);
+            }
+            if let Some(seat) = self.seats.get_mut(ViewKey(view)) {
+                clear(seat);
+                #[cfg(debug_assertions)]
+                {
+                    self.counters.target_visits += 1;
+                }
+            }
+        } else {
+            #[cfg(debug_assertions)]
+            let visits = &mut self.counters.target_visits;
+            self.seats.for_each_mut(|_, seat| {
+                clear(seat);
+                #[cfg(debug_assertions)]
+                {
+                    *visits += 1;
+                }
+            });
+        }
         Frame {
             commands: w.commands,
             bytes: w.bytes,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn single_sample_pipelines_keep_only_the_binding_handles() {
+    let (pipeline, producer) = gpu::pipeline_sizes();
+    assert_eq!(pipeline, 20);
+    if cfg!(target_pointer_width = "64") {
+        assert_eq!(producer, 232);
+    }
+    eprintln!("MadePipeline {pipeline} B, Made {producer} B");
 }

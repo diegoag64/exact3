@@ -23,6 +23,8 @@ pub struct Clock {
     last: Option<u64>,
     owed: u64,
     resting: bool,
+    /// The current tick was already presented before the clock stopped at rest.
+    settled: bool,
     /// A seeded failure; a release build ignores it.
     #[doc(hidden)]
     pub seed: Option<Seed>,
@@ -124,7 +126,19 @@ impl Clock {
             self.stop();
         }
         self.resting = !moving;
+        self.settled |= self.resting;
         self.resting
+    }
+
+    pub(crate) fn unsettled(&mut self) {
+        self.settled = false;
+    }
+
+    pub(crate) fn presentation_phase(&self, phase: f32) -> f32 {
+        if self.settled {
+            return 1.0;
+        }
+        phase
     }
 
     /// Whether the clock rests, since a `rest` that found nothing moving.

@@ -1,13 +1,18 @@
-//! A native host's parts of a session: its origin's natively drawn game, the
-//! target format it states once, shader keys, safe-area insets, simulation-only
-//! step timing and silent draining.
+//! A native host's parts of a session: its origin's natively drawn game, shader
+//! keys, a rebuild for a new target format, its whole save, simulation-only step
+//! timing and silent draining.
 
-use crate::core::{data, Game, Identity, Insets, Settings, Sim, View, ViewId};
-use crate::{
-    devices, panicked, refusal, NativeProducers, Origin, Refusal, Renderer, Seed, Session,
-};
+use crate::core::{data, Game, Identity, Settings, Sim, View};
+#[cfg(test)]
+use crate::refusal::make_data;
+use crate::{devices, panicked, refusal, NativeProducers, Origin, Refusal, Seed, Session};
 use exact_gpu_device::Format;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+// A native host's refusal; a page rebuilds for one format and has no row for it.
+refusal::refusals! { ,
+    rebuild_refused(why: String) = "E0196": "the renderer refuses the rebuild ({why}), and the session is as it was; fix: rebuild for a generation later than any the renderer held";
+}
 
 fn supported(format: Format) -> Result<(), String> {
     match format {
@@ -75,39 +80,17 @@ impl Session {
         Ok(())
     }
 
-    /// States the colour format of the views' targets and the pipelines that
-    /// draw to them. It is stated before a view is attached or a frame drawn.
-    pub fn set_target_format(&mut self, format: Format) -> Result<(), String> {
-        self.healthy()?;
-        supported(format)?;
-        if self.target_format == format {
-            return Ok(());
-        }
-        if !self.seats.is_empty() || self.renderer.as_ref().is_some_and(Renderer::is_prepared) {
-            return Err(
-                "target format is stated before a view attaches or a frame is drawn; \
-                 rebuild in a new generation"
-                    .into(),
-            );
-        }
-        self.target_format = format;
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.set_target_format(format);
-        }
-        Ok(())
-    }
-
     /// After a lost device: every resource is made again in `generation`, for
-    /// `format`. An unsupported format is refused before anything changes.
+    /// `format`. Refused before anything changes: an unsupported format, and
+    /// what the renderer refuses (a generation no later than the newest it held).
     pub fn rebuild_for(&mut self, generation: u32, format: Format) -> Result<(), String> {
         self.healthy()?;
         supported(format)?;
-        let retarget = |s: &mut Session| {
-            s.target_format = format;
-            let renderer = s.renderer.as_mut().expect("checked ready");
-            renderer.set_target_format(format);
+        let rebuild = |renderer: &mut crate::Renderer, generation| {
+            let rebuilt = renderer.rebuild_for(generation, format);
+            rebuilt.map_err(rebuild_refused)
         };
-        Ok(self.rebuild_inner(generation, retarget)?)
+        Ok(self.rebuild_inner(generation, rebuild)?)
     }
 
     /// The world's save in the form its origin loads, as its origin selects
@@ -119,46 +102,6 @@ impl Session {
             Some(whole) => whole(self, save),
             None => save,
         })
-    }
-
-    pub(crate) fn target_format(&self) -> Format {
-        self.target_format
-    }
-
-    /// Attaches a view with its safe-area insets in points, and makes its target
-    /// before the next frame: the target's pixels.
-    #[inline]
-    pub fn attach_with_safe_area(
-        &mut self,
-        id: ViewId,
-        points: [f32; 2],
-        scale: f32,
-        safe_area: Insets,
-    ) -> Result<[u32; 2], Refusal> {
-        self.attach_inner(id, points, scale, Some(safe_area))
-    }
-
-    /// Follows a new size, scale, or safe-area insets. An inset-only change
-    /// updates the view and re-runs `Game::view` without remaking the target.
-    #[inline]
-    pub fn resize_with_safe_area(
-        &mut self,
-        id: ViewId,
-        points: [f32; 2],
-        scale: f32,
-        safe_area: Insets,
-    ) -> Result<[u32; 2], Refusal> {
-        self.resize_inner(id, points, scale, Some(safe_area))
-    }
-
-    /// Gives view `at` the insets `next` when they differ: whether it did.
-    pub(crate) fn inset(&mut self, at: usize, next: Option<Insets>) -> bool {
-        let Some(next) = next.filter(|next| *next != self.seats[at].safe_area) else {
-            return false;
-        };
-        self.views[at] = std::mem::take(&mut self.views[at]).with_safe_area(next);
-        self.seats[at].safe_area = next;
-        true
     }
 
     /// Drops, in place, the messages and cues of confirmed ticks when no reader
@@ -195,14 +138,20 @@ impl Session {
         if n > 0 {
             self.settle()?;
         }
-        let sim_ns = if n == 0 {
+        let before = self.sim_mut().tick();
+        let timed = if n == 0 {
             self.sync(0);
-            0
+            Ok(0)
         } else if self.taped.is_some() {
-            self.taped_timed(n)?
+            self.taped_timed(n)
         } else {
-            self.sync_timed(n)
+            Ok(self.sync_timed(n))
         };
+        // Ticks a tape refused part of the way through have still run.
+        if self.sim_mut().tick() != before && !self.seeded(Seed::TimedClockSettled) {
+            self.clock.unsettled();
+        }
+        let sim_ns = timed?;
         self.withdraw_if_paused()?;
         self.nudged &= n == 0;
         self.deliver();
@@ -231,6 +180,7 @@ impl Session {
             .zip(self.sim.as_mut())
             .expect("checked ready");
         renderer.advance_around(sim, &mut views, n, &Settings::default(), &mut around);
+        self.invalidate_timed();
         sim_ns
     }
 
@@ -263,6 +213,15 @@ impl Session {
         let renderer = self.renderer.as_mut().expect("checked ready");
         let sim = self.sim.as_mut().expect("checked ready");
         renderer.advance_around(sim, &mut views, n, &Settings::default(), &mut around);
+        self.invalidate_timed();
         refused.map_or(Ok(sim_ns), |e| Err(crate::refusal::content_error(e)))
+    }
+
+    /// Every view's work is looked at again after the ticks a timed advance ran:
+    /// a tick can move a view's own camera or looks without the renderer's epoch.
+    fn invalidate_timed(&mut self) {
+        if !self.seeded(Seed::TimedViewsSettled) {
+            self.invalidate_view_work();
+        }
     }
 }

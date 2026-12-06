@@ -213,7 +213,16 @@ fn blocker_vertex(@location(0) corner: vec2f, @builtin(instance_index) instance:
 /// Draws each [`Pane`] as a unit quad of its colour: the opaque ones through one
 /// pipeline, then the others, blended by their alpha, through another.
 #[derive(Default)]
-pub struct Panes(Option<([PipelineId; 2], GeometryId)>);
+pub struct Panes(
+    Option<([PipelineId; 2], GeometryId)>,
+    &'static [&'static str],
+);
+
+impl Panes {
+    pub fn in_passes(names: &'static [&'static str]) -> Self {
+        Self(None, names)
+    }
+}
 
 /// The sort keys of the blended panes start here; the opaque ones are below.
 const BLENDED: u64 = 1 << 32;
@@ -221,6 +230,7 @@ const BLENDED: u64 = 1 << 32;
 impl Producer for Panes {
     fn register(&mut self, r: &mut Registrar<'_>) {
         r.name("panes");
+        r.passes(self.1);
         r.look::<Pane>();
         r.shader(
             r#"struct PaneOut {

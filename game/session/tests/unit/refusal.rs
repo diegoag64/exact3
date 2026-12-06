@@ -9,6 +9,28 @@ fn check_sentence(label: &str, actual: &str, expected: &str) -> Result<(), Strin
 }
 
 #[test]
+fn a_static_shape_refusal_borrows_its_explanation() {
+    let what = "bad tick rate";
+    let refusal = sim_error(SimError::Shape { what });
+    assert_eq!(refusal.code(), "E0134");
+    assert_eq!(refusal.data.arguments, [Argument::Text(what)]);
+    let owned = registration(what.to_owned());
+    assert_eq!(owned.data.arguments, [Argument::Owned(what.to_owned())]);
+    let encode = |refusal: Refusal| {
+        let mut bytes = vec![];
+        refusal
+            .data
+            .write::<()>(|chunk| {
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            })
+            .unwrap();
+        bytes
+    };
+    assert_eq!(encode(refusal), encode(owned));
+}
+
+#[test]
 fn every_core_error_variant_matches_its_display_verbatim() {
     let e = Entity {
         index: 7,
@@ -189,7 +211,6 @@ fn every_core_error_variant_matches_its_display_verbatim() {
 fn seeded_collapsed_save_version_refusal_is_refused() {
     let real = load_failed(load_error(LoadError::Version { saved: 99 }));
     let collapsed = "the bytes are not a save of this engine; fix: load a compatible save";
-    assert!(check_sentence("save version", collapsed, &real.sentence)
-        .unwrap_err()
-        .contains("version 99"));
+    let refusal = check_sentence("save version", collapsed, &real.sentence).unwrap_err();
+    assert!(refusal.contains("version 99"));
 }

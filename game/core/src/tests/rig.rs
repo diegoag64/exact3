@@ -73,6 +73,7 @@ fn check(fault: Option<Fault>, behavior: Fault) {
             assert_eq!(v.camera().unwrap().0, &camera(90.), "hand camera wins");
         }
         Fault::DropCut => {
+            s.step(1);
             let mut tick = v.tick();
             tick.camera(camera(40.));
             tick.cut_camera();
@@ -239,11 +240,10 @@ mod lens_validation {
     fn seeded_unchecked_publication_is_refused() {
         for path in [2, 3] {
             check(|_| {}, path);
-            assert!(std::panic::catch_unwind(|| check(
-                |v| v.fault = Some(super::Fault::UncheckedLens),
-                path
-            ))
-            .is_err());
+            let result = std::panic::catch_unwind(|| {
+                check(|v| v.fault = Some(super::Fault::UncheckedLens), path)
+            });
+            assert!(result.is_err());
         }
     }
 }

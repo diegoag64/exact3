@@ -57,13 +57,13 @@ fn check_bounds_rot(rot: Quat) {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Motion {
     focus: Option<Vec3>,
     prev: Option<Vec3>,
     vel: Vec3,
     tracking: bool,
-    last: Option<Camera>,
+    last: core::cell::Cell<Option<Camera>>,
     pending_cut: bool,
     was_empty: bool,
 }
@@ -110,7 +110,7 @@ impl Clone for Follow {
             half_life: self.half_life,
             look_ahead: self.look_ahead,
             bounds: self.bounds,
-            m: self.m,
+            m: self.m.clone(),
             h: self.h.clone(),
         }
     }
@@ -232,21 +232,31 @@ impl Follow {
         ok_x && ok_y
     }
 
+    fn target(&self, w: &Read) -> Option<Vec3> {
+        let wp = w.get::<WorldPose>(self.target)?;
+        Some(w.admit_world_pose(self.target, &wp).translation)
+    }
+
     fn step_inner(&mut self, w: &Read, at: &RigTick) -> Shot {
         let fb = || Camera::new(pose(self.offset, self.rotation), self.lens);
-        if let Some(held) = hold_if_empty(at, &mut self.m.last, &mut self.m.was_empty, fb) {
+        if let Some(held) = hold_if_empty(at, self.m.last.get_mut(), &mut self.m.was_empty, fb) {
             return held;
         }
         if std::mem::take(&mut self.m.was_empty) {
             (self.m, self.m.pending_cut) = (Motion::default(), true);
         }
         let cut = std::mem::take(&mut self.m.pending_cut);
-        let Some(wp) = w.get::<WorldPose>(self.target) else {
-            let cam = self.cam(self.m.last.map_or(self.offset, |c| c.pose.translation), at);
-            self.m.last = Some(cam);
+        let Some(target) = self.target(w) else {
+            let cam = self.cam(
+                self.m
+                    .last
+                    .get()
+                    .map_or(self.offset, |c| c.pose.translation),
+                at,
+            );
+            self.m.last.set(Some(cam));
             return Shot::new(cam, cut, false);
         };
-        let target = w.admit_world_pose(self.target, &wp).translation;
         let extra = self.offset;
 
         let (next, moving) = if let Some(cur) = self.m.focus {
@@ -262,7 +272,8 @@ impl Follow {
             if !self.m.tracking {
                 let cam = self.cam(cur + extra, at);
                 if self.in_dead_zone(&cam, target, at) {
-                    (self.m.focus, self.m.last) = (Some(cur), Some(cam));
+                    self.m.focus = Some(cur);
+                    self.m.last.set(Some(cam));
                     return Shot::new(cam, cut, false);
                 }
                 self.m.tracking = true;
@@ -287,7 +298,7 @@ impl Follow {
         };
         self.m.focus = Some(next);
         let cam = self.cam(next + extra, at);
-        self.m.last = Some(cam);
+        self.m.last.set(Some(cam));
         self.h.shot(cam, cut, moving)
     }
 
@@ -296,6 +307,21 @@ impl Follow {
             self.m = Motion::default();
         }
         self.m.pending_cut = true;
+    }
+
+    fn reframe_inner(&self, w: &Read, at: &RigTick) -> Option<Camera> {
+        let pos = self.m.focus.or_else(|| self.target(w)).map_or_else(
+            || {
+                self.m
+                    .last
+                    .get()
+                    .map_or(self.offset, |c| c.pose.translation)
+            },
+            |f| f + self.offset,
+        );
+        let camera = self.cam(pos, at);
+        self.m.last.set(Some(camera));
+        Some(camera)
     }
 }
 

@@ -4,7 +4,7 @@
 use crate::Session;
 use exact_game_render_core::{PreparedKeys, ShaderKeys};
 
-impl Session {
+impl<V: crate::ViewStorage> Session<V> {
     /// Has the renderer `make` gives the world record what selects each shader's
     /// text, for a host that will install the game's shader keys: one given the
     /// game's bundle. Refused once the world is made.

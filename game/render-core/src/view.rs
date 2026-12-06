@@ -120,26 +120,7 @@ impl ViewMath {
         let (t, q) = (pose.translation, pose.rotation);
         let (right, up, back) = (q.rotate(Vec3::X), q.rotate(Vec3::Y), q.rotate(Vec3::Z));
         let pixels = pixel.map_or(surface, |p| p.virtual_size);
-        let viewport = if let Some(p) = pixel.filter(|p| p.integer_scale) {
-            let scale = (surface[0] / p.virtual_size[0]).min(surface[1] / p.virtual_size[1]);
-            if scale == 0 {
-                crate::refusal::pixel_fit(
-                    p.virtual_size[0],
-                    p.virtual_size[1],
-                    surface[0],
-                    surface[1],
-                );
-            }
-            let size = [p.virtual_size[0] * scale, p.virtual_size[1] * scale];
-            [
-                (surface[0] - size[0]) / 2,
-                (surface[1] - size[1]) / 2,
-                size[0],
-                size[1],
-            ]
-        } else {
-            [0, 0, surface[0], surface[1]]
-        };
+        let viewport = pixel.map_or([0, 0, surface[0], surface[1]], |p| p.viewport(surface));
         let aspect = pixels[0] as f32 / pixels[1] as f32;
         // Each row of the matrix: the weights of a world point's x, y and z, and
         // the constant.

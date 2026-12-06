@@ -457,3 +457,40 @@ fn every_transform_changes_without_presentation_allocations() {
         allocation_case(n, "unread transforms", false, false).unwrap();
     }
 }
+
+/// Allocations made by the first read of a world's identity and by a second, on
+/// a world a rig has not read; with `eager`, the identity is read as the world
+/// is made (the seeded mutation).
+fn identity_allocations(eager: bool) -> (usize, usize) {
+    let _guard = LOCK.lock().unwrap();
+    let sim = common::stage(8);
+    std::hint::black_box(sim.world().tick());
+    if eager {
+        std::hint::black_box(sim.world().world_instance());
+    }
+    let read = || {
+        std::hint::black_box(sim.world().world_instance().clone());
+    };
+    (interval(read), interval(read))
+}
+
+#[test]
+fn a_world_allocates_its_identity_only_when_a_rig_first_reads_it() {
+    let (first, again) = identity_allocations(false);
+    eprintln!("identity reads: first {first}, again {again} allocations");
+    assert_eq!(
+        (first, again),
+        (1, 0),
+        "a world must make its identity at the first read, not with the world"
+    );
+}
+
+#[test]
+fn seeded_an_identity_made_with_the_world_is_refused() {
+    let (first, again) = identity_allocations(true);
+    assert_ne!(
+        (first, again),
+        (1, 0),
+        "an identity made with the world must fail the first-read check"
+    );
+}

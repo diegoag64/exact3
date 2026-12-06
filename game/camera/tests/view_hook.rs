@@ -1,11 +1,11 @@
 //! Built-in rigs run through the core's attached-view advance.
-use exact_game_camera::{Director, Follow, Rig, RigTick, Shot};
+use exact_game_camera::{Director, Follow, Orbit, Rig, RigTick, Shot};
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;
 
 #[derive(Clone, Copy, Default, Data)]
 struct Choice(bool);
-components! { resources: [Choice], }
+components! { resources: [Choice, Wall], }
 struct Scene;
 impl Game for Scene {
     type Args = Choice;
@@ -138,4 +138,94 @@ fn a_fork_and_an_opened_checkpoint_cut_a_retained_view() {
         assert!(v.camera().unwrap().1.is_none());
         assert_eq!(v.camera().unwrap().0.pose.translation.x, 10.);
     }
+}
+
+#[derive(Clone, Copy, Data)]
+struct Wall(bool);
+
+#[derive(Clone, Copy, Default, Data)]
+struct Paused {
+    paused: bool,
+}
+
+struct Projected;
+impl Game for Projected {
+    type Args = Paused;
+    fn registration() -> Registration {
+        Registration::new().list(list()).pause("paused")
+    }
+    fn setup(w: &mut World, _: &Paused) {
+        w.insert_resource(Wall(false));
+        w.spawn((Transform(Pose::IDENTITY),));
+    }
+    fn tick(_: &mut World, _: &Input, _: &Paused) {}
+    fn view(w: &Read, v: &mut ViewTick) {
+        let target = w.query::<&WorldPose>().iter().next().unwrap().0;
+        let lens = Lens::orthographic(20.0);
+        v.rig(|| {
+            Orbit::new(target, lens, |_: &Transform| (0.0, 0.0))
+                .distance(5.0)
+                .distance_half_lives(0.0, 1.0)
+                .clearance(|w: &Read, _, _| if w.resource::<Wall>().0 { 0.2 } else { 1.0 })
+        });
+    }
+}
+
+#[test]
+fn a_paused_orbit_recovers_its_arm_only_on_a_step() {
+    let settings = Settings::default();
+    let mut s = Sim::new::<Projected>(Paused { paused: true }, 1, Identity::default()).unwrap();
+    let (_, mut v) = scene(false);
+    s.view(&mut v, &settings);
+    let arm = |v: &View| v.camera().unwrap().0.pose.translation.z;
+    assert_eq!(arm(&v), 5.0);
+    for wall in [true, false] {
+        s.edit(|w| w.resource_mut::<Wall>().0 = wall);
+        s.view(&mut v, &settings);
+        assert_eq!(arm(&v), 1.0, "paused arm with wall={wall}");
+        assert_eq!(s.tick(), Tick(0));
+        // The renderer reads this flag for the view: a held arm short of its
+        // goal wants frames until a step recovers it.
+        assert_eq!(v.rig_moving(), !wall, "pending recovery with wall={wall}");
+    }
+    s.set_args(Paused { paused: false });
+    advance(&mut s, &mut v, 1);
+    assert_eq!(s.tick(), Tick(1));
+    assert_eq!(arm(&v), 3.0);
+    assert!(v.rig_moving());
+}
+
+#[test]
+fn a_missing_follow_target_keeps_the_reframed_camera() {
+    let (mut s, v) = scene(false);
+    let target = s.world().query::<&WorldPose>().iter().next().unwrap().0;
+    let mut rig = Follow::new(target, Lens::orthographic(20.0));
+    let at = |tick, width| {
+        RigTick::new(
+            Tick(tick),
+            Size {
+                width,
+                height: 100.0,
+            },
+            Rect {
+                width,
+                height: 100.0,
+                ..Rect::default()
+            },
+            Settings::default(),
+        )
+    };
+    assert_eq!(
+        rig.step(&s.world(), &at(0, v.size_pixels()[0] as f32))
+            .camera
+            .pose
+            .translation
+            .x,
+        0.0
+    );
+    rig = rig.offset(Vec3::X * 3.0);
+    let displayed = rig.reframe(&s.world(), &at(0, 200.0)).unwrap();
+    assert_eq!(displayed.pose.translation.x, 3.0);
+    assert!(s.edit(|w| w.despawn(target)));
+    assert_eq!(rig.step(&s.world(), &at(1, 200.0)).camera, displayed);
 }

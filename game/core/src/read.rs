@@ -17,7 +17,7 @@
 //! | tick | Tick |
 //! | before | Earliest future threshold read by the scope |
 //! | revision | Whole world's marking revision (columns, resources and life) |
-//! | hz, dt | Nothing: fixed for this world's lifetime |
+//! | hz, dt, world_instance | Nothing: fixed for this world's lifetime |
 //! `each<C>` also reads its supplied C row and membership.
 //! Reads made with no running scope belong to the whole present, at acquisition.
 //! A closure is a function of its handle reads and the reads before it. Values
@@ -33,6 +33,35 @@ use crate::{PresentFault, Tick};
 use exact_game_store::{Entity, Pages, Query, Reads, Ref, Revision, Stored};
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
+use std::sync::Arc;
+
+/// Which world a [`Read`] reads. Two are equal only when made by one world: a new
+/// simulation, a load, an opened checkpoint and a fork each make another world.
+/// A rig keeps one beside what it caches from a world, so a cache filled in one
+/// world never answers for another whose tick and revision are equal. Holding
+/// one keeps its allocation, so equality cannot match a later world. A world
+/// makes its identity when a rig first reads it, so a world no rig reads
+/// allocates none.
+#[derive(Clone)]
+pub struct WorldInstance(Arc<()>);
+
+impl WorldInstance {
+    pub(crate) fn new() -> WorldInstance {
+        WorldInstance(Arc::new(()))
+    }
+}
+
+impl PartialEq for WorldInstance {
+    fn eq(&self, other: &WorldInstance) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for WorldInstance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorldInstance")
+    }
+}
 
 /// A world read without write access, including presentation's marks and epochs.
 /// Queries accept only reading terms, and no method reaches a capability whose
@@ -142,6 +171,11 @@ impl<'w> Read<'w> {
             }
         }
         before
+    }
+
+    /// The world this reads, which no tick or edit changes.
+    pub fn world_instance(&self) -> &'w WorldInstance {
+        self.world.instance.get_or_init(WorldInstance::new)
     }
 
     /// Ticks a second.

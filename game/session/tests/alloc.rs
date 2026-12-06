@@ -2,51 +2,14 @@
 //! input the world queues (counted on this thread by the allocator).
 mod script;
 
-use exact_game_core::{data, Identity, PointerPhase};
+use exact_game_core::data;
+use exact_game_core::{Identity, PointerPhase};
 use exact_game_drift::{Args, Drift, SEED};
 use exact_game_session::{Origin, Seed, Session};
-use script::{page, POINTS, SCALE, VIEW};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
-struct Counting;
-// Counted a thread: tests in this binary run on parallel threads, and one test's
-// interval must not see another's allocations.
-thread_local! {
-    static ENABLED: Cell<bool> = const { Cell::new(false) };
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-}
-
-fn count() {
-    // `try_with`: an allocation while a thread's locals are torn down is not counted.
-    let _ = ENABLED.try_with(|on| {
-        if on.get() {
-            let _ = ALLOCATIONS.try_with(|n| n.set(n.get() + 1));
-        }
-    });
-}
-
-// The system allocator remains the allocator; the wrapper only counts calls while
-// a test has enabled its interval.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count();
-        // SAFETY: `layout` is passed unchanged to the system allocator.
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        // SAFETY: the pointer and layout came from the system allocator above.
-        unsafe { System.dealloc(pointer, layout) }
-    }
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        count();
-        // SAFETY: the pointer and layout came from the system allocator above.
-        unsafe { System.realloc(pointer, layout, size) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
+use script::page;
+use script::{POINTS, SCALE, VIEW};
+#[path = "alloc/counter.rs"]
+mod counter;
 
 /// Allocations during `n` moves of a contact, after a tick of as many.
 fn moves(seed: Option<Seed>, n: usize) -> Result<usize, String> {
@@ -64,18 +27,14 @@ fn moves(seed: Option<Seed>, n: usize) -> Result<usize, String> {
         session.device(event)?;
     }
     session.advance(1)?;
-    let mut done = Ok(());
-    ALLOCATIONS.with(|n| n.set(0));
-    ENABLED.with(|on| on.set(true));
-    for event in events {
-        if let Err(refusal) = session.device(event) {
-            done = Err(refusal);
-            break;
+    let (result, allocated) = counter::measure(|| {
+        for event in events {
+            session.device(event)?;
         }
-    }
-    ENABLED.with(|on| on.set(false));
-    done?;
-    Ok(ALLOCATIONS.with(Cell::get))
+        Ok::<(), exact_game_session::Refusal>(())
+    });
+    result?;
+    Ok(allocated)
 }
 
 fn check(seed: Option<Seed>) -> Result<(), String> {

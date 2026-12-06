@@ -16,10 +16,11 @@
 //! a producer's revision that wraps drops every order kept under it.
 
 use crate::frame::Plan;
-use crate::gpu::{Writer, MAX_READS};
+use crate::gpu::Writer;
 use crate::poses::{Scope, ViewKey};
 use crate::producer::{Fitted, FrameAt, Registered, Role};
 use crate::{PassTarget, RenderFault, Renderer, ScheduledPass};
+use exact_game_core::data::KeyMap;
 use exact_game_core::math::Lerp;
 use exact_game_core::{Sim, Tick, View};
 use exact_gpu_device::{Frame, PresentTarget};
@@ -27,6 +28,253 @@ use exact_gpu_device::{Frame, PresentTarget};
 pub(crate) type Admit = fn(&mut Renderer, &Registered);
 pub(crate) type Draw =
     fn(&mut Renderer, &Sim, &View, f32, PresentTarget, &[ScheduledPass]) -> Frame;
+
+// The final encoded pass can use the scene's adjacent prepass when that depth
+// still represents the scene, or any prepass of the scene's size when no
+// registered pipeline can draw in it: then nothing tests against that depth,
+// and the scene keeps its samples. Custom chains keep their declared attachments.
+pub(crate) fn resolved_post_depth(
+    renderer: &mut Renderer,
+    passes: &[ScheduledPass],
+    plans: &[Vec<Plan>],
+) -> Option<(usize, PassTarget)> {
+    scene_post_depth(renderer, passes, plans).or_else(|| idle_post_depth(renderer, passes))
+}
+
+fn idle_post_depth(
+    renderer: &mut Renderer,
+    passes: &[ScheduledPass],
+) -> Option<(usize, PassTarget)> {
+    let (encoded, passes) = passes.split_last()?;
+    let scene = encoded.depth_from?;
+    let prepass = passes.iter().find(|pass| {
+        pass.name == "post.depth"
+            && pass.role == Role::DepthOnly
+            && matches!((pass.target, scene),
+                (PassTarget::Depth("post.depth", a), PassTarget::Linear(_, b)) if a == b)
+    })?;
+    let idle = encoded.encoded_only && !encoded.reads.contains(&"post.depth");
+    (idle && !encodes(renderer, encoded)).then_some((passes.len(), prepass.target))
+}
+
+/// What the depth choice keeps across frames, in the multisampling that alone
+/// makes it: whether each producer's module only rasterizes depth, and whether
+/// a registered producer can draw in the encoded pass, under all that answer
+/// depends on: the producers (only ever added), the fault on pass names, and
+/// what of the pass planning reads. A frame under the same key asks no
+/// producer again. `probes` counts the pipelines asked, in development builds.
+#[derive(Default)]
+pub(crate) struct DepthKept {
+    coverage: KeyMap<u32, bool>,
+    encodes: Option<(EncodedPassKey, bool)>,
+    #[cfg(debug_assertions)]
+    pub(crate) probes: u64,
+}
+
+/// All that whether a producer can draw in the encoded pass depends on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EncodedPassKey {
+    producers: usize,
+    all: bool,
+    name: &'static str,
+    role: Role,
+    linear: bool,
+    posted: bool,
+}
+
+fn encodes(renderer: &mut Renderer, encoded: &ScheduledPass) -> bool {
+    let all = renderer.fault(RenderFault::PassNamesIgnored);
+    let rescan = renderer.fault(RenderFault::EncodedPassRescanned);
+    let filter = renderer.post.and_then(|(_, hooks)| hooks.filter);
+    let (slots, kept) = (&renderer.slots, renderer.gpu.kept());
+    let (name, role, posted) = (encoded.name, encoded.role, encoded.post.is_some());
+    let linear = matches!(encoded.target, PassTarget::Linear(..));
+    let key = EncodedPassKey {
+        producers: slots.len(),
+        all,
+        name,
+        role,
+        linear,
+        posted,
+    };
+    if let Some((_, drawable)) = kept.encodes.filter(|(at, _)| *at == key && !rescan) {
+        return drawable;
+    }
+    // What planning collects in the pass: a pipeline the target filter maps to
+    // one of the pass's role, of a producer that draws the pass.
+    let drawable = slots.iter().any(|slot| {
+        let registered = &slot.registered;
+        registered.draws(encoded, all)
+            && (0..registered.pipelines.len() as u32).any(|id| {
+                #[cfg(debug_assertions)]
+                {
+                    kept.probes += 1;
+                }
+                filter
+                    .map_or(Some(id), |filter| filter(registered, id, encoded))
+                    .is_some_and(|id| registered.pipelines[id as usize].role == encoded.role)
+            })
+    });
+    kept.encodes = Some((key, drawable));
+    drawable
+}
+
+fn scene_post_depth(
+    renderer: &mut Renderer,
+    passes: &[ScheduledPass],
+    plans: &[Vec<Plan>],
+) -> Option<(usize, PassTarget)> {
+    let (encoded, passes) = passes.split_last()?;
+    if !encoded.encoded_only {
+        return None;
+    }
+    let scene = encoded.depth_from?;
+    let source = |pass: &ScheduledPass| pass.depth_from.unwrap_or(pass.target);
+    let colour_at = passes
+        .iter()
+        .rposition(|pass| pass.target == scene && !pass.color_only && pass.depth_from.is_none())?;
+    let colour = &passes[colour_at];
+    let prepass_at = colour_at.checked_sub(1)?;
+    let prepass = &passes[prepass_at];
+    let depth = source(prepass);
+    let matches_prepass = |pass: &ScheduledPass| {
+        pass.name == "post.depth"
+            && pass.role == Role::DepthOnly
+            && pass.camera == colour.camera
+            && pass.reads == colour.reads
+    };
+    if colour.name != "post.scene"
+        || colour.post.is_some()
+        || colour.encoded_only
+        || colour.clear_color.is_none()
+        || !colour.clear_depth
+        || !matches_prepass(prepass)
+        || !matches!((prepass.target, scene),
+            (PassTarget::Depth("post.depth", a), PassTarget::Linear("post.scene", b)) if a == b)
+    {
+        return None;
+    }
+    let PassTarget::Depth(depth_name, _) = depth else {
+        return None;
+    };
+    if encoded.reads.contains(&depth_name) {
+        return None;
+    }
+    let depth_passes = |pass: &&ScheduledPass| !pass.color_only && source(pass) == depth;
+    let prepasses = passes[..=prepass_at]
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, pass)| depth_passes(pass));
+    let scene_depth_is_shared = passes
+        .iter()
+        .enumerate()
+        .any(|(n, pass)| n != colour_at && !pass.color_only && source(pass) == scene);
+    let prepass_was_reused = passes[colour_at + 1..]
+        .iter()
+        .any(|pass| depth_passes(&pass));
+    if scene_depth_is_shared || prepass_was_reused {
+        return None;
+    }
+    // A prepass before a pass that rewrites a texture the scene reads was drawn
+    // through that texture's earlier matrix, so its depth may not be the scene's.
+    let rewrites_read = |pass: &ScheduledPass| {
+        let drawn = match pass.target {
+            PassTarget::Color(name, _) | PassTarget::Linear(name, _) => Some(name),
+            _ => None,
+        };
+        let depth = match source(pass) {
+            PassTarget::Depth(name, _) if !pass.color_only => Some(name),
+            _ => None,
+        };
+        drawn
+            .into_iter()
+            .chain(depth)
+            .any(|name| colour.reads.contains(&name))
+    };
+    let mut rewritten = false;
+    for (at, prepass) in prepasses {
+        rewritten |= passes[at + 1..colour_at].iter().any(rewrites_read);
+        if rewritten
+            || !matches_prepass(prepass)
+            || !same_depth_draws(renderer, &plans[at], &plans[colour_at])
+        {
+            return None;
+        }
+        if prepass.clear_depth {
+            return Some((passes.len(), depth));
+        }
+    }
+    None
+}
+
+fn same_depth_draws(renderer: &mut Renderer, prepass: &[Plan], scene: &[Plan]) -> bool {
+    let dry = renderer.fault(RenderFault::DepthOnlyDry);
+    let slots = &renderer.slots;
+    let writes = |producer: usize, batch: &crate::producer::CheckedBatch| {
+        batch.emits()
+            && slots[producer].registered.pipelines[batch.pipeline as usize].writes_depth(dry)
+    };
+    let mut a = prepass
+        .iter()
+        .flat_map(|plan| plan.batches.iter().map(|batch| (plan.producer, batch)))
+        .filter(|&(producer, batch)| writes(producer, batch));
+    let mut b = scene
+        .iter()
+        .flat_map(|plan| plan.batches.iter().map(|batch| (plan.producer, batch)))
+        .filter(|&(producer, batch)| writes(producer, batch));
+    loop {
+        let (i, a, b) = match (a.next(), b.next()) {
+            (None, None) => return true,
+            (Some((i, a)), Some((j, b))) if i == j => (i, a, b),
+            _ => return false,
+        };
+        let slot = &slots[i];
+        let x = &slot.registered.pipelines[a.pipeline as usize];
+        let y = &slot.registered.pipelines[b.pipeline as usize];
+        if a.scope != b.scope
+            || a.geometry != b.geometry
+            || a.indexed != b.indexed
+            || a.range != b.range
+            || a.spans != b.spans
+            || x.vertex != y.vertex
+            || x.layout != y.layout
+            || x.procedural != y.procedural
+            || x.bias != y.bias
+            || x.cull_back != y.cull_back
+            || !x.samples.is_empty()
+            || !y.samples.is_empty()
+        {
+            return false;
+        }
+        let coverage = &mut renderer.gpu.kept().coverage;
+        if !coverage.contains_key(i as u32) {
+            // These WGSL tokens are required for a fragment to discard, override
+            // raster depth, or change sample coverage. A module that uses them
+            // anywhere keeps the scene's attachment.
+            let raster_only = raster_only(&slot.shader.text);
+            coverage.set(i as u32, raster_only);
+        }
+        if !coverage.get(i as u32).copied().unwrap() {
+            return false;
+        }
+    }
+}
+
+fn raster_only(source: &str) -> bool {
+    let mut tokens = crate::snippet::tokens(source).map(|(start, end)| &source[start..end]);
+    while let Some(token) = tokens.next() {
+        if token == "discard"
+            || token == "@"
+                && tokens.next() == Some("builtin")
+                && tokens.next() == Some("(")
+                && matches!(tokens.next(), Some("frag_depth" | "sample_mask"))
+        {
+            return false;
+        }
+    }
+    true
+}
 
 /// Installed by the producer that declares depth passes: its slot, and a post
 /// producer's frame through its schedule with the depth passes merged.
@@ -46,9 +294,9 @@ pub(crate) fn admit_depth(r: &mut Renderer, _: &Registered) {
 /// Installed by a producer that declares the blended phase.
 pub(crate) fn admit_blended(r: &mut Renderer, _: &Registered) {
     if r.blended.is_none() {
-        let draw: Phase = |r, w, at, plans| {
+        let draw: Phase = |r, w, at, samples, plans| {
             let (draw, mut kept) = r.blended.take().expect("a blended phase");
-            kept.draw(r, w, at, plans);
+            kept.draw(r, w, at, samples, plans);
             r.blended = Some((draw, kept));
         };
         r.blended = Some((draw, Box::new(Kept::default())));
@@ -83,7 +331,7 @@ fn merge(
         .registered
         .depth
         .expect("declared depth passes");
-    let mut cameras = [None; MAX_READS];
+    let mut cameras = [None; crate::gpu::MAX_READS];
     let cameras = &mut cameras[..names.len()];
     r.slots[slot].producer.fit(&at, &mut Fitted { cameras });
     if cameras.iter().all(Option::is_none) {
@@ -111,22 +359,30 @@ fn merge(
 pub(crate) type At<'a> = (u32, usize, &'a [f32; 16], f32, usize);
 
 /// What draws a pass's batches with its blended phase.
-pub(crate) type Phase = fn(&mut Renderer, &mut Writer, At<'_>, &[Plan]);
+pub(crate) type Phase = fn(&mut Renderer, &mut Writer, At<'_>, Option<usize>, &[Plan]);
 
 /// The blended phase, as the renderer holds it.
 pub(crate) trait Blended {
     /// Draws a pass's batches: those not deferred in the order planned, then
     /// each record of the deferred ones, one draw each, in the phase's order.
-    fn draw(&mut self, r: &mut Renderer, w: &mut Writer, at: At<'_>, plans: &[Plan]);
+    fn draw(
+        &mut self,
+        r: &mut Renderer,
+        w: &mut Writer,
+        at: At<'_>,
+        samples: Option<usize>,
+        plans: &[Plan],
+    );
     /// Counts scheduled pane draws in an unfiltered pass.
     fn count(&self, slot: &crate::renderer::Slot, pass: &mut crate::Pass<'_>);
-    /// Drops the orders kept for a view.
-    fn forget(&mut self, view: u32);
-    /// Records visited to order them, the sorts, the orders kept, and the
-    /// batches compared, spans visited and allocations made to find whether an
-    /// order holds.
+    /// Drops the orders kept for a view, and says how many orders it visited;
+    /// `walk` visits every view's (a seeded fault).
+    fn forget(&mut self, view: u32, walk: bool) -> u64;
+    /// Records visited to order them, the sorts, the orders kept, the batches
+    /// compared, spans visited and allocations made to find whether an order
+    /// holds, and the orders visited to drop those under a wrapped revision.
     #[cfg(debug_assertions)]
-    fn work(&self) -> [u64; 6];
+    fn work(&self) -> [u64; 7];
 }
 
 /// A deferred batch as an order was found from it: its producer, pipeline,
@@ -139,7 +395,6 @@ type Deferred = (usize, (u32, u32, (u32, u32, i32)), Scope, (u32, u32), u64);
 /// The order one pass of one view drew its deferred records in, and what it
 /// was found from.
 struct Order {
-    view: u32,
     pass: usize,
     matrix: [f32; 16],
     batches: Vec<Deferred>,
@@ -151,13 +406,17 @@ struct Order {
 
 #[derive(Default)]
 struct Kept {
-    orders: Vec<Order>,
+    /// Each view's orders, one for each pass that drew deferred records.
+    orders: KeyMap<u32, Vec<Order>>,
+    /// Each producer's highest revision a kept order may have been found at:
+    /// a revision below it has wrapped.
+    high: Vec<u64>,
     /// The pass's deferred batches, each as its plan and place in it; kept
     /// from frame to frame for its room.
     deferred: Vec<(u32, u32)>,
     /// As `Blended::work` returns it, but for the orders kept.
     #[cfg(debug_assertions)]
-    work: [u64; 5],
+    work: [u64; 6],
 }
 
 fn deferred(r: &Renderer, plans: &[Plan], (p, b): (u32, u32)) -> Deferred {
@@ -174,12 +433,19 @@ impl Blended for Kept {
         pass.count_batches(slot, true, |_| {});
     }
 
-    fn draw(&mut self, r: &mut Renderer, w: &mut Writer, at: At<'_>, plans: &[Plan]) {
+    fn draw(
+        &mut self,
+        r: &mut Renderer,
+        w: &mut Writer,
+        at: At<'_>,
+        samples: Option<usize>,
+        plans: &[Plan],
+    ) {
         let (view, pass, _, _, now) = at;
         for plan in plans {
-            let mut emit = r.gpu.emit(w, view, plan.producer, now);
+            let mut emit = r.gpu.emit(w, view, plan.producer, now, samples);
             for batch in plan.batches.iter().filter(|batch| !batch.deferred) {
-                emit.batch(
+                emit.batch::<false>(
                     batch.pipeline,
                     batch.geometry,
                     batch.indexed,
@@ -203,28 +469,50 @@ impl Blended for Kept {
         if self.deferred.is_empty() {
             return;
         }
-        // A revision below one an order was found at has wrapped since.
-        let wrapped = |o: &Order| o.batches.iter().any(|d| r.slots[d.0].store.revision < d.4);
+        // A revision below the highest an order was found at has wrapped: every
+        // view's orders under that producer go, whatever revision found each.
+        let revision = |p: usize| r.slots.get(p).map_or(0, |slot| slot.store.revision);
         let across = r.fault(RenderFault::BlendedKeptAcrossWrap);
-        self.orders.retain(|o| across || !wrapped(o));
-        let found = self
-            .orders
-            .iter()
-            .position(|o| (o.view, o.pass) == (view, pass));
+        let wraps = self.high.iter().enumerate().any(|(p, &h)| revision(p) < h);
+        if !across && (wraps || r.fault(RenderFault::BlendedWrapEachFrame)) {
+            let wrapped = |o: &Order| o.batches.iter().any(|d| revision(d.0) < self.high[d.0]);
+            #[cfg(debug_assertions)]
+            let walked = &mut self.work[5];
+            (self.orders).for_each_mut(|_, orders| {
+                #[cfg(debug_assertions)]
+                {
+                    *walked += orders.len() as u64;
+                }
+                orders.retain(|o| !wrapped(o));
+            });
+            for (p, high) in self.high.iter_mut().enumerate() {
+                *high = (*high).min(revision(p));
+            }
+        }
+        if !self.orders.contains_key(view) {
+            self.orders.set(view, Vec::new());
+        }
+        let orders = self.orders.get_mut(view).expect("set above");
+        let found = orders.iter().position(|o| o.pass == pass);
         let again = r.fault(RenderFault::BlendedEachFrame);
         let kept = found.filter(|n| !again && self.holds(*n, r, at, plans));
         let n = match kept {
             Some(n) => n,
             None => {
-                if let Some(n) = found {
-                    self.orders.swap_remove(n);
-                }
                 let order = self.order(r, at, plans);
-                self.orders.push(order);
-                self.orders.len() - 1
+                for d in &order.batches {
+                    self.high.resize(self.high.len().max(d.0 + 1), 0);
+                    self.high[d.0] = self.high[d.0].max(d.4);
+                }
+                let orders = self.orders.get_mut(view).expect("set above");
+                if let Some(n) = found {
+                    orders.swap_remove(n);
+                }
+                orders.push(order);
+                orders.len() - 1
             }
         };
-        let drawn = &self.orders[n].drawn;
+        let drawn = &self.orders.get(view).expect("set above")[n].drawn;
         let batch = |b: u32| {
             let (p, b) = self.deferred[b as usize];
             let plan = &plans[p as usize];
@@ -233,12 +521,12 @@ impl Blended for Kept {
         let mut at = 0;
         while at < drawn.len() {
             let producer = batch(drawn[at].0).0;
-            let mut emit = r.gpu.emit(w, view, producer, now);
+            let mut emit = r.gpu.emit(w, view, producer, now, samples);
             while at < drawn.len() && batch(drawn[at].0).0 == producer {
                 let (b, instance) = drawn[at];
                 let checked = batch(b).1;
                 let span = [(instance, instance + 1)];
-                emit.batch(
+                emit.batch::<false>(
                     checked.pipeline,
                     checked.geometry,
                     checked.indexed,
@@ -251,15 +539,21 @@ impl Blended for Kept {
         }
     }
 
-    fn forget(&mut self, view: u32) {
-        self.orders.retain(|order| order.view != view);
+    fn forget(&mut self, view: u32, walk: bool) -> u64 {
+        let mut visits = 0;
+        if walk {
+            self.orders
+                .for_each_mut(|_, orders| visits += orders.len() as u64);
+        }
+        let orders = self.orders.remove(view).unwrap_or_default();
+        visits.max(orders.len() as u64)
     }
 
     #[cfg(debug_assertions)]
-    fn work(&self) -> [u64; 6] {
-        let [ordered, sorts, compared, spans, made] = self.work;
-        let kept = self.orders.len() as u64;
-        [ordered, sorts, kept, compared, spans, made]
+    fn work(&self) -> [u64; 7] {
+        let [ordered, sorts, compared, spans, made, walked] = self.work;
+        let kept = self.orders.values().map(|orders| orders.len() as u64).sum();
+        [ordered, sorts, kept, compared, spans, made, walked]
     }
 }
 
@@ -299,7 +593,7 @@ impl Kept {
             }
             self.work[2] += self.deferred.len() as u64;
         }
-        let order = &self.orders[n];
+        let order = &self.orders.get(at.0).expect("the view's orders")[n];
         let now = self.deferred.iter().map(|&d| deferred(r, plans, d));
         order.matrix == *matrix
             && order.moving.is_none_or(|at| at == (r.tick, phase))
@@ -309,7 +603,7 @@ impl Kept {
     /// The deferred records' order: by where each pose's origin lands in depth
     /// through `matrix` at `phase` (reversed depth: farther is lower).
     fn order(&mut self, r: &mut Renderer, at: At<'_>, plans: &[Plan]) -> Order {
-        let (view, pass, matrix, phase, _) = at;
+        let (_, pass, matrix, phase, _) = at;
         let (mut drawn, mut moving) = (Vec::new(), false);
         for (b, &(p, i)) in self.deferred.iter().enumerate() {
             let plan = &plans[p as usize];
@@ -352,7 +646,6 @@ impl Kept {
             }
         }
         Order {
-            view,
             pass,
             matrix: *matrix,
             batches: self

@@ -156,6 +156,9 @@ pub enum RenderFault {
     BlendedSpansCloned,
     /// A blended phase keeps its orders when a producer's revision wraps.
     BlendedKeptAcrossWrap,
+    /// A blended phase visits every view's orders at each frame to drop those
+    /// under a wrapped revision.
+    BlendedWrapEachFrame,
     /// A record moved in its list by its pose leaves the revision.
     RekeyUnrevised,
     /// Not a fault: each producer's revision is set two short of its limit.
@@ -189,4 +192,34 @@ pub enum RenderFault {
     BlendedStorageTie,
     /// A crossing record covers its destination cell alone.
     CullCurrentCellOnly,
+    /// Frame geometry cleanup visits every retained scope.
+    ScanGeometryScopes,
+    /// A renderer that has drawn one view tracks its geometry users, as it
+    /// would a second view's.
+    GeometryUserSet,
+    /// Each frame removes and inserts its view in every geometry it draws.
+    GeometryUsersRebuilt,
+    /// A set of a geometry's world users left with one user is kept.
+    GeometryUserSetKept,
+    /// Forgetting a view walks every scope's records and every view's orders.
+    ForgetWalksPeers,
+    /// A multisampled attachment stays until no target of its size is left.
+    MsaaKeptBySize,
+    /// A multisampled depth attachment stays after the last view that acquired
+    /// it retires.
+    MsaaDepthKept,
+    /// A view's multisampled acquisitions are found among every view's.
+    MsaaScansViews,
+    /// A batch on a lazy pipeline examines every waiting pipeline in order.
+    LazyPipelineScan,
+    /// A renderer drawing schedules for two views tracks no geometry users
+    /// until its host asks.
+    TrackingLeftToHost,
+    /// Tracking started counts each seated view as drawing every geometry,
+    /// whatever its recorded last frame drew.
+    TrackingFromEveryGeometry,
+    /// A rebuild for another target format keeps the generation the renderer holds.
+    RetargetInPlace,
+    /// The encoded pass's drawability is found again at every frame.
+    EncodedPassRescanned,
 }

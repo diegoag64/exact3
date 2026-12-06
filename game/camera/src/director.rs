@@ -1,14 +1,23 @@
 //! [`Director`]: switches between a list of rigs based on the world, stepping
 //! every rig each tick and blending or cutting on transitions.
 
-use crate::math::{blend_camera, hold_if_empty};
-use crate::{is_fault, rig_impl, seeded_fn, Hook, Rig, RigTick, Shot};
+use crate::math::{blend_camera, hold_if_empty, safe_shift};
+use crate::{is_fault, rig_impl, seeded_fn, Framed, Hook, Rig, RigTick, Shot};
+use core::cell::Cell;
 use exact_game_core::{Camera, Curve, Read};
+use exact_game_math::Vec2;
 
 #[derive(Clone, Copy)]
 enum FromCam {
     Rig(usize),
-    Fixed(Camera),
+    Fixed(Camera, Vec2),
+}
+
+fn reframe_fixed(mut camera: Camera, old_shift: Vec2, shift: Vec2) -> Camera {
+    camera.lens = camera
+        .lens
+        .with_shift(camera.lens.shift() + (shift - old_shift));
+    camera
 }
 
 #[derive(Clone, Copy)]
@@ -18,7 +27,7 @@ enum Mix {
 }
 
 impl Mix {
-    fn eval(&mut self, shots: &[Shot], short: bool) -> Shot {
+    fn eval(&mut self, shots: &[Shot], shift: Vec2, short: bool) -> Shot {
         match *self {
             Mix::Rig(i) => shots[i],
             Mix::Blend(from, to, el, dur, curve) => {
@@ -30,7 +39,7 @@ impl Mix {
                 *self = Mix::Blend(from, to, el, dur, curve);
                 let (a_cam, a_cut) = match from {
                     FromCam::Rig(i) => (shots[i].camera, shots[i].cut),
-                    FromCam::Fixed(cam) => (cam, false),
+                    FromCam::Fixed(cam, old) => (reframe_fixed(cam, old, shift), false),
                 };
                 let b = shots[to];
                 let cam = blend_camera(a_cam, b.camera, curve, (el, dur), short);
@@ -45,6 +54,7 @@ struct Motion {
     live: Option<usize>,
     mix: Option<Mix>,
     last: Option<Camera>,
+    last_shift: Vec2,
     pending_cut: bool,
     was_empty: bool,
     #[cfg(debug_assertions)]
@@ -66,10 +76,11 @@ struct Motion {
 ///   and turns `false` at tick `max(duration, N_i)` (counting the switch tick as tick 1).
 #[derive(Clone)]
 pub struct Director {
-    rigs: Vec<Box<dyn Rig>>,
+    rigs: Vec<Framed<Box<dyn Rig>>>,
     choose: fn(&Read) -> usize,
     duration: u32,
     curve: Curve,
+    projected_mix: Cell<Option<(Camera, Vec2)>>,
     m: Motion,
     h: Hook<Motion>,
 }
@@ -82,10 +93,11 @@ impl Director {
             crate::refusal::director_empty();
         }
         Self {
-            rigs,
+            rigs: rigs.into_iter().map(Framed::new).collect(),
             choose,
             duration: 0,
             curve: Curve::Linear,
+            projected_mix: Cell::new(None),
             m: Motion::default(),
             h: Hook::default(),
         }
@@ -121,7 +133,7 @@ impl Director {
 
     /// Mutably borrows child rig `index`.
     pub fn rig_mut(&mut self, index: usize) -> Option<&mut Box<dyn Rig>> {
-        self.rigs.get_mut(index)
+        self.rigs.get_mut(index).map(|child| &mut child.rig)
     }
 
     seeded_fn!();
@@ -139,6 +151,9 @@ impl Director {
     }
 
     fn step_inner(&mut self, w: &Read, at: &RigTick) -> Shot {
+        if let Some((camera, shift)) = self.projected_mix.take() {
+            (self.m.last, self.m.last_shift) = (Some(camera), shift);
+        }
         let fb = || self.rigs[0].step(w, at).camera;
         if let Some(held) = hold_if_empty(at, &mut self.m.last, &mut self.m.was_empty, fb) {
             return held;
@@ -146,10 +161,7 @@ impl Director {
         if std::mem::take(&mut self.m.was_empty) {
             self.cut_inner();
         }
-        let (choice, len) = ((self.choose)(w), self.rigs.len());
-        if choice >= len {
-            crate::refusal::director_choice(choice, len);
-        }
+        let (choice, len) = (self.choice(w), self.rigs.len());
         let skip = is_fault!(self, DirectorSkipsInactive);
         let (live, last) = (self.m.live.unwrap_or(choice), self.m.last);
         let mut shots = Vec::with_capacity(len);
@@ -176,7 +188,10 @@ impl Director {
             } else {
                 let in_blend = self.is_blending();
                 let from = if in_blend && !is_fault!(self, DirectorSwitchJumps) {
-                    FromCam::Fixed(self.m.last.expect("running blend has camera"))
+                    FromCam::Fixed(
+                        self.m.last.expect("running blend has camera"),
+                        self.m.last_shift,
+                    )
                 } else {
                     FromCam::Rig(prev)
                 };
@@ -189,7 +204,8 @@ impl Director {
             }
         }
         let short = !is_fault!(self, BlendLongArc);
-        let out = self.m.mix.as_mut().expect("mix").eval(&shots, short);
+        let shift = safe_shift(at.size, at.safe);
+        let out = self.m.mix.as_mut().expect("mix").eval(&shots, shift, short);
         #[cfg(debug_assertions)]
         if !self.is_blending() {
             self.m.blend_nodes = 0;
@@ -199,7 +215,7 @@ impl Director {
         let sticky = is_fault!(self, DirectorStickyCut) && self.m.sticky_cut;
         #[cfg(not(debug_assertions))]
         let sticky = false;
-        self.m.last = Some(out.camera);
+        (self.m.last, self.m.last_shift) = (Some(out.camera), shift);
         self.h.shot(
             out.camera,
             out.cut || own_cut || sw_cut || sticky,
@@ -208,9 +224,70 @@ impl Director {
     }
 
     fn cut_inner(&mut self) {
+        self.projected_mix.set(None);
         (self.m, self.m.pending_cut) = (Motion::default(), true);
         self.rigs.iter_mut().for_each(|r| r.cut());
     }
+
+    fn choice(&self, w: &Read) -> usize {
+        let choice = (self.choose)(w);
+        if choice >= self.rigs.len() {
+            crate::refusal::director_choice(choice, self.rigs.len());
+        }
+        choice
+    }
+
+    fn reframe_inner(&self, w: &Read, at: &RigTick) -> Option<Camera> {
+        let shift = safe_shift(at.size, at.safe);
+        let camera = match self.m.mix {
+            None => self.rigs[self.choice(w)].reframe(w, at)?,
+            Some(Mix::Rig(i)) => self.rigs[i].reframe(w, at)?,
+            Some(Mix::Blend(..)) => self.mixed(w, at, shift)?,
+        };
+        self.projected_mix.set(Some((camera, shift)));
+        Some(camera)
+    }
+
+    fn reframe_shot_inner(&self, w: &Read, at: &RigTick, previous: Shot) -> Shot {
+        let shift = safe_shift(at.size, at.safe);
+        // Before its first step the director shows the rig it would choose.
+        let single = match self.m.mix {
+            None => Some(self.choice(w)),
+            Some(Mix::Rig(i)) => Some(i),
+            Some(Mix::Blend(..)) => None,
+        };
+        let shot = if let Some(i) = single {
+            let Some(shot) = self.rigs[i].project(w, at) else {
+                return previous;
+            };
+            self.h.shot(shot.camera, previous.cut, shot.moving)
+        } else {
+            let Some(camera) = self.mixed(w, at, shift) else {
+                return previous;
+            };
+            // A transition in progress moves until it ends.
+            self.h.shot(camera, previous.cut, true)
+        };
+        self.projected_mix.set(Some((shot.camera, shift)));
+        shot
+    }
+
+    fn mixed(&self, w: &Read, at: &RigTick, shift: Vec2) -> Option<Camera> {
+        let Some(Mix::Blend(from, to, elapsed, duration, curve)) = self.m.mix else {
+            return None;
+        };
+        let a = match from {
+            FromCam::Rig(i) => self.rigs[i].reframe(w, at)?,
+            FromCam::Fixed(cam, old) => reframe_fixed(cam, old, shift),
+        };
+        Some(blend_camera(
+            a,
+            self.rigs[to].reframe(w, at)?,
+            curve,
+            (elapsed, duration),
+            !is_fault!(self, BlendLongArc),
+        ))
+    }
 }
 
-rig_impl!(Director);
+rig_impl!(Director, reframe_shot_inner);

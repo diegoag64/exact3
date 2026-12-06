@@ -2,8 +2,8 @@
 //! saved trauma component, zeroed when `settings.reduced_motion` is set.
 
 use crate::is_fault;
-use crate::math::{check_ge0, check_pos, clamp_f32, hold_if_empty};
-use crate::{Hook, Rig, RigTick, Shot};
+use crate::math::{can_frame, check_ge0, check_pos, clamp_f32, hold_if_empty, Sample};
+use crate::{Framed, Hook, Rig, RigTick, Shot};
 use exact_game_core::{Camera, Entity, Read, Saved, Stored};
 use exact_game_math::{round, Lerp, Pose, Quat, Vec3};
 
@@ -66,7 +66,10 @@ struct Params {
     max_t: Vec3,
     max_r: Vec3,
     freq_q16: u64,
-    last: Option<Camera>,
+    /// The trauma last read, and the world, tick and revision it was read at.
+    trauma: core::cell::RefCell<Option<(Sample, f32)>>,
+    /// The camera last shown, by a step or a projection.
+    last: core::cell::Cell<Option<Camera>>,
     pending_cut: bool,
     was_empty: bool,
 }
@@ -79,7 +82,7 @@ struct Params {
 /// it adds `0` ticks and propagates the wrapped rig's `moving` flag unchanged.
 #[derive(Clone)]
 pub struct Shake<R: Rig> {
-    inner: R,
+    inner: Framed<R>,
     read_trauma: Box<dyn TraumaRead>,
     p: Params,
     h: Hook<()>,
@@ -107,7 +110,7 @@ impl<R: Rig> Shake<R> {
             ..Params::default()
         };
         Self {
-            inner,
+            inner: Framed::new(inner),
             read_trauma,
             p,
             h: Hook::default(),
@@ -142,12 +145,12 @@ impl<R: Rig> Shake<R> {
 
     /// Borrows the wrapped rig.
     pub fn inner(&self) -> &R {
-        &self.inner
+        &self.inner.rig
     }
 
     /// Mutably borrows the wrapped rig.
     pub fn inner_mut(&mut self) -> &mut R {
-        &mut self.inner
+        &mut self.inner.rig
     }
 
     #[cfg(debug_assertions)]
@@ -156,33 +159,71 @@ impl<R: Rig> Shake<R> {
         self.h.set(fault, &());
         self
     }
+
+    fn shaken(&self, base: Camera, at: &RigTick, tick: u64, raw: f32) -> (Camera, bool) {
+        if at.settings.reduced_motion || !raw.is_finite() || raw <= 0.0 {
+            return (base, false);
+        }
+        let t = clamp_f32(raw, 0.0, 1.0);
+        let n = |ch: u64| noise_1d(self.p.seed, ch, tick, self.p.freq_q16) * (t * t);
+        let (mt, mr) = (self.p.max_t, self.p.max_r);
+        let lt = Vec3::new(n(0) * mt.x, n(1) * mt.y, n(2) * mt.z);
+        let q = Quat::from_axis_angle(Vec3::Y, n(4) * mr.y)
+            * Quat::from_axis_angle(Vec3::X, n(3) * mr.x)
+            * Quat::from_axis_angle(Vec3::Z, n(5) * mr.z);
+        let p = Pose {
+            translation: base.pose.translation + base.pose.rotation.rotate(lt),
+            rotation: (base.pose.rotation * q).unit(),
+            scale: base.pose.scale,
+        };
+        (Camera::new(p, base.lens), true)
+    }
+
+    fn project(&self, w: &Read, at: &RigTick) -> Option<(Camera, bool)> {
+        if !can_frame(at) {
+            return None;
+        }
+        let base = self.inner.project(w, at)?;
+        let cached = (self.p.trauma.borrow().as_ref())
+            .filter(|(sample, _)| sample.is(w, at.tick))
+            .map(|&(_, trauma)| trauma);
+        let trauma = cached.unwrap_or_else(|| {
+            let trauma = self.read_trauma.read(w);
+            self.p
+                .trauma
+                .replace(Some((Sample::of(w, at.tick), trauma)));
+            trauma
+        });
+        let (camera, shaking) = self.shaken(base.camera, at, at.tick.0, trauma);
+        self.p.last.set(Some(camera));
+        Some((camera, base.moving || shaking))
+    }
 }
 
 impl<R: Rig + Clone> Rig for Shake<R> {
     fn step(&mut self, w: &Read, at: &RigTick) -> Shot {
         #[cfg(debug_assertions)]
         if is_fault!(self, ShakeEmptyStepsInner) {
-            let mut uncached = self.p.last;
+            let mut uncached = self.p.last.get();
             let fb = || self.inner.step(w, at).camera;
             if let Some(held) = hold_if_empty(at, &mut uncached, &mut self.p.was_empty, fb) {
-                if self.p.last.is_some() {
+                if self.p.last.get().is_some() {
                     let _ = self.inner.step(w, at);
                 }
                 return held;
             }
         }
         let fb = || self.inner.step(w, at).camera;
-        if let Some(held) = hold_if_empty(at, &mut self.p.last, &mut self.p.was_empty, fb) {
+        if let Some(held) = hold_if_empty(at, self.p.last.get_mut(), &mut self.p.was_empty, fb) {
             return held;
         }
         if std::mem::take(&mut self.p.was_empty) {
-            (self.p.last, self.p.pending_cut) = (None, true);
+            (*self.p.last.get_mut(), self.p.pending_cut) = (None, true);
             if !is_fault!(self, ShakeEmptySkipsCut) {
                 self.inner.cut();
             }
         }
         let base_s = self.inner.step(w, at);
-        let base = base_s.camera;
         let own_cut = std::mem::take(&mut self.p.pending_cut);
         #[cfg(debug_assertions)]
         let tick = {
@@ -196,32 +237,27 @@ impl<R: Rig + Clone> Rig for Shake<R> {
         #[cfg(not(debug_assertions))]
         let tick = at.tick.0;
 
-        let raw = self.read_trauma.read(w);
-        let shaking = !at.settings.reduced_motion && raw.is_finite() && raw > 0.0;
-        let cam = if !shaking {
-            base
-        } else {
-            let t = clamp_f32(raw, 0.0, 1.0);
-            let n = |ch: u64| noise_1d(self.p.seed, ch, tick, self.p.freq_q16) * (t * t);
-            let (mt, mr) = (self.p.max_t, self.p.max_r);
-            let lt = Vec3::new(n(0) * mt.x, n(1) * mt.y, n(2) * mt.z);
-            let q = Quat::from_axis_angle(Vec3::Y, n(4) * mr.y)
-                * Quat::from_axis_angle(Vec3::X, n(3) * mr.x)
-                * Quat::from_axis_angle(Vec3::Z, n(5) * mr.z);
-            let p = Pose {
-                translation: base.pose.translation + base.pose.rotation.rotate(lt),
-                rotation: (base.pose.rotation * q).unit(),
-                scale: base.pose.scale,
-            };
-            Camera::new(p, base.lens)
-        };
-        self.p.last = Some(cam);
+        let trauma = self.read_trauma.read(w);
+        let (cam, shaking) = self.shaken(base_s.camera, at, tick, trauma);
+        *self.p.trauma.get_mut() = Some((Sample::of(w, at.tick), trauma));
+        self.p.last.set(Some(cam));
         self.h
             .shot(cam, base_s.cut || own_cut, base_s.moving || shaking)
     }
 
+    fn reframe(&self, w: &Read, at: &RigTick) -> Option<Camera> {
+        self.project(w, at).map(|(camera, _)| camera)
+    }
+
+    fn reframe_shot(&self, w: &Read, at: &RigTick, previous: Shot) -> Shot {
+        self.project(w, at).map_or(previous, |(camera, moving)| {
+            self.h.shot(camera, previous.cut, moving)
+        })
+    }
+
     fn cut(&mut self) {
-        (self.p.last, self.p.pending_cut) = (None, true);
+        (*self.p.last.get_mut(), self.p.pending_cut) = (None, true);
+        *self.p.trauma.get_mut() = None;
         self.inner.cut();
     }
 

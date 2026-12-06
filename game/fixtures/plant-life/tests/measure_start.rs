@@ -18,7 +18,8 @@ fn measure_start() {
             let mut renderer = Drawn::renderer(1, 1);
             host::producers(&mut renderer);
             let shelf = exact_game_asset::Shelf::default();
-            let models = art::add(&mut renderer, &shelf, &baked.catalogue);
+            let adding = &mut exact_game_session::Adding::new(&mut renderer);
+            let models = art::add_to(adding, &shelf, &baked.catalogue);
             let ns = started.elapsed().as_nanos();
             drop(std::hint::black_box((
                 renderer,

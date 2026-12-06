@@ -357,7 +357,7 @@ pub(crate) fn installed<const WHEEL: bool>(bindings: Bindings, sim: &Sim) -> Box
 
 /// Forgets what is held, as a load does (a seed of a device rebuilt).
 #[cfg(debug_assertions)]
-pub(crate) fn forget(s: &mut Session) {
+pub(crate) fn forget(s: &mut Session<impl crate::ViewStorage>) {
     let at = s.stamp();
     if let Ok(rules) = s.rules() {
         rules.restart(at);
@@ -365,8 +365,8 @@ pub(crate) fn forget(s: &mut Session) {
 }
 
 /// Replaces withdrawn rules and admits any due releases before the next tick.
-pub(crate) fn restored<const WHEEL: bool>(
-    s: &mut Session,
+pub(crate) fn restored<const WHEEL: bool, V: crate::ViewStorage>(
+    s: &mut Session<V>,
     turn: DeviceTurn,
 ) -> Result<(), Refusal> {
     let (at, rules) = (s.stamp(), s.rules()?);
@@ -451,7 +451,7 @@ pub fn bindings_refusal(error: exact_game_input::BindingError) -> Refusal {
     bindings_refused(error.into_fragment())
 }
 
-impl Session {
+impl<V: crate::ViewStorage> Session<V> {
     /// The device rules, following the world first: a load starts them over with
     /// the pads joined, and the loaded world is due to be reconciled.
     fn rules(&mut self) -> Result<&mut Devices, Refusal> {
@@ -522,7 +522,7 @@ impl Session {
             s.ready()?;
             let sim = s.sim.as_ref().expect("checked ready");
             s.devices = Some(installed::<WHEEL>(bindings, sim));
-            s.restored = Some(restored::<WHEEL>);
+            s.restored = Some(restored::<WHEEL, V>);
             if s.seeded(Seed::HubScansAll) {
                 s.rules()?.hub.inject_fault(HubFault::ScanAll);
             }

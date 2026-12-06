@@ -54,6 +54,8 @@ mod hostless;
 mod key_refusals;
 #[path = "keys.rs"]
 mod keys;
+#[path = "lazy_pipelines.rs"]
+mod lazy_pipelines;
 #[path = "lifetime_and_unwind.rs"]
 mod lifetime_and_unwind;
 #[path = "lifetimes.rs"]

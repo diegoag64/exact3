@@ -158,7 +158,7 @@ pub fn with_heard<R>(unread: Unread<'_>, take: impl FnOnce(Unread<'_>) -> R) -> 
 
 /// The garden's producers before its art arrives: the lit post that exposes
 /// and tone-maps the scene, which its view asks for. Its solids, which draw the
-/// art, are added when the art's catalogue is shelved (`art::add`).
+/// art, are added when the art's catalogue is shelved (`art::add_to`).
 pub fn producers(renderer: &mut exact_game_render_core::Renderer) {
     renderer.msaa(exact_game_render_core::SampleCount::Four);
     // A page built with the seed `unlit-post` has no lit post, so its lit view is refused at attach.
@@ -178,7 +178,7 @@ pub fn producers(renderer: &mut exact_game_render_core::Renderer) {
 /// digests of every record to fetch, as little-endian `u64`s.
 pub fn shelve(s: &mut exact_game_web::Session) -> u32 {
     let catalogue = std::mem::take(&mut s.bytes);
-    let done = s.shared().shelve_with(catalogue, crate::art::add);
+    let done = s.shared().shelve_with(catalogue, crate::art::add_to);
     let wanted = s.shared().arrives(|m: &mut Models| m.wanted());
     s.output.clear();
     wanted

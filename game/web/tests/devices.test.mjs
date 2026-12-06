@@ -5,7 +5,7 @@ import { describe, test } from 'bun:test';
 import { inspectWasm } from '../../../gpu/ring/tests/wasm-bytes.mjs';
 import { NIGHTLY, games } from '../build.mjs';
 import { cargoArtifact, compilerCache } from '../../scripts/artifact.mjs';
-import { assertDeviceExports, assertNoDeviceRules, DEVICE_EXPORTS } from './devices.mjs';
+import { assertDeviceExports, assertNoDeviceRules, assertOneCallDriver, DEVICE_EXPORTS } from './devices.mjs';
 
 const wasmNames = wasm => demangle(inspectWasm(wasm).functions.map(f => f.name));
 
@@ -31,7 +31,7 @@ describe('a page links none of the device rules', () => {
     // The last is a library function named for a closure of the rules: not theirs, and a
     // name the compiler may keep for a body it shares with one a page does link.
     assertNoDeviceRules('drift', ['<exact_game_session::Session>::load', '<exact_game_session::Session>::replaced', 'exact_game_core::input::Input::held', '<core::array::drain::Drain<exact_game_session::Seed, <core::ops::try_trait::NeverShortCircuit<bool>>::wrap_mut_1<exact_game_session::Seed, <exact_game_session::devices::Devices>::reconcile::{closure#4}>::{closure#0}> as core::ops::drop::Drop>::drop']);
-    for (const name of ['<exact_game_input::hub::Hub>::raw_into', 'core::ptr::drop_glue::<exact_game_input::hub::Hub>', '<exact_game_session::devices::Devices as exact_game_session::devices::Rules>::replaced', 'exact_game_session::devices::units', '<exact_game_session::Session>::held', '<exact_game_session::Session>::device']) {
+    for (const name of ['<exact_game_input::hub::Hub>::raw_into', 'core::ptr::drop_glue::<exact_game_input::hub::Hub>', '<exact_game_session::devices::Devices as exact_game_session::devices::Rules>::replaced', 'exact_game_session::devices::units', '<exact_game_session::Session>::held', '<exact_game_session::Session>::device', '<exact_game_session::Session<()>>::device', '<exact_game_session::Session<()>>::device_epoch', '<exact_game_session::Session<()>>::wants_pointer', '<exact_game_session::Session<()>>::device_bindings', '<exact_game_session::Session<()>>::wheel_scaled']) {
       assert.throws(() => assertNoDeviceRules('drift', [name]), /drift takes no device events and its wasm links the device rules \(1 functions\)/);
     }
   });
@@ -78,4 +78,55 @@ describe('a page links none of the device rules', () => {
     const names = wasmNames(await readFile(path));
     assert.throws(() => assertNoDeviceRules('drift', names), /drift takes no device events and its wasm links the device rules/);
   }, 600_000);
+});
+
+
+test('Starter refuses a view index even with one single-view driver', () => {
+  const driver = '<exact_game_session::Session<()>>::call_driver';
+  assertOneCallDriver([driver], true);
+  for (const index of ['exact_game_session::views::ViewIndex::get', '<exact_game_session::views::ViewIndex>::get', '<exact_game_session::views::ViewIndex as exact_game_session::views::ViewSlots>::get']) {
+    assert.throws(() => assertOneCallDriver([driver, index], true), /single-view delivery links ViewIndex/);
+  }
+});
+
+test('Starter refuses concrete ViewIndex drop glue', () => {
+  const driver = '<exact_game_session::Session<()>>::call_driver';
+  assertOneCallDriver([driver], true);
+  for (const name of ['core::ptr::drop_in_place::<exact_game_session::views::ViewIndex>', 'core::ptr::drop_glue::<exact_game_session::views::ViewIndex>',
+    'core::ptr::drop_in_place::<alloc::boxed::Box<exact_game_session::views::ViewIndex>>',
+    'core::ptr::drop_in_place::<core::option::Option<alloc::boxed::Box<exact_game_session::views::ViewIndex>>>']) {
+    assert.throws(() => assertOneCallDriver([driver, name], true), /single-view delivery links ViewIndex/, name);
+  }
+});
+
+test('Starter admits names that only resemble the qualified ViewIndex', () => {
+  const driver = '<exact_game_session::Session<()>>::call_driver';
+  for (const name of ['exact_game_session::views::ViewIndexer::get', 'my_game::MyViewIndexer::get',
+    'core::ptr::drop_in_place::<alloc::boxed::Box<my_game::views::ViewIndex>>', 'core::ptr::drop_in_place::<my_exact_game_session::views::ViewIndex>']) {
+    assertOneCallDriver([driver, name], true);
+  }
+});
+
+test('Starter refuses renderer variants', () => {
+  const driver = '<exact_game_session::Session<()>>::call_driver';
+  assertOneCallDriver([driver], true);
+  for (const name of ['<exact_game_render_core::gpu::Gpu>::prepare_variant::<false>', 'exact_game_render_core::gpu::Gpu::variant']) {
+    assert.throws(() => assertOneCallDriver([driver, name], true), /single-view delivery links renderer variants/, name);
+  }
+});
+
+test('Starter refuses view geometry tracking', () => {
+  const driver = '<exact_game_session::Session<()>>::call_driver';
+  assertOneCallDriver([driver], true);
+  for (const name of ['<exact_game_render_core::renderer::Renderer>::track_view_geometry',
+    '<exact_game_render_core::records::WorldViews as exact_game_render_core::records::GeometryViews>::update',
+    '<exact_game_render_core::records::WorldUsers>::insert',
+    'core::ptr::drop_in_place::<alloc::boxed::Box<exact_game_render_core::records::WorldViews>>']) {
+    assert.throws(() => assertOneCallDriver([driver, name], true), /single-view delivery links view geometry tracking/, name);
+  }
+  // A library body the compiler shares between instantiations may keep this name.
+  for (const name of ['<exact_game_render_core::records::WorldViewsLike>::update', '<my_game::records::WorldUsers>::insert',
+    '<alloc::vec::Vec<alloc::vec::Vec<exact_game_render_core::records::WorldUsers>>>::extend_trusted::<core::iter::adapters::take::Take<core::iter::sources::repeat_with::RepeatWith<<alloc::vec::Vec<exact_game_render_core::records::WorldUsers>>::new>>>']) {
+    assertOneCallDriver([driver, name], true);
+  }
 });

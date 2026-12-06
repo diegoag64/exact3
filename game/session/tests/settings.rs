@@ -1,3 +1,5 @@
+#![cfg(not(target_arch = "wasm32"))]
+
 use exact_game_core::{data, Identity, Player};
 use exact_game_drift::{Args, Drift, SEED};
 use exact_game_session::{Bindings, Origin, PlayerSettings, Session};

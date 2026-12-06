@@ -1,9 +1,12 @@
 //! The session's refusals: one declaration feeds the sentences a development build
 //! and a native host show and the typed data a delivery carries (the page names it
 //! from the table the build writes).
+use exact_game_core::data::DecodeError;
+
 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
 use exact_game_core::data::refusal::{Argument, Refusal as Data};
-use exact_game_core::{data::DecodeError, LinkRule, LoadError, Refused, SimError};
+use exact_game_core::{LinkRule, LoadError, Refused, SimError};
+use std::borrow::Cow;
 const SAVE_VERSION: u32 = 5;
 
 /// A call refused, and why: its code, and in a development build or on a native
@@ -82,6 +85,30 @@ macro_rules! refusals {
     };
 }
 pub(crate) use refusals;
+
+pub(crate) struct RegistrationReason(Cow<'static, str>);
+
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+impl std::fmt::Display for RegistrationReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
+impl From<RegistrationReason> for Argument {
+    fn from(reason: RegistrationReason) -> Self {
+        match reason.0 {
+            Cow::Borrowed(text) => Argument::Text(text),
+            Cow::Owned(text) => Argument::Owned(text),
+        }
+    }
+}
+
+pub(crate) fn registration(what: impl Into<Cow<'static, str>>) -> Refusal {
+    registration_reason(RegistrationReason(what.into()))
+}
+
 // The web build reads these declarations for the page's table, so both profiles show the same sentence.
 refusals! { pub(crate),
     panicked() = "E0001": "game panicked; fix: open a new session from a save";
@@ -111,7 +138,7 @@ refusals! { pub(crate),
     sim_duplicate_list(name: &'static str) = "E0131": "the list `{name}` is registered twice";
     sim_derived_reads_nothing(name: &'static str) = "E0132": "the derived component `{name}` names nothing it reads; list the saved components it is computed from in `Rebuild::READS`";
     sim_derived_reads_unknown(name: &'static str, id: u64) = "E0133": "the derived component `{name}` reads {id:#018x}, which is no saved component or resource of this game";
-    sim_shape(what: &'static str) = "E0134": "the registration is refused: {what}";
+    registration_reason(what: RegistrationReason) = "E0134": "the registration is refused: {what}";
     sim_pause(field: &'static str, why: &'static str) = "E0135": "pause field `{field}`: {why}";
     sim_duplicate_capability(name: &'static str, first: usize, second: usize) = "E0136": "capabilities {first} and {second} of the registration, counted from zero, are both named `{name}`; a save finds a capability's state by its name: give each a name of its own";
     sim_content(id: u64, why: &'static str) = "E0137": "content resource {id:#018x} {why}; register its list once, then call `Registration::computed` or `supplied` once";
@@ -181,7 +208,7 @@ pub(crate) fn sim_error(error: SimError) -> Refusal { match error {
     SimError::DuplicateList { name } => sim_duplicate_list(name),
     SimError::DerivedReadsNothing { name } => sim_derived_reads_nothing(name),
     SimError::DerivedReadsUnknown { name, id } => sim_derived_reads_unknown(name, id),
-    SimError::Shape { what } => sim_shape(what),
+    SimError::Shape { what } => registration_reason(RegistrationReason(Cow::Borrowed(what))),
     SimError::Pause { field, why } => sim_pause(field, why),
     SimError::DuplicateCapability { name, first, second } => sim_duplicate_capability(name, first, second),
     SimError::Content { id, why } => sim_content(id, why),

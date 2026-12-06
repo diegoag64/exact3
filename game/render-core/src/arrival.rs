@@ -309,6 +309,7 @@ impl Waits for Shelves {
                     payload: slot.registered.payload,
                     faults: [false; 4],
                     shared: &mut shared,
+                    world_views: renderer.world_views.as_deref(),
                 };
                 let pending = slot
                     .registered

@@ -15,7 +15,7 @@ use exact_game_core::{
     Camera, Change, Component, Lifetime, Looks, Owner, PresentReport, Revision, Settings, Sim,
     Tick, View, ViewId, WorldPose,
 };
-use exact_gpu_device::Capabilities;
+use exact_gpu_device::{Capabilities, Format};
 
 mod world;
 
@@ -23,12 +23,33 @@ struct LookSource<'a> {
     world: &'a exact_game_core::Read<'a>,
     previous_tick: Option<Tick>,
     restart: Option<crate::producer::WorldRestart<'a>>,
+    affected: Option<&'a mut Vec<ViewId>>,
 }
 
 /// Work the renderer has done since it was made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RenderCounters {
+    /// Geometry scope keys probed while refreshing a frame's geometry users.
+    #[cfg(debug_assertions)]
+    pub geometry_scope_probes: u64,
+    /// Insertions into and removals from a set of a geometry's world users. A
+    /// geometry one view draws keeps that view inline and makes none.
+    #[cfg(debug_assertions)]
+    pub geometry_user_set_ops: u64,
+    /// World geometry memberships compared while refreshing a frame's geometry
+    /// users. A renderer that has drawn one view compares none.
+    #[cfg(debug_assertions)]
+    pub geometry_user_visits: u64,
+    /// Sets of a geometry's world users made, and freed.
+    #[cfg(debug_assertions)]
+    pub geometry_user_sets: [u64; 2],
+    /// Records and blended orders visited while forgetting a view.
+    #[cfg(debug_assertions)]
+    pub forget_visits: u64,
+    /// Seat stamps and attachment-size records visited during target updates.
+    #[cfg(debug_assertions)]
+    pub target_visits: u64,
     /// Pose endpoints admitted by readers of drawn slots.
     #[cfg(debug_assertions)]
     pub drawn_pose_admissions: u64,
@@ -84,8 +105,11 @@ pub struct RenderCounters {
     pub passes: u64,
     pub named_targets_made: u64,
     pub named_targets_released: u64,
-    /// Named targets examined while retiring a view, in development builds.
+    /// Owner comparisons on named target lookups and targets retired, in development builds.
     pub named_targets_visited: u64,
+    /// Sampling-group owner comparisons when preparing and binding, respectively.
+    #[cfg(debug_assertions)]
+    pub sampling_group_comparisons: [u64; 2],
     /// Bytes frames wrote into array layers, in development builds.
     pub layer_bytes: u64,
 }
@@ -116,6 +140,7 @@ pub(crate) struct Seat {
     /// The tick the view was last read at.
     pub tick: Option<Tick>,
     pub pixels: [u32; 2],
+    pub has_pixel: bool,
     /// The view's camera at the tick it was read at, and at the tick before.
     pub camera: Option<Camera>,
     pub before: Option<Camera>,
@@ -191,6 +216,7 @@ pub struct Renderer {
     /// Bounded by the views currently attached to this renderer.
     pub(crate) seats: KeyMap<ViewKey, Seat>,
     pub(crate) gpu: Gpu,
+    pub(crate) target_format_fixed: bool,
     pub(crate) counters: RenderCounters,
     pub(crate) last_sync: u64,
     /// Reused by synchronization and frame sorts after their largest call.
@@ -219,6 +245,8 @@ pub struct Renderer {
     /// What draws a pass with its blended phase, and the phase, once a
     /// producer declares it.
     pub(crate) blended: Option<(crate::phases::Phase, Box<dyn crate::phases::Blended>)>,
+    /// Which views draw each world geometry, once a host tracks them.
+    pub(crate) world_views: Option<Box<dyn crate::records::GeometryViews>>,
     /// The views a game asked to be lit, and those attached.
     pub(crate) lit: crate::lit::Lit,
     /// The game's shader keys, once its session installed them.
@@ -233,14 +261,13 @@ impl Renderer {
     /// A renderer for a device in `generation`. It holds no handle until its
     /// first frame. The host assigns `identity` once per renderer lifetime, never
     /// reusing it while any token from that lifetime can remain. It is independent
-    /// of the device generation and is never encoded in a frame.
+    /// of the device generation and is never encoded in a frame. Its frames
+    /// record what they draw, so a second view it seats tracks from there; a
+    /// host that seats one view only constructs [`Renderer::single`].
     pub fn new(capabilities: Capabilities, generation: u32, identity: u64) -> Renderer {
-        Self::empty(
-            capabilities,
-            generation,
-            identity,
-            Some(&crate::frame::PLAIN),
-        )
+        let mut renderer = Self::single(capabilities, generation, identity);
+        renderer.record_view_geometry();
+        renderer
     }
 
     /// A renderer that draws through its post producer. Register that producer
@@ -249,7 +276,7 @@ impl Renderer {
         Self::empty(capabilities, generation, identity, None)
     }
 
-    fn empty(
+    pub(crate) fn empty(
         capabilities: Capabilities,
         generation: u32,
         identity: u64,
@@ -276,7 +303,9 @@ impl Renderer {
             gpu: Gpu::new(
                 generation,
                 capabilities.contains(Capabilities::TRANSIENT_ATTACHMENTS),
+                crate::TARGET_FORMAT,
             ),
+            target_format_fixed: false,
             counters: RenderCounters::default(),
             last_sync: 0,
             sort: exact_game_core::data::SortScratch::new(),
@@ -298,6 +327,7 @@ impl Renderer {
             frame_step: None,
             merged: None,
             blended: None,
+            world_views: None,
             lit: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             keys: None,
@@ -357,33 +387,47 @@ impl Renderer {
         self.slots.iter().map(|slot| slot.key).collect()
     }
 
-    /// Enables multisample anti-aliasing for scene colour passes (such as
-    /// `SampleCount::Four`). Must be called before the first frame is drawn.
-    pub fn msaa(&mut self, samples: exact_gpu_device::SampleCount) {
-        assert!(
-            !self.gpu.is_prepared(),
-            "set MSAA sample count before drawing the first frame"
-        );
-        self.gpu.samples = samples;
+    /// Selects the format of encoded attachments before any pipeline is made.
+    /// The first explicit selection fixes the format. Linear and depth
+    /// attachments keep their formats.
+    #[inline]
+    pub fn set_target_format(&mut self, format: Format) -> Result<(), String> {
+        let current = self.gpu.target_format;
+        if format != current {
+            if !matches!(format, Format::Rgba8Unorm | Format::Bgra8Unorm) {
+                return Err(format!(
+                    "unsupported game target format {format:?}; fix: use Rgba8Unorm or Bgra8Unorm"
+                ));
+            }
+            if self.target_format_fixed || self.gpu.made_any() {
+                return Err(format!(
+                    "game target format is {current:?}, requested {format:?}; fix: use the established format or open a new session"
+                ));
+            }
+            self.gpu.target_format = format;
+        }
+        self.target_format_fixed = true;
+        Ok(())
     }
 
-    /// Configures the swapchain/target colour format for non-linear colour targets
-    /// and pipelines. Must be called before the first frame of a generation is drawn.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn set_target_format(&mut self, format: exact_gpu_device::Format) {
-        if self.gpu.target_format == format {
+    /// The format a host must use for the view's colour target.
+    #[inline]
+    pub fn target_format(&self) -> Format {
+        self.gpu.target_format
+    }
+
+    /// Enables multisample anti-aliasing for scene colour passes (such as
+    /// `SampleCount::Four`). Select before the first frame. Confirming the same
+    /// sample count keeps the current attachments.
+    pub fn msaa(&mut self, samples: exact_gpu_device::SampleCount) {
+        if samples == self.gpu.samples() {
             return;
         }
         assert!(
-            !self.gpu.is_prepared(),
-            "set target format before drawing the first frame"
+            !self.gpu.made_any(),
+            "set MSAA sample count before drawing the first frame"
         );
-        self.gpu.target_format = format;
-    }
-
-    /// Whether device resources have been prepared in the current generation.
-    pub fn is_prepared(&self) -> bool {
-        self.gpu.is_prepared()
+        self.gpu.set_samples(samples);
     }
 
     /// The device capabilities the renderer was made for.
@@ -405,28 +449,6 @@ impl Renderer {
     /// Whether a game asked that `view` be lit ([`Renderer::light`]).
     pub fn lit(&self, view: ViewId) -> bool {
         self.lit.asked(view)
-    }
-
-    /// Attaches one virtual pixel grid to one view.
-    #[doc(hidden)]
-    pub fn pixel_view(
-        &mut self,
-        view: ViewId,
-        virtual_size: [u32; 2],
-        integer_scale: bool,
-        bars: [u8; 4],
-        snapping: bool,
-    ) {
-        let asleep = self.fault(RenderFault::PixelOptionsAsleep);
-        let Some(pixel) = &mut self.pixel else {
-            crate::refusal::pixel_missing();
-        };
-        let changed = pixel.attach(view, virtual_size, integer_scale, bars, snapping);
-        if changed && !asleep {
-            if let Some(seat) = self.seats.get_mut(ViewKey(view)) {
-                seat.epoch = seat.epoch.wrapping_add(1);
-            }
-        }
     }
 
     /// A capability registers once, before the first sync.
@@ -651,10 +673,15 @@ impl Renderer {
     /// When the simulation presented twice since the last sync, so the pose
     /// before would be an older tick's; nothing is read then.
     pub fn sync(&mut self, sim: &Sim, views: &[&View]) {
-        self.read(sim, &mut views.iter().copied());
+        self.read(sim, &mut views.iter().copied(), None);
     }
 
-    fn read(&mut self, sim: &Sim, views: &mut dyn Iterator<Item = &View>) {
+    fn read(
+        &mut self,
+        sim: &Sim,
+        views: &mut dyn Iterator<Item = &View>,
+        mut affected: Option<&mut Vec<ViewId>>,
+    ) {
         let over = self.starts_over(sim);
         let looks = sim.looks();
         let same = self.lifetime.as_ref() == Some(sim.lifetime());
@@ -677,11 +704,11 @@ impl Renderer {
         #[cfg(not(debug_assertions))]
         let replay = false;
         if !same || looks.serial() != self.serial || replay {
-            self.read_world(sim, same);
+            self.read_world(sim, same, affected.as_deref_mut());
         }
         let world = self.counters;
         for view in views {
-            self.read_view(sim, view, over);
+            self.read_view(sim, view, over, affected.as_deref_mut());
         }
         let views = self.counters;
         #[cfg(debug_assertions)]
@@ -787,7 +814,13 @@ impl Renderer {
     }
 
     /// Reads one view's changed overlay, size and camera.
-    fn read_view(&mut self, sim: &Sim, view: &View, over: bool) {
+    fn read_view(
+        &mut self,
+        sim: &Sim,
+        view: &View,
+        over: bool,
+        affected: Option<&mut Vec<ViewId>>,
+    ) {
         let id = self.id(view);
         let existing = self.seats.remove(ViewKey(id));
         let had_seat = existing.is_some();
@@ -803,69 +836,11 @@ impl Renderer {
         };
         seated
             .renderer
-            .read_seat(sim, view, over, id, &mut seated.seat);
+            .read_seat(sim, view, over, id, (&mut seated.seat, affected));
         seated.read = true;
     }
 
     /// Reads a view into its seat, taken out of the renderer while it is read.
-    fn read_seat(&mut self, sim: &Sim, view: &View, over: bool, id: ViewId, seat: &mut Seat) {
-        let breaks = !self.fault(RenderFault::OverlayKeepsHistory)
-            && (over || seat.presentation.as_ref() != view.presentation_generation());
-        let before = self.counters;
-        let (looks, whole) = (view.looks(), self.fault(RenderFault::OverlayReadWhole));
-        let (reset, changed) = self.post.map_or((false, true), |(_, hooks)| {
-            (hooks.check)(self, sim, view, seat)
-        });
-        let reset = reset || breaks;
-        seat.presentation = view.presentation_generation().cloned();
-        let was = (seat.pixels, seat.camera, seat.before);
-        seat.pixels = view.size_pixels();
-        let moved = self.slots.iter().any(|s| {
-            s.moved.binary_search_by_key(&Some(id), |m| m.0).is_ok()
-                || s.store
-                    .pending
-                    .get(ScopeKey(Some(id)))
-                    .is_some_and(|pending| !pending.is_empty())
-        });
-        let restart = Some(crate::producer::WorldRestart {
-            looks: sim.looks(),
-            lifetime: sim.lifetime(),
-            cursor: &seat.world,
-        });
-        if seat.serial != Some(looks.serial()) || whole || moved || reset {
-            let since = seat.serial.filter(|_| !whole && !reset);
-            self.read_looks(
-                Some(id),
-                looks,
-                since,
-                &mut seat.known,
-                breaks,
-                LookSource {
-                    world: &sim.world(),
-                    previous_tick: seat.tick,
-                    restart,
-                },
-            );
-            seat.serial = Some(looks.serial());
-        }
-        seat.tick = Some(sim.tick());
-        if let Some(cursor) = seat.world.get_mut() {
-            cursor.record(sim.lifetime(), sim.looks().serial());
-        }
-        (seat.camera, seat.before) = view
-            .camera()
-            .map_or((None, None), |(now, before)| (Some(*now), before.copied()));
-        seat.rig_moving = view.rig_moving();
-        if let Some((_, hooks)) = self.post {
-            (hooks.schedule)(self, id, seat);
-        }
-        if (self.counters != before && (changed || moved))
-            || was != (seat.pixels, seat.camera, seat.before)
-        {
-            seat.epoch += 1;
-        }
-    }
-
     fn reorder_scope(&mut self, scope: Scope) {
         let to_end = self.fault(RenderFault::OrderToItsEnd);
         let state = &self.state;
@@ -888,9 +863,14 @@ impl Renderer {
         rows: Rows<'a>,
         breaks: bool,
         state: (bool, bool, crate::producer::RestartRead<'a>),
-        source: (Tick, Option<Tick>, Option<&exact_game_core::Read>),
+        source: (
+            Tick,
+            Option<Tick>,
+            Option<&exact_game_core::Read>,
+            Option<&mut Vec<ViewId>>,
+        ),
     ) {
-        let (tick, previous_tick, world) = source;
+        let (tick, previous_tick, world, mut affected) = source;
         let (gone, starts_over, restart) = state;
         let Rows { mut by, mut placed } = rows;
         by.resize_with(self.slots.len(), Vec::new);
@@ -1013,6 +993,7 @@ impl Renderer {
                 payload: slot.registered.payload,
                 faults,
                 shared: &mut shared,
+                world_views: self.world_views.as_deref(),
             };
             slot.producer.sync(&changes, &mut records);
             self.state
@@ -1028,6 +1009,9 @@ impl Renderer {
                     Some(id) => {
                         if let Some(seat) = self.seats.get_mut(ViewKey(id)) {
                             seat.epoch += 1;
+                            if let Some(affected) = &mut affected {
+                                affected.push(id);
+                            }
                         }
                     }
                 }
@@ -1075,7 +1059,7 @@ impl Renderer {
             for view in views.iter_mut() {
                 sim.prepare_view(view, settings);
             }
-            self.read(sim, &mut views.iter().map(|view| &**view));
+            self.read(sim, &mut views.iter().map(|view| &**view), None);
         }
         let last = sim.tick().0 + n;
         let mut read = |sim: &Sim, views: &mut [&mut View]| {
@@ -1083,18 +1067,19 @@ impl Renderer {
             for view in views.iter_mut().filter(|_| !skipped) {
                 sim.view(view, settings);
             }
-            self.read(sim, &mut views.iter().map(|view| &**view));
+            self.read(sim, &mut views.iter().map(|view| &**view), None);
         };
         sim.advance_views(views, n, settings, &mut read)
     }
 
     /// Records the blended phase visited to order them, its sorts, the orders
-    /// it keeps, and the batches it compared, spans it visited and allocations
-    /// it made to find whether an order holds; development builds only.
+    /// it keeps, the batches it compared, spans it visited and allocations it
+    /// made to find whether an order holds, and the orders it visited to drop
+    /// those under a wrapped revision; development builds only.
     #[doc(hidden)]
     #[cfg(debug_assertions)]
-    pub fn blended_work(&self) -> [u64; 6] {
-        self.blended.as_ref().map_or([0; 6], |b| b.1.work())
+    pub fn blended_work(&self) -> [u64; 7] {
+        self.blended.as_ref().map_or([0; 7], |b| b.1.work())
     }
 
     /// As [`Renderer::advance`], with `around` called before and after each tick
@@ -1117,7 +1102,7 @@ impl Renderer {
             for view in views.iter_mut() {
                 sim.prepare_view(view, settings);
             }
-            self.read(sim, &mut views.iter().map(|view| &**view));
+            self.read(sim, &mut views.iter().map(|view| &**view), None);
         }
         let last = sim.tick().0 + n;
         let mut read = |sim: &Sim, views: &mut [&mut View]| {
@@ -1125,14 +1110,26 @@ impl Renderer {
             for view in views.iter_mut().filter(|_| !skipped) {
                 sim.view(view, settings);
             }
-            self.read(sim, &mut views.iter().map(|view| &**view));
+            self.read(sim, &mut views.iter().map(|view| &**view), None);
         };
         sim.advance_around(views, n, settings, &mut read, around)
     }
 
     /// Forgets a view: its overlay's records, their payloads and pose slots, and
-    /// what was kept under its id. A host calls it when the view is gone.
+    /// what was kept under its id. A host calls it when the view is gone, after
+    /// submitting [`Renderer::retire_view_target`] for its last target: only that
+    /// frame destroys the device resources the view's schedules named.
     pub fn forget(&mut self, view: ViewId) {
+        self.forget_view(view, None);
+    }
+
+    /// Also records the peers whose overlays changed as a result.
+    #[doc(hidden)]
+    pub fn forget_with_changes(&mut self, view: ViewId, affected: &mut Vec<ViewId>) {
+        self.forget_view(view, Some(affected));
+    }
+
+    fn forget_view(&mut self, view: ViewId, affected: Option<&mut Vec<ViewId>>) {
         if let Some(pixel) = &mut self.pixel {
             pixel.forget(view);
         }
@@ -1149,10 +1146,22 @@ impl Renderer {
             (hooks.forget)(self, view, &seat);
         }
         for slot in &mut self.slots {
+            for geometry in &mut slot.registered.geometry {
+                geometry.scopes.remove(ScopeKey(Some(view)));
+            }
             slot.producer.forget_view(view);
         }
+        let keep = self.fault(RenderFault::GeometryUserSetKept);
+        if let Some(views) = &mut self.world_views {
+            views.forget(ViewKey(view), keep, &mut self.counters);
+        }
+        let walk = self.fault(RenderFault::ForgetWalksPeers);
         if let Some((_, blended)) = &mut self.blended {
-            blended.forget(view.0);
+            let _visits = blended.forget(view.0, walk);
+            #[cfg(debug_assertions)]
+            {
+                self.counters.forget_visits += _visits;
+            }
         }
         let mut rows = Rows::new();
         for (owner, look) in seat.known.iter() {
@@ -1164,15 +1173,20 @@ impl Renderer {
             rows,
             false,
             (true, true, crate::producer::RestartRead::default()),
-            (self.tick, seat.tick, None),
+            (self.tick, seat.tick, None, affected),
         );
         if let Some(waiting) = self.waiting.take() {
             self.waiting = waiting.retire(Some(view));
         }
         // What a producer left of the view goes too.
         for (producer, slot) in self.slots.iter_mut().enumerate() {
-            for key in slot.store.keys(Some(view)) {
+            let mut _visits = 0;
+            for key in slot.store.view_keys(view, walk, &mut _visits) {
                 slot.store.remove(&key, &mut self.poses.instances, false);
+            }
+            #[cfg(debug_assertions)]
+            {
+                self.counters.forget_visits += _visits;
             }
             self.state
                 .update(producer, &mut slot.store, &self.poses, &mut self.counters);
@@ -1181,9 +1195,9 @@ impl Renderer {
         self.counters.bytes_uploaded += self.poses.finish(false, false);
     }
 
-    /// After a lost device: forgets every handle and rebuilds in the new
-    /// generation. The next frame makes everything again and writes every buffer
-    /// whole.
+    /// After a lost device: forgets every handle and rebuilds in `generation`. The
+    /// next frame makes everything again and writes every buffer whole. A later
+    /// [`Self::rebuild_for`] counts from the newest generation held, not this one.
     pub fn rebuild(&mut self, generation: u32) {
         if self.fault(RenderFault::RebuildKeepsHandles) {
             return;
@@ -1193,19 +1207,18 @@ impl Renderer {
         {
             self.counters.layer_bytes += self.gpu.layer_bytes;
         }
-        let (globals_bytes, samples, transient, has_lit_post) = (
+        let (globals_bytes, transient, has_lit_post) = (
             self.gpu.globals_bytes,
-            self.gpu.samples,
             self.gpu.transient,
             self.gpu.has_lit_post,
         );
-        #[cfg(not(target_arch = "wasm32"))]
-        let target_format = self.gpu.target_format;
-        self.gpu = Gpu::new(generation, transient);
-        (self.gpu.samples, self.gpu.has_lit_post) = (samples, has_lit_post);
+        self.target_format_fixed |= self.gpu.made_any();
+        let msaa = self.gpu.next_samples();
+        self.gpu = self.gpu.after(generation, transient);
+        self.gpu.keep_samples(msaa);
+        self.gpu.has_lit_post = has_lit_post;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.gpu.target_format = target_format;
             let pixel = self.keys.as_ref().and_then(|k| k.0.get(&pixel_clear()));
             self.gpu.pixel_key = pixel.map(|row| row.key);
         }
@@ -1250,6 +1263,7 @@ impl Renderer {
             counters.record_uses_counted = uses.sum();
             let (v, l, w, s) = self.poses.counters();
             (counters.pose_set_visits, counters.pose_set_lookups) = (v, l);
+            counters.target_visits += self.gpu.attachment_size_visits;
             (counters.pose_mirror_writes, counters.free_run_steps) = (w, s);
         }
         #[cfg(debug_assertions)]
@@ -1259,6 +1273,10 @@ impl Renderer {
                 counters.named_targets_released,
                 counters.named_targets_visited,
             ) = self.gpu.named_counts();
+            counters.sampling_group_comparisons = [
+                self.gpu.sampling_lookup_comparisons.get(),
+                self.gpu.sampling_bind_comparisons.get(),
+            ];
         }
         counters
     }

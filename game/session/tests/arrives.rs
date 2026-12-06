@@ -9,9 +9,9 @@ use exact_game_core::math::Pose;
 use exact_game_core::*;
 use exact_game_render_core::{Changes, Pass, Pipeline, Producer, Records, Registrar};
 use exact_game_render_core::{Reported, Role, ViewMath};
-use exact_game_session::{Arrives, Origin, Refusal, Renderer, Seed, Session};
+use exact_game_session::{Adding, Arrives, Origin, Refusal, Renderer, Seed, Session};
 use exact_gpu_device::{Command, Frame};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic;
 
 struct Still;
 impl Game for Still {
@@ -90,8 +90,9 @@ impl Arrives for Rows {
     }
 }
 
-/// The pool, and rows to write as many as the catalogue has bytes.
-fn add(renderer: &mut Renderer, _: &Shelf, catalogue: &[u8]) -> Result<Rows, Refusal> {
+/// The pool, and rows to write as many as the catalogue has bytes: what adds
+/// producers is all a shelving callback is given of the renderer.
+fn add(renderer: &mut Adding<'_>, _: &Shelf, catalogue: &[u8]) -> Result<Rows, Refusal> {
     renderer.add(Pool(vec![0; (SIDE * ROW) as usize]));
     Ok(Rows {
         given: vec![],
@@ -289,7 +290,7 @@ fn the_picture_paths_calls_refuse_a_games_own_shelf_naming_arrives() {
 fn guarded(seed: Option<Seed>) -> Result<(), String> {
     let mut s = made(seed)?;
     shelved(&mut s, vec![0; 8])?;
-    let panicked = catch_unwind(AssertUnwindSafe(|| {
+    let panicked = panic::catch_unwind(panic::AssertUnwindSafe(|| {
         s.arrives(|a: &mut Rows| {
             a.row = 5;
             panic!("a host's callback panics after a change");
@@ -441,7 +442,7 @@ fn picture_law(seed: Option<Seed>) -> Result<(), String> {
             other => {
                 return Err(format!(
                     "a row wider than the bound, before {before}: {other:?}"
-                ))
+                ));
             }
         }
     }

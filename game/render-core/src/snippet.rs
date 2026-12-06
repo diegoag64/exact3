@@ -147,7 +147,7 @@ impl ShaderSnippet {
 
     fn namespaced(&self, namespace: &str, unscoped: bool) -> String {
         let source = self.source;
-        let tokens = tokens(source);
+        let tokens: Vec<_> = tokens(source).collect();
         let text = |at: usize| tokens.get(at).map_or("", |&(s, e)| &source[s..e]);
         // The token naming what the keyword at `at` declares: past `var`'s `<…>`.
         let named = |at: usize| match text(at + 1) {
@@ -271,50 +271,50 @@ fn validate_fields<T: Data>(name: &str, fields: &[SnippetField]) {
 #[cfg(all(not(debug_assertions), target_arch = "wasm32"))]
 fn validate_fields<T: Data>(_name: &str, _fields: &[SnippetField]) {}
 
-/// The source's tokens as byte ranges: words (identifiers and numbers) and single
-/// characters, with whitespace and comments (line, and nested block) left out.
-fn tokens(source: &str) -> Vec<(usize, usize)> {
-    let bytes = source.as_bytes();
-    // A byte outside ASCII is part of an identifier: WGSL has no string, and a
-    // comment is skipped, so `curveé` is one word and no slice splits a character.
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || !b.is_ascii();
-    let (mut out, mut at) = (Vec::new(), 0);
-    while at < bytes.len() {
-        let start = at;
-        if bytes[at..].starts_with(b"//") {
-            at += bytes[at..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .unwrap_or(bytes.len() - at);
-            continue;
-        }
-        if bytes[at..].starts_with(b"/*") {
-            let mut open = 0;
-            while at < bytes.len() {
-                match &bytes[at..(at + 2).min(bytes.len())] {
-                    b"/*" => (open, at) = (open + 1, at + 2),
-                    b"*/" => (open, at) = (open - 1, at + 2),
-                    _ => at += 1,
-                }
-                if open == 0 {
-                    break;
-                }
-            }
-            continue;
-        }
-        if word(bytes[at]) {
-            // A number keeps its fraction: `1.5` is one token, not `1`, `.`, `5`.
-            let number = bytes[at].is_ascii_digit();
-            while at < bytes.len() && (word(bytes[at]) || (number && bytes[at] == b'.')) {
-                at += 1;
-            }
-        } else {
-            at += source[at..].chars().next().map_or(1, char::len_utf8);
-            if bytes[start].is_ascii_whitespace() {
+/// Byte ranges of the words, numbers and punctuation outside WGSL comments.
+pub(crate) fn tokens(source: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let line_break = |c| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
+    let space = move |c| line_break(c) || matches!(c, ' ' | '\t' | '\u{200e}' | '\u{200f}');
+    // Outside comments and whitespace, valid WGSL uses non-ASCII only in identifiers.
+    let word = move |c: char| c.is_ascii_alphanumeric() || c == '_' || (!c.is_ascii() && !space(c));
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while let Some(first) = source[at..].chars().next() {
+            let start = at;
+            let rest = &source[at..];
+            if let Some(comment) = rest.strip_prefix("//") {
+                at += 2 + comment.find(line_break).unwrap_or(comment.len());
                 continue;
             }
+            if rest.starts_with("/*") {
+                at += 2;
+                let mut depth = 1;
+                while at < source.len() && depth != 0 {
+                    let bytes = &source.as_bytes()[at..];
+                    if bytes.starts_with(b"/*") {
+                        depth += 1;
+                        at += 2;
+                    } else if bytes.starts_with(b"*/") {
+                        depth -= 1;
+                        at += 2;
+                    } else {
+                        at += 1;
+                    }
+                }
+                continue;
+            }
+            at += first.len_utf8();
+            let number = first.is_ascii_digit();
+            if word(first) {
+                let tail = &source[at..];
+                at += tail
+                    .find(|c| !(word(c) || number && c == '.'))
+                    .unwrap_or(tail.len());
+            } else if space(first) {
+                continue;
+            }
+            return Some((start, at));
         }
-        out.push((start, at));
-    }
-    out
+        None
+    })
 }

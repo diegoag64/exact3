@@ -4,24 +4,32 @@
 
 #[path = "buffers.rs"]
 pub(crate) mod buffers;
+mod msaa;
+mod named;
 
-use crate::layers::{LayerWrite, LAYER_BYTES};
-use crate::mirror::{capacity, Mirror};
+pub(crate) use msaa::Msaa;
+
+pub(crate) use crate::frame::{extent, whole, Writer};
+use crate::layers::{self, LayerWrite};
+use crate::mirror::{self, Mirror};
 use crate::pixel::PixelHook;
-use crate::poses::{Poses, POSE_BYTES};
-use crate::producer::{Blend, Pipeline, Registered, Role, Sampled};
-use crate::records::{bytes_of, RECORD_BYTES};
+use crate::poses::{self, Poses};
+use crate::producer::{variant_index, Blend, Pipeline, Registered, Role, Sampled};
+use crate::records::{self, bytes_of};
 use crate::renderer::{RenderFault, Slot};
 use crate::{INPUT_GROUP, PRODUCER_GROUP};
-use exact_game_core::data::{KeyMap, PackKey};
+use exact_game_core::data::{KeyMap, OrderedMap, PackKey};
 use exact_gpu_device::*;
+use std::any::Any;
+#[cfg(debug_assertions)]
+use std::cell::Cell;
 
 /// The renderer allocates every handle it makes from this index up, in each kind.
 /// A host keeps the handles it makes itself (its targets) below it.
 pub const HANDLE_BASE: u32 = 1 << 20;
 
-/// The format of a target: a host makes each view's target a single-sample texture
-/// of this format and the view's size in pixels, usable as a render attachment.
+/// The default format of a view's single-sample render target. A host can
+/// select another encoded format with [`crate::Renderer::set_target_format`].
 pub const TARGET_FORMAT: Format = Format::Rgba8Unorm;
 
 /// The format of a target that carries linear light from one pass to the next
@@ -37,59 +45,6 @@ pub const MAX_READS: usize = 4;
 /// texture it reads was drawn through.
 pub(crate) const GLOBALS_BYTES: u64 = 80 + 64 * MAX_READS as u64;
 
-/// A frame being written.
-#[derive(Default)]
-pub(crate) struct Writer {
-    pub commands: Vec<Command>,
-    pub bytes: Vec<u8>,
-    /// Bytes written to buffers and textures.
-    pub written: u64,
-}
-
-impl Writer {
-    #[inline(never)]
-    pub fn push(&mut self, command: Command) {
-        self.commands.push(command);
-    }
-
-    pub(crate) fn arena(&mut self, data: &[u8]) -> ByteRange {
-        let offset = u32::try_from(self.bytes.len()).expect("a frame's bytes fit 4 GiB");
-        self.bytes.extend_from_slice(data);
-        let length = data.len() as u32;
-        ByteRange { offset, length }
-    }
-
-    /// Writes bytes into a buffer at a byte offset.
-    #[inline]
-    pub fn write(&mut self, buffer: Handle<Buffer>, offset: u64, data: &[u8]) {
-        if data.is_empty() {
-            return;
-        }
-        let bytes = self.arena(data);
-        self.written += data.len() as u64;
-        self.commands.push(Command::WriteBuffer {
-            buffer,
-            offset,
-            bytes,
-        });
-    }
-
-    /// Writes the runs of a mirror that were marked, where the mirror's first
-    /// element is the buffer's element `base`.
-    fn upload(&mut self, buffer: Handle<Buffer>, base: u32, mirror: &mut Mirror) {
-        let stride = mirror.stride() as u64;
-        for (start, end) in mirror.take() {
-            let offset = (base + start) as u64 * stride;
-            self.write(buffer, offset, mirror.bytes(start, end));
-        }
-    }
-
-    fn destroy<K>(&mut self, kind: Kind, handle: Handle<K>) {
-        let handle = Handle::new(handle.index, handle.generation);
-        self.push(Command::Destroy(kind, handle));
-    }
-}
-
 /// What the core's group and every producer share.
 struct Base {
     layout: Handle<BindGroupLayout>,
@@ -99,11 +54,15 @@ struct Base {
     capacity: (u32, u32),
 }
 
+#[derive(Clone, Copy)]
+struct MadePipeline {
+    handle: Handle<RenderPipeline>,
+    inputs: Option<Handle<BindGroupLayout>>,
+}
+
 /// One producer's resources.
 struct Made {
     layout: Handle<BindGroupLayout>,
-    /// Each pipeline, the layout of its input group when it samples a pass, and
-    /// deferred creation arguments until its first drawn batch when lazy.
     pipelines: Vec<MadePipeline>,
     textures: Vec<(u32, Handle<Texture>, Handle<TextureView>)>,
     arrays: Vec<Handle<Texture>>,
@@ -117,17 +76,14 @@ struct Made {
     buffers: [Option<(Handle<Buffer>, u32)>; 3],
     /// The core's group with each generation as the tick now, and the producer's.
     groups: Option<([Handle<BindGroup>; 2], Handle<BindGroup>)>,
-    inputs: Vec<((u32, u32), Inputs)>,
+    inputs: Option<Box<KeyMap<u32, KeyMap<u32, Inputs>>>>,
     extra: Option<Box<buffers::Buffers>>,
 }
 
 type Inputs = (Handle<BindGroup>, Vec<Handle<TextureView>>);
+/// A lazy pipeline's layout, shader and whether it omits depth, until a frame
+/// draws a batch on it.
 type PendingPipeline = (Handle<PipelineLayout>, Handle<ShaderModule>, bool);
-type MadePipeline = (
-    Handle<RenderPipeline>,
-    Option<Handle<BindGroupLayout>>,
-    Option<PendingPipeline>,
-);
 
 /// A buffer, and its size in bytes.
 type Sized = (Handle<Buffer>, u64);
@@ -152,19 +108,42 @@ struct Named {
     texture: Handle<Texture>,
     view: Handle<TextureView>,
     size: [u32; 2],
-    depth: bool,
     format: Format,
     attachment: Option<(Handle<Texture>, Handle<TextureView>)>,
 }
 
-type MsaaTarget = (([u32; 2], Format), (Handle<Texture>, Handle<TextureView>));
+type Attachment = (Handle<Texture>, Handle<TextureView>);
+
+struct Attachments {
+    /// Counts for view targets and named colour targets, respectively.
+    users: [usize; 2],
+    depth: Option<Attachment>,
+}
+
+/// Alternate pipeline tables by sample count and whether the pass omits depth.
+struct PipelineVariants {
+    shader: Handle<ShaderModule>,
+    plain: Handle<PipelineLayout>,
+    tables: [Option<Vec<MadePipeline>>; 4],
+}
+
+type VariantSlots = Vec<Option<Box<PipelineVariants>>>;
+#[derive(Default)]
+struct NamedTargets {
+    views: KeyMap<u32, OrderedMap<&'static str, Named>>,
+    release: Option<fn(&mut Gpu, &mut Writer, u32)>,
+}
 
 pub(crate) struct Gpu {
     /// The pixel clear's key, where the session installed keys.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pixel_key: Option<exact_gpu_device::ShaderKey>,
     pub(crate) globals_bytes: u64,
+    pub(crate) target_format: Format,
     generation: u32,
+    /// The newest generation the renderer has held, which a rebuild to an
+    /// earlier one keeps.
+    newest: u32,
     /// Layer writes asked for and not yet written whole, in the order asked.
     pub writes: Vec<LayerWrite>,
     pub external: bool,
@@ -183,22 +162,32 @@ pub(crate) struct Gpu {
     /// Bounded by targets in the renderer's declared pass schedule.
     targets: KeyMap<TargetKey, Target>,
     /// Bounded by pixel sizes among the renderer's attached targets.
-    depths: KeyMap<[u32; 2], (Handle<Texture>, Handle<TextureView>)>,
+    attachments: KeyMap<[u32; 2], Attachments>,
+    #[cfg(debug_assertions)]
+    pub(crate) attachment_size_visits: u64,
     /// Bounded by the named pass targets declared in the renderer's pass schedule.
-    named: Vec<((u32, &'static str), Named)>,
-    pub(crate) samples: SampleCount,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) target_format: Format,
+    named: Option<Box<NamedTargets>>,
+    /// Alternate pipelines supply their drop glue only where a pass uses them.
+    variants: Option<Box<dyn Any + Send>>,
+    /// Each producer's lazy pipelines no frame has drawn, by pipeline index, and
+    /// how many wait: bounded by the lazy pipelines producers registered.
+    lazy: Vec<Vec<Option<PendingPipeline>>>,
+    lazy_left: usize,
+    #[cfg(debug_assertions)]
+    lazy_visits: u64,
     pub(crate) transient: bool,
     pub(crate) has_lit_post: bool,
-    /// Multisample attachments keyed by `(size, format)`.
-    msaa: Vec<MsaaTarget>,
+    msaa: Option<Box<Msaa>>,
     #[cfg(debug_assertions)]
     named_made: u64,
     #[cfg(debug_assertions)]
     named_released: u64,
     #[cfg(debug_assertions)]
-    named_visited: u64,
+    named_visited: Cell<u64>,
+    #[cfg(debug_assertions)]
+    pub(crate) sampling_lookup_comparisons: Cell<u64>,
+    #[cfg(debug_assertions)]
+    pub(crate) sampling_bind_comparisons: Cell<u64>,
 }
 
 fn storage(binding: u32, visibility: Stages) -> BindingLayout {
@@ -209,28 +198,27 @@ fn storage(binding: u32, visibility: Stages) -> BindingLayout {
     }
 }
 
-pub(crate) fn whole(binding: u32, buffer: Handle<Buffer>, bytes: u64) -> Binding {
-    Binding {
-        binding,
-        resource: BindingResource::Buffer(buffer, 0, bytes),
-    }
-}
-
-pub(crate) fn extent([width, height]: [u32; 2]) -> Size {
-    Size { width, height }
-}
-
 impl Gpu {
-    pub fn new(generation: u32, transient: bool) -> Gpu {
+    /// The resources of `generation` after this one's device was lost: in its
+    /// target format, and keeping the newest generation either held.
+    pub(crate) fn after(&self, generation: u32, transient: bool) -> Gpu {
+        let mut gpu = Gpu::new(generation, transient, self.target_format);
+        gpu.newest = self.newest.max(generation);
+        gpu
+    }
+
+    pub fn new(generation: u32, transient: bool, target_format: Format) -> Gpu {
         Gpu {
             #[cfg(not(target_arch = "wasm32"))]
             pixel_key: None,
             globals_bytes: GLOBALS_BYTES,
+            target_format,
             generation,
+            newest: generation,
             writes: Vec::new(),
             external: false,
             layer_write: None,
-            bound: LAYER_BYTES,
+            bound: layers::LAYER_BYTES,
             #[cfg(debug_assertions)]
             layer_bytes: 0,
             next: HANDLE_BASE,
@@ -238,35 +226,29 @@ impl Gpu {
             base: None,
             made: Vec::new(),
             targets: KeyMap::new(),
-            depths: KeyMap::new(),
-            named: Vec::new(),
-            samples: SampleCount::One,
-            #[cfg(not(target_arch = "wasm32"))]
-            target_format: TARGET_FORMAT,
+            attachments: KeyMap::new(),
+            #[cfg(debug_assertions)]
+            attachment_size_visits: 0,
+            named: None,
+            variants: None,
+            lazy: Vec::new(),
+            lazy_left: 0,
+            #[cfg(debug_assertions)]
+            lazy_visits: 0,
             transient,
             has_lit_post: false,
-            msaa: Vec::new(),
+            msaa: None,
             #[cfg(debug_assertions)]
             named_made: 0,
             #[cfg(debug_assertions)]
             named_released: 0,
             #[cfg(debug_assertions)]
-            named_visited: 0,
+            named_visited: Cell::new(0),
+            #[cfg(debug_assertions)]
+            sampling_lookup_comparisons: Cell::new(0),
+            #[cfg(debug_assertions)]
+            sampling_bind_comparisons: Cell::new(0),
         }
-    }
-
-    pub(crate) fn is_prepared(&self) -> bool {
-        !self.made.is_empty()
-    }
-
-    /// The colour format of non-linear targets and pipelines: a native host's
-    /// statement, and on the web the one format a page's canvas takes.
-    #[inline(always)]
-    pub(crate) fn target_format(&self) -> Format {
-        #[cfg(not(target_arch = "wasm32"))]
-        return self.target_format;
-        #[cfg(target_arch = "wasm32")]
-        TARGET_FORMAT
     }
 
     pub(crate) fn fault(&self, fault: RenderFault) -> bool {
@@ -330,28 +312,6 @@ impl Gpu {
         (texture, view)
     }
 
-    /// The multisample attachment of a size and format, made when absent.
-    #[inline(never)]
-    pub fn msaa_attachment(
-        &mut self,
-        w: &mut Writer,
-        size: [u32; 2],
-        format: Format,
-    ) -> Handle<TextureView> {
-        let key = (size, format);
-        if let Some((_, (_, view))) = self.msaa.iter().find(|(k, _)| *k == key) {
-            return *view;
-        }
-        let usage = if self.transient {
-            TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT
-        } else {
-            TextureUsage::RENDER_ATTACHMENT
-        };
-        let (texture, view) = self.make_texture_sampled(w, size, format, usage, self.samples);
-        self.msaa.push((key, (texture, view)));
-        view
-    }
-
     /// The first slot of the pose buffer's second range.
     pub fn instance_base(&self) -> u32 {
         self.base.as_ref().map_or(0, |base| base.capacity.0)
@@ -401,8 +361,8 @@ impl Gpu {
         let (layout, globals, old) = (base.layout, base.globals, base.pose);
         // A buffer grows and never shrinks.
         let want = (
-            capacity(entities).max(base.capacity.0),
-            capacity(instances).max(base.capacity.1),
+            mirror::capacity(entities).max(base.capacity.0),
+            mirror::capacity(instances).max(base.capacity.1),
         );
         let regrown = old.is_none() || base.capacity != want;
         if regrown {
@@ -410,7 +370,7 @@ impl Gpu {
                 w.destroy(Kind::Buffer, old[0]);
                 w.destroy(Kind::Buffer, old[1]);
             }
-            let size = (want.0 + want.1) as u64 * POSE_BYTES as u64;
+            let size = (want.0 + want.1) as u64 * poses::POSE_BYTES as u64;
             let pose = [
                 self.buffer(w, size, BufferUsage::STORAGE),
                 self.buffer(w, size, BufferUsage::STORAGE),
@@ -428,24 +388,10 @@ impl Gpu {
             .as_ref()
             .and_then(|base| base.pose)
             .expect("made above");
-        let pose_bytes = (want.0 + want.1) as u64 * POSE_BYTES as u64;
+        let pose_bytes = (want.0 + want.1) as u64 * poses::POSE_BYTES as u64;
         for (i, slot) in slots.iter_mut().enumerate() {
             if self.made.len() == i {
-                let made = self.make::<MULTI>(
-                    w,
-                    layout,
-                    i,
-                    &mut slot.registered,
-                    if MULTI {
-                        slot.producer.step_pipelines()
-                    } else {
-                        None
-                    },
-                    &slot.shader.text,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    slot.key,
-                    pixel.as_deref_mut(),
-                );
+                let made = self.make::<MULTI>(w, layout, slot, pixel.as_deref_mut());
                 self.made.push(made);
             }
             let store = &mut slot.store;
@@ -460,11 +406,11 @@ impl Gpu {
                 mirrors[1].stride() as u64,
                 mirrors[2].stride() as u64,
             ];
-            debug_assert_eq!(strides[0], RECORD_BYTES as u64);
+            debug_assert_eq!(strides[0], records::RECORD_BYTES as u64);
             let mut grown = false;
             for (b, mirror) in mirrors.into_iter().enumerate() {
                 let have = self.made[i].buffers[b];
-                let want = capacity(wants[b]).max(have.map_or(0, |have| have.1));
+                let want = mirror::capacity(wants[b]).max(have.map_or(0, |have| have.1));
                 if have.is_none_or(|have| have.1 != want) {
                     if let Some((old, _)) = have {
                         w.destroy(Kind::Buffer, old);
@@ -542,7 +488,7 @@ impl Gpu {
                     for row in start..end {
                         w.write(
                             buffer,
-                            row as u64 * POSE_BYTES as u64,
+                            row as u64 * poses::POSE_BYTES as u64,
                             entities.bytes(row, row + 1),
                         );
                     }
@@ -588,10 +534,9 @@ impl Gpu {
         group
     }
 
-    /// Whether a frame has made a producer's module.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Whether preparation has made the first device resources.
     pub(crate) fn made_any(&self) -> bool {
-        !self.made.is_empty()
+        self.base.is_some()
     }
 
     /// Creates a shader module: by its key where the session installed keys, its
@@ -613,22 +558,12 @@ impl Gpu {
         w.push(Command::CreateShaderModule(shader, source, requires));
     }
 
-    /// Makes what a producer registered and never grows: its shader, textures,
-    /// samplers, geometry buffers, layouts and pipelines; on a native host, by
-    /// the shader's key where one is installed.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(clippy::too_many_arguments))]
-    #[inline(never)]
-    fn make<const MULTI: bool>(
+    fn shader(
         &mut self,
         w: &mut Writer,
-        core: Handle<BindGroupLayout>,
-        i: usize,
-        registered: &mut Registered,
-        steps: Option<&crate::StepPipelines>,
         text: &str,
         #[cfg(not(target_arch = "wasm32"))] key: Option<exact_gpu_device::ShaderKey>,
-        pixel: Option<&mut dyn PixelHook>,
-    ) -> Made {
+    ) -> Handle<ShaderModule> {
         let shader = self.handle();
         #[cfg(not(target_arch = "wasm32"))]
         self.module(w, shader, text, key);
@@ -641,6 +576,33 @@ impl Gpu {
                 Capabilities::default(),
             ));
         }
+        shader
+    }
+
+    /// Makes what a producer registered and never grows: its shader, textures,
+    /// samplers, geometry buffers, layouts and pipelines; on a native host, by
+    /// the shader's key where one is installed.
+    #[inline(never)]
+    fn make<const MULTI: bool>(
+        &mut self,
+        w: &mut Writer,
+        core: Handle<BindGroupLayout>,
+        slot: &mut Slot,
+        pixel: Option<&mut dyn PixelHook>,
+    ) -> Made {
+        let registered = &mut slot.registered;
+        let i = registered.owner as usize;
+        let steps = if MULTI {
+            slot.producer.step_pipelines()
+        } else {
+            None
+        };
+        let shader = self.shader(
+            w,
+            &slot.shader.text,
+            #[cfg(not(target_arch = "wasm32"))]
+            slot.key,
+        );
         let mut entries = vec![storage(0, Stages::VertexFragment)];
         let mut textures = Vec::new();
         for (binding, size, rgba) in &registered.textures {
@@ -773,19 +735,24 @@ impl Gpu {
                 groups = (sampling, Some(inputs));
             }
             let handle = self.handle();
-            let pending = if pipeline.lazy {
-                Some((groups.0, shader, step.color_only))
+            if pipeline.lazy {
+                let producer = self.made.len();
+                if self.lazy.len() <= producer {
+                    self.lazy.resize_with(producer + 1, Vec::new);
+                }
+                let row = &mut self.lazy[producer];
+                row.resize(id + 1, None);
+                row[id] = Some((groups.0, shader, step.color_only));
+                self.lazy_left += 1;
             } else {
-                self.push_pipeline::<MULTI>(
-                    w,
-                    handle,
-                    pipeline,
-                    (groups.0, shader, step.color_only),
-                    registered.name == "post",
-                );
-                None
-            };
-            pipelines.push((handle, groups.1, pending));
+                let samples = self.pipeline_samples(registered, pipeline);
+                let desc = self.describe(w, pipeline, groups.0, shader, step.color_only, samples);
+                w.push(Command::CreateRenderPipeline(handle, desc));
+            }
+            pipelines.push(MadePipeline {
+                handle,
+                inputs: groups.1,
+            });
         }
         Made {
             layout,
@@ -797,21 +764,114 @@ impl Gpu {
             geometry,
             buffers: [None; 3],
             groups: None,
-            inputs: Vec::new(),
+            inputs: None,
             extra,
         }
     }
 
+    fn pipeline_samples(&self, registered: &Registered, pipeline: &Pipeline) -> SampleCount {
+        if pipeline.role == Role::DepthOnly
+            || registered.name == "post"
+            || (self.has_lit_post && !pipeline.linear)
+        {
+            SampleCount::One
+        } else {
+            self.samples()
+        }
+    }
+
+    /// Makes a compatible alternate only when a pass actually draws with it.
+    pub fn prepare_variant<const MULTI: bool>(
+        &mut self,
+        w: &mut Writer,
+        i: usize,
+        p: u32,
+        slot: &Slot,
+        selection: (SampleCount, bool),
+    ) {
+        let (samples, without_depth) = selection;
+        let pipeline = &slot.registered.pipelines[p as usize];
+        if !without_depth && samples == self.pipeline_samples(&slot.registered, pipeline) {
+            self.ensure_pipeline(w, i, p, slot);
+            return;
+        }
+        let selection = variant_index(selection);
+        let pipe = self.made[i].pipelines[p as usize];
+        if self
+            .variant(i)
+            .and_then(|variants| variants.tables[selection].as_ref())
+            .is_some_and(|table| table[p as usize].handle != pipe.handle)
+        {
+            return;
+        }
+        let core = self.base.as_ref().expect("prepared").layout;
+        let own = self.made[i].layout;
+        if self.variant(i).is_none() {
+            let shader = self.shader(
+                w,
+                &slot.shader.text,
+                #[cfg(not(target_arch = "wasm32"))]
+                slot.key,
+            );
+            let plain = self.handle();
+            w.push(Command::CreatePipelineLayout(plain, vec![core, own]));
+            let slots = self
+                .variants
+                .get_or_insert_with(|| {
+                    let mut slots = VariantSlots::new();
+                    slots.resize_with(self.made.len(), || None);
+                    Box::new(slots)
+                })
+                .downcast_mut::<VariantSlots>()
+                .expect("variant slots");
+            slots[i] = Some(Box::new(PipelineVariants {
+                shader,
+                plain,
+                tables: Default::default(),
+            }));
+        }
+        let variants = self.variant(i).expect("made above");
+        let (shader, plain) = (variants.shader, variants.plain);
+        let layout = match pipe.inputs {
+            Some(inputs) => {
+                let layout = self.handle();
+                w.push(Command::CreatePipelineLayout(
+                    layout,
+                    vec![core, own, inputs],
+                ));
+                layout
+            }
+            None => plain,
+        };
+        let color_only = without_depth
+            || (MULTI && crate::StepPipelines::get(slot.producer.step_pipelines(), p).color_only);
+        let desc = self.describe(w, pipeline, layout, shader, color_only, samples);
+        let handle = self.handle();
+        w.push(Command::CreateRenderPipeline(handle, desc));
+        let pipelines = &self.made[i].pipelines;
+        let state = self.variants.as_mut().expect("made above");
+        let slots = state.downcast_mut::<VariantSlots>().expect("variant slots");
+        let table = slots[i].as_mut().expect("made above").tables[selection]
+            .get_or_insert_with(|| pipelines.clone());
+        table[p as usize].handle = handle;
+    }
+
+    fn variant(&self, producer: usize) -> Option<&PipelineVariants> {
+        let state = self.variants.as_ref()?;
+        let slots = state.downcast_ref::<VariantSlots>().expect("variant slots");
+        slots[producer].as_deref()
+    }
+
     /// The device's description of a producer's pipeline.
     #[inline(never)]
-    fn describe<const MULTI: bool>(
+    fn describe(
         &self,
         w: &mut Writer,
         pipeline: &Pipeline,
         layout: Handle<PipelineLayout>,
         shader: Handle<ShaderModule>,
         color_only: bool,
-        is_post: bool,
+        samples: SampleCount,
     ) -> PipelineDesc {
         let over = BlendComponent {
             src: BlendFactor::SrcAlpha,
@@ -848,19 +908,18 @@ impl Gpu {
             Role::Color => vec![ColorTarget {
                 format: match pipeline.linear {
                     true => LINEAR_FORMAT,
-                    false => self.target_format(),
+                    false => self.target_format,
                 },
                 blend,
                 write_mask: 15,
             }],
             Role::DepthOnly => Vec::new(),
         };
-        let dry = pipeline.role == Role::DepthOnly && self.fault(RenderFault::DepthOnlyDry);
         // Depth is reversed: a nearer fragment has the greater depth, and a later
         // record wins a tie, so records of one depth draw in their order.
         let depth = DepthState {
             format: Format::Depth32Float,
-            write: pipeline.depth_write && !dry,
+            write: pipeline.writes_depth(self.fault(RenderFault::DepthOnlyDry)),
             compare: match self.fault(RenderFault::DepthUntested) {
                 true => Compare::Always,
                 false => Compare::GreaterEqual,
@@ -887,15 +946,6 @@ impl Gpu {
                 attributes,
             }]
         };
-        let samples = if self.samples == SampleCount::One
-            || pipeline.role == Role::DepthOnly
-            || is_post
-            || (self.has_lit_post && !pipeline.linear)
-        {
-            SampleCount::One
-        } else {
-            self.samples
-        };
         PipelineDesc {
             layout,
             shader,
@@ -906,7 +956,7 @@ impl Gpu {
                 .map(|entry| w.arena(entry.as_bytes())),
             vertices,
             targets,
-            depth: (!(MULTI && color_only)).then_some(depth),
+            depth: (!color_only).then_some(depth),
             topology: Topology::TriangleList,
             strip_index: None,
             samples,
@@ -925,19 +975,6 @@ impl Gpu {
         w.write(globals, 0, bytes);
     }
 
-    /// What a target is known by, and its texture.
-    pub fn key(target: &PresentTarget) -> (TargetKey, Handle<Texture>) {
-        match target {
-            PresentTarget::Surface { surface, texture } => {
-                (TargetKey::Surface(surface.0), *texture)
-            }
-            PresentTarget::SharedTexture(texture) => (TargetKey::Texture(texture.index), *texture),
-            PresentTarget::CompletedImage(image) => {
-                (TargetKey::Texture(image.texture.index), image.texture)
-            }
-        }
-    }
-
     /// The view a frame for `target` draws colour into, made when the target is
     /// new or its texture is another.
     #[inline(never)]
@@ -952,7 +989,8 @@ impl Gpu {
         if let Some(target) = known.filter(|t| t.texture == texture && t.pixels == pixels) {
             return target.view;
         }
-        if let Some(old) = self.targets.remove(key) {
+        let old = self.targets.remove(key);
+        if let Some(old) = &old {
             w.destroy(Kind::TextureView, old.view);
         }
         let view = self.handle();
@@ -963,59 +1001,76 @@ impl Gpu {
             pixels,
         };
         self.targets.set(key, target);
-        self.sweep(w);
+        if old.as_ref().is_none_or(|old| old.pixels != pixels) {
+            self.add_size(pixels, false);
+            if let Some(old) = old {
+                self.release_size(w, old.pixels, None);
+            }
+        }
         view
     }
 
     /// Destroys what was made for a target: its view, and the depth texture of
-    /// its size when nothing else is that size.
-    pub fn retire(&mut self, w: &mut Writer, target: &PresentTarget) {
+    /// its size when nothing else is that size. Gives the target's size.
+    pub fn retire(&mut self, w: &mut Writer, target: &PresentTarget) -> Option<[u32; 2]> {
         if self.fault(RenderFault::RetireKeeps) {
-            return;
+            return None;
         }
-        if let Some(old) = self.targets.remove(Gpu::key(target).0) {
-            w.destroy(Kind::TextureView, old.view);
-        }
-        self.sweep(w);
+        let old = self.targets.remove(Gpu::key(target).0)?;
+        w.destroy(Kind::TextureView, old.view);
+        self.release_size(w, old.pixels, None);
+        Some(old.pixels)
     }
 
-    /// Destroys view depth textures whose size no view target uses.
-    #[inline(never)]
-    fn sweep(&mut self, w: &mut Writer) {
+    fn add_size(&mut self, size: [u32; 2], named: bool) {
+        #[cfg(debug_assertions)]
+        {
+            self.attachment_size_visits += 1;
+        }
+        let at = usize::from(named);
+        if let Some(row) = self.attachments.get_mut(size) {
+            row.users[at] += 1;
+        } else {
+            let mut users = [0; 2];
+            users[at] = 1;
+            self.attachments
+                .set(size, Attachments { users, depth: None });
+        }
+    }
+
+    /// Releases a target of `size`: a presentation target's, or a named target
+    /// of the view `named` gives.
+    fn release_size(&mut self, w: &mut Writer, size: [u32; 2], named: Option<u32>) {
+        #[cfg(debug_assertions)]
+        {
+            self.attachment_size_visits += 1;
+        }
         let shared = self.fault(RenderFault::SharedDepth);
-        let (targets, named) = (&self.targets, &self.named);
-        self.depths.retain(|size, (texture, view)| {
-            let target = targets.values().any(|target| target.pixels == size);
-            let named = shared
-                && named
-                    .iter()
-                    .any(|(_, named)| !named.depth && named.size == size);
-            if !target && !named {
-                w.destroy(Kind::TextureView, *view);
-                w.destroy(Kind::Texture, *texture);
-            }
-            target || named
-        });
-        if !self.msaa.is_empty() {
-            self.msaa.retain(|&((size, _), (texture, view))| {
-                let keep = targets.values().any(|target| target.pixels == size)
-                    || named
-                        .iter()
-                        .any(|(_, named)| !named.depth && named.size == size);
-                if !keep {
-                    w.destroy(Kind::TextureView, view);
-                    w.destroy(Kind::Texture, texture);
-                }
-                keep
-            });
+        let row = self
+            .attachments
+            .get_mut(size)
+            .expect("a retained attachment size");
+        row.users[usize::from(named.is_some())] -= 1;
+        let unused = row.users == [0; 2];
+        let release_depth = row.users[0] == 0 && (!shared || unused);
+        if let Some((texture, view)) = row.depth.filter(|_| release_depth) {
+            row.depth = None;
+            w.destroy(Kind::TextureView, view);
+            w.destroy(Kind::Texture, texture);
+        }
+        if unused {
+            self.attachments.erase(size);
+        }
+        if let Some(retired) = self.msaa.as_deref().map(|msaa| msaa.ops.retired) {
+            retired(self, w, size, named);
         }
     }
 
     /// The depth view colour of a size is drawn against, made when there is none.
     #[inline(never)]
     pub fn depth(&mut self, w: &mut Writer, pixels: [u32; 2]) -> Handle<TextureView> {
-        if let Some((_, view)) = self.depths.get(pixels) {
-            return *view;
+        if let Some((_, view)) = self.attachments.get(pixels).and_then(|size| size.depth) {
+            return view;
         }
         let (texture, view) = self.make_texture(
             w,
@@ -1023,228 +1078,11 @@ impl Gpu {
             Format::Depth32Float,
             TextureUsage::RENDER_ATTACHMENT,
         );
-        self.depths.set(pixels, (texture, view));
+        self.attachments
+            .get_mut(pixels)
+            .expect("a retained attachment size")
+            .depth = Some((texture, view));
         view
-    }
-
-    /// The view of the texture a schedule names, made when there is none of that
-    /// name, size and format. A group that held the one before goes with it.
-    #[inline(never)]
-    pub fn named<const MULTI: bool>(
-        &mut self,
-        w: &mut Writer,
-        view_id: u32,
-        name: &'static str,
-        size: [u32; 2],
-        format: Format,
-        color_only: bool,
-    ) -> (Handle<TextureView>, Handle<TextureView>) {
-        let shared = self.fault(RenderFault::SharedDepth);
-        let depth = format == Format::Depth32Float;
-        if let Some((_, n)) = self.named.iter().find(|(key, named)| {
-            *key == (view_id, name)
-                && named.size == size
-                && named.format == format
-                && (!MULTI || depth || named.attachment.is_none() == color_only)
-        }) {
-            return (n.view, n.attachment.map_or(n.view, |p| p.1));
-        }
-        if let Some(pos) = self
-            .named
-            .iter()
-            .position(|(key, _)| *key == (view_id, name))
-        {
-            let (_, old) = self.named.swap_remove(pos);
-            self.retire_named(w, old, false);
-        }
-        let (texture, view) = self.make_texture(
-            w,
-            size,
-            format,
-            TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
-        );
-        let attachment = if depth || MULTI && color_only {
-            None
-        } else if shared {
-            let view = self.depth(w, size);
-            Some((
-                self.depths.get(size).expect("the shared depth exists").0,
-                view,
-            ))
-        } else {
-            Some(self.make_texture(
-                w,
-                size,
-                Format::Depth32Float,
-                TextureUsage::RENDER_ATTACHMENT,
-            ))
-        };
-        let named = Named {
-            texture,
-            view,
-            size,
-            depth,
-            format,
-            attachment,
-        };
-        self.named.push(((view_id, name), named));
-        #[cfg(debug_assertions)]
-        {
-            self.named_made += 1;
-        }
-        self.sweep(w);
-        (view, attachment.map_or(view, |pair| pair.1))
-    }
-
-    /// The texture a schedule named, if a pass has drawn into one of that name.
-    pub fn texture(&self, view: u32, name: &str) -> Option<Handle<Texture>> {
-        self.named
-            .iter()
-            .find(|(key, _)| key.0 == view && key.1 == name)
-            .map(|(_, n)| n.texture)
-    }
-
-    /// Makes the input group of a producer's pipeline, when it has none or a
-    /// texture it held was made again.
-    ///
-    /// # Panics
-    /// When a texture it samples is not of the kind the pipeline declared.
-    #[inline(never)]
-    pub fn inputs<const MULTI: bool>(
-        &mut self,
-        w: &mut Writer,
-        view: u32,
-        i: usize,
-        p: u32,
-        slot: &Slot,
-    ) {
-        let pipeline = &slot.registered.pipelines[p as usize];
-        let name = slot.registered.name;
-        let resolve = |texture: &'static str, kind: Sampled| {
-            self.named
-                .iter()
-                .find(|(key, _)| key.0 == view && key.1 == texture)
-                .map(|(_, n)| n)
-                .filter(|named| named.depth == (kind == Sampled::Depth))
-                .map(|named| named.view)
-                .unwrap_or_else(|| {
-                    crate::refusal::gpu_missing_sample(
-                        name,
-                        texture,
-                        crate::refusal::sampled_name(kind),
-                    )
-                })
-        };
-        if self.fault(RenderFault::PostInputsAllocateBeforeCompare) {
-            let seeded: Vec<_> = pipeline
-                .samples
-                .iter()
-                .map(|&(_, texture, kind)| resolve(texture, kind))
-                .collect();
-            std::hint::black_box(seeded);
-        }
-        let key = (view, p);
-        let at = self.made[i]
-            .inputs
-            .iter()
-            .position(|(held, _)| *held == key);
-        if at.is_some_and(|at| {
-            let held = &self.made[i].inputs[at].1 .1;
-            held.len() == pipeline.samples.len()
-                && pipeline
-                    .samples
-                    .iter()
-                    .zip(held)
-                    .all(|(&(_, texture, kind), held)| resolve(texture, kind) == *held)
-        }) {
-            return;
-        }
-        let views: Vec<_> = pipeline
-            .samples
-            .iter()
-            .map(|&(_, texture, kind)| resolve(texture, kind))
-            .collect();
-        if let Some(at) = at {
-            let (_, (old, _)) = self.made[i].inputs.swap_remove(at);
-            w.destroy(Kind::BindGroup, old);
-        }
-        let group = self.handle();
-        let layout = self.made[i].pipelines[p as usize]
-            .1
-            .expect("a sampling pipeline");
-        let mut entries = Vec::with_capacity(views.len());
-        for (&(binding, _, _), &view) in pipeline.samples.iter().zip(&views) {
-            entries.push(Binding {
-                binding,
-                resource: BindingResource::Texture(view),
-            });
-        }
-        if MULTI {
-            if let Some(binding) =
-                crate::StepPipelines::get(slot.producer.step_pipelines(), p).filter_binding
-            {
-                entries.push(Binding {
-                    binding,
-                    resource: BindingResource::Sampler(
-                        self.made[i]
-                            .input_sampler
-                            .expect("registered input sampler"),
-                    ),
-                });
-            }
-        }
-        w.push(Command::CreateBindGroup(group, layout, entries));
-        self.made[i].inputs.push((key, (group, views)));
-    }
-
-    pub fn release_named(&mut self, w: &mut Writer, view: u32) {
-        let mut at = 0;
-        while at < self.named.len() {
-            #[cfg(debug_assertions)]
-            {
-                self.named_visited += 1;
-            }
-            if self.named[at].0 .0 != view {
-                at += 1;
-                continue;
-            }
-            let (_, old) = self.named.swap_remove(at);
-            self.retire_named(w, old, true);
-        }
-        self.sweep(w);
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn named_counts(&self) -> (u64, u64, u64) {
-        (self.named_made, self.named_released, self.named_visited)
-    }
-
-    fn retire_named(&mut self, w: &mut Writer, old: Named, view_removed: bool) {
-        #[cfg(debug_assertions)]
-        {
-            self.named_released += 1;
-        }
-        for made in &mut self.made {
-            made.inputs.retain(|(_, (group, views))| {
-                let held = views.contains(&old.view)
-                    || (view_removed
-                        && old
-                            .attachment
-                            .is_some_and(|(_, depth)| views.contains(&depth)));
-                if held {
-                    w.destroy(Kind::BindGroup, *group);
-                }
-                !held
-            });
-        }
-        w.destroy(Kind::TextureView, old.view);
-        w.destroy(Kind::Texture, old.texture);
-        if let Some((texture, depth)) = old.attachment {
-            if view_removed || !self.fault(RenderFault::SharedDepth) {
-                w.destroy(Kind::TextureView, depth);
-                w.destroy(Kind::Texture, texture);
-            }
-        }
     }
 
     /// The textures a producer's own group holds, which a pass it draws in
@@ -1253,50 +1091,92 @@ impl Gpu {
         self.made[i].textures.iter().map(|(_, texture, _)| *texture)
     }
 
-    fn push_pipeline<const MULTI: bool>(
-        &self,
-        w: &mut Writer,
-        handle: Handle<RenderPipeline>,
-        pipeline: &Pipeline,
-        (layout, shader, color_only): PendingPipeline,
-        is_post: bool,
-    ) {
-        let desc = self.describe::<MULTI>(w, pipeline, layout, shader, color_only, is_post);
+    /// Creates a lazy pipeline on the device before its first drawn batch: one
+    /// lookup by producer and pipeline, and none once no lazy pipeline waits.
+    pub fn ensure_pipeline(&mut self, w: &mut Writer, i: usize, p: u32, slot: &Slot) {
+        let pipeline = &slot.registered.pipelines[p as usize];
+        if !pipeline.lazy || self.lazy_left == 0 {
+            return;
+        }
+        let pending = if self.fault(RenderFault::LazyPipelineScan) {
+            self.scan_lazy(i, p)
+        } else {
+            #[cfg(debug_assertions)]
+            {
+                self.lazy_visits += 1;
+            }
+            let row = self.lazy.get_mut(i);
+            row.and_then(|row| row.get_mut(p as usize)?.take())
+        };
+        let Some((layout, shader, color_only)) = pending else {
+            return;
+        };
+        self.lazy_left -= 1;
+        let samples = self.pipeline_samples(&slot.registered, pipeline);
+        let desc = self.describe(w, pipeline, layout, shader, color_only, samples);
+        let handle = self.made[i].pipelines[p as usize].handle;
         w.push(Command::CreateRenderPipeline(handle, desc));
     }
 
-    /// Creates a lazy pipeline on the device before its first drawn batch.
-    pub fn ensure_pipeline<const MULTI: bool>(
-        &mut self,
-        w: &mut Writer,
-        i: usize,
-        pipeline: u32,
-        registered: &Registered,
-    ) {
-        let Some(pending) = self.made[i].pipelines[pipeline as usize].2.take() else {
-            return;
-        };
-        let handle = self.made[i].pipelines[pipeline as usize].0;
-        self.push_pipeline::<MULTI>(
-            w,
-            handle,
-            &registered.pipelines[pipeline as usize],
-            pending,
-            registered.name == "post",
-        );
+    /// The seeded lookup: every waiting pipeline, in order, until the one drawn.
+    fn scan_lazy(&mut self, i: usize, p: u32) -> Option<PendingPipeline> {
+        for (producer, row) in self.lazy.iter_mut().enumerate() {
+            for (index, pending) in row.iter_mut().enumerate() {
+                if pending.is_none() {
+                    continue;
+                }
+                #[cfg(debug_assertions)]
+                {
+                    self.lazy_visits += 1;
+                }
+                if (producer, index) == (i, p as usize) {
+                    return pending.take();
+                }
+            }
+        }
+        None
     }
 
     /// What writes one producer's draws of one pass, with generation `now` as the
     /// tick now.
-    pub fn emit<'a>(&'a self, w: &'a mut Writer, view: u32, i: usize, now: usize) -> Emit<'a> {
+    pub fn emit<'a>(
+        &'a self,
+        w: &'a mut Writer,
+        view: u32,
+        i: usize,
+        now: usize,
+        variant: Option<usize>,
+    ) -> Emit<'a> {
+        let made = &self.made[i];
+        let pipelines = variant
+            .and_then(|table| self.variant(i)?.tables[table].as_deref())
+            .unwrap_or(&made.pipelines);
         Emit {
             w,
-            made: &self.made[i],
+            made,
+            pipelines,
             view,
             now,
+            #[cfg(debug_assertions)]
+            sampling_bind_comparisons: &self.sampling_bind_comparisons,
             bound: (false, None, None),
         }
     }
+}
+
+#[cfg(debug_assertions)]
+impl crate::Renderer {
+    /// Pending lazy pipelines examined to find the one a batch draws on, in
+    /// development builds.
+    #[doc(hidden)]
+    pub fn lazy_pipeline_visits(&self) -> u64 {
+        self.gpu.lazy_visits
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn pipeline_sizes() -> (usize, usize) {
+    (size_of::<MadePipeline>(), size_of::<Made>())
 }
 
 /// One producer's draws of one pass, as device commands. It sets a pipeline, a
@@ -1306,6 +1186,9 @@ pub(crate) struct Emit<'a> {
     made: &'a Made,
     now: usize,
     view: u32,
+    pipelines: &'a [MadePipeline],
+    #[cfg(debug_assertions)]
+    sampling_bind_comparisons: &'a Cell<u64>,
     /// Whether the groups are set, and the pipeline and the geometry that are.
     bound: (bool, Option<u32>, Option<u32>),
 }
@@ -1314,7 +1197,7 @@ impl Emit<'_> {
     /// Draws `range` of a geometry (a first element, a count and a base vertex)
     /// through a pipeline, once for each span of instances. The batch was checked.
     #[inline(never)]
-    pub fn batch(
+    pub fn batch<const FIXED: bool>(
         &mut self,
         pipeline: u32,
         geometry: u32,
@@ -1334,14 +1217,18 @@ impl Emit<'_> {
             self.w.push(Command::SetBindGroup(PRODUCER_GROUP, own));
         }
         if self.bound.1 != Some(pipeline) {
-            let (handle, _, _) = self.made.pipelines[pipeline as usize];
-            self.w.push(Command::SetPipeline(handle));
-            if let Some((_, (inputs, _))) = self
-                .made
-                .inputs
-                .iter()
-                .find(|(key, _)| *key == (self.view, pipeline))
-            {
+            let pipe = &self.pipelines[pipeline as usize];
+            self.w.push(Command::SetPipeline(pipe.handle));
+            if !FIXED && pipe.inputs.is_some() {
+                let (inputs, _) = self
+                    .made
+                    .input(
+                        self.view,
+                        pipeline,
+                        #[cfg(debug_assertions)]
+                        self.sampling_bind_comparisons,
+                    )
+                    .expect("prepared sampling inputs");
                 self.w.push(Command::SetBindGroup(INPUT_GROUP, *inputs));
             }
         }
@@ -1375,5 +1262,34 @@ impl Emit<'_> {
                 }
             });
         }
+    }
+}
+
+impl crate::Renderer {
+    /// After a lost device: rebuilds in `generation`, as
+    /// [`crate::Renderer::rebuild`] does, and fixes `format` as the new
+    /// generation's target format, before anything in it is made: a host's new
+    /// surface may take another format. The format changes only with the
+    /// generation. Refused before anything changes: a format
+    /// [`crate::Renderer::set_target_format`] refuses, and a generation no
+    /// later than the newest the renderer has held, even after a rebuild to an
+    /// earlier one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn rebuild_for(&mut self, generation: u32, format: Format) -> Result<(), String> {
+        if !matches!(format, Format::Rgba8Unorm | Format::Bgra8Unorm) {
+            return Err(format!(
+                "unsupported game target format {format:?}; fix: use Rgba8Unorm or Bgra8Unorm"
+            ));
+        }
+        if generation <= self.gpu.newest && !self.fault(RenderFault::RetargetInPlace) {
+            return Err(format!(
+                "generation {generation} is no later than {}; fix: rebuild_for a new generation",
+                self.gpu.newest
+            ));
+        }
+        self.rebuild(generation);
+        self.gpu.target_format = format;
+        self.target_format_fixed = true;
+        Ok(())
     }
 }

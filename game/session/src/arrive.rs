@@ -14,7 +14,7 @@ use crate::panicked;
 use crate::{refusal, Refusal, Session};
 use exact_game_asset::{Arrival, Missed, Shelf};
 use exact_game_core::View;
-use exact_game_render_core::Renderer;
+use exact_game_render_core::{Adding, Renderer};
 use exact_gpu_device::Frame;
 use std::any::Any;
 #[cfg(not(target_arch = "wasm32"))]
@@ -41,7 +41,7 @@ fn missed((why, handle): Missed) -> Refusal {
 /// The arrival of `start`'s pictures. Refused: a session shelved with
 /// [`Session::shelve_with`], whose game is asked through [`Session::arrives`],
 /// or shelved not at all.
-fn arriving(s: &mut Session) -> Result<&mut Arriving, Refusal> {
+fn arriving(s: &mut Session<impl crate::ViewStorage>) -> Result<&mut Arriving, Refusal> {
     let a = s.arrive.as_mut().ok_or_else(refusal::unshelved)?;
     a.1.downcast_mut::<Arriving>()
         .ok_or_else(refusal::shelved_with)
@@ -50,7 +50,7 @@ fn arriving(s: &mut Session) -> Result<&mut Arriving, Refusal> {
 /// A step of arrival, which stops the clock: rows into the producers until every
 /// one is there, then nothing until the device holds them; then the world
 /// presents and the clock starts.
-pub(crate) fn step(s: &mut Session) -> Result<(), Refusal> {
+pub(crate) fn step(s: &mut Session<impl crate::ViewStorage>) -> Result<(), Refusal> {
     let copied = s.seeded(crate::Seed::OpensAtCopy);
     let renderer = s.renderer.as_mut().expect("shelved with a world");
     let a = s
@@ -70,7 +70,7 @@ pub(crate) fn step(s: &mut Session) -> Result<(), Refusal> {
     Ok(())
 }
 
-impl Session {
+impl<V: crate::ViewStorage> Session<V> {
     /// Shelves the catalogue of a world's pictures (`make` first): `add` adds the
     /// producers that draw them from the shelf, and `arrive` writes a step of
     /// records into them. Refused: a catalogue the reader refuses, by its code.
@@ -268,7 +268,7 @@ struct ArrivingWith {
 
 /// A step of a game's own arrival, which stops the clock, as [`step`] is for
 /// pictures.
-fn step_with<A: Arrives>(s: &mut Session) -> Result<(), Refusal> {
+fn step_with<A: Arrives, V: crate::ViewStorage>(s: &mut Session<V>) -> Result<(), Refusal> {
     let copied = s.seeded(crate::Seed::OpensAtCopy);
     let ignored = s.seeded(crate::Seed::BoundIgnored);
     let ticks = s.seeded(crate::Seed::ArrivingTicks);
@@ -292,10 +292,12 @@ fn step_with<A: Arrives>(s: &mut Session) -> Result<(), Refusal> {
     Ok(())
 }
 
-impl Session {
+impl<V: crate::ViewStorage> Session<V> {
     /// Shelves a catalogue whose records the game arrives by its own rule
     /// (`make` first): `add` adds the producers that draw them, given a new
-    /// shelf and the catalogue, and makes what arrives them. The session then
+    /// shelf and the catalogue, and makes what arrives them. It is given only
+    /// what adds producers: a new generation, and the target format that
+    /// changes with one, are the session's to make. The session then
     /// runs no tick and shows no frame until its step says the rows are
     /// written and the device holds them, as for `start`'s pictures ([`shelve`]);
     /// a host gives records through [`arrives`](Self::arrives) and submits
@@ -306,21 +308,21 @@ impl Session {
     pub fn shelve_with<A: Arrives>(
         &mut self,
         catalogue: Vec<u8>,
-        add: fn(&mut Renderer, &Shelf, &[u8]) -> Result<A, Refusal>,
+        add: fn(&mut Adding<'_>, &Shelf, &[u8]) -> Result<A, Refusal>,
     ) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
             let default = s.seeded(crate::Seed::ShelfBoundDefault);
             let renderer = s.renderer.as_mut().expect("checked ready");
             let bound = [renderer.layer_bound_now(), BOUND][usize::from(default)];
-            let arrives = add(renderer, &Shelf::default(), &catalogue)?;
+            let arrives = add(&mut Adding::new(renderer), &Shelf::default(), &catalogue)?;
             stated(renderer, &s.views, s.seed)?;
             let arriving = ArrivingWith {
                 bound,
                 written: false,
                 arrives: Box::new(arrives),
             };
-            s.arrive = Some((step_with::<A>, Box::new(arriving) as Box<dyn Any>));
+            s.arrive = Some((step_with::<A, V>, Box::new(arriving) as Box<dyn Any>));
             s.arriving = true;
             Ok(())
         })
@@ -345,7 +347,7 @@ impl Session {
 
 /// The game's arrival a session was shelved with. Refused: a session shelved
 /// otherwise, or not at all.
-fn arrives_of<A: Arrives>(s: &mut Session) -> Result<&mut A, Refusal> {
+fn arrives_of<A: Arrives>(s: &mut Session<impl crate::ViewStorage>) -> Result<&mut A, Refusal> {
     let a = s
         .arrive
         .as_mut()
@@ -356,7 +358,7 @@ fn arrives_of<A: Arrives>(s: &mut Session) -> Result<&mut A, Refusal> {
 
 /// The bound a shelf of pictures begins its arrival at: the renderer's, as
 /// the host set it before shelving.
-fn begun(s: &Session) -> u32 {
+fn begun(s: &Session<impl crate::ViewStorage>) -> u32 {
     let default = s.seeded(crate::Seed::ShelfBoundDefault);
     let renderer = s.renderer.as_ref().expect("checked ready");
     [renderer.layer_bound_now(), BOUND][usize::from(default)]

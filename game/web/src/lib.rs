@@ -25,7 +25,7 @@ pub trait WebGame: Game {
     fn producers(renderer: &mut Renderer);
     /// Constructs the page's renderer before its other producers are added.
     fn renderer(generation: u32, lifetime: u64) -> Renderer {
-        Renderer::new(Default::default(), generation, lifetime)
+        Renderer::single(Default::default(), generation, lifetime)
     }
     /// The digests of the game's logic and simulation content (LLP 1183.000 F7),
     /// which its saves carry and a load checks: the identity its crate states,
@@ -49,11 +49,20 @@ pub struct Session {
     pub code: &'static str,
     #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
     refusal: Vec<u8>,
-    session: exact_game_session::Session,
+    session: exact_game_session::Session<()>,
     inspect: fn(&Sim) -> String,
     arena: u32,
     staged: bool,
 }
+
+#[cfg(target_arch = "wasm32")]
+const _: () = {
+    use exact_game_session::{Session as GameSession, ViewStorage};
+    const fn storage_bytes<V: ViewStorage>(_: fn(&Session) -> &GameSession<V>) -> usize {
+        std::mem::size_of::<V>()
+    }
+    assert!(storage_bytes(|browser| &browser.session) == 0);
+};
 
 impl Session {
     /// Allocates an empty session; `make` admits arguments and the seed.
@@ -66,7 +75,7 @@ impl Session {
             code: "",
             #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
             refusal: vec![],
-            session: exact_game_session::Session::new(generation, identity),
+            session: exact_game_session::Session::new_single(generation, identity),
             inspect: |_| "{}".into(),
             arena: 0,
             staged: false,
@@ -84,7 +93,7 @@ impl Session {
 
     /// The session this shell holds.
     #[doc(hidden)]
-    pub fn shared(&mut self) -> &mut exact_game_session::Session {
+    pub fn shared(&mut self) -> &mut exact_game_session::Session<()> {
         &mut self.session
     }
 
@@ -225,7 +234,9 @@ impl Session {
     #[inline]
     pub fn attach(&mut self, id: u32, width: f32, height: f32, scale: f32) -> u32 {
         let done = match id {
-            0 => self.session.attach(ViewId(id), [width, height], scale),
+            0 => self
+                .session
+                .attach_single(ViewId(id), [width, height], scale),
             _ => self.session.healthy().and(Err(refusal::one_view())),
         };
         self.sized(done)

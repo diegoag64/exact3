@@ -42,6 +42,9 @@ pub struct World {
     pub(crate) key: EngineKey,
     /// The revision up to which world poses follow transforms and parents.
     pub(crate) posed: Revision,
+    /// This world, as rigs that cache what they read tell it from another; made
+    /// at the first read.
+    pub(crate) instance: std::cell::OnceCell<crate::read::WorldInstance>,
     #[cfg(debug_assertions)]
     pub(crate) pose_admissions: std::cell::Cell<u64>,
 }
@@ -67,6 +70,7 @@ impl World {
             breaks: RefCell::default(),
             hier: Hier::default(),
             posed: Revision(0),
+            instance: std::cell::OnceCell::new(),
             #[cfg(debug_assertions)]
             pose_admissions: Default::default(),
         }

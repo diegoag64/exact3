@@ -69,8 +69,19 @@ impl Renderer {
         self.counters.poses_written += len as u64;
     }
 
+    /// Syncs a refreshed view and appends the IDs affected by shared allocations.
+    /// World-scoped changes advance the renderer's view epoch.
+    pub fn sync_view(&mut self, sim: &Sim, view: &View, affected: &mut Vec<ViewId>) {
+        self.read(sim, &mut std::iter::once(view), Some(affected));
+    }
+
+    /// The common revision of all the renderer's views.
+    pub fn view_epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// Reads the simulation's poses and looks.
-    pub(super) fn read_world(&mut self, sim: &Sim, same: bool) {
+    pub(super) fn read_world(&mut self, sim: &Sim, same: bool, affected: Option<&mut Vec<ViewId>>) {
         let looks = sim.looks();
         // A restore rereads every look and breaks every replaced pose.
         let over = !same || looks.starts_over(self.serial);
@@ -312,10 +323,77 @@ impl Renderer {
                     world: &world,
                     previous_tick,
                     restart: None,
+                    affected,
                 },
             );
         }
         (self.serial, self.tick) = (looks.serial(), sim.tick());
+    }
+
+    pub(super) fn read_seat(
+        &mut self,
+        sim: &Sim,
+        view: &View,
+        over: bool,
+        id: ViewId,
+        (seat, affected): (&mut Seat, Option<&mut Vec<ViewId>>),
+    ) {
+        let breaks = !self.fault(RenderFault::OverlayKeepsHistory)
+            && (over || seat.presentation.as_ref() != view.presentation_generation());
+        let before = self.counters;
+        let (looks, whole) = (view.looks(), self.fault(RenderFault::OverlayReadWhole));
+        let (reset, changed) = self.post.map_or((false, true), |(_, hooks)| {
+            (hooks.check)(self, sim, view, seat)
+        });
+        let reset = reset || breaks;
+        seat.presentation = view.presentation_generation().cloned();
+        let was = (seat.pixels, seat.camera, seat.before);
+        seat.pixels = view.size_pixels();
+        let moved = self.slots.iter().any(|s| {
+            s.moved.binary_search_by_key(&Some(id), |m| m.0).is_ok()
+                || s.store
+                    .pending
+                    .get(ScopeKey(Some(id)))
+                    .is_some_and(|pending| !pending.is_empty())
+        });
+        let restart = Some(crate::producer::WorldRestart {
+            looks: sim.looks(),
+            lifetime: sim.lifetime(),
+            cursor: &seat.world,
+        });
+        if seat.serial != Some(looks.serial()) || whole || moved || reset {
+            let since = seat.serial.filter(|_| !whole && !reset);
+            self.read_looks(
+                Some(id),
+                looks,
+                since,
+                &mut seat.known,
+                breaks,
+                LookSource {
+                    world: &sim.world(),
+                    previous_tick: seat.tick,
+                    restart,
+                    affected,
+                },
+            );
+            seat.serial = Some(looks.serial());
+        }
+        seat.tick = Some(sim.tick());
+        if let Some(cursor) = seat.world.get_mut() {
+            cursor.record(sim.lifetime(), sim.looks().serial());
+        }
+        (seat.camera, seat.before) = view
+            .camera()
+            .map_or((None, None), |(now, before)| (Some(*now), before.copied()));
+        seat.rig_moving = view.rig_moving();
+        if let Some((_, hooks)) = self.post {
+            (hooks.schedule)(self, id, seat);
+        }
+        if (self.counters != before && (changed || moved))
+            || was != (seat.pixels, seat.camera, seat.before)
+        {
+            seat.epoch += 1;
+        }
     }
 
     /// Reads the rows of one look store that changed since `since`, or every row
@@ -335,6 +413,7 @@ impl Renderer {
             world,
             previous_tick,
             restart,
+            affected,
         } = source;
         let tick = world.tick();
         let over = since.is_none_or(|since| looks.starts_over(since));
@@ -392,7 +471,7 @@ impl Renderer {
                         since,
                     },
                 ),
-                (tick, previous_tick, Some(world)),
+                (tick, previous_tick, Some(world), affected),
             );
             self.reorder_scope(scope);
         };

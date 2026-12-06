@@ -85,14 +85,7 @@ pub(crate) struct Deliveries {
     simulated: u64,
 }
 
-/// The hook a new session holds: none, but in the seed that links the queue into
-/// every game, which the page build refuses for a game nothing reads.
-#[cfg(not(web_seed_linked))]
-pub(crate) const NEW: Option<fn(&mut Session)> = None;
-#[cfg(web_seed_linked)]
-pub(crate) const NEW: Option<fn(&mut Session)> = Some(deliver);
-
-pub(crate) fn seed(_s: &mut Session, _seed: Seed) {
+pub(crate) fn seed(_s: &mut Session<impl crate::ViewStorage>, _seed: Seed) {
     #[cfg(debug_assertions)]
     {
         queue(_s).seed = Some(_seed);
@@ -100,7 +93,7 @@ pub(crate) fn seed(_s: &mut Session, _seed: Seed) {
 }
 
 /// The session's queue, made with the hook that fills it.
-pub(crate) fn queue(s: &mut Session) -> &mut Deliveries {
+pub(crate) fn queue(s: &mut Session<impl crate::ViewStorage>) -> &mut Deliveries {
     s.deliver = Some(deliver);
     s.queue.get_or_insert_with(|| Box::<Deliveries>::default());
     of(&mut s.queue).expect("the queue is the session's deliveries")
@@ -112,7 +105,7 @@ fn of(queue: &mut Option<Box<dyn Any>>) -> Option<&mut Deliveries> {
 
 /// Called after each advance, load and confirmation of a session something reads,
 /// and before a load replaces its world.
-fn deliver(s: &mut Session) {
+pub(crate) fn deliver(s: &mut Session<impl crate::ViewStorage>) {
     if let (Some(q), Some(sim)) = (of(&mut s.queue), s.sim.as_mut()) {
         q.deliver(sim);
     }
@@ -121,7 +114,7 @@ fn deliver(s: &mut Session) {
 /// The reader's unread deliveries, handed to `f` and read; `None` when the session
 /// made no such reader.
 pub(crate) fn take(
-    s: &mut Session,
+    s: &mut Session<impl crate::ViewStorage>,
     reader: &Reader,
     f: &mut dyn FnMut(&Sim, Unread<'_>),
 ) -> Option<()> {
@@ -143,7 +136,7 @@ macro_rules! seeded {
 }
 
 /// Holds confirmation and keeps a checkpoint to go back to.
-pub(crate) fn hold(s: &mut Session) {
+pub(crate) fn hold(s: &mut Session<impl crate::ViewStorage>) {
     let held = s.sim.as_mut().map(|sim| {
         sim.hold_confirmation();
         sim.checkpoint()
@@ -153,7 +146,7 @@ pub(crate) fn hold(s: &mut Session) {
 
 /// Goes back to the held checkpoint; refuses when none is held, or the world
 /// refuses it.
-pub(crate) fn rewind(s: &mut Session) -> Result<(), Refusal> {
+pub(crate) fn rewind(s: &mut Session<impl crate::ViewStorage>) -> Result<(), Refusal> {
     queue(s);
     let (Some(q), Some(sim)) = (of(&mut s.queue), s.sim.as_mut()) else {
         return Err(refusal::nothing_held());

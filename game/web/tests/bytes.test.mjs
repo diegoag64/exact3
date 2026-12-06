@@ -1,4 +1,5 @@
 import { demangle } from '../build-ledger.mjs';
+import { assertOneCallDriver } from './devices.mjs';
 import { descriptionGuard, importsAt, missingRowGuard, recordGuard, subscriberGuard, textAssetGuard } from './build-guards.mjs';
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
@@ -22,7 +23,6 @@ import {
   assertNoRefusalSentences,
   deliveryRefusalMarkers,
   storeRefusalMarkers,
-  assertOneCallDriver,
   functionKind,
   verifyByteTable,
   selectToolchain,
@@ -134,11 +134,15 @@ describe('delivery byte table', () => {
     }
     assert.throws(() => assertNoPost([], Buffer.from('struct PostPayload')), /effect-free wasm links post code/);
   });
-  test('refuses zero or two session call drivers', () => {
+  test('refuses zero, duplicate, or indexed browser session call drivers', () => {
     const driver = '_RNvMs_CskIaAloGgHFN_18exact_game_sessionNtB4_7Session11call_driver';
-    assertOneCallDriver(demangle([driver]));
-    assert.throws(() => assertOneCallDriver([]), /one Session call driver/);
-    assert.throws(() => assertOneCallDriver(['<exact_game_session::Session>::call_driver', '<exact_game_session::Session>::call_driver']), /one Session call driver/);
+    const single = '<exact_game_session::Session<()>>::call_driver';
+    assert.throws(() => assertOneCallDriver(demangle([driver]), true), /single-view Session call driver/);
+    assert.throws(() => assertOneCallDriver(['<exact_game_session::Session<exact_game_session::views::IndexedViews>>::call_driver'], true), /single-view Session call driver/);
+    assertOneCallDriver([single], true);
+    assert.throws(() => assertOneCallDriver([], true), /single-view Session call driver/);
+    assert.throws(() => assertOneCallDriver([single + '::{closure#0}'], true), /single-view Session call driver/);
+    assert.throws(() => assertOneCallDriver([...demangle([driver]), single], true), /single-view Session call driver/);
   });
 
   test('refuses a seeded ordered-map body over its ceiling', () => {
@@ -215,14 +219,15 @@ test('all refusal tables parse every declaration and refuse missing or duplicate
   assert.match(combined.E0325.template, /raise `Limits::PAIRS`/);
   assert.match(combined.E0344.template, /normalize the rotation before steering/);
   assert.match(combined.E0362.template, /must be > 0/);
+  assert.match(combined.E0378.template, /clears to a nonfinite colour/);
   assert.match(combined.E0385.template, /give it a `Transform`/);
   assert.match(combined.E0400.template, /precedes/);
   assert.match(combined.E0421.template, /use 1 for the normal field/);
   assert.equal(combined.E0740.template, 'blob name is not allowed; fix: use 1 to 64 ASCII letters, digits, `-`, `_` or `.`, without a leading `.`');
-  const [, d2Source, d2Count] = parsed[2], [, renderSource] = parsed[3], [, steerSource] = parsed[6];
+  const [, d2Source, d2Count] = parsed[2], [, renderSource, renderCount] = parsed[3], [, steerSource] = parsed[6];
   assert.throws(() => refusalTable(d2Source.replace('E0213', 'E99999'), d2Count), new RegExp(`expected ${d2Count} refusals`));
   assert.throws(() => refusalTable(d2Source.replace('E0213', 'E0212'), d2Count), /unique/);
-  assert.throws(() => refusalTable(renderSource.replace('E0221', 'E0220'), 69), /unique/);
+  assert.throws(() => refusalTable(renderSource.replace('E0221', 'E0220'), renderCount), /unique/);
   assert.throws(() => refusalTable(steerSource.replace('E0341', 'E0340'), 18), /unique/);
 });
 
@@ -304,6 +309,10 @@ test('typed refusal receipts decode integers, signed, hex, nested, formats, text
   assert.equal(
     decodeRefusal(record('E0246', [[3, 'probe'], [3, 'color'], [1, 99], [1, 0], [4, -3], [1, 6], [4, 6]]), table),
     '`probe` in pass `color` drew 99 from 0 with base vertex -3 of a geometry of 6 and 6 vertices: draw a range inside the geometry registered',
+  );
+  assert.equal(
+    decodeRefusal(record('E0378', [[3, 'color']]), table),
+    'pass `color` clears to a nonfinite colour: use four finite components',
   );
   assert.equal(
     decodeRefusal(record('E0301', [[1, 0], [1, 0], [5, ['E0313', [[5, ['E0302', [[2, -1]]]]]]]]), table),

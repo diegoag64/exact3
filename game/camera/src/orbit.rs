@@ -3,9 +3,10 @@
 
 use crate::math::{
     check_finite, check_ge0, check_lens, check_pos, clamp_f32, hold_if_empty, pose, safe_lens,
-    smooth_angle, smooth_f32,
+    smooth_angle, smooth_f32, Sample,
 };
 use crate::{is_fault, rig_impl, Hook, RigTick, Shot};
+use core::cell::{Cell, RefCell};
 use exact_game_core::{Camera, Entity, Lens, Read, Saved, Stored, WorldPose};
 use exact_game_math::{Quat, Vec3};
 
@@ -58,13 +59,25 @@ impl<C: Saved + Stored> AimRead for ComponentAim<C> {
     }
 }
 
+/// What one clearance answer is cached by: the world, its tick and revision, the
+/// swept segment, and the arm distance asked for, whose goal the answer gives.
+#[derive(Clone, PartialEq)]
+struct Segment {
+    sample: Sample,
+    from: Vec3,
+    to: Vec3,
+    requested: f32,
+}
+
 #[derive(Clone, Default)]
 struct Motion {
     ready: bool,
     yaw: f32,
     pitch: f32,
     dist: f32,
-    last: Option<Camera>,
+    /// The last arm shown along a segment, and the clearance goal it eases toward.
+    projected_arm: RefCell<Option<(Segment, f32, f32)>>,
+    last: Cell<Option<Camera>>,
     pending_cut: bool,
     was_empty: bool,
 }
@@ -158,6 +171,9 @@ impl Orbit {
 
     /// Sets the [`Clearance`] query used to shorten the arm when obstructed.
     pub fn clearance(mut self, clearance: impl Clearance) -> Self {
+        if let Some((_, arm, _)) = self.m.projected_arm.take() {
+            self.m.dist = arm;
+        }
         #[cfg(debug_assertions)]
         if is_fault!(self, CloneSharesClearance) {
             self.shared_clearance = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(
@@ -200,33 +216,70 @@ impl Orbit {
                 self.lens,
             )
         };
-        if let Some(held) = hold_if_empty(at, &mut self.m.last, &mut self.m.was_empty, fb) {
+        if let Some(held) = hold_if_empty(at, self.m.last.get_mut(), &mut self.m.was_empty, fb) {
             return held;
         }
         if std::mem::take(&mut self.m.was_empty) {
             (self.m, self.m.pending_cut) = (Motion::default(), true);
         }
         let cut = std::mem::take(&mut self.m.pending_cut);
-        let Some(wp) = w.get::<WorldPose>(self.target) else {
-            return Shot::new(self.m.last.unwrap_or_else(fb), cut, false);
+        let Some(pivot) = self.pivot(w) else {
+            return Shot::new(self.m.last.get().unwrap_or_else(fb), cut, false);
         };
-        let pivot = w.admit_world_pose(self.target, &wp).translation + self.pivot;
-        let (tyaw, raw_p) = self
-            .read_aim
-            .read(w, self.target)
-            .unwrap_or((self.m.yaw, self.m.pitch));
-        check_finite(&[tyaw, raw_p], "aim angles");
-        let (pmin, pmax) = self.pitch_range;
-        let tp = clamp_f32(raw_p, pmin, pmax);
+        let (tyaw, tp) = self.aim(w);
         let hl_a = if self.m.ready { self.aim_hl } else { 0.0 };
         let past = is_fault!(self, StepPastAim);
         self.m.yaw = smooth_angle(self.m.yaw, tyaw, hl_a, 1e-5, past);
-        self.m.pitch = clamp_f32(smooth_angle(self.m.pitch, tp, hl_a, 1e-5, past), pmin, pmax);
-        let rot = (Quat::from_axis_angle(Vec3::Y, self.m.yaw)
-            * Quat::from_axis_angle(Vec3::X, self.m.pitch))
-        .unit();
+        self.m.pitch = smooth_angle(self.m.pitch, tp, hl_a, 1e-5, past);
+        let rot = Self::rotation(self.m.yaw, self.m.pitch);
         let back = rot.rotate(Vec3::Z);
+        let segment = Segment {
+            sample: Sample::of(w, at.tick),
+            from: pivot,
+            to: pivot + back * self.distance,
+            requested: self.distance,
+        };
+        let td = self.clear_distance(w, &segment, self.distance);
+        let dist = (self.m.projected_arm.borrow().as_ref())
+            .filter(|(prior, _, _)| prior.sample.tick() < at.tick)
+            .map_or(self.m.dist, |&(_, arm, _)| arm);
+        let hl_d = if !self.m.ready {
+            0.0
+        } else if td < dist {
+            self.dist_hl.0
+        } else {
+            self.dist_hl.1
+        };
+        (self.m.dist, self.m.ready) = (smooth_f32(dist, td, hl_d, 1e-4), true);
+        let pos = pivot + back * self.m.dist;
+        let cam = Camera::new(pose(pos, rot), safe_lens(self.lens, at.size, at.safe));
+        *self.m.projected_arm.get_mut() = Some((segment, self.m.dist, td));
+        self.m.last.set(Some(cam));
+        self.h.shot(
+            cam,
+            cut,
+            self.m.yaw != tyaw || self.m.pitch != tp || self.m.dist != td,
+        )
+    }
 
+    fn pivot(&self, w: &Read) -> Option<Vec3> {
+        let wp = w.get::<WorldPose>(self.target)?;
+        Some(w.admit_world_pose(self.target, &wp).translation + self.pivot)
+    }
+
+    fn aim(&self, w: &Read) -> (f32, f32) {
+        let (yaw, pitch) = self
+            .read_aim
+            .read(w, self.target)
+            .unwrap_or((self.m.yaw, self.m.pitch));
+        check_finite(&[yaw, pitch], "aim angles");
+        (
+            yaw,
+            clamp_f32(pitch, self.pitch_range.0, self.pitch_range.1),
+        )
+    }
+
+    fn clear_distance(&self, w: &Read, segment: &Segment, distance: f32) -> f32 {
         #[cfg(debug_assertions)]
         let shared = self.shared_clearance.as_ref().map(|c| c.lock().unwrap());
         #[cfg(debug_assertions)]
@@ -238,45 +291,102 @@ impl Orbit {
         let cl = self.clearance.as_deref();
         let frac = match cl {
             Some(c) if !is_fault!(self, IgnoreClearance) => {
-                let to = pivot + back * self.distance;
+                let to = segment.to;
                 let to = if is_fault!(self, ClearanceWrongSegment) {
                     to + Vec3::X
                 } else {
                     to
                 };
-                let f = c.clear(w, pivot, to);
+                let f = c.clear(w, segment.from, to);
                 check_finite(&[f], "Clearance::clear");
                 clamp_f32(f, 0.0, 1.0)
             }
             _ => 1.0,
         };
-        let td = self.distance * frac;
-        let hl_d = if !self.m.ready {
-            0.0
-        } else if td < self.m.dist {
-            self.dist_hl.0
-        } else {
-            self.dist_hl.1
+        distance * frac
+    }
+
+    fn reframe_inner(&self, w: &Read, at: &RigTick) -> Option<Camera> {
+        self.project(w, at).map(|(camera, _)| camera)
+    }
+
+    fn reframe_shot_inner(&self, w: &Read, at: &RigTick, previous: Shot) -> Shot {
+        self.project(w, at).map_or(previous, |(camera, moving)| {
+            self.h.shot(camera, previous.cut, moving)
+        })
+    }
+
+    /// The camera at new view geometry without advancing, and whether the next
+    /// step still moves it: the held angles short of the aim, or the held arm
+    /// short of its clearance goal.
+    fn project(&self, w: &Read, at: &RigTick) -> Option<(Camera, bool)> {
+        let lens = safe_lens(self.lens, at.size, at.safe);
+        let Some(pivot) = self.pivot(w) else {
+            let camera = self.m.last.get().map(|last| Camera::new(last.pose, lens));
+            self.m.last.set(camera);
+            return camera.map(|camera| (camera, false));
         };
-        (self.m.dist, self.m.ready) = (smooth_f32(self.m.dist, td, hl_d, 1e-4), true);
-        let pos = pivot + back * self.m.dist;
-        let cam = Camera::new(pose(pos, rot), safe_lens(self.lens, at.size, at.safe));
-        self.m.last = Some(cam);
-        self.h.shot(
-            cam,
-            cut,
-            self.m.yaw != tyaw || self.m.pitch != tp || self.m.dist != td,
-        )
+        let aim = self.aim(w);
+        let (yaw, pitch) = if self.m.ready {
+            (self.m.yaw, self.m.pitch)
+        } else {
+            aim
+        };
+        let rot = Self::rotation(yaw, pitch);
+        let back = rot.rotate(Vec3::Z);
+        let arm = if self.m.ready {
+            self.m.dist
+        } else {
+            self.distance
+        };
+        // Test the retained arm too when it still extends past a shortened goal.
+        let reach = arm.max(self.distance);
+        let segment = Segment {
+            sample: Sample::of(w, at.tick),
+            from: pivot,
+            to: pivot + back * reach,
+            requested: self.distance,
+        };
+        let prior = self.m.projected_arm.take();
+        let (dist, goal) = match prior {
+            Some((prior, dist, goal)) if prior == segment => (dist, goal),
+            _ => {
+                let limit = prior
+                    .filter(|(prior, _, _)| prior.sample.tick() == at.tick)
+                    .map_or(arm, |(_, last, _)| arm.min(last));
+                let clear = self.clear_distance(w, &segment, reach);
+                let goal = if reach == self.distance {
+                    clear
+                } else {
+                    let to = pivot + back * self.distance;
+                    let goal = Segment {
+                        to,
+                        ..segment.clone()
+                    };
+                    self.clear_distance(w, &goal, self.distance)
+                };
+                (limit.min(clear), goal)
+            }
+        };
+        let camera = Camera::new(pose(pivot + back * dist, rot), lens);
+        self.m.projected_arm.replace(Some((segment, dist, goal)));
+        self.m.last.set(Some(camera));
+        Some((camera, (yaw, pitch) != aim || dist != goal))
     }
 
     fn cut_inner(&mut self) {
         if is_fault!(self, CutSkipsReset) {
             self.m.ready = false;
+            *self.m.projected_arm.get_mut() = None;
         } else {
             self.m = Motion::default();
         }
         self.m.pending_cut = true;
     }
+
+    fn rotation(yaw: f32, pitch: f32) -> Quat {
+        (Quat::from_axis_angle(Vec3::Y, yaw) * Quat::from_axis_angle(Vec3::X, pitch)).unit()
+    }
 }
 
-rig_impl!(Orbit);
+rig_impl!(Orbit, reframe_shot_inner);

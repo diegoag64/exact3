@@ -13,7 +13,7 @@ use exact_game_plant_life::balance::{crop, KINDS};
 use exact_game_plant_life::{art, host, look, Args, Drawn, IDENTITY, SEED};
 #[exact_game_core::development_only]
 use exact_game_plant_life::{Fruit, Plant, Seeded};
-use exact_game_session::{Arrives, Origin, Refusal, Renderer, Seed, Session};
+use exact_game_session::{Adding, Arrives, Origin, Refusal, Renderer, Seed, Session};
 use support::art::{arrived, arrived_with, baked, Bake, Baked, Bound};
 
 /// A number after `"key": ` in a row of `crops.json`.
@@ -190,7 +190,7 @@ fn without(b: &Baked, path: &str) -> Vec<u8> {
     exact_game_asset::catalogue::write(c.layer, c.pools, &rows, &[])
 }
 
-type Add = fn(&mut Renderer, &exact_game_asset::Shelf, &[u8]) -> Result<art::Models, Refusal>;
+type Add = fn(&mut Adding<'_>, &exact_game_asset::Shelf, &[u8]) -> Result<art::Models, Refusal>;
 
 /// Shelves, by `add`, a catalogue that lacks the gardener's body, and gives
 /// the rest of the art: what fails, if anything, of its refusal.
@@ -234,7 +234,7 @@ fn short(add: Add) -> Result<(), String> {
 
 #[test]
 fn a_catalogue_that_lacks_a_model_the_garden_draws_is_refused_when_shelved() {
-    short(art::add).unwrap();
+    short(art::add_to).unwrap();
 }
 
 #[test]
@@ -331,7 +331,8 @@ fn stand_ins(seeded: Seeded) -> Result<(), String> {
         .collect();
     let mut r = Renderer::new(Default::default(), 1, 1);
     host::producers(&mut r);
-    let mut models = art::add(&mut r, &exact_game_asset::Shelf::default(), &b.catalogue).unwrap();
+    let shelf = exact_game_asset::Shelf::default();
+    let mut models = art::add(&mut r, &shelf, &b.catalogue).unwrap();
     for (digest, bytes) in b.records.iter().filter(|r| !late.contains(&r.0)) {
         models.record(*digest, bytes.clone()).unwrap();
     }

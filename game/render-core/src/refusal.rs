@@ -125,6 +125,7 @@ refusals! {
     pass_target_empty(name: &'static str, target: &'static str) = "E0260": "pass `{name}` target `{target}` has zero size: give it positive dimensions";
     pass_target_redeclared(name: &'static str, target: &'static str) = "E0261": "pass `{name}` redeclares target `{target}`: use one size and kind per name";
     pass_too_many_reads(name: &'static str, max: usize) = "E0262": "pass `{name}` reads too many textures: a pass reads at most {max}";
+    pass_clear_nonfinite(name: &'static str) = "E0378": "pass `{name}` clears to a nonfinite colour: use four finite components";
     pass_reads_own(name: &'static str, read: &'static str) = "E0263": "pass `{name}` reads `{read}` and draws into it: read a texture an earlier pass drew";
     pass_reads_missing(name: &'static str, read: &'static str) = "E0264": "pass `{name}` reads `{read}`, which no earlier pass drew: put a pass into it before this one";
     pass_sample_kind(name: &'static str, texture: &'static str, kind: &'static str) = "E0265": "pass `{name}` samples `{texture}` as {kind}: declare a target of that kind";
@@ -134,11 +135,42 @@ refusals! {
     pose_generations() = "E0269": "pose generations exhausted: start a new renderer";
     pixel_virtual(w: u32, h: u32) = "E0270": "a virtual pixel view is {w} by {h}: give it two positive dimensions";
     pixel_twice() = "E0271": "a pixel-art view was registered twice: state its pixel-art rules once";
-    pixel_fit(vw: u32, vh: u32, sw: u32, sh: u32) = "E0272": "the {sw} by {sh} surface cannot fit the {vw} by {vh} virtual view at a whole scale: lower the virtual size or raise the surface size";
     pixel_perspective() = "E0273": "pixel snapping needs an orthographic camera: use Lens::orthographic or turn snapping off";
     pixel_missing() = "E0274": "pixel-art options were attached without a registered pixel-art producer: add the producer's pixel-art path first";
     post_unlisted(name: &'static str) = "E0275": "post effect `{name}` is not listed in this renderer; add `.effect::<{name}>()` to its Post registration";
     post_shadowed(effect: &'static str, name: &'static str) = "E0276": "effect `{effect}` declares `{name}` in a function, and its module declares `{name}`: rename one, since a module declaration's references are namespaced by name";
     layer_array(name: &'static str, layers: u32, width: u32, height: u32) = "E0277": "array `{name}` of {layers} layers of {width} by {height} pixels: give it a layer or more of a positive size, one array a name, and keep four bytes a pixel of each layer (`Producer::layer`)";
     layer_write(name: &'static str, layer: u32, x: u32, y: u32, width: u32, height: u32, bytes: usize) = "E0278": "a write of {bytes} bytes into ({x}, {y}, {width}x{height}) of layer {layer} of array `{name}`: name an array a producer registered, a layer below its count and a rectangle inside it, give four bytes a pixel, and keep a row within the renderer's bound (`Renderer::layer_bound`)";
+}
+
+// A view extent can be refused by a host before it replaces a render target.
+macro_rules! view_refusal {
+    ($name:ident($($arg:ident: $ty:ty),*) = $code:literal : $message:literal;) => {
+        pub(crate) fn $name($($arg: $ty),*) -> exact_game_core::data::refusal::Fragment {
+            use exact_game_core::data::refusal::Fragment;
+            let arguments = vec![$($arg.into()),*];
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            return Fragment::new(format!($message), $code, arguments);
+            #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+            Fragment::delivery($code, arguments)
+        }
+    };
+}
+view_refusal! {
+    pixel_fit(vw: u32, vh: u32, sw: u32, sh: u32) = "E0272": "the {sw} by {sh} surface cannot fit the {vw} by {vh} virtual view at a whole scale: lower the virtual size or raise the surface size";
+}
+
+pub(crate) fn raise_pixel_fit(refusal: exact_game_core::data::refusal::Fragment) -> ! {
+    #[cfg(not(any(
+        exact_delivery_refusals,
+        exact_render_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    )))]
+    panic!("{refusal}");
+    #[cfg(any(
+        exact_delivery_refusals,
+        exact_render_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    ))]
+    raise_refusal(refusal.data)
 }

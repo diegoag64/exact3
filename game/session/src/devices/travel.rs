@@ -225,7 +225,7 @@ impl Devices {
     }
 }
 
-impl Session {
+impl<V: crate::ViewStorage> Session<V> {
     /// Admits wheel travel in source units, with the number of lines per unit on each axis.
     pub fn wheel_scaled(&mut self, delta: [f64; 2], factors: [f64; 2]) -> Result<(), Refusal> {
         call!(self, |s| {

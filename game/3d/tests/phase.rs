@@ -239,32 +239,40 @@ fn a_moved_pane_or_camera_orders_them_again_at_each_frame() {
     }
 }
 
-/// Two views drawn; then, with the producer's revision set two short of its
-/// limit when `near` is, a pane moves and only the first view is drawn, after
-/// each of four ticks: the orders the blended phase keeps. The moved pane
+/// `views` views drawn; then, with the producer's revision set two short of
+/// its limit when `near` is, a pane moves and only the first view is drawn,
+/// after each of four ticks: the orders the blended phase visited to drop
+/// those under a wrapped revision, and the orders it keeps. The moved pane
 /// advances the revision once a frame, so it passes its limit.
-fn across_the_limit(near: bool, render: &[RenderFault]) -> u64 {
+fn across_the_limit(views: u32, near: bool, render: &[RenderFault]) -> [u64; 2] {
     let args = Args {
         count: 10,
         moves: PANE_MOVES,
     };
     let mut sim = Sim::new::<Panes>(args, 1, Identity::default()).unwrap();
-    let (mut a, mut b) = (view(0), view(1));
+    let mut all: Vec<View> = (0..views).map(view).collect();
     let solids = solids(&[]);
     let mut renderer = renderer(&solids, render);
-    renderer.advance(&mut sim, &mut [&mut a, &mut b], 1, &Settings::default());
-    draw(&sim, &a, &mut renderer, 1.0);
-    draw(&sim, &b, &mut renderer, 1.0);
+    let advance = |sim: &mut Sim, all: &mut [View], renderer: &mut Renderer| {
+        let mut refs: Vec<&mut View> = all.iter_mut().collect();
+        renderer.advance(sim, &mut refs, 1, &Settings::default());
+    };
+    advance(&mut sim, &mut all, &mut renderer);
+    for view in &all {
+        draw(&sim, view, &mut renderer, 1.0);
+    }
     if near {
         renderer.inject(RenderFault::RevisionNearItsLimit);
     }
+    let before = renderer.blended_work()[6];
     for _ in 0..4 {
-        renderer.advance(&mut sim, &mut [&mut a, &mut b], 1, &Settings::default());
-        draw(&sim, &a, &mut renderer, 1.0);
+        advance(&mut sim, &mut all, &mut renderer);
+        draw(&sim, &all[0], &mut renderer, 1.0);
     }
-    let kept = renderer.blended_work()[2];
-    eprintln!("near the limit {near}: {kept} orders kept");
-    kept
+    let work = renderer.blended_work();
+    let read = [work[6] - before, work[2]];
+    eprintln!("{views} views, near the limit {near}: walked and kept {read:?}");
+    read
 }
 
 /// A revision that wraps drops every order kept under it, the second view's
@@ -272,7 +280,7 @@ fn across_the_limit(near: bool, render: &[RenderFault]) -> u64 {
 #[test]
 fn a_revision_that_wraps_drops_what_was_kept_under_it() {
     assert_eq!(
-        [across_the_limit(true, &[]), across_the_limit(false, &[])],
+        [true, false].map(|near| across_the_limit(2, near, &[])[1]),
         [1, 2]
     );
 }
@@ -280,9 +288,77 @@ fn a_revision_that_wraps_drops_what_was_kept_under_it() {
 #[test]
 fn seeded_order_kept_across_a_wrap_is_refused() {
     assert_eq!(
-        across_the_limit(true, &[RenderFault::BlendedKeptAcrossWrap]),
+        across_the_limit(2, true, &[RenderFault::BlendedKeptAcrossWrap])[1],
         2
     );
+}
+
+/// The second view keeps an order found at revision 11; the first is drawn at
+/// one short of the limit, then `skipped` ticks pass undrawn, each advancing
+/// the revision once: two wrap it to 0, thirteen bring it back to 11. Drawing
+/// the first view then keeps only its own order. Returns the orders kept.
+fn back_to_its_revision(skipped: u32, render: &[RenderFault]) -> u64 {
+    let args = Args {
+        count: 10,
+        moves: PANE_MOVES,
+    };
+    let mut sim = Sim::new::<Panes>(args, 1, Identity::default()).unwrap();
+    let mut all: Vec<View> = (0..2).map(view).collect();
+    let solids = solids(&[]);
+    let mut renderer = renderer(&solids, render);
+    let advance = |sim: &mut Sim, all: &mut [View], renderer: &mut Renderer| {
+        let mut refs: Vec<&mut View> = all.iter_mut().collect();
+        renderer.advance(sim, &mut refs, 1, &Settings::default());
+    };
+    advance(&mut sim, &mut all, &mut renderer);
+    draw(&sim, &all[1], &mut renderer, 1.0);
+    renderer.inject(RenderFault::RevisionNearItsLimit);
+    advance(&mut sim, &mut all, &mut renderer);
+    draw(&sim, &all[0], &mut renderer, 1.0);
+    for _ in 0..skipped {
+        advance(&mut sim, &mut all, &mut renderer);
+    }
+    draw(&sim, &all[0], &mut renderer, 1.0);
+    renderer.blended_work()[2]
+}
+
+#[test]
+fn a_wrap_back_to_a_kept_revision_drops_the_order_found_at_it() {
+    for skipped in 2..=14 {
+        assert_eq!(back_to_its_revision(skipped, &[]), 1, "{skipped} skipped");
+    }
+}
+
+#[test]
+fn seeded_order_kept_across_a_wrap_back_to_its_revision_is_refused() {
+    assert_eq!(
+        back_to_its_revision(13, &[RenderFault::BlendedKeptAcrossWrap]),
+        2
+    );
+}
+
+/// Finding whether a revision wrapped visits no order at a frame where none
+/// did, and each view's one order once at the frame after one did, at 8 and
+/// at 64 views.
+fn walks(render: &[RenderFault]) -> Result<(), String> {
+    let reads =
+        [8, 64].map(|views| [false, true].map(|near| across_the_limit(views, near, render)));
+    let bound = |views: u64| [[0, views], [views, 1]];
+    match reads == [bound(8), bound(64)] {
+        true => Ok(()),
+        false => Err(format!("{reads:?}")),
+    }
+}
+
+#[test]
+fn finding_a_wrap_visits_the_orders_only_when_one_happened() {
+    walks(&[]).unwrap();
+}
+
+#[test]
+fn seeded_orders_visited_at_every_frame_are_refused() {
+    let refused = walks(&[RenderFault::BlendedWrapEachFrame]).unwrap_err();
+    eprintln!("seeded: {refused}");
 }
 
 /// A hundred views made, drawn and forgotten: what the producer and the

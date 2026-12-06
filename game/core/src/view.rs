@@ -9,7 +9,7 @@ use crate::looks::{Delta, Looks, Owner, RowKey};
 use crate::math::{Pose, Vec2};
 use crate::present::{Instance, Key, Run};
 use crate::registry::Look;
-use crate::{Lifetime, Read, Settings, Sim, Tick};
+use crate::{Lifetime, Read, Revision, Settings, Sim, Tick};
 use exact_game_store::Entity;
 
 /// A size in points.
@@ -213,7 +213,7 @@ impl Shot {
     }
 }
 
-/// Camera behaviour owned by a view and stepped once per simulation tick.
+/// Camera behaviour owned by a view and stepped at each simulation tick.
 /// Rigs transfer between host threads; their state must be `Send`.
 /// ```compile_fail,E0277
 /// use exact_game_core::{Rig, RigTick, Shot, Read};
@@ -226,8 +226,22 @@ impl Shot {
 /// }
 /// ```
 pub trait Rig: Send + 'static {
-    /// Once a tick, after the tick, while its view is attached, drawn or not.
+    /// Advances the rig once per simulation tick while attached.
     fn step(&mut self, w: &Read, at: &RigTick) -> Shot;
+    /// Projects the current motion and configuration into new view geometry
+    /// without advancing the tick. A rig returning `None` keeps its camera.
+    /// A wrapper may ask a child for a projection before its first step.
+    fn reframe(&self, _w: &Read, _at: &RigTick) -> Option<Camera> {
+        None
+    }
+    /// Projects a stepped shot without advancing time. A rig can update its
+    /// effective motion under new view settings while preserving the cut.
+    fn reframe_shot(&self, w: &Read, at: &RigTick, previous: Shot) -> Shot {
+        Shot {
+            camera: self.reframe(w, at).unwrap_or(previous.camera),
+            ..previous
+        }
+    }
     /// The next step starts from where the rig wants to be, with no motion carried over.
     fn cut(&mut self);
     /// A copy with the same configuration and the same motion, for a checkpoint.
@@ -244,6 +258,12 @@ impl Rig for Box<dyn Rig> {
     fn step(&mut self, w: &Read, at: &RigTick) -> Shot {
         (**self).step(w, at)
     }
+    fn reframe(&self, w: &Read, at: &RigTick) -> Option<Camera> {
+        (**self).reframe(w, at)
+    }
+    fn reframe_shot(&self, w: &Read, at: &RigTick, previous: Shot) -> Shot {
+        (**self).reframe_shot(w, at, previous)
+    }
     fn cut(&mut self) {
         (**self).cut();
     }
@@ -252,16 +272,52 @@ impl Rig for Box<dyn Rig> {
     }
 }
 
-trait RigSlot: Rig {
+#[derive(Clone)]
+struct AnchorRevision(std::sync::Arc<()>);
+
+impl PartialEq for AnchorRevision {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+type ReframeKey = (Size, Rect, f32, Revision, Settings, Option<AnchorRevision>);
+
+trait RigSlot: Send {
+    fn reframe_key(&mut self) -> &mut Option<ReframeKey>;
     fn any(&mut self) -> &mut dyn core::any::Any;
     fn copy(&self) -> Box<dyn RigSlot>;
+    fn step(&mut self, w: &Read, at: &RigTick) -> Shot;
+    fn reframe_shot(&self, w: &Read, at: &RigTick, previous: Shot) -> Shot;
+    fn cut(&mut self);
 }
-impl<T: Rig + Clone> RigSlot for T {
-    fn any(&mut self) -> &mut dyn core::any::Any {
-        self
+
+#[derive(Clone)]
+struct StoredRig<T>(T, Option<ReframeKey>);
+
+impl<T: Rig + Clone> RigSlot for StoredRig<T> {
+    fn reframe_key(&mut self) -> &mut Option<ReframeKey> {
+        &mut self.1
     }
+
+    fn any(&mut self) -> &mut dyn core::any::Any {
+        &mut self.0
+    }
+
     fn copy(&self) -> Box<dyn RigSlot> {
         Box::new(self.clone())
+    }
+
+    fn step(&mut self, w: &Read, at: &RigTick) -> Shot {
+        self.0.step(w, at)
+    }
+
+    fn reframe_shot(&self, w: &Read, at: &RigTick, previous: Shot) -> Shot {
+        self.0.reframe_shot(w, at, previous)
+    }
+
+    fn cut(&mut self) {
+        self.0.cut();
     }
 }
 impl Clone for Box<dyn RigSlot> {
@@ -334,6 +390,7 @@ pub struct View {
     scale: f32,
     safe_area: Insets,
     anchors: Vec<(String, Rect)>,
+    anchor_revision: Option<AnchorRevision>,
     looks: Looks,
     rows: Vec<RowKey>,
     /// Set while a run's declarations are applied. An application that a panic
@@ -404,13 +461,24 @@ impl View {
     }
 
     pub fn with_safe_area(mut self, safe_area: Insets) -> View {
-        self.safe_area = safe_area;
+        self.set_safe_area(safe_area);
         self
+    }
+
+    /// The safe-area insets in points.
+    pub fn safe_area(&self) -> Insets {
+        self.safe_area
+    }
+
+    /// Updates the host's safe-area insets in points.
+    pub fn set_safe_area(&mut self, safe_area: Insets) {
+        self.safe_area = safe_area;
     }
 
     /// Names the box of something outside the world that the game points at.
     pub fn with_anchor(mut self, name: &str, rect: Rect) -> View {
         self.anchors.push((name.to_owned(), rect));
+        self.anchor_revision = Some(AnchorRevision(std::sync::Arc::new(())));
         self
     }
 
@@ -421,7 +489,11 @@ impl View {
 
     /// The displayed camera and its predecessor, absent on a cut or at rest.
     pub fn camera(&self) -> Option<(&Camera, Option<&Camera>)> {
-        Some((self.kept.camera.as_ref()?, self.kept.before.as_ref()))
+        let camera = self.kept.camera.as_ref()?;
+        Some((
+            camera,
+            self.kept.before.as_ref().filter(|before| *before != camera),
+        ))
     }
 
     /// Keeps an independent rig copy and its configuration, step and publication ticks.
@@ -534,18 +606,52 @@ impl View {
         )
     }
     fn shot(&mut self, read: &Read, settings: &Settings) -> Option<Shot> {
-        if self.kept.tick == Some(read.tick()) {
-            return None;
-        }
+        self.kept.rig.as_ref()?;
         let at = self.rig_tick(read.tick(), *settings);
-        let shot = self.kept.rig.as_mut()?.step(read, &at);
-        #[cfg(all(test, debug_assertions))]
-        if self.fault == Some(tests::Fault::DoubleStep) {
-            self.kept.rig.as_mut()?.step(read, &at);
+        let key = (
+            at.size,
+            at.safe,
+            self.scale,
+            read.revision(),
+            at.settings,
+            self.anchor_revision.clone(),
+        );
+        let collapsed = at.safe.width == 0.0 || at.safe.height == 0.0;
+        let same_tick = self.kept.tick == Some(at.tick);
+        let rig = self.kept.rig.as_mut()?;
+        // A collapsed view holds its camera, so what it shows does not move; the
+        // rig's own shot is kept for the view to reopen from.
+        let held = |shot: Shot| Shot {
+            moving: shot.moving && !collapsed,
+            ..shot
+        };
+        let mut shot = if same_tick {
+            if collapsed {
+                *rig.reframe_key() = Some(key);
+                return self.kept.shot.map(held);
+            }
+            if rig.reframe_key().as_ref() == Some(&key) {
+                return None;
+            }
+            rig.reframe_shot(read, &at, self.kept.shot?)
+        } else {
+            let shot = rig.step(read, &at);
+            #[cfg(all(test, debug_assertions))]
+            if self.fault == Some(tests::Fault::DoubleStep) {
+                rig.step(read, &at);
+            }
+            shot
+        };
+        self.validate_camera(shot.camera);
+        if collapsed {
+            if let Some(previous) = self.kept.shot {
+                shot.camera = previous.camera;
+            }
         }
+        *self.kept.rig.as_mut().unwrap().reframe_key() = Some(key);
         self.kept.tick = Some(at.tick);
         self.kept.shot = Some(shot);
-        Some(shot)
+        Some(held(shot))
     }
     fn validate_camera(&self, camera: Camera) {
         #[cfg(all(test, debug_assertions))]
@@ -555,25 +661,24 @@ impl View {
         camera.lens.validate();
     }
     fn show(&mut self, shot: Shot, tick: Tick) {
-        self.validate_camera(shot.camera);
         #[cfg(all(test, debug_assertions))]
         let shot = Shot {
             cut: shot.cut && self.fault != Some(tests::Fault::DropCut),
             moving: shot.moving && self.fault != Some(tests::Fault::DropMoving),
             ..shot
         };
-        let repeated = self.kept.published == Some(tick) && self.kept.camera == Some(shot.camera);
+        let same_tick = self.kept.published == Some(tick);
         #[cfg(all(test, debug_assertions))]
-        let repeated = repeated && self.fault != Some(tests::Fault::RepeatHand);
+        let same_tick = same_tick
+            && !(self.fault == Some(tests::Fault::RepeatHand)
+                && self.kept.camera == Some(shot.camera));
         self.kept.moving = shot.moving;
-        if repeated && !shot.cut && !self.kept.cut {
-            return;
+        if shot.cut || self.kept.cut {
+            self.kept.before = None;
+        } else if !same_tick {
+            self.kept.before = self.kept.camera;
         }
         self.kept.published = Some(tick);
-        self.kept.before = self
-            .kept
-            .camera
-            .filter(|c| !shot.cut && !self.kept.cut && *c != shot.camera);
         self.kept.camera = Some(shot.camera);
         self.kept.cut = false;
     }
@@ -669,7 +774,7 @@ impl ViewTick<'_> {
     }
 
     pub fn safe_area(&self) -> Insets {
-        self.view.safe_area
+        self.view.safe_area()
     }
 
     /// The box of a named anchor, if the host supplies one.
@@ -715,7 +820,7 @@ impl ViewTick<'_> {
             if self.view.fault == Some(tests::Fault::FirstInstallCut) {
                 kept.cut = true;
             }
-            kept.rig = Some(Box::new(make()));
+            kept.rig = Some(Box::new(StoredRig(make(), None)));
             kept.tick = None;
             kept.shot = None;
         }
@@ -739,12 +844,12 @@ impl ViewTick<'_> {
 
     pub(crate) fn finish(self, read: &Read, settings: &Settings, step: bool) -> Run {
         let shot = if step {
-            let fresh = self.view.shot(read, settings);
+            let shot = self.view.shot(read, settings);
             #[cfg(all(test, debug_assertions))]
-            if self.view.fault == Some(tests::Fault::ForgetShot) {
+            if shot.is_none() && self.view.fault == Some(tests::Fault::ForgetShot) {
                 self.view.kept.shot = None;
             }
-            fresh.or(self.view.kept.shot)
+            shot.or(self.view.kept.shot)
         } else {
             None
         };
@@ -777,13 +882,253 @@ impl ViewTick<'_> {
 #[path = "tests/rig.rs"]
 pub(crate) mod tests;
 
+#[cfg(test)]
+mod reframing_tests {
+    use super::*;
+    use crate::{Game, Identity, Input, Registration, World};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    fn camera(x: f32) -> Camera {
+        let mut pose = Pose::IDENTITY;
+        pose.translation.x = x;
+        Camera::new(pose, Lens::orthographic(10.0))
+    }
+
+    #[derive(Default)]
+    struct Counter {
+        counts: Arc<[AtomicU32; 2]>,
+        position: f32,
+    }
+
+    impl Clone for Counter {
+        fn clone(&self) -> Self {
+            self.counts[1].fetch_add(1, Ordering::Relaxed);
+            Self {
+                counts: self.counts.clone(),
+                position: self.position,
+            }
+        }
+    }
+
+    impl Rig for Counter {
+        fn step(&mut self, _: &Read, _: &RigTick) -> Shot {
+            self.counts[0].fetch_add(1, Ordering::Relaxed);
+            self.position += 1.0;
+            Shot::new(camera(self.position), false, true)
+        }
+        fn cut(&mut self) {
+            self.position = 0.0;
+        }
+        fn clone_rig(&self) -> Box<dyn Rig> {
+            Box::new(self.clone())
+        }
+    }
+
+    #[derive(Clone)]
+    struct InsetRig<const STALE: bool>(f32);
+
+    impl<const STALE: bool> Rig for InsetRig<STALE> {
+        fn step(&mut self, _: &Read, _: &RigTick) -> Shot {
+            Shot::new(camera(self.0), false, false)
+        }
+        fn reframe(&self, _: &Read, _: &RigTick) -> Option<Camera> {
+            Some(camera(if STALE { 0.0 } else { self.0 }))
+        }
+        fn cut(&mut self) {}
+        fn clone_rig(&self) -> Box<dyn Rig> {
+            Box::new(self.clone())
+        }
+    }
+
+    struct Scene<const INSET: bool, const SEED: bool>;
+
+    impl<const INSET: bool, const SEED: bool> Game for Scene<INSET, SEED> {
+        type Args = ();
+        fn registration() -> Registration {
+            Registration::new()
+        }
+        fn setup(_: &mut World, _: &()) {}
+        fn tick(_: &mut World, _: &Input, _: &()) {}
+        fn view(read: &Read, view: &mut ViewTick) {
+            if INSET {
+                view.rig(|| InsetRig::<SEED>(0.0)).0 = view.safe_area().left;
+            } else {
+                let at = view.view.rig_tick(read.tick(), Settings::default());
+                let rig = view.rig(Counter::default);
+                if SEED && at.size.width > 50.0 {
+                    rig.step(read, &at);
+                }
+            }
+        }
+    }
+
+    fn size(width: f32) -> Size {
+        Size {
+            width,
+            height: 50.0,
+        }
+    }
+
+    fn resize_count<const SEED: bool>(resizes: u32) -> Result<(), &'static str> {
+        let sim = Sim::new::<Scene<false, SEED>>((), 0, Identity::default()).unwrap();
+        let mut v = View::new(ViewId(0), size(50.0), 1.0);
+        sim.view(&mut v, &Settings::default());
+        let counts = v.tick().rig(Counter::default).counts.clone();
+        let start = std::time::Instant::now();
+        for i in 1..=resizes {
+            v.resize(size(50.0 + i as f32), 1.0);
+            sim.view(&mut v, &Settings::default());
+            if counts[0].load(Ordering::Relaxed) != 1 {
+                return Err("same-tick resize stepped the rig");
+            }
+            if counts[1].load(Ordering::Relaxed) != 0 {
+                return Err("view cloned a live rig");
+            }
+            assert_eq!(*v.camera().unwrap().0, camera(1.0));
+        }
+        eprintln!("{resizes} resizes: 1 step, 0 clones, {:?}", start.elapsed());
+        Ok(())
+    }
+
+    #[test]
+    fn same_tick_resize_does_not_step_a_custom_rig_again() {
+        for resizes in [8, 64] {
+            resize_count::<false>(resizes).unwrap();
+            assert_eq!(
+                resize_count::<true>(resizes),
+                Err("same-tick resize stepped the rig")
+            );
+        }
+    }
+
+    #[test]
+    fn scale_only_resize_reframes_on_the_same_tick() {
+        struct Scaled;
+        impl Game for Scaled {
+            type Args = ();
+            fn registration() -> Registration {
+                Registration::new()
+            }
+            fn setup(_: &mut World, _: &()) {}
+            fn tick(_: &mut World, _: &Input, _: &()) {}
+            fn view(_: &Read, view: &mut ViewTick) {
+                let scale = view.scale();
+                view.rig(|| InsetRig::<false>(0.0)).0 = scale;
+            }
+        }
+        let sim = Sim::new::<Scaled>((), 0, Identity::default()).unwrap();
+        let mut v = View::new(ViewId(0), size(50.0), 1.0);
+        sim.view(&mut v, &Settings::default());
+        assert_eq!(*v.camera().unwrap().0, camera(1.0));
+        v.resize(size(50.0), 2.0);
+        sim.view(&mut v, &Settings::default());
+        assert_eq!(*v.camera().unwrap().0, camera(2.0));
+        assert_eq!(sim.tick(), Tick(0));
+    }
+
+    #[test]
+    fn a_new_anchor_reframes_on_the_same_tick() {
+        struct Anchored;
+        impl Game for Anchored {
+            type Args = ();
+            fn registration() -> Registration {
+                Registration::new()
+            }
+            fn setup(_: &mut World, _: &()) {}
+            fn tick(_: &mut World, _: &Input, _: &()) {}
+            fn view(_: &Read, view: &mut ViewTick) {
+                let offset = view.anchor("wallet").map_or(0.0, |rect| rect.x);
+                view.rig(|| InsetRig::<false>(0.0)).0 = offset;
+            }
+        }
+        let sim = Sim::new::<Anchored>((), 0, Identity::default()).unwrap();
+        let mut v = View::new(ViewId(0), size(50.0), 1.0);
+        sim.view(&mut v, &Settings::default());
+        assert_eq!(*v.camera().unwrap().0, camera(0.0));
+        v = v.with_anchor(
+            "wallet",
+            Rect {
+                x: 12.0,
+                ..Rect::default()
+            },
+        );
+        sim.view(&mut v, &Settings::default());
+        assert_eq!(*v.camera().unwrap().0, camera(12.0));
+        let mut other = View::new(v.id(), size(50.0), 1.0).with_anchor(
+            "wallet",
+            Rect {
+                x: 24.0,
+                ..Rect::default()
+            },
+        );
+        other.put_back(&sim, v.keep()).unwrap();
+        sim.view(&mut other, &Settings::default());
+        assert_eq!(*other.camera().unwrap().0, camera(24.0));
+        assert_eq!(sim.tick(), Tick(0));
+    }
+
+    fn inset_offset<const SEED: bool>() -> f32 {
+        let sim = Sim::new::<Scene<true, SEED>>((), 0, Identity::default()).unwrap();
+        let mut v = View::new(ViewId(0), size(50.0), 1.0);
+        sim.view(&mut v, &Settings::default());
+        assert_eq!(*v.camera().unwrap().0, camera(0.0));
+        v.set_safe_area(Insets {
+            left: 20.0,
+            ..Insets::default()
+        });
+        sim.view(&mut v, &Settings::default());
+        v.camera().unwrap().0.pose.translation.x
+    }
+
+    #[test]
+    fn same_tick_reframe_reads_current_rig_configuration() {
+        assert_eq!(inset_offset::<false>(), 20.0, "the rig offset is stale");
+        assert_eq!(inset_offset::<true>(), 0.0);
+    }
+}
+
 #[cfg(all(test, debug_assertions))]
 mod machine_tests {
     include!("../tests/view_machine.rs");
+    fn cached_shot(seed: bool) -> Result<(), &'static str> {
+        let mut sim = Sim::new::<Scene>((), 0, Identity::default()).unwrap();
+        let mut v = view().with_anchor("ready", Rect::default());
+        v.fault = seed.then_some(super::tests::Fault::ForgetShot);
+        sim.view(&mut v, &Settings::default());
+        assert_eq!(*v.camera().unwrap().0, camera(9.0));
+        let show_rig = |sim: &Sim, view: &mut View| {
+            let mut tick = view.tick();
+            tick.rig(Counter::default);
+            let run = tick.finish(&sim.world(), &Settings::default(), true);
+            view.apply(run, false, false);
+        };
+        show_rig(&sim, &mut v);
+        let cached = (*v.camera().unwrap().0 == camera(1.0))
+            .then_some(())
+            .ok_or("removing the hand camera lost the cached shot");
+        sim.step(1);
+        show_rig(&sim, &mut v);
+        assert_eq!(
+            *v.camera().unwrap().0,
+            camera(2.0),
+            "the fresh shot remains available"
+        );
+        cached
+    }
+
+    #[test]
+    fn same_geometry_hand_camera_can_reveal_the_cached_shot() {
+        cached_shot(false).unwrap();
+        hand_camera(|view| view.fault = Some(super::tests::Fault::ForgetShot));
+        assert_eq!(
+            cached_shot(true),
+            Err("removing the hand camera lost the cached shot")
+        );
+    }
+
     #[test]
     fn seeded_view_machine_failures_are_refused() {
-        let set = |v: &mut View| v.fault = Some(super::tests::Fault::ForgetShot);
-        assert!(catch_unwind(AssertUnwindSafe(|| hand_camera(set))).is_err());
         let set = |v: &mut View| v.fault = Some(super::tests::Fault::RetryCut);
         assert!(catch_unwind(AssertUnwindSafe(|| overlay_retry(set))).is_err());
         for route in 0..2 {
@@ -796,7 +1141,9 @@ mod machine_tests {
 #[cfg(test)]
 mod ordered_tests {
     use super::*;
-    use crate::{components, Data};
+    use crate::Data;
+
+    use crate::components;
 
     #[derive(Clone, Copy, Debug, PartialEq, Data)]
     struct A(u32);

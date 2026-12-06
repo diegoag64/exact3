@@ -25,7 +25,7 @@ export const sourcePathFlags = sysroot => [[homedir(), '/home'], [resolve('.'), 
 import { pageWasm } from '../scripts/artifact.mjs';
 import { optimizeWasm, OPTIMIZER_VERSION, ownCopy, resolveOptimizer } from '../scripts/optimizer.mjs';
 export { optimizeWasm, OPTIMIZER_VERSION, assertOptimizerVersion } from '../scripts/optimizer.mjs';
-import { assertDeviceExports, assertNoDeviceRules } from './tests/devices.mjs';
+import { assertDeviceExports, assertNoDeviceRules, assertOneCallDriver } from './tests/devices.mjs';
 const named = 'fix: pass --toolchain stable or --toolchain nightly-YYYY-MM-DD, or set EXACT_GAME_WEB_TOOLCHAIN to one';
 export function selectToolchain(argv, env) {
   const at = argv.indexOf('--toolchain');
@@ -135,10 +135,10 @@ export function assertKindCeilings(kinds, allow = {}) {
 }
 export const refusalSources = game => [
   ['game/data/src/refusal.rs', 8], ['game/session/src/refusal.rs', 77], ['game/2d/src/refusal.rs', 38],
-  ['game/render-core/src/refusal.rs', 69], ['game/collide/src/refusal.rs', 18], ['game/kinematic/src/refusal.rs', 8],
+  ['game/render-core/src/refusal.rs', 70], ['game/collide/src/refusal.rs', 18], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 45], ['game/replay/src/refusal.rs', 119],
   ['game/store/src/lending.rs', 1], ['game/store/src/refusal.rs', 6], ['game/core/src/scratch.rs', 1], ['game/core/src/present/scopes.rs', 5], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8], ['game/mesh/src/refusal.rs', 1],
-  ['game/core/src/save/migration.rs', 1], ['game/render-core/src/lit.rs', 2],
+  ['game/core/src/save/migration.rs', 2], ['game/render-core/src/lit.rs', 2],
   ['game/core/src/development.rs', 2],
   ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []), ...(game.devices ? [['game/session/src/devices.rs', 11]] : []),
   ...(game.refusals ? [[join(game.dir, game.refusals.file), game.refusals.count]] : []), ['game/audio/src/refusal.rs', 34],
@@ -204,7 +204,6 @@ export function gateSeams(sources, game, sound, assets, bridge = false) {
   for (const kind of Object.keys(bare)) for (const name of names) bare[kind][name] = [sources[name], bare[kind][name]];
   return bare;
 }
-export function assertOneCallDriver(names) { assert.equal(names.filter(name => name.includes('exact_game_session::Session>::call_driver')).length, 1, 'delivery must have one Session call driver'); }
 export function functionKind(name) {
   if (name.includes('alloc::collections::btree')) return 'ordered map';
   if (name.includes('core::slice::sort')) return 'slice sort';
@@ -358,7 +357,7 @@ export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = f
   if (!game.devices || mixer) assertNoDeviceRules(game.name, names);
   if (mixer) return;
   assertDeviceExports(game, WebAssembly.Module.exports(new WebAssembly.Module(bytes)).map(e => e.name));
-  assertOneCallDriver(names);
+  assertOneCallDriver(names, game.name === 'starter-2d');
   if (!WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(e => e.name === 'bridge_new')) assertNoPublicationCode(names);
   if (!Object.values(sidecar).some(name => name.startsWith(POST_LISTS))) assertNoPost(names, bytes);
   if (!heard && !WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(e => e.name === 'messages_attach')) assertNoDeliveryQueue(game.name, names);
@@ -534,7 +533,7 @@ export async function build(argv = process.argv) {
   const heard = assertHeard(game.name, sidecar, exports), bridge = exports.includes('bridge_new');
   if (development) {
     const { names } = functionsOf(inspectWasm(compiler));
-    assertOneCallDriver(names);
+    assertOneCallDriver(names, game.name === 'starter-2d');
     if (!heard && !exports.includes('messages_attach')) assertNoDeliveryQueue(game.name, names);
   }
   const named = await optimizeWasm(sourcePath, development, { check: bytes => assertCompilerLinks(bytes, { game, kind: toolchain.kind, sidecar, heard }) });

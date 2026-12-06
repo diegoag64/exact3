@@ -1,8 +1,38 @@
 //! Deterministic math helpers built strictly on `exact-game-math` (LLP 1183 §1).
 
 use crate::{RigTick, Shot};
-use exact_game_core::{Camera, Curve, Insets, Lens, Rect, Size};
+use exact_game_core::{
+    Camera, Curve, Insets, Lens, Read, Rect, Revision, Size, Tick, WorldInstance,
+};
 use exact_game_math::{acos, floor, powf, sin, tan, Lerp, Pose, Quat, Vec2, Vec3};
+
+/// The world a cached read was made in, at its tick and revision: a rig given
+/// another world whose tick and revision are equal reads that world again.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Sample {
+    world: WorldInstance,
+    tick: Tick,
+    revision: Revision,
+}
+
+impl Sample {
+    pub(crate) fn of(w: &Read, tick: Tick) -> Sample {
+        Sample {
+            world: w.world_instance().clone(),
+            tick,
+            revision: w.revision(),
+        }
+    }
+
+    /// Whether `w` at `tick` is the world state this sample read.
+    pub(crate) fn is(&self, w: &Read, tick: Tick) -> bool {
+        self.world == *w.world_instance() && self.tick == tick && self.revision == w.revision()
+    }
+
+    pub(crate) fn tick(&self) -> Tick {
+        self.tick
+    }
+}
 
 /// Returns the safe rectangle inside a view of `size`, inset by `insets`.
 /// Refuses non-finite or negative view dimensions or insets.
@@ -121,15 +151,19 @@ pub(crate) fn hold_if_empty(
     empty: &mut bool,
     fb: impl FnOnce() -> Camera,
 ) -> Option<Shot> {
-    let (s, r) = (at.size, at.safe);
-    check_ge0(&[s.width, s.height], "view size");
-    check_finite(&[r.x, r.y], "safe rect");
-    check_ge0(&[r.width, r.height], "safe rect");
-    if s.width > 0.0 && s.height > 0.0 && r.width > 0.0 && r.height > 0.0 {
+    if can_frame(at) {
         return None;
     }
     *empty = true;
     Some(Shot::new(*last.get_or_insert_with(fb), false, false))
+}
+
+pub(crate) fn can_frame(at: &RigTick) -> bool {
+    let (s, r) = (at.size, at.safe);
+    check_ge0(&[s.width, s.height], "view size");
+    check_finite(&[r.x, r.y], "safe rect");
+    check_ge0(&[r.width, r.height], "safe rect");
+    s.width > 0.0 && s.height > 0.0 && r.width > 0.0 && r.height > 0.0
 }
 
 /// Returns `[x0, x1, y0, y1]` in NDC (`[-1, 1]`, `+y` up, matching `ViewMath`).
@@ -145,8 +179,12 @@ pub(crate) fn ndc_box(s: Size, r: Rect, m: f32) -> [f32; 4] {
 
 /// Frames the safe rectangle with a depth-independent optical offset.
 pub(crate) fn safe_lens(lens: Lens, s: Size, safe: Rect) -> Lens {
+    lens.with_shift(lens.shift() + safe_shift(s, safe))
+}
+
+pub(crate) fn safe_shift(s: Size, safe: Rect) -> Vec2 {
     let [x0, x1, y0, y1] = ndc_box(s, safe, 0.0);
-    lens.with_shift(lens.shift() + Vec2::new(0.5 * (x0 + x1), 0.5 * (y0 + y1)))
+    Vec2::new(0.5 * (x0 + x1), 0.5 * (y0 + y1))
 }
 
 /// Projects `world` to NDC (`[-1, 1]`, `+y` up); `None` if behind perspective near plane.

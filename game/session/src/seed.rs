@@ -163,4 +163,11 @@ pub enum Seed {
     /// A game's shelf begins at the default bound, not the bound the host set
     /// before it shelved.
     ShelfBoundDefault,
+    /// A timed advance leaves the views settled.
+    TimedViewsSettled,
+    /// A timed advance leaves the clock settled.
+    TimedClockSettled,
+    /// A rebuild takes the new generation and drops the pending commands before
+    /// the renderer accepts the generation.
+    RebuildCommitsFirst,
 }

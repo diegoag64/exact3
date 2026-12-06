@@ -9,7 +9,7 @@ use crate::balance::KINDS;
 use exact_game_3d::{ModelArrival, ModelAssets, Shadows};
 use exact_game_asset::{Catalogue, Kind, Missed, Model, Refused, Shelf};
 use exact_game_core::data::fnv1a;
-use exact_game_render_core::Renderer;
+use exact_game_render_core::{Adding, Renderer};
 use exact_game_session::{refusal, Refusal};
 
 macro_rules! crops {
@@ -124,18 +124,25 @@ fn refused(why: Refused) -> Refusal {
 }
 
 /// Adds the garden's solids, which draw its models from `catalogue`, with the
+/// sun's shadows, to `renderer` directly: [`add_to`] for a host that holds
+/// the renderer itself.
+pub fn add(renderer: &mut Renderer, shelf: &Shelf, catalogue: &[u8]) -> Result<Models, Refusal> {
+    add_to(&mut Adding::new(renderer), shelf, catalogue)
+}
+
+/// Adds the garden's solids, which draw its models from `catalogue`, with the
 /// sun's shadows: what a session shelving the garden's art calls. Refused,
 /// before any producer is added: a catalogue the reader refuses, and one
 /// that lacks a model the garden draws, naming its file.
-pub fn add(renderer: &mut Renderer, shelf: &Shelf, catalogue: &[u8]) -> Result<Models, Refusal> {
-    added(renderer, shelf, catalogue, true)
+pub fn add_to(adding: &mut Adding<'_>, shelf: &Shelf, catalogue: &[u8]) -> Result<Models, Refusal> {
+    added(adding, shelf, catalogue, true)
 }
 
-/// [`add`] that does not check the catalogue holds every model the garden
+/// [`add_to`] that does not check the catalogue holds every model the garden
 /// draws: a seed, for a check to refuse.
 #[doc(hidden)]
 pub fn add_unchecked(
-    renderer: &mut Renderer,
+    renderer: &mut Adding<'_>,
     shelf: &Shelf,
     catalogue: &[u8],
 ) -> Result<Models, Refusal> {
@@ -143,7 +150,7 @@ pub fn add_unchecked(
 }
 
 fn added(
-    renderer: &mut Renderer,
+    renderer: &mut Adding<'_>,
     shelf: &Shelf,
     catalogue: &[u8],
     checked: bool,

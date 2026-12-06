@@ -106,7 +106,7 @@ impl PlayerSettings {
     }
 }
 
-impl Session {
+impl<V: crate::ViewStorage> Session<V> {
     /// Restores player settings before input or a tick is admitted.
     pub fn restore_settings(&mut self, settings: PlayerSettings) -> Result<(), Refusal> {
         let PlayerSettings { bindings, volumes } = settings;

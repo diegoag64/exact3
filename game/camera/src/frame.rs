@@ -3,11 +3,12 @@
 
 use crate::math::{
     basis, check_finite, check_ge0, check_lens, check_pos, check_quat, clamp_f32, hold_if_empty,
-    middle, ndc_box, pose, project_ndc, smooth_f32, smooth_vec3,
+    middle, ndc_box, pose, project_ndc, smooth_f32, smooth_vec3, Sample,
 };
 use crate::{is_fault, rig_impl, seeded_fn, Hook, RigTick, Shot};
+use core::cell::{Cell, RefCell};
 use exact_game_core::{Camera, Lens, Read, Size, Stored, WorldPose};
-use exact_game_math::{tan, Quat, Vec3};
+use exact_game_math::{tan, Quat, Vec2, Vec3};
 
 /// What a frame refuses whose camera a float cannot hold: its points are too far
 /// out for the fit's sums.
@@ -33,17 +34,45 @@ fn count_outside(pts: &[Vec3], cam: &Camera, sz: Size, [x0, x1, y0, y1]: [f32; 4
 struct Motion {
     focus: Option<Vec3>,
     height: Option<f32>,
+    goal: Option<Goal>,
     last: Option<Camera>,
     outside: usize,
     pending_cut: bool,
     was_empty: bool,
 }
 
+#[derive(Clone, Copy)]
+struct Goal {
+    focus: Vec3,
+    height: Option<f32>,
+}
+
+#[derive(Clone, Copy)]
+struct Projection {
+    goal: Goal,
+    focus: Vec3,
+    height: Option<f32>,
+    camera: Camera,
+}
+
+#[derive(Clone, Default)]
+struct Points {
+    sample: Option<Sample>,
+    positions: Vec<Vec3>,
+}
+
+impl Points {
+    fn sampled(&self, w: &Read) -> bool {
+        self.sample.as_ref().is_some_and(|s| s.is(w, w.tick()))
+    }
+}
+
 /// Frames every entity having a chosen component inside the safe rectangle with a margin.
 ///
 /// # Work
-/// Each step queries `(WorldPose, C)` once, reading each target once per step (`== N`
-/// reads for `N` targets).
+/// Collects `(WorldPose, C)` once per world, tick and world revision, reading each
+/// target once. Reframing and stepping share the collection when the world, tick and
+/// revision agree, even when it is empty; a rig given another world collects again.
 ///
 /// # Rest
 /// With stationary targets under half-life `H`:
@@ -66,11 +95,12 @@ pub struct Frame {
     margin: f32,
     limits: (f32, f32),
     half_life: f32,
-    pts: Vec<Vec3>,
+    points: RefCell<Points>,
+    projected: Cell<Option<Projection>>,
     m: Motion,
     h: Hook<Motion>,
     #[cfg(debug_assertions)]
-    reads: u64,
+    reads: Cell<u64>,
 }
 
 impl Frame {
@@ -89,11 +119,12 @@ impl Frame {
             margin: 0.05,
             limits: (min, max),
             half_life: 0.0,
-            pts: Vec::new(),
+            points: RefCell::default(),
+            projected: Cell::new(None),
             m: Motion::default(),
             h: Hook::default(),
             #[cfg(debug_assertions)]
-            reads: 0,
+            reads: Cell::new(0),
         }
     }
 
@@ -140,13 +171,13 @@ impl Frame {
     /// Targets read from the world since creation or last [`Frame::reset_work`].
     #[cfg(debug_assertions)]
     pub fn targets_read(&self) -> u64 {
-        self.reads
+        self.reads.get()
     }
 
     /// Resets the development target-read counter.
     #[cfg(debug_assertions)]
     pub fn reset_work(&mut self) {
-        self.reads = 0;
+        self.reads.set(0);
     }
 
     seeded_fn!();
@@ -159,61 +190,49 @@ impl Frame {
         Camera::new(pose(Vec3::ZERO, self.rot), lens)
     }
 
-    fn fit_ortho(&mut self, ndc: [f32; 4], sz: Size, axes: (Vec3, Vec3, Vec3)) -> (Camera, bool) {
-        let ([x0, x1, y0, y1], (r, u, b), asp, hl) =
-            (ndc, axes, sz.width / sz.height, self.half_life);
+    fn fit_ortho(
+        &self,
+        points: &[Vec3],
+        ndc: [f32; 4],
+        sz: Size,
+        axes: (Vec3, Vec3, Vec3),
+    ) -> (Goal, bool) {
+        let ([x0, x1, y0, y1], (r, u, b), asp) = (ndc, axes, sz.width / sz.height);
         let mut ext = [[f32::INFINITY, f32::NEG_INFINITY]; 3];
-        for &p in &self.pts {
+        for &p in points {
             for (e, v) in ext.iter_mut().zip([r.dot(p), u.dot(p), b.dot(p)]) {
                 *e = [e[0].min(v), e[1].max(v)];
             }
         }
-        let (cx, cy, hx, hy) = (
-            0.5 * (x0 + x1),
-            0.5 * (y0 + y1),
-            0.5 * (x1 - x0),
-            0.5 * (y1 - y0),
-        );
+        let (hx, hy) = (0.5 * (x1 - x0), 0.5 * (y1 - y0));
         let need_h =
             ((ext[0][1] - ext[0][0]) / (hx * asp)).max((ext[1][1] - ext[1][0]) / hy) * (1.0 + 1e-4);
         let want_h = clamp_f32(need_h, self.limits.0, self.limits.1);
         let mid = |i: usize| middle(ext[i][0], ext[i][1]);
         let want_f = r * mid(0) + u * mid(1) + b * mid(2);
         check_finite(&[want_f.x, want_f.y, want_f.z], TOO_FAR);
-        let h = self
-            .m
-            .height
-            .map_or(want_h, |p| smooth_f32(p, want_h, hl, 1e-4));
-        let f = self
-            .m
-            .focus
-            .map_or(want_f, |p| smooth_vec3(p, want_f, hl, 1e-4));
-        (self.m.height, self.m.focus) = (Some(h), Some(f));
-        let cam = Camera::new(
-            pose(f, self.rot),
-            Lens::orthographic(h).with_shift(exact_game_math::Vec2::new(cx, cy)),
-        );
-        let moving = h != want_h || f != want_f;
-        self.m.outside = if !moving && h >= need_h {
-            0
-        } else {
-            count_outside(&self.pts, &cam, sz, ndc)
-        };
-        (cam, moving)
+        (
+            Goal {
+                focus: want_f,
+                height: Some(want_h),
+            },
+            want_h >= need_h,
+        )
     }
 
     fn fit_persp(
-        &mut self,
-        fy: f32,
-        near: f32,
+        &self,
+        projection: (f32, f32),
+        points: &[Vec3],
         ndc: [f32; 4],
         sz: Size,
         axes: (Vec3, Vec3, Vec3),
-    ) -> (Camera, bool) {
+        shift: Vec2,
+    ) -> (Goal, bool) {
+        let (fy, near) = projection;
         let ([x0, x1, y0, y1], (r, u, b)) = (ndc, axes);
         let ky = tan(fy * 0.5);
         let kx = ky * (sz.width / sz.height);
-        let shift = exact_game_math::Vec2::new(0.5 * (x0 + x1), 0.5 * (y0 + y1));
         let (ax0, ax1, ay0, ay1) = (
             (x0 - shift.x) * kx,
             (x1 - shift.x) * kx,
@@ -223,7 +242,7 @@ impl Frame {
         let (inf, ninf) = (f32::INFINITY, f32::NEG_INFINITY);
         let mut m = [ninf, inf, ninf, inf];
         let (mut b0, mut b1) = (inf, ninf);
-        for &p in &self.pts {
+        for &p in points {
             let (pr, pu, pb) = (r.dot(p), u.dot(p), b.dot(p));
             m[0] = m[0].max(pr + ax1 * pb);
             m[1] = m[1].min(pr + ax0 * pb);
@@ -244,28 +263,58 @@ impl Frame {
         };
         let cr = middle(m[0] - ax1 * cb, m[1] - ax0 * cb);
         let cu = middle(m[2] - ay1 * cb, m[3] - ay0 * cb);
-        let (want, hl) = (r * cr + u * cu + b * cb, self.half_life);
+        let want = r * cr + u * cu + b * cb;
         check_finite(&[want.x, want.y, want.z], TOO_FAR);
-        let pos = self
-            .m
-            .focus
-            .map_or(want, |p| smooth_vec3(p, want, hl, 1e-4));
-        self.m.focus = Some(pos);
-        let cam = Camera::new(
-            pose(pos, self.rot),
-            Lens::perspective(fy, near).with_shift(shift),
-        );
-        let moving = pos != want;
-        self.m.outside = if !moving && cb > cb_min {
-            0
+        (
+            Goal {
+                focus: want,
+                height: None,
+            },
+            cb > cb_min,
+        )
+    }
+
+    fn fit(&self, at: &RigTick, points: &[Vec3]) -> (Goal, Vec2, [f32; 4], bool) {
+        let rect = if is_fault!(self, FrameWholeView) {
+            crate::safe_rect(at.size, exact_game_core::Insets::default())
         } else {
-            count_outside(&self.pts, &cam, sz, ndc)
+            at.safe
         };
-        (cam, moving)
+        let (ndc, axes) = (ndc_box(at.size, rect, self.margin), basis(self.rot));
+        let [x0, x1, y0, y1] = ndc;
+        let shift = Vec2::new(0.5 * (x0 + x1), 0.5 * (y0 + y1));
+        let (goal, fits) = match self.lens {
+            Lens::Orthographic { .. } => self.fit_ortho(points, ndc, at.size, axes),
+            Lens::Perspective { fov_y, near, .. } => {
+                self.fit_persp((fov_y, near), points, ndc, at.size, axes, shift)
+            }
+            other => crate::refusal::frame_lens(other),
+        };
+        (goal, shift, ndc, fits)
+    }
+
+    fn camera(&self, focus: Vec3, height: Option<f32>, shift: Vec2) -> Camera {
+        let lens = height
+            .map_or(self.lens, Lens::orthographic)
+            .with_shift(shift);
+        Camera::new(pose(focus, self.rot), lens)
+    }
+
+    fn sample_points(&self, w: &Read, points: &mut Points) {
+        let _reads = (self.collect)(w, &mut points.positions);
+        points.sample = Some(Sample::of(w, w.tick()));
+        #[cfg(debug_assertions)]
+        self.reads.set(self.reads.get() + _reads);
     }
 
     fn step_inner(&mut self, w: &Read, at: &RigTick) -> Shot {
         let fb = self.fallback();
+        if let Some(projected) = self.projected.take() {
+            self.m.focus = Some(projected.focus);
+            self.m.height = projected.height;
+            self.m.goal = Some(projected.goal);
+            self.m.last = Some(projected.camera);
+        }
         if let Some(held) = hold_if_empty(at, &mut self.m.last, &mut self.m.was_empty, || fb) {
             return held;
         }
@@ -279,36 +328,107 @@ impl Frame {
                 return self.h.shot(cam, cut, false);
             }
         }
-        let _reads = (self.collect)(w, &mut self.pts);
-        #[cfg(debug_assertions)]
-        {
-            self.reads += _reads;
-            if is_fault!(self, FrameWalksTwice) {
-                self.reads += (self.collect)(w, &mut self.pts);
-            }
+        let mut points = self.points.borrow_mut();
+        if !points.sampled(w) {
+            self.sample_points(w, &mut points);
         }
-        if self.pts.is_empty() {
+        #[cfg(debug_assertions)]
+        if is_fault!(self, FrameWalksTwice) {
+            self.sample_points(w, &mut points);
+        }
+        if points.positions.is_empty() {
             self.m.outside = 0;
             return Shot::new(self.m.last.unwrap_or(fb), cut, false);
         }
-        let rect = if is_fault!(self, FrameWholeView) {
-            crate::safe_rect(at.size, exact_game_core::Insets::default())
+        let (goal, shift, ndc, fits) = self.fit(at, &points.positions);
+        let hl = self.half_life;
+        let focus = self
+            .m
+            .focus
+            .map_or(goal.focus, |p| smooth_vec3(p, goal.focus, hl, 1e-4));
+        let height = goal.height.map(|want| {
+            self.m
+                .height
+                .map_or(want, |p| smooth_f32(p, want, hl, 1e-4))
+        });
+        let cam = self.camera(focus, height, shift);
+        let moving = focus != goal.focus || height != goal.height;
+        self.m.outside = if !moving && fits {
+            0
         } else {
-            at.safe
+            count_outside(&points.positions, &cam, at.size, ndc)
         };
-        let (ndc, axes) = (ndc_box(at.size, rect, self.margin), basis(self.rot));
-        let (cam, moving) = match self.lens {
-            Lens::Orthographic { .. } => self.fit_ortho(ndc, at.size, axes),
-            Lens::Perspective { fov_y, near, .. } => {
-                self.fit_persp(fov_y, near, ndc, at.size, axes)
-            }
-            other => crate::refusal::frame_lens(other),
-        };
+        (self.m.focus, self.m.height, self.m.goal) = (Some(focus), height, Some(goal));
         self.m.last = Some(cam);
         self.h.shot(cam, cut, moving)
     }
 
+    fn reframe_inner(&self, w: &Read, at: &RigTick) -> Option<Camera> {
+        self.reframe_projection(w, at).map(|p| p.camera)
+    }
+
+    /// The projected shot moves while the stepped lag does. With no target left
+    /// the shown camera rests, so a paused view asks for no further frame.
+    fn reframe_shot_inner(&self, w: &Read, at: &RigTick, previous: Shot) -> Shot {
+        match self.reframe_projection(w, at) {
+            Some(p) => {
+                let moving = p.focus != p.goal.focus || p.height != p.goal.height;
+                self.h.shot(p.camera, previous.cut, moving)
+            }
+            None => Shot::new(previous.camera, previous.cut, false),
+        }
+    }
+
+    fn reframe_projection(&self, w: &Read, at: &RigTick) -> Option<Projection> {
+        let mut points = self.points.borrow_mut();
+        let sample = (!points.sampled(w)).then(|| {
+            let mut sample = Points::default();
+            self.sample_points(w, &mut sample);
+            sample
+        });
+        let projection = self.project(at, &sample.as_ref().unwrap_or(&points).positions);
+        if let Some(sample) = sample {
+            *points = sample;
+        }
+        if let Some(p) = projection {
+            self.projected.set(Some(p));
+        }
+        projection
+    }
+
+    fn project(&self, at: &RigTick, positions: &[Vec3]) -> Option<Projection> {
+        if positions.is_empty() {
+            return None;
+        }
+        let (goal, shift, _, _) = self.fit(at, positions);
+        // Every resize of this tick projects the same lag from its stepped fit.
+        let focus = self
+            .m
+            .focus
+            .zip(self.m.goal)
+            .map_or(goal.focus, |(now, previous)| {
+                goal.focus + (now - previous.focus)
+            });
+        let height = goal.height.map(|height| {
+            let lag = self
+                .m
+                .height
+                .zip(self.m.goal.and_then(|previous| previous.height))
+                .map_or(0.0, |(now, want)| now - want);
+            clamp_f32(height + lag, self.limits.0, self.limits.1)
+        });
+        let camera = self.camera(focus, height, shift);
+        Some(Projection {
+            goal,
+            focus,
+            height,
+            camera,
+        })
+    }
+
     fn cut_inner(&mut self) {
+        self.projected.set(None);
+        self.points.get_mut().sample = None;
         if is_fault!(self, CutSkipsReset) {
             (self.m.focus, self.m.height) = (None, None);
         } else {
@@ -318,7 +438,7 @@ impl Frame {
     }
 }
 
-rig_impl!(Frame);
+rig_impl!(Frame, reframe_shot_inner);
 
 #[cfg(all(test, debug_assertions))]
 mod tests {

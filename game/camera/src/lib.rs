@@ -40,6 +40,8 @@ mod follow;
 mod frame;
 mod math;
 mod orbit;
+#[cfg(test)]
+mod reframing_tests;
 mod refusal;
 mod shake;
 
@@ -51,8 +53,53 @@ pub use math::{look_rotation, safe_rect};
 pub use orbit::{Clearance, Orbit};
 pub use shake::Shake;
 
+use core::cell::Cell;
 use exact_game_core::Camera;
 pub use exact_game_core::{Rig, RigTick, Shot};
+
+#[derive(Clone)]
+struct Framed<R> {
+    rig: R,
+    shot: Cell<Option<Shot>>,
+}
+
+impl<R: Rig> Framed<R> {
+    fn new(rig: R) -> Self {
+        Self {
+            rig,
+            shot: Cell::new(None),
+        }
+    }
+
+    fn step(&mut self, w: &exact_game_core::Read, at: &RigTick) -> Shot {
+        let shot = self.rig.step(w, at);
+        self.shot.set(Some(shot));
+        shot
+    }
+
+    fn reframe(&self, w: &exact_game_core::Read, at: &RigTick) -> Option<Camera> {
+        self.project(w, at).map(|shot| shot.camera)
+    }
+
+    fn project(&self, w: &exact_game_core::Read, at: &RigTick) -> Option<Shot> {
+        let shot = if let Some(previous) = self.shot.get() {
+            self.rig.reframe_shot(w, at, previous)
+        } else {
+            // An unstepped child still reports the motion of what it projects.
+            let camera = self.rig.reframe(w, at)?;
+            self.rig
+                .reframe_shot(w, at, Shot::new(camera, false, false))
+        };
+        shot.camera.lens.validate();
+        self.shot.set(Some(shot));
+        Some(shot)
+    }
+
+    fn cut(&mut self) {
+        self.rig.cut();
+        self.shot.set(None);
+    }
+}
 
 /// Seeded faults used by tests to verify that checks refuse broken behaviour.
 #[cfg(debug_assertions)]
@@ -178,7 +225,7 @@ macro_rules! seeded_fn {
     };
 }
 macro_rules! rig_impl {
-    ($T:ty) => {
+    ($T:ty $(, $shot:ident)?) => {
         impl crate::Rig for $T {
             fn step(&mut self, w: &exact_game_core::Read, at: &crate::RigTick) -> crate::Shot {
                 self.h.pull(&mut self.m);
@@ -186,6 +233,31 @@ macro_rules! rig_impl {
                 self.h.push(&self.m);
                 s
             }
+            fn reframe(
+                &self,
+                w: &exact_game_core::Read,
+                at: &crate::RigTick,
+            ) -> Option<exact_game_core::Camera> {
+                if crate::math::can_frame(at) {
+                    self.reframe_inner(w, at)
+                } else {
+                    None
+                }
+            }
+            $(
+                fn reframe_shot(
+                    &self,
+                    w: &exact_game_core::Read,
+                    at: &crate::RigTick,
+                    previous: crate::Shot,
+                ) -> crate::Shot {
+                    if crate::math::can_frame(at) {
+                        self.$shot(w, at, previous)
+                    } else {
+                        previous
+                    }
+                }
+            )?
             fn cut(&mut self) {
                 self.h.pull(&mut self.m);
                 self.cut_inner();

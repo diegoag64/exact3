@@ -16,13 +16,36 @@ export const DEVICE_RULES = [
   /^<?exact_game_session::devices::/,
   // A value of theirs that a page drops is theirs too.
   /^core::ptr::drop_(?:glue|in_place)::<exact_game_(?:input|session::devices)::/,
-  /<exact_game_session::Session>::(?:devices|device|rebind|held|resume|binding_visits|rules|rules_ref|stamp|admit|pointer)$/,
+  /^<exact_game_session::Session(?:<.*>)?>::(?:devices(?:_with_wheel)?|device(?:_epoch|_bindings)?|rebind(?:_with|_seeded_refusal)?|held|resume|binding_visits|rules(?:_ref)?|stamp|admit|pointer|wants_pointer|wheel_(?:pixels|scaled)|travel|control|ray|settings_bindings)(?:::|$)/,
 ];
 
 /** Refuses a page whose wasm links any of the device rules. */
 export function assertNoDeviceRules(game, names) {
   const found = names.filter(name => DEVICE_RULES.some(rule => rule.test(name)));
   assert.deepEqual(found, [], `${game} takes no device events and its wasm links the device rules (${found.length} functions); fix: reach them only through Session::devices, from a host that takes device events`);
+}
+
+export function assertOneCallDriver(names, singleView = false) {
+  const drivers = names.filter(name => /^<exact_game_session::Session(?:<.*>)?>::call_driver$/.test(name));
+  if (singleView) {
+    assert.deepEqual(drivers, ['<exact_game_session::Session<()>>::call_driver'], 'delivery must have one single-view Session call driver');
+    // The index's path anywhere in a name, as a whole token: its methods, and the
+    // drop of any value that holds one (a box, an option of a box).
+    const index = names.filter(name => /(?<!\w)exact_game_session::views::ViewIndex(?!\w)/.test(name));
+    assert.deepEqual(index, [], 'single-view delivery links ViewIndex');
+    const variants = names.filter(name => /^<?exact_game_render_core::gpu::Gpu(?:::|>::)(?:prepare_variant|variant)(?:::|$)/.test(name)
+      || /^exact_game_render_core::producer::variant_index(?:::|$)/.test(name));
+    assert.deepEqual(variants, [], 'single-view delivery links renderer variants');
+    // The tracking of which views draw each world geometry, which a host installs
+    // once a second view is attached: its types' own functions, the method that
+    // installs it, and the drop of any value that holds one. A library function
+    // merely instantiated for one of its types is not matched (see above).
+    const tracked = '(?<!\\w)exact_game_render_core::records::World(?:Views|Users)(?!\\w)';
+    const tracking = names.filter(name => new RegExp(`^<?${tracked}`).test(name)
+      || new RegExp(`^core::ptr::drop_(?:glue|in_place)::<.*${tracked}`).test(name)
+      || /^<exact_game_render_core::renderer::Renderer>::track_view_geometry(?!\w)/.test(name));
+    assert.deepEqual(tracking, [], 'single-view delivery links view geometry tracking');
+  } else assert.equal(drivers.length, 1, 'delivery must have one Session call driver');
 }
 
 /** The exports a page that plays by its bindings has, and no other page has. */

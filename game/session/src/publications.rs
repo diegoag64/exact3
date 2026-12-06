@@ -107,7 +107,7 @@ impl PublicationReader {
         )
     }
 }
-impl Session {
+impl<V: crate::ViewStorage> Session<V> {
     /// Attaches an independent reader whose first take includes every current value.
     pub fn publications(&self) -> PublicationReader {
         PublicationReader::default()

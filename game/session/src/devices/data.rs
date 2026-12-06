@@ -195,7 +195,7 @@ pub(super) fn digest(bindings: &Bindings) -> u64 {
     hash.finish()
 }
 
-impl Session {
+impl<V: crate::ViewStorage> Session<V> {
     /// The bindings the hub has visited since the rules were installed, in a
     /// development build: the work its events cost.
     #[cfg(debug_assertions)]

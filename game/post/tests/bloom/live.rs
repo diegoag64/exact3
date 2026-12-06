@@ -2,7 +2,7 @@
 use super::patch;
 
 use exact_game_core::{Settings, Size};
-use exact_gpu_device::{Command, Format, Frame, Handle, Kind, PresentTarget, TextureDesc};
+use exact_gpu_device::{Command, Frame, Handle, Kind, PresentTarget, TextureDesc};
 use std::collections::BTreeMap;
 
 #[derive(Default, Clone)]
@@ -90,7 +90,8 @@ fn live_bytes_follow_resize_and_removal() {
                 .iter()
                 .find_map(|c| match c {
                     Command::CreateTexture(_, d)
-                        if d.size.width == size[0] && d.format == Format::Rgba16Float =>
+                        if d.size.width == size[0]
+                            && d.format == exact_gpu_device::Format::Rgba16Float =>
                     {
                         Some(d.clone())
                     }

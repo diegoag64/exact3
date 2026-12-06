@@ -12,9 +12,9 @@ use crate::mirror::Mirror;
 #[path = "spatial/store.rs"]
 mod spatial_store;
 use crate::order::{Chunks, List, Observer, CHUNK};
-use crate::poses::{Instances, Scope, ScopeKey};
+use crate::poses::{Instances, Scope, ScopeKey, ViewKey};
 use crate::producer::{Draw, PayloadId, PoseRange};
-use crate::renderer::RenderFault;
+use crate::renderer::{RenderCounters, RenderFault};
 use exact_game_core::data::{KeyMap, KeySet, OrderedMap};
 use exact_game_core::{math::Pose, Owner};
 use exact_gpu_device::VertexFormat;
@@ -147,9 +147,305 @@ pub(crate) fn bytes_of(format: VertexFormat) -> u64 {
     }
 }
 
+/// The views whose last frames drew one geometry from the world scope: one
+/// inline, and a set only while two or more do.
+pub(crate) enum WorldUsers {
+    Empty,
+    One(ViewKey),
+    Many(KeySet<ViewKey>),
+}
+
+impl WorldUsers {
+    fn insert(&mut self, view: ViewKey, _counters: &mut RenderCounters) {
+        match self {
+            Self::Empty => *self = Self::One(view),
+            Self::One(one) if *one == view => {}
+            Self::One(one) => {
+                let mut views = KeySet::new();
+                views.insert(*one);
+                views.insert(view);
+                *self = Self::Many(views);
+                #[cfg(debug_assertions)]
+                {
+                    _counters.geometry_user_set_ops += 2;
+                    _counters.geometry_user_sets[0] += 1;
+                }
+            }
+            Self::Many(views) => {
+                views.insert(view);
+                #[cfg(debug_assertions)]
+                {
+                    _counters.geometry_user_set_ops += 1;
+                }
+            }
+        }
+    }
+
+    /// Removes `view`; a set left with one view or none gives way to it, unless
+    /// `keep` (a seeded fault).
+    fn remove(&mut self, view: ViewKey, keep: bool, _counters: &mut RenderCounters) {
+        match self {
+            Self::One(one) if *one == view => *self = Self::Empty,
+            Self::Many(views) => {
+                views.remove(view);
+                #[cfg(debug_assertions)]
+                {
+                    _counters.geometry_user_set_ops += 1;
+                }
+                if views.len() < 2 && !keep {
+                    let rest = views.iter().next();
+                    *self = rest.map_or(Self::Empty, Self::One);
+                    #[cfg(debug_assertions)]
+                    {
+                        _counters.geometry_user_sets[1] += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = ViewKey> + '_ {
+        let (one, many) = match self {
+            Self::Empty => (None, None),
+            Self::One(view) => (Some(*view), None),
+            Self::Many(views) => (None, Some(views)),
+        };
+        one.into_iter()
+            .chain(many.into_iter().flat_map(KeySet::iter))
+    }
+}
+
+/// Which views' last frames drew each world-scope geometry. A host installs it
+/// once a second view draws ([`crate::Renderer::track_view_geometry`]); until
+/// then a rewrite wakes the world scope. Scheduled frames of one view, and plain
+/// frames once a host that can seat a second view asks
+/// ([`crate::Renderer::record_view_geometry`]), record what they drew in it,
+/// with no set operation; a renderer that draws only plain frames of one view
+/// for a host that never asks links none of it.
+pub(crate) trait GeometryViews {
+    /// Sets the world geometries `view`'s frame draws in `planned`: each
+    /// geometry it gained or lost changes once, whatever passes draw it.
+    fn update(
+        &mut self,
+        view: ViewKey,
+        planned: &[Vec<crate::frame::Plan>],
+        faults: [bool; 2],
+        counters: &mut RenderCounters,
+    );
+    /// Drops `view` from every geometry it drew.
+    fn forget(&mut self, view: ViewKey, keep: bool, counters: &mut RenderCounters);
+    /// Wakes each view whose last frame drew one of `producer`'s geometries.
+    fn wake(&self, producer: u32, geometry: u32, shared: &mut KeySet<ScopeKey>);
+    /// Whether rewrites wake only the views that drew them.
+    fn tracking(&self) -> bool;
+    /// The world geometries `view`'s last frame drew, if one was recorded.
+    fn drawn(&self, view: ViewKey) -> Option<&[(u32, u32)]>;
+}
+
+/// [`GeometryViews`]: each view's distinct world geometries, in order, and each
+/// geometry's users. Bounded by the attached views and registered geometries.
+#[derive(Default)]
+struct WorldViews {
+    drawn: KeyMap<ViewKey, Vec<(u32, u32)>>,
+    users: Vec<Vec<WorldUsers>>,
+    /// The list a frame builds, kept for its room.
+    scratch: Vec<(u32, u32)>,
+    /// Until tracking starts, frames record only what they drew, with no set
+    /// operation, and a rewrite wakes the world scope.
+    tracking: bool,
+}
+
+impl WorldViews {
+    fn users(&mut self, (producer, geometry): (u32, u32)) -> &mut WorldUsers {
+        let (producer, geometry) = (producer as usize, geometry as usize);
+        if self.users.len() <= producer {
+            self.users.resize_with(producer + 1, Vec::new);
+        }
+        let row = &mut self.users[producer];
+        if row.len() <= geometry {
+            row.resize_with(geometry + 1, || WorldUsers::Empty);
+        }
+        &mut row[geometry]
+    }
+}
+
+impl GeometryViews for WorldViews {
+    fn update(
+        &mut self,
+        view: ViewKey,
+        planned: &[Vec<crate::frame::Plan>],
+        [rebuild, keep]: [bool; 2],
+        counters: &mut RenderCounters,
+    ) {
+        let mut now = std::mem::take(&mut self.scratch);
+        now.clear();
+        for plan in planned.iter().flatten() {
+            let world = plan.batches.iter().filter(|batch| {
+                batch.emits() && batch.geometry != u32::MAX && batch.scope.is_none()
+            });
+            now.extend(world.map(|batch| (plan.producer as u32, batch.geometry)));
+        }
+        now.sort_unstable();
+        now.dedup();
+        let old = self.drawn.remove(view).unwrap_or_default();
+        if !self.tracking {
+            self.drawn.set(view, now);
+            self.scratch = old;
+            return;
+        }
+        let (mut a, mut b) = (0, 0);
+        while a < old.len() || b < now.len() {
+            #[cfg(debug_assertions)]
+            {
+                counters.geometry_user_visits += 1;
+            }
+            match (old.get(a), now.get(b)) {
+                (Some(was), Some(is)) if was == is => {
+                    if rebuild {
+                        self.users(*was).remove(view, keep, counters);
+                        self.users(*was).insert(view, counters);
+                    }
+                    (a, b) = (a + 1, b + 1);
+                }
+                (Some(was), is) if is.is_none_or(|is| was < is) => {
+                    self.users(*was).remove(view, keep, counters);
+                    a += 1;
+                }
+                (_, is) => {
+                    self.users(*is.expect("one list has an entry"))
+                        .insert(view, counters);
+                    b += 1;
+                }
+            }
+        }
+        self.drawn.set(view, now);
+        self.scratch = old;
+    }
+
+    fn forget(&mut self, view: ViewKey, keep: bool, counters: &mut RenderCounters) {
+        let drawn = self.drawn.remove(view).unwrap_or_default();
+        if !self.tracking {
+            return;
+        }
+        for drawn in drawn {
+            #[cfg(debug_assertions)]
+            {
+                counters.geometry_user_visits += 1;
+            }
+            self.users(drawn).remove(view, keep, counters);
+        }
+    }
+
+    fn wake(&self, producer: u32, geometry: u32, shared: &mut KeySet<ScopeKey>) {
+        if !self.tracking {
+            shared.insert(ScopeKey(None));
+            return;
+        }
+        let users = self.users.get(producer as usize);
+        let users = users.and_then(|row| row.get(geometry as usize));
+        shared.extend(
+            users
+                .into_iter()
+                .flat_map(WorldUsers::iter)
+                .map(|view| ScopeKey(Some(view.0))),
+        );
+    }
+
+    fn tracking(&self) -> bool {
+        self.tracking
+    }
+
+    fn drawn(&self, view: ViewKey) -> Option<&[(u32, u32)]> {
+        self.drawn.get(view).map(Vec::as_slice)
+    }
+}
+
+/// Wakes the views whose last frames drew a producer's world geometry; untracked,
+/// the world scope, which one view draws.
+pub(crate) fn wake_world(
+    views: Option<&dyn GeometryViews>,
+    (producer, geometry): (u32, u32),
+    shared: &mut KeySet<ScopeKey>,
+) {
+    match views {
+        Some(views) => views.wake(producer, geometry, shared),
+        None => {
+            shared.insert(ScopeKey(None));
+        }
+    }
+}
+
+impl crate::Renderer {
+    /// [`crate::Renderer::new`] for a host that seats one view: its plain
+    /// frames record nothing, so it links no geometry-user tracking.
+    pub fn single(
+        capabilities: exact_gpu_device::Capabilities,
+        generation: u32,
+        identity: u64,
+    ) -> crate::Renderer {
+        let plain = Some(&crate::frame::PLAIN);
+        Self::empty(capabilities, generation, identity, plain)
+    }
+
+    /// Records the world geometries each frame draws, plain or scheduled,
+    /// without tracking users, so tracking started later begins from them.
+    /// [`crate::Renderer::new`] and [`crate::Renderer::frame_scheduled`] call
+    /// it; a host that seats a second view on a single renderer calls it first.
+    #[doc(hidden)]
+    pub fn record_view_geometry(&mut self) {
+        if self.world_views.is_none() {
+            self.world_views = Some(Box::<WorldViews>::default());
+        }
+    }
+
+    pub(crate) fn tracks_view_geometry(&self) -> bool {
+        self.world_views
+            .as_ref()
+            .is_some_and(|views| views.tracking())
+    }
+
+    /// Tracks which views draw each world geometry, so a rewrite of one wakes
+    /// only those views. A host that draws plain frames calls it once a second
+    /// view is attached; [`crate::Renderer::frame_scheduled`] calls it once two
+    /// views are seated. A seated view whose last frame was recorded counts as
+    /// drawing what that frame drew; any other counts as drawing every geometry
+    /// until its next frame.
+    #[doc(hidden)]
+    pub fn track_view_geometry(&mut self) {
+        if self.tracks_view_geometry() {
+            return;
+        }
+        let recorded = self.world_views.take();
+        let recorded = recorded.filter(|_| !self.fault(RenderFault::TrackingFromEveryGeometry));
+        let mut views = WorldViews {
+            tracking: true,
+            ..WorldViews::default()
+        };
+        let all: Vec<(u32, u32)> = (self.slots.iter().enumerate())
+            .flat_map(|(p, slot)| {
+                (0..slot.registered.geometry.len() as u32).map(move |g| (p as u32, g))
+            })
+            .collect();
+        for seat in self.seats.keys() {
+            let drawn = recorded.as_ref().and_then(|recorded| recorded.drawn(seat));
+            let drawn = drawn.map_or_else(|| all.clone(), <[_]>::to_vec);
+            for &geometry in &drawn {
+                #[cfg(debug_assertions)]
+                {
+                    self.counters.geometry_user_visits += 1;
+                }
+                views.users(geometry).insert(seat, &mut self.counters);
+            }
+            views.drawn.set(seat, drawn);
+        }
+        self.world_views = Some(Box::new(views));
+    }
+}
+
 /// Vertices a producer registered, and the indices that draw them.
 pub(crate) struct Geometry {
-    /// Bounded by the world's scope plus the renderer's attached views.
+    /// Overlay scopes with a batch that draws this geometry.
     pub scopes: KeySet<ScopeKey>,
     pub layout: Vec<VertexFormat>,
     pub vertices: Mirror,
@@ -516,20 +812,55 @@ impl Store {
         Some(self.rows[index as usize].as_ref()?.record)
     }
 
-    /// The keys of a scope's records, in key order. Inlined, so a caller that
-    /// names a view links no walk of the world's chains.
-    #[inline(always)]
+    /// The keys of a scope's records, in key order, for development checks.
+    #[cfg(debug_assertions)]
     pub fn keys(&self, scope: Scope) -> Vec<Key> {
-        let mut keys = match scope {
-            None => self.chained_keys(),
-            Some(_) => Vec::new(),
-        };
-        keys.extend(self.keys.keys().filter(|key| key.0 == scope).cloned());
+        match scope {
+            None => {
+                let mut keys = self.chained_keys();
+                keys.extend(self.keys.keys().filter(|key| key.0.is_none()).cloned());
+                keys
+            }
+            Some(view) => self.view_keys(view, false, &mut 0),
+        }
+    }
+
+    /// The keys of a view's overlay, in key order: one range of the index,
+    /// counting each key visited. `walk` visits every key (a seeded fault).
+    pub fn view_keys(
+        &self,
+        view: exact_game_core::ViewId,
+        walk: bool,
+        visits: &mut u64,
+    ) -> Vec<Key> {
+        let scope = Some(view);
+        #[cfg(debug_assertions)]
+        if walk {
+            *visits += self.keys.len() as u64;
+            return self
+                .keys
+                .keys()
+                .filter(|key| key.0 == scope)
+                .cloned()
+                .collect();
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = walk;
+        let mut keys = Vec::new();
+        let first = (scope, Owner::Entity(exact_game_core::Entity::default()), 0);
+        for (key, _) in self.keys.range_from(&first) {
+            *visits += 1;
+            if key.0 != scope {
+                break;
+            }
+            keys.push(key.clone());
+        }
         keys
     }
 
     /// The world's records of entities, chained from their entity indexes: they
     /// come before its instances.
+    #[cfg(debug_assertions)]
     fn chained_keys(&self) -> Vec<Key> {
         let mut keys = Vec::new();
         let chained = !self.seeded(RenderFault::KeysFromMap);

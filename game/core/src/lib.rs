@@ -233,7 +233,7 @@ pub use present::{
     GlobalOut, Instance, Key, Out, Present, PresentFault, PresentMismatch, PresentReport,
     PresentSeed, PresentWork, Settings,
 };
-pub use read::Read;
+pub use read::{Read, WorldInstance};
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use registry::ContentFault;

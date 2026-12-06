@@ -317,6 +317,32 @@ fn the_page_delivers_the_window_callback_table_to_the_tick() {
 fn split_wheel_pixels_reach_both_hosts_across_ticks_load_and_rewind() {
     use exact_game_core::{InputKind, Player};
     use exact_game_native::{Event, World};
+    use exact_game_session::{Session, ViewStorage};
+
+    fn rewind(s: &mut Session<impl ViewStorage>) {
+        s.hold().unwrap();
+        s.device(exact_game_session::DeviceEvent::Wheel([0.0, 9.0]))
+            .unwrap();
+        s.rewind().unwrap();
+    }
+
+    fn direction(s: &mut Session<impl ViewStorage>) -> Vec<i32> {
+        let _record = s.read(|sim| sim.record_inputs()).unwrap();
+        s.advance(1).unwrap();
+        s.read(|sim| {
+            sim.inputs_queued(0)
+                .unwrap()
+                .into_iter()
+                .filter_map(|(_, e)| match e.kind {
+                    InputKind::Pressed(n) if n == "next" => Some(1),
+                    InputKind::Pressed(n) if n == "previous" => Some(-1),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap()
+    }
+
     let cases = include_str!("../../../session/tests/fixtures/wheel-travel.txt");
     for row in cases.lines().filter(|s| !s.starts_with('#')) {
         let mut fields = row.split('|').map(str::trim);
@@ -359,12 +385,8 @@ fn split_wheel_pixels_reach_both_hosts_across_ticks_load_and_rewind() {
                             window.session.load(&world).unwrap();
                         }
                         "rewind" => {
-                            for s in [p.shared(), &mut window.session] {
-                                s.hold().unwrap();
-                                s.device(exact_game_session::DeviceEvent::Wheel([0.0, 9.0]))
-                                    .unwrap();
-                                s.rewind().unwrap();
-                            }
+                            rewind(p.shared());
+                            rewind(&mut window.session);
                         }
                         _ => {}
                     }
@@ -372,22 +394,7 @@ fn split_wheel_pixels_reach_both_hosts_across_ticks_load_and_rewind() {
                     window.apply(Event::PointerLock(true)).unwrap();
                 }
             }
-            for s in [p.shared(), &mut window.session] {
-                let _record = s.read(|sim| sim.record_inputs()).unwrap();
-                s.advance(1).unwrap();
-                let actual = s
-                    .read(|sim| {
-                        sim.inputs_queued(0)
-                            .unwrap()
-                            .into_iter()
-                            .filter_map(|(_, e)| match e.kind {
-                                InputKind::Pressed(n) if n == "next" => Some(1),
-                                InputKind::Pressed(n) if n == "previous" => Some(-1),
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap();
+            for actual in [direction(p.shared()), direction(&mut window.session)] {
                 assert_eq!(
                     actual,
                     if expected == 0 || (history != "live" && parts[0].iter().any(|n| *n != 0.0)) {

@@ -8,18 +8,24 @@
 pub use crate::batch::{Batch, Pass};
 pub(crate) use crate::batch::{CheckedBatch, TargetFilter};
 use crate::frame::ScheduledPass;
-use crate::pixel::{install_pixel, PixelConfig, PixelInit, UniformWrite};
+use crate::pixel::install_pixel;
+use crate::pixel::{PixelConfig, PixelInit, UniformWrite};
 use crate::poses::{Instances, Scope, ScopeKey};
 use crate::records::{Geometry, Record, Store};
 pub use crate::report::{Placed, Posed, Rejected, Reported, Seen};
 pub(crate) use crate::rows::{LookRow, Rows};
 use crate::view::ViewMath;
-use crate::RenderCounters;
 use exact_game_core::data::KeySet;
 use exact_game_core::math::Pose;
 use exact_game_core::{Look, Looks, Owner, ViewId};
 use exact_gpu_device::{AddressMode, Compare, Filter, Format, SamplerDesc, VertexFormat};
 use std::borrow::Cow;
+
+pub(crate) fn variant_index(
+    (samples, without_depth): (exact_gpu_device::SampleCount, bool),
+) -> usize {
+    2 * usize::from(without_depth) + usize::from(samples != exact_gpu_device::SampleCount::One)
+}
 
 /// A producer's one view-wide pixel grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,8 +198,8 @@ pub struct Pipeline {
     /// Each texture of an earlier pass it samples: its binding in
     /// [`INPUT_GROUP`], the name the schedule gave the texture, and its kind.
     pub samples: Vec<(u32, &'static str, Sampled)>,
-    /// Whether it draws into a [`crate::LINEAR_FORMAT`] target rather than one of
-    /// [`crate::TARGET_FORMAT`].
+    /// Whether it draws into a [`crate::LINEAR_FORMAT`] target instead of the
+    /// renderer's encoded target format.
     pub linear: bool,
     /// Whether back-facing triangles are discarded.
     pub cull_back: bool,
@@ -288,6 +294,10 @@ impl Pipeline {
     pub fn depth_write(mut self, write: bool) -> Pipeline {
         self.depth_write = write;
         self
+    }
+
+    pub(crate) fn writes_depth(&self, dry_depth_pass: bool) -> bool {
+        self.depth_write && !(self.role == Role::DepthOnly && dry_depth_pass)
     }
 
     /// Samples the texture a schedule names `texture`, at `binding` of
@@ -1181,7 +1191,7 @@ pub struct Records<'a> {
     pub(crate) scope: Scope,
     pub(crate) poses: &'a mut Instances,
     pub(crate) geometry: &'a mut [Geometry],
-    pub(crate) counters: &'a mut RenderCounters,
+    pub(crate) counters: &'a mut crate::RenderCounters,
     pub(crate) producer: &'static str,
     pub(crate) owner: u32,
     pub(crate) renderer: u64,
@@ -1190,6 +1200,8 @@ pub struct Records<'a> {
     /// Scopes whose referenced allocations changed.
     /// Bounded by the world's scope plus the renderer's attached views.
     pub(crate) shared: &'a mut KeySet<ScopeKey>,
+    /// Which views draw each world geometry, once a host tracks them.
+    pub(crate) world_views: Option<&'a dyn crate::records::GeometryViews>,
     /// Seeded faults: records drawn in the order made; an order rewritten to its
     /// end; a producer's poses written as breaks; a free taken unchecked.
     pub(crate) faults: [bool; 4],
@@ -1445,12 +1457,15 @@ impl Records<'_> {
         for (at, vertex) in bytes.chunks_exact(stride).enumerate() {
             self.counters.bytes_uploaded += vertices.set(first + at as u32, vertex);
         }
-        self.shared.extend(
-            self.geometry[geometry.0 as usize]
-                .scopes
-                .iter()
-                .filter(|scope| self.store.len(scope.0) > 0),
-        );
+        // Each view whose last frame drew the geometry from the world scope
+        // wakes, as an overlay that drew it does; a view that never drew it sleeps.
+        let drawn = |scope| self.store.len(scope) > 0;
+        if drawn(None) {
+            crate::records::wake_world(self.world_views, (self.owner, geometry.0), self.shared);
+        }
+        let geometry = &self.geometry[geometry.0 as usize];
+        let overlays = geometry.scopes.iter().filter(|scope| drawn(scope.0));
+        self.shared.extend(overlays);
     }
 }
 

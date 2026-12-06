@@ -30,7 +30,7 @@ pub fn start(read: impl Fn(&str) -> Vec<u8>, looks: Option<&[u8]>, size: [f32; 3
         ))
     })
     .expect("the garden is made");
-    s.shelve_with(read("catalogue"), art::add)
+    s.shelve_with(read("catalogue"), art::add_to)
         .expect("the art is shelved");
     let wanted = s.arrives(|m: &mut art::Models| m.wanted()).unwrap();
     for digest in wanted {

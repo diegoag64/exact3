@@ -55,6 +55,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod adding;
 mod arrival;
 mod batch;
 mod counted;
@@ -85,6 +86,7 @@ pub use spatial::BoundId;
 mod time;
 mod view;
 
+pub use adding::Adding;
 pub use arrival::RetainedDraw;
 pub use exact_gpu_device::{Filter, SampleCount, VertexFormat};
 pub use frame::{

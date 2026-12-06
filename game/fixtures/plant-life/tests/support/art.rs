@@ -233,7 +233,7 @@ pub fn arrived_with(
     if let Bound::Before(bound) = bound {
         s.layer_bound(bound).map_err(String::from)?;
     }
-    s.shelve_with(catalogue.to_vec(), art::add)
+    s.shelve_with(catalogue.to_vec(), art::add_to)
         .map_err(String::from)?;
     if let Bound::Shelved(bound) = bound {
         s.layer_bound(bound).map_err(String::from)?;

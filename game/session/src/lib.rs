@@ -19,22 +19,31 @@ pub use seed::Seed;
 
 pub use arrive::{Arrive, Arrives, BOUND};
 pub use clock::Clock;
-pub use deliver::Seed as DeliverySeed;
-pub use deliver::{Entry, Reader, Unread, KEPT};
-pub use devices::{At, AxisConfig, Bindings, DeviceEvent, GamepadAxis, GamepadButton, Held, Pad};
-pub use devices::{PointerButton, POINTER_MOTION};
-pub use exact_game_core as core;
-pub use exact_game_render_core::Renderer;
-pub use refusal::Refusal;
+pub use deliver::KEPT;
 
+pub use deliver::Seed as DeliverySeed;
+pub use deliver::{Entry, Reader, Unread};
+pub use devices::POINTER_MOTION;
+
+pub use devices::PointerButton;
+pub use devices::{At, AxisConfig, Bindings, DeviceEvent, GamepadAxis, GamepadButton, Held, Pad};
+pub use exact_game_core as core;
+pub use exact_game_render_core::{Adding, Renderer};
+pub use refusal::Refusal;
+pub use views::{IndexedViews, ViewStorage};
+
+use exact_game_core::data;
 use exact_game_core::data::refusal::Fragment;
-use exact_game_core::{data, Game, Identity, InputEvent, InputKind, PointerPhase, Settings, Sim};
+use exact_game_core::{Game, Identity, InputEvent, InputKind, PointerPhase, Settings, Sim};
 use exact_game_core::{Size, Tick, View, ViewId};
-use exact_game_render_core::{LookReport, HANDLE_BASE};
-use exact_gpu_device::{Capabilities, Command, Frame, Handle, Kind, PresentTarget, SampleCount};
+use exact_game_render_core::LookReport;
+use exact_gpu_device::{Capabilities, Command, Format, Frame, Handle, PresentTarget, SampleCount};
 use exact_gpu_device::{SurfaceId, TextureDesc, TextureUsage};
 #[cfg(not(target_arch = "wasm32"))]
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::AssertUnwindSafe;
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::panic::catch_unwind;
 
 #[cfg(not(target_arch = "wasm32"))]
 type NativeNew = fn(Box<dyn std::any::Any>, u64, Identity) -> Result<Sim, Refusal>;
@@ -185,8 +194,6 @@ fn supplied(bytes: &[u8]) -> Result<Supplied<'_>, Refusal> {
 pub struct Seat {
     pub size: Size,
     pub scale: f32,
-    #[cfg(not(target_arch = "wasm32"))]
-    safe_area: exact_game_core::Insets,
     target: Handle<()>,
 }
 
@@ -202,7 +209,7 @@ pub struct Turn {
 /// One world, the renderer with the game's producers, the views with their targets,
 /// the commands pending for the next frame, the device generation, where the world
 /// came from, its live clock and its deliveries.
-pub struct Session {
+pub struct Session<V: ViewStorage = IndexedViews> {
     #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
     look_rows: Option<std::rc::Rc<core::LookRows>>,
     sim: Option<Sim>,
@@ -210,10 +217,13 @@ pub struct Session {
     /// The views, and beside each its seat.
     views: Vec<View>,
     seats: Vec<Seat>,
+    view_slots: V,
+    #[cfg(debug_assertions)]
+    view_visits: std::cell::Cell<usize>,
+    #[cfg(debug_assertions)]
+    view_lookup_work: std::cell::OnceCell<std::rc::Rc<std::cell::Cell<usize>>>,
     pending: Vec<Command>,
     targets: u32,
-    #[cfg(not(target_arch = "wasm32"))]
-    target_format: exact_gpu_device::Format,
     generation: u32,
     lifetime: u64,
     origin: Option<Origin>,
@@ -222,26 +232,26 @@ pub struct Session {
     poisoned: bool,
     sort: data::SortScratch,
     // Installed by making a reader, so a session nothing reads links no delivery.
-    deliver: Option<fn(&mut Session)>,
+    deliver: Option<fn(&mut Session<V>)>,
     queue: Option<Box<dyn std::any::Any>>,
     // Installed by `devices`, so a session no host gives device events links none.
     devices: Option<Box<dyn std::any::Any>>,
     // Installed with them: reconciles a restored world with them (`rewound`), or
     // before a tick one a load left due.
-    restored: Option<Restored>,
+    restored: Option<Restored<V>>,
     // Installed only by a host restoring from its durable store. Taking it queues
     // the saved controls' releases before input admitted after the restore.
-    resume: Option<(Resume, Vec<InputEvent>)>,
+    resume: Option<(Resume<V>, Vec<InputEvent>)>,
     #[cfg(not(target_arch = "wasm32"))]
     volumes: Vec<Volume>,
     // Installed by `shelve`: a step of its arrival, and what it steps; kept once
     // `start` has arrived, which `arriving` says has not.
-    arrive: Option<(Step, Box<dyn std::any::Any>)>,
+    arrive: Option<(Step<V>, Box<dyn std::any::Any>)>,
     arriving: bool,
     // Installed by `tape`, with how a tick runs and an event is admitted through it, so a
     // session with none links neither.
     tape: Option<Box<dyn Tape>>,
-    taped: Option<Taped>,
+    taped: Option<Taped<V>>,
     /// The tape supplies the world's inputs, and the device rules are suspended.
     supplied: bool,
     /// A seeded failure; a release build ignores it.
@@ -253,19 +263,19 @@ pub struct Session {
 }
 
 /// A step of an arrival that has not finished.
-type Step = fn(&mut Session) -> Result<(), Refusal>;
+type Step<V> = fn(&mut Session<V>) -> Result<(), Refusal>;
 
 /// How a taped session runs ticks, admits an event, and queues a held move.
-type Taped = (
-    fn(&mut Session, u64) -> Result<(), Refusal>,
-    fn(&mut Session, InputEvent) -> Result<(), Refusal>,
-    fn(&mut Session, usize) -> Result<(), Refusal>,
+type Taped<V> = (
+    fn(&mut Session<V>, u64) -> Result<(), Refusal>,
+    fn(&mut Session<V>, InputEvent) -> Result<(), Refusal>,
+    fn(&mut Session<V>, usize) -> Result<(), Refusal>,
 );
 /// Reconciles controls after a durable restore.
-type Resume = fn(&mut Session, Vec<InputEvent>) -> Result<(), Refusal>;
+type Resume<V> = fn(&mut Session<V>, Vec<InputEvent>) -> Result<(), Refusal>;
 
 /// Runs the device rules when advancing, inspecting, saving a checkpoint or rewinding.
-type Restored = fn(&mut Session, devices::DeviceTurn) -> Result<(), Refusal>;
+type Restored<V> = fn(&mut Session<V>, devices::DeviceTurn) -> Result<(), Refusal>;
 
 /// Runs `$body` with `$s` as one call of the session. A poisoned session refuses
 /// it. Natively a panic in it is caught: the session stays poisoned and the call
@@ -273,7 +283,7 @@ type Restored = fn(&mut Session, devices::DeviceTurn) -> Result<(), Refusal>;
 /// the session is poisoned.
 macro_rules! call {
     ($session:expr, |$s:ident| $body:block) => {{
-        let $s: &mut Session = $session;
+        let $s = &mut *$session;
         $s.call_driver()?;
         #[cfg(target_arch = "wasm32")]
         let done: Result<_, Refusal> = (|| $body)();
@@ -294,6 +304,7 @@ mod hosted;
 mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 mod settings;
+mod views;
 #[cfg(not(target_arch = "wasm32"))]
 pub use settings::{PlayerSettings, Volume};
 
@@ -316,18 +327,34 @@ fn panicked(payload: &(dyn std::any::Any + Send)) -> Refusal {
 impl Session {
     /// An empty session for a device in `generation`; `lifetime` names its renderer
     /// (`Renderer::new`). `make` gives it a world.
-    pub fn new(generation: u32, lifetime: u64) -> Session {
-        Session {
+    pub fn new(generation: u32, lifetime: u64) -> Self {
+        Self::with_views(generation, lifetime, IndexedViews::default())
+    }
+}
+
+impl Session<()> {
+    /// An empty session for a host that can attach one view.
+    pub fn new_single(generation: u32, lifetime: u64) -> Self {
+        Self::with_views(generation, lifetime, ())
+    }
+}
+
+impl<V: ViewStorage> Session<V> {
+    fn with_views(generation: u32, lifetime: u64, view_slots: V) -> Self {
+        Self {
             #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
             look_rows: None,
             sim: None,
             renderer: None,
             views: vec![],
             seats: vec![],
+            view_slots,
+            #[cfg(debug_assertions)]
+            view_visits: Default::default(),
+            #[cfg(debug_assertions)]
+            view_lookup_work: Default::default(),
             pending: vec![],
             targets: 0,
-            #[cfg(not(target_arch = "wasm32"))]
-            target_format: exact_game_render_core::TARGET_FORMAT,
             generation,
             lifetime,
             origin: None,
@@ -335,7 +362,10 @@ impl Session {
             nudged: false,
             poisoned: false,
             sort: data::SortScratch::new(),
-            deliver: deliver::NEW,
+            #[cfg(web_seed_linked)]
+            deliver: Some(deliver::deliver),
+            #[cfg(not(web_seed_linked))]
+            deliver: None,
             queue: None,
             devices: None,
             restored: None,
@@ -414,19 +444,43 @@ impl Session {
         of: impl FnOnce() -> Result<Origin, Refusal>,
         renderer: impl FnOnce(u32, u64) -> Renderer,
     ) -> Result<(), Refusal> {
+        self.make_using(|generation, lifetime| Ok((of()?, renderer(generation, lifetime))))
+    }
+
+    /// Makes a world for a mount's encoded output format. Selects that format
+    /// before the game is constructed or its producers register. Only
+    /// `Rgba8Unorm` and `Bgra8Unorm` are admitted.
+    #[inline]
+    pub fn make_with_format(
+        &mut self,
+        format: Format,
+        of: impl FnOnce() -> Result<Origin, Refusal>,
+        renderer: impl FnOnce(u32, u64) -> Renderer,
+    ) -> Result<(), Refusal> {
+        self.make_using(|generation, lifetime| {
+            let mut renderer = renderer(generation, lifetime);
+            renderer
+                .set_target_format(format)
+                .map_err(refusal::registration)?;
+            Ok((of()?, renderer))
+        })
+    }
+
+    #[inline]
+    fn make_using(
+        &mut self,
+        make: impl FnOnce(u32, u64) -> Result<(Origin, Renderer), Refusal>,
+    ) -> Result<(), Refusal> {
         call!(self, |s| {
             if s.sim.is_some() {
                 return Err(refusal::world_exists());
             }
-            let mut origin = of()?;
+            let (mut origin, mut renderer) = make(s.generation, s.lifetime)?;
             if s.seeded(Seed::DefaultIdentity) {
                 origin.identity = Identity::default();
             }
             let dropped = s.seeded(Seed::IdentityDropped);
             let identity = [origin.identity, Identity::default()][usize::from(dropped)];
-            let mut renderer = renderer(s.generation, s.lifetime);
-            #[cfg(not(target_arch = "wasm32"))]
-            renderer.set_target_format(s.target_format);
             #[cfg(not(target_arch = "wasm32"))]
             if s.record_selections {
                 let new = renderer.record_selections();
@@ -454,7 +508,7 @@ impl Session {
             #[cfg(web_seed_devices)]
             {
                 s.devices = Some(devices::installed::<true>(Bindings::new(), &sim));
-                s.restored = Some(devices::restored::<true>);
+                s.restored = Some(devices::restored::<true, V>);
             }
             s.clock = Clock::rated(sim.world().hz());
             s.clock.seed = s.seed;
@@ -501,11 +555,6 @@ impl Session {
         }
     }
 
-    fn at(&self, id: ViewId) -> Result<usize, Refusal> {
-        let at = self.views.iter().position(|v| v.id() == id);
-        at.ok_or_else(refusal::view_absent)
-    }
-
     /// A view's size and scale.
     pub fn seat(&self, id: ViewId) -> Result<&Seat, Refusal> {
         Ok(&self.seats[self.at(id)?])
@@ -518,7 +567,7 @@ impl Session {
 
     /// A target index no view has held; refuses once they are exhausted.
     fn fresh(&mut self) -> Result<u32, Refusal> {
-        if self.targets + 1 >= HANDLE_BASE {
+        if self.targets + 1 >= exact_game_render_core::HANDLE_BASE {
             return Err(refusal::targets_exhausted());
         }
         self.targets += 1;
@@ -537,9 +586,16 @@ impl Session {
         let usage = TextureUsage::RENDER_ATTACHMENT
             | TextureUsage::COPY_SRC
             | TextureUsage::TEXTURE_BINDING;
+        let renderer = self.renderer.as_mut().expect("checked ready");
+        let format = renderer.target_format();
+        if index == 0 {
+            renderer
+                .set_target_format(format)
+                .expect("current target format");
+        }
         let desc = TextureDesc {
             size: exact_gpu_device::Size { width, height },
-            format: self.target_format(),
+            format,
             samples: SampleCount::One,
             usage,
             layers: 0,
@@ -556,16 +612,7 @@ impl Session {
         let (renderer, sim) = (self.renderer.as_mut(), self.sim.as_mut());
         let (renderer, sim) = renderer.zip(sim).expect("checked ready");
         renderer.advance(sim, &mut views, n, &Settings::default());
-    }
-
-    fn retire(&mut self, at: usize) {
-        let target = self.target_of(at);
-        let renderer = self.renderer.as_mut().expect("checked ready");
-        let frame = renderer.retire(target);
-        assert!(frame.bytes.is_empty(), "retirement carries no arena");
-        self.pending.extend(frame.commands);
-        let old = self.seats[at].target;
-        self.pending.push(Command::Destroy(Kind::Texture, old));
+        self.invalidate_view_work();
     }
 
     /// Replaces presentation's rows, presenting without input or a tick.
@@ -622,92 +669,19 @@ impl Session {
         Ok(self.target_of(self.at(id)?))
     }
 
-    /// Attaches a view, with its safe-area insets in points when a host gives
-    /// them, and makes its target before the next frame: the target's pixels.
-    #[inline]
-    pub(crate) fn attach_inner(
-        &mut self,
-        id: ViewId,
-        points: [f32; 2],
-        scale: f32,
-        safe_area: Option<exact_game_core::Insets>,
-    ) -> Result<[u32; 2], Refusal> {
-        call!(self, |s| {
-            s.ready()?;
-            let size = s.size(points, scale)?;
-            let view = View::new(id, size, scale);
-            let view = match safe_area {
-                Some(insets) => view.with_safe_area(insets),
-                None => view,
-            };
-            // A view is lit when its game asked, on the renderer it gave producers.
-            let lit = s.renderer.as_ref().is_some_and(|r| r.lit(id));
-            let view = if lit { view.lit() } else { view };
-            let pixels = within(s.sides(&view, size, scale))?;
-            if s.at(id).is_ok() {
-                return Err(refusal::view_attached());
-            }
-            let index = s.fresh()?;
-            let target = Handle::new(0, 0);
-            s.views.push(view);
-            s.seats.push(Seat {
-                size,
-                scale,
-                #[cfg(not(target_arch = "wasm32"))]
-                safe_area: safe_area.unwrap_or_default(),
-                target,
-            });
-            s.make_target(s.seats.len() - 1, index);
-            s.sync(0);
-            Ok(pixels)
-        })
-    }
-
-    /// Follows a new size, scale, or, when a host gives them, safe-area insets.
-    /// An inset-only change updates the view and re-runs `Game::view` without
-    /// remaking the target.
-    #[inline]
-    pub(crate) fn resize_inner(
-        &mut self,
-        id: ViewId,
-        points: [f32; 2],
-        scale: f32,
-        safe_area: Option<exact_game_core::Insets>,
-    ) -> Result<[u32; 2], Refusal> {
-        call!(self, |s| {
-            s.ready()?;
-            let (at, size) = (s.at(id)?, s.size(points, scale)?);
-            let was = (s.seats[at].size, s.seats[at].scale);
-            let scale = [scale, was.1][usize::from(s.seeded(Seed::ResizeIgnoresScale))];
-            if was == (size, scale) && !s.seeded(Seed::ResizeRemakes) {
-                if s.inset(at, safe_area) {
-                    s.sync(0);
-                }
-                return Ok(s.sides(&s.views[at], size, scale));
-            }
-            // The view is sized to see its target; a refusal sizes it back.
-            s.views[at].resize(size, scale);
-            let index = within(s.sides(&s.views[at], size, scale)).and_then(|_| s.fresh());
-            let index = index.inspect_err(|_| s.views[at].resize(was.0, was.1))?;
-            s.inset(at, safe_area);
-            s.retire(at);
-            (s.seats[at].size, s.seats[at].scale) = (size, scale);
-            s.make_target(at, index);
-            s.sync(0);
-            Ok(s.sides(&s.views[at], size, scale))
-        })
-    }
-
     /// Detaches a view: what retires its target, for submission.
     #[inline]
     pub fn detach(&mut self, id: ViewId) -> Result<Frame, Refusal> {
         call!(self, |s| {
             s.ready()?;
             let at = s.at(id)?;
-            s.retire(at);
-            s.renderer.as_mut().expect("checked ready").forget(id);
-            s.views.remove(at);
-            s.seats.remove(at);
+            s.retire(at, true);
+            let mut affected = Vec::new();
+            s.renderer
+                .as_mut()
+                .expect("checked ready")
+                .forget_with_changes(id, &mut affected);
+            s.remove_view(id, at, affected);
             Ok(s.made())
         })
     }
@@ -757,10 +731,18 @@ impl Session {
         if n > 0 {
             self.settle()?;
         }
-        match self.taped.filter(|_| n > 0) {
-            Some((run, ..)) => run(self, n)?,
-            None => self.sync(n),
+        let before = self.sim_mut().tick();
+        let advanced = match self.taped.filter(|_| n > 0) {
+            Some((run, ..)) => run(self, n),
+            None => {
+                self.sync(n);
+                Ok(())
+            }
+        };
+        if self.sim_mut().tick() != before {
+            self.clock.unsettled();
         }
+        advanced?;
         self.withdraw_if_paused()?;
         self.nudged &= n == 0;
         self.deliver();
@@ -881,6 +863,7 @@ impl Session {
         let renderer = self.renderer.as_mut().expect("checked ready");
         let sim = self.sim.as_mut().expect("checked ready");
         renderer.advance_around(sim, &mut views, n, &Settings::default(), &mut around);
+        self.invalidate_view_work();
         refused.map_or(Ok(()), |e| Err(refusal::content_error(e)))
     }
 
@@ -935,7 +918,7 @@ impl Session {
                 s.sim_mut().held_moves().clear();
             }
             s.suspend(tape.supplies());
-            s.taped = Some((Session::taped, Session::admit_taped, Session::release_taped));
+            s.taped = Some((Self::taped, Self::admit_taped, Self::release_taped));
             s.tape = Some(tape);
             Ok(old)
         })
@@ -1042,10 +1025,10 @@ impl Session {
             let held = s.sim.as_ref().expect("checked ready").holding();
             #[cfg(debug_assertions)]
             if s.seeded(Seed::LiveResumeAtTick) {
-                s.resume = Some((Session::release_at_tick, vec![]));
+                s.resume = Some((Self::release_at_tick, vec![]));
                 return Ok(());
             }
-            s.resume = Some((Session::release_saved, held));
+            s.resume = Some((Self::release_saved, held));
             Ok(())
         })
     }
@@ -1066,7 +1049,11 @@ impl Session {
                 s.advance_by(ticks)?;
             }
             let draw = s.wanting();
-            Ok(Turn { ticks, phase, draw })
+            Ok(Turn {
+                ticks,
+                phase: s.clock.presentation_phase(phase),
+                draw,
+            })
         })
     }
 
@@ -1076,7 +1063,17 @@ impl Session {
     #[inline]
     pub fn rest(&mut self, owed: bool) -> bool {
         let moving = owed || self.nudged || self.wants();
-        self.clock.rest(moving)
+        let resting = self.clock.rest(moving);
+        if resting {
+            if let Some(slots) = self
+                .view_slots
+                .indexed_mut()
+                .and_then(|index| index.0.as_mut())
+            {
+                slots.settle(self.renderer.as_ref().map(Renderer::view_epoch));
+            }
+        }
+        resting
     }
 
     /// Whether an input, or the start, waits for a tick to run.
@@ -1120,10 +1117,19 @@ impl Session {
                 true => wall_phase(),
                 false => phase,
             };
+            #[cfg(debug_assertions)]
+            s.visit_view();
             let target = s.target_of(at);
             let (renderer, sim) = (s.renderer.as_mut(), s.sim.as_ref());
             let (renderer, sim) = renderer.zip(sim).expect("checked ready");
             let drawn = renderer.frame(sim, &s.views[at], phase, target);
+            if let Some(slots) = s
+                .view_slots
+                .indexed_mut()
+                .and_then(|index| index.0.as_mut())
+            {
+                slots.dirty(at);
+            }
             let mut commands = std::mem::take(&mut s.pending);
             let made = commands.len();
             commands.extend(drawn.commands);
@@ -1258,25 +1264,26 @@ impl Session {
         })
     }
 
-    /// After a lost device: rebuilds resources in `generation`. `retarget` runs
-    /// on the new renderer before each view's target is made again.
+    /// After a lost device: `rebuild` makes the renderer's new generation, before
+    /// each view's target is made again in it. What `rebuild` refuses changes
+    /// nothing of the session's: its generation and pending commands stay.
     #[inline]
     pub(crate) fn rebuild_inner(
         &mut self,
         generation: u32,
-        retarget: impl FnOnce(&mut Session),
+        rebuild: impl FnOnce(&mut Renderer, u32) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
             if generation <= s.generation {
                 return Err(refusal::stale_generation());
             }
+            if s.seeded(Seed::RebuildCommitsFirst) {
+                (s.generation, s.pending) = (generation, vec![]);
+            }
+            rebuild(s.renderer.as_mut().expect("checked ready"), generation)?;
             (s.generation, s.pending) = (generation, vec![]);
-            s.renderer
-                .as_mut()
-                .expect("checked ready")
-                .rebuild(generation);
-            retarget(s);
+            s.invalidate_view_work();
             // Each view's target is made again at its index, in the new generation.
             for at in 0..s.seats.len() {
                 s.make_target(at, s.seats[at].target.index);
@@ -1291,50 +1298,6 @@ impl Session {
             s.arriving |= s.arrive.is_some() && !s.seeded(Seed::RebuildLeavesGateOpen);
             Ok(())
         })
-    }
-
-    /// Whether input waits for an unpaused tick or a view would draw anything new;
-    /// none, once poisoned.
-    pub fn wants(&self) -> bool {
-        !self.poisoned
-            && ((!self.seeded(Seed::FutureInputRests)
-                && (!self.arriving || self.seeded(Seed::ArrivingInputPolls))
-                && self
-                    .sim
-                    .as_ref()
-                    .is_some_and(|sim| sim.input_waits() && !sim.is_paused()))
-                || self.wanting())
-    }
-
-    fn wanting(&self) -> bool {
-        if self.arriving {
-            return false;
-        }
-        let Some((renderer, sim)) = self.renderer.as_ref().zip(self.sim.as_ref()) else {
-            return false;
-        };
-        if self.seeded(Seed::FutureInputDraws) && sim.input_waits() && !sim.is_paused() {
-            return true;
-        }
-        let mut views = self.views.iter();
-        views.any(|view| sim.tracks_moving(view) || renderer.wants_frame(sim, view))
-    }
-
-    /// Whether view `id` would draw anything new: its renderer says so, or a look's
-    /// track it shows still moves in a world not paused (`Sim::tracks_moving`).
-    /// Refuses a view not attached.
-    #[inline]
-    pub fn wants_frame(&self, id: ViewId) -> Result<bool, Refusal> {
-        self.healthy()?;
-        self.ready()?;
-        let view = &self.views[self.at(id)?];
-        let (renderer, sim) = self
-            .renderer
-            .as_ref()
-            .zip(self.sim.as_ref())
-            .expect("ready");
-        let moving = sim.tracks_moving(view);
-        Ok(!self.arriving && (moving || renderer.wants_frame(sim, view)))
     }
 
     /// The world, to read; none before `make` or once poisoned.

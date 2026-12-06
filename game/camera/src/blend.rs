@@ -2,7 +2,8 @@
 //! stepping both through the blend, dropping the first when done, and cutting at once.
 
 use crate::math::{blend_camera, hold_if_empty};
-use crate::{is_fault, rig_impl, seeded_fn, Hook, Rig, RigTick, Shot};
+use crate::{is_fault, rig_impl, seeded_fn, Framed, Hook, Rig, RigTick, Shot};
+use core::cell::Cell;
 use exact_game_core::{Camera, Curve, Read};
 
 #[derive(Clone)]
@@ -10,7 +11,8 @@ struct Motion {
     elapsed: u32,
     duration: u32,
     curve: Curve,
-    last: Option<Camera>,
+    /// The camera last shown, by a step or a projection.
+    last: Cell<Option<Camera>>,
     pending_cut: bool,
     was_empty: bool,
 }
@@ -23,8 +25,8 @@ struct Motion {
 /// and turns `false` at tick `max(duration, N_to)`.
 #[derive(Clone)]
 pub struct Blend {
-    from: Option<Box<dyn Rig>>,
-    to: Box<dyn Rig>,
+    from: Option<Framed<Box<dyn Rig>>>,
+    to: Framed<Box<dyn Rig>>,
     m: Motion,
     h: Hook<Motion>,
 }
@@ -51,13 +53,13 @@ impl Blend {
             elapsed: 0,
             duration,
             curve,
-            last: None,
+            last: Cell::new(None),
             pending_cut: false,
             was_empty: false,
         };
         Self {
-            from,
-            to,
+            from: from.map(Framed::new),
+            to: Framed::new(to),
             m,
             h: Hook::default(),
         }
@@ -78,20 +80,31 @@ impl Blend {
             return self.cut_to_inner(next, is_fault!(self, ZeroBlendSkipsReset));
         }
         self.h.pull(&mut self.m);
-        let next: Box<dyn Rig> = Box::new(next);
+        let next = Framed::<Box<dyn Rig>>::new(Box::new(next));
         if is_fault!(self, BlendInterruptDropsRunning) {
             self.clear_blend(false);
             (self.to, self.m.curve) = (next, curve);
         } else {
             let old = std::mem::replace(&mut self.to, next);
-            let prior: Box<dyn Rig> = match self.from.take() {
+            let prior: Framed<Box<dyn Rig>> = match self.from.take() {
                 None => old,
-                Some(f) => Box::new(Blend {
-                    from: Some(f),
-                    to: old,
-                    m: self.m.clone(),
-                    h: self.h.unshared(),
-                }),
+                Some(f) => {
+                    let blend = Blend {
+                        from: Some(f),
+                        to: old,
+                        m: self.m.clone(),
+                        h: self.h.unshared(),
+                    };
+                    Framed {
+                        shot: blend
+                            .m
+                            .last
+                            .get()
+                            .map(|camera| Shot::new(camera, false, true))
+                            .into(),
+                        rig: Box::new(blend),
+                    }
+                }
             };
             (self.from, self.m.elapsed, self.m.duration, self.m.curve) =
                 (Some(prior), 0, duration, curve);
@@ -108,8 +121,8 @@ impl Blend {
     fn cut_to_inner(&mut self, next: impl Rig, skip_reset: bool) {
         self.h.pull(&mut self.m);
         self.clear_blend(true);
-        self.m.last = None;
-        self.to = Box::new(next);
+        self.m.last.set(None);
+        self.to = Framed::new(Box::new(next));
         if !skip_reset {
             self.to.cut();
         }
@@ -135,12 +148,12 @@ impl Blend {
 
     fn step_inner(&mut self, w: &Read, at: &RigTick) -> Shot {
         let fb = || self.to.step(w, at).camera;
-        if let Some(held) = hold_if_empty(at, &mut self.m.last, &mut self.m.was_empty, fb) {
+        if let Some(held) = hold_if_empty(at, self.m.last.get_mut(), &mut self.m.was_empty, fb) {
             return held;
         }
         if std::mem::take(&mut self.m.was_empty) {
             self.clear_blend(true);
-            self.m.last = None;
+            self.m.last.set(None);
             self.to.cut();
         }
         let to_s = self.to.step(w, at);
@@ -166,15 +179,62 @@ impl Blend {
         } else {
             (to_s.camera, to_s.cut || own_cut, to_s.moving)
         };
-        self.m.last = Some(cam);
+        self.m.last.set(Some(cam));
         self.h.shot(cam, cut, moving)
     }
 
     fn cut_inner(&mut self) {
         self.clear_blend(true);
-        self.m.last = None;
+        self.m.last.set(None);
         self.to.cut();
+    }
+
+    fn reframe_inner(&self, w: &Read, at: &RigTick) -> Option<Camera> {
+        let camera = self.mixed(w, at)?;
+        self.m.last.set(Some(camera));
+        Some(camera)
+    }
+
+    fn reframe_shot_inner(&self, w: &Read, at: &RigTick, previous: Shot) -> Shot {
+        let waiting = self.m.pending_cut && self.m.last.get().is_none();
+        let shot = if self.from.is_none() && !waiting {
+            let Some(shot) = self.to.project(w, at) else {
+                return previous;
+            };
+            self.h.shot(shot.camera, previous.cut, shot.moving)
+        } else {
+            let Some(camera) = self.mixed(w, at) else {
+                return previous;
+            };
+            // A blend in progress moves until it ends; one held by an empty view
+            // starts over at its next step.
+            let blending = self.from.is_some() && !self.m.was_empty;
+            self.h
+                .shot(camera, previous.cut, blending || previous.moving)
+        };
+        self.m.last.set(Some(shot.camera));
+        shot
+    }
+
+    fn mixed(&self, w: &Read, at: &RigTick) -> Option<Camera> {
+        if self.m.pending_cut && self.m.last.get().is_none() {
+            return None;
+        }
+        let Some(from) = &self.from else {
+            return self.to.reframe(w, at);
+        };
+        if self.m.elapsed == 0 {
+            return from.reframe(w, at).or_else(|| self.to.reframe(w, at));
+        }
+        let b = self.to.reframe(w, at)?;
+        Some(blend_camera(
+            from.reframe(w, at)?,
+            b,
+            self.m.curve,
+            (self.m.elapsed, self.m.duration),
+            !is_fault!(self, BlendLongArc),
+        ))
     }
 }
 
-rig_impl!(Blend);
+rig_impl!(Blend, reframe_shot_inner);
