@@ -2,6 +2,8 @@
 //! axis the game's bindings make: the press lights the beacon and the count is
 //! one, with a save and a load in the middle of the walk, a rollback of the
 //! press, and the run recorded and replayed to the same hash.
+// An Android build links neither the page's crates nor the scenario drive.
+#![cfg(not(target_os = "android"))]
 
 use exact_game_core::{Player, Read};
 use exact_game_greybox::*;

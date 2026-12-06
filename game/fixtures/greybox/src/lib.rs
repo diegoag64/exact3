@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_os = "android"))]
 pub mod drive;
 pub mod host;
 pub mod look;
@@ -331,4 +332,6 @@ pub fn window() -> exact_game_native::Options<Greybox> {
 #[cfg(not(target_arch = "wasm32"))]
 mod hosted;
 #[cfg(not(target_arch = "wasm32"))]
-pub use hosted::{hosted, hosted_with_bundle, make_hosted, make_hosted_with_bundle};
+pub use hosted::{
+    hosted, hosted_from_args, hosted_with_bundle, make_hosted, make_hosted_with_bundle,
+};

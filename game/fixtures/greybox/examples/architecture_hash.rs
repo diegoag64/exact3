@@ -2,6 +2,9 @@
 //! world hash and emitted digest: the native leg of `game/scripts/architectures`.
 #![forbid(unsafe_code)]
 
+// An Android build links neither the page's crates nor the scenario drive:
+// there this example's main says so and fails.
+#[cfg(not(target_os = "android"))]
 fn main() {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments.len() != 2 || arguments[0] != "write" && arguments[0] != "run" {
@@ -22,4 +25,10 @@ fn main() {
             hash.tick.0, hash.world, hash.emitted
         );
     }
+}
+
+#[cfg(target_os = "android")]
+fn main() {
+    eprintln!("unsupported on android");
+    std::process::exit(1);
 }

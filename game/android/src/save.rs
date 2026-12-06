@@ -42,6 +42,14 @@ fn missing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
+/// What a mount opens with: the published save's bytes, and the number its
+/// envelopes carry, which no other mount of the game was given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mounted {
+    pub kept: Option<Vec<u8>>,
+    pub mount_id: u64,
+}
+
 /// Writes numbered save envelopes atomically via temp-file + rename and sets
 /// refused/corrupt envelopes aside without clobbering good data. The envelope
 /// `<game>.envelope` holds number and bytes, so one rename publishes both.
@@ -70,6 +78,45 @@ impl AtomicSaveWriter {
         let _lock = writer.lock()?;
         writer.last_written = writer.persisted(read_header)?;
         Ok(writer)
+    }
+
+    /// Opens the game's saves for a new mount. Under one hold of the game's
+    /// lock it reads the published envelope and reserves the mount's number:
+    /// one past every number reserved or published before, recorded in
+    /// `<game>.mounts`. Two Activities opening one game together therefore
+    /// write under different numbers, and the later one's saves stay newer.
+    pub fn open_mount(
+        dir: impl AsRef<Path>,
+        game_name: impl Into<String>,
+    ) -> Result<(Self, Mounted), Refusal> {
+        let mut writer = Self::open(dir, game_name)?;
+        let _lock = writer.lock()?;
+        writer.last_written = writer.persisted(read_header)?;
+        let kept = writer.read_latest();
+        let path = writer.path("mounts");
+        let text = missing(fs::read_to_string(&path)).map_err(|e| writer.refused("mounts", e))?;
+        let reserved = match text {
+            None => 0,
+            Some(text) => text
+                .strip_suffix('\n')
+                .and_then(|line| line.parse::<u64>().ok())
+                .ok_or_else(|| {
+                    Refusal(format!(
+                        "{} is not a number line; remove it and reopen the game",
+                        path.display()
+                    ))
+                })?,
+        };
+        let mount_id = reserved
+            .max(writer.last_written.mount_id)
+            .checked_add(1)
+            .ok_or_else(|| Refusal("mount numbers exhausted; clear the game's saves".into()))?;
+        let tmp = writer.path("mounts.tmp");
+        fs::write(&tmp, format!("{mount_id}\n"))
+            .map_err(|e| Refusal(format!("write the mount reservation failed: {e}")))?;
+        fs::rename(&tmp, &path)
+            .map_err(|e| Refusal(format!("rename the mount reservation failed: {e}")))?;
+        Ok((writer, Mounted { kept, mount_id }))
     }
 
     pub fn last_written(&self) -> SaveSeq {

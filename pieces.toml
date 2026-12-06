@@ -511,6 +511,11 @@ grow = [
     [3, "Keep whether a producer can draw in the encoded pass after a lit post under its key in the multisampling state, with its development count and seed."],
     [16, "Name the encoded-pass key as a struct, and compile development-only test producers and fault seeds only in development builds, so Clippy passes with warnings denied."],
     [21, "Drop every view's blended orders found under a producer revision that wraps, comparing one revision per producer on frames where none wrapped, with a development count of the orders visited and its seed."],
+    [10, "Drift and Grey Box name the hosted world a launch's arguments make, before into_made, for the Android host (LLP 1183.014 E3)"],
+    [9, "Grey Box links the web surface's exports and the scenario drive only off Android, and the unsafe check lists the Android library's three native calls (LLP 1183.014 N5, N15)"],
+    [6, "Grey Box's examples that need the page's crates or the scenario drive have no main on Android (LLP 1183.014 N15)"],
+    [20, "Grey Box's three examples have a main on Android that says it is unsupported there and fails, with their native items gated off Android (LLP 1183.014 N15)"],
+    [6, "The mount names its earliest unsettled picture, so a host reports the first picture only once every picture before it has settled (LLP 1183.014 N6)"],
 ]
 
 [[piece]]
@@ -562,6 +567,12 @@ check = "cargo test --manifest-path game/Cargo.toml -p exact-game-android"
 seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-android seeded_"
 interface = "game/android/src/lib.rs"
 ceiling = 900
+grow = [
+    [652, "Mount Drift and Grey Box's hosted worlds on the Vulkan executor: registered games, event translation, the frame readings' ring, the pump from the shell's crossing, the executor's surface, and the Android library's product and entry (LLP 1183.014 E3, S1)"],
+    [273, "Carry each batch in the order it happened through one queue the mount takes as it has room, bridge the shell's wake to the executor's wait, report the first shown picture, reserve a mount's save number under the game's lock, keep development readings, and put the native calls in the libexact_surface.so crate (LLP 1183.014 N5, N8, N14)"],
+    [275, "Latch the shell's wake as a turn's request not to wait, start a stopped mount before its batch's inputs, bound the inputs waiting for room and let a stop save past them, name a queued first picture apart from a shown one, check a loss inside the surface's detach over a device boundary, and report a development launch's frame times and named tick hashes (LLP 1183.014 N4, N6, N14)"],
+    [107, "Place each input among a batch's edges on the wall clock by one reading of the shell's two clocks, latch the first picture as the earliest submission the display took, and keep named tick hashes apart from the tick ring, each with its unit checks and seeds (LLP 1183.014 N5, N14)"],
+]
 
 [[piece]]
 path = "game/playtest"

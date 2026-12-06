@@ -189,6 +189,13 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         self.ledger.counts
     }
 
+    /// The earliest picture submitted and not yet settled, by an outcome, a
+    /// withdrawal or a loss. A picture's outcome is the first one only once
+    /// every picture before it has settled: readings can come out of order.
+    pub fn unsettled_picture(&self) -> Option<SubmissionId> {
+        self.ledger.earliest()
+    }
+
     /// Timing observations accepted by the world and still owed.
     pub fn retained_stamps(&self) -> usize {
         self.ledger.retained()

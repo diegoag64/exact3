@@ -715,7 +715,8 @@ fn null_window_case(acquire_null: impl FnOnce(&mut Surface<u32>)) -> Result<(), 
         batch.lifecycle,
         [StampedLifecycle {
             edge: Lifecycle::Destroy,
-            at_ns: STAMP.0
+            at_ns: STAMP.0,
+            input_ns: STAMP.1,
         }]
     );
     assert!(surface.created.is_none());
@@ -813,6 +814,7 @@ fn stamp_case(
         != [StampedLifecycle {
             edge: expected,
             at_ns: STAMP.0,
+            input_ns: STAMP.1,
         }]
     {
         return Err(format!("{name} delivered {:?}", batch.lifecycle));
@@ -960,7 +962,8 @@ macro_rules! verify {
             frame.drain().lifecycle,
             [StampedLifecycle {
                 edge: Lifecycle::Destroy,
-                at_ns: STAMP.0
+                at_ns: STAMP.0,
+                input_ns: STAMP.1,
             }]
         );
     }};
@@ -1212,7 +1215,7 @@ fn seeded_swapped_start_stop_fails_by_native_name() {
     println!("{reason}");
     assert_eq!(
         reason,
-        "nativeStart delivered [StampedLifecycle { edge: Stop, at_ns: 800 }]"
+        "nativeStart delivered [StampedLifecycle { edge: Stop, at_ns: 800, input_ns: 8 }]"
     );
 }
 
@@ -1237,7 +1240,8 @@ fn launch_refusal_after_spawning_closes_the_frame_before_reporting_failure() {
                         frame.drain().lifecycle,
                         [StampedLifecycle {
                             edge: Lifecycle::Destroy,
-                            at_ns: STAMP.0
+                            at_ns: STAMP.0,
+                            input_ns: STAMP.1,
                         }],
                     );
                 });

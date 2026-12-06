@@ -18,8 +18,11 @@ exact-game-input = { workspace = true }
 exact-game-physics-kinematic = { workspace = true }
 exact-game-post = { workspace = true }
 exact-game-render-core = { workspace = true }
-exact-game-scenario = { workspace = true }
 exact-game-spatial = { workspace = true }
+
+# The page's exports and the scenario drive; an Android library links neither.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+exact-game-scenario = { workspace = true }
 exact-game-web = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

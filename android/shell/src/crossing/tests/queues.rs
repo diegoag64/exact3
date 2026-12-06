@@ -72,9 +72,11 @@ impl TestQueue for FaultyQueue {
         if matches!(self.fault, Fault::MergeEdges) {
             self.queued.lifecycle.retain(|record| record.edge != edge);
         }
-        self.queued
-            .lifecycle
-            .push_back(StampedLifecycle { edge, at_ns });
+        self.queued.lifecycle.push_back(StampedLifecycle {
+            edge,
+            at_ns,
+            input_ns: at_ns,
+        });
         match edge {
             Lifecycle::WindowFocus(true) => {
                 self.queued.inputs.push_back(Input::Focus {
@@ -167,7 +169,11 @@ fn lifecycle_contract(mut queue: impl TestQueue) -> Result<(), &'static str> {
         .zip(edges)
         .map(|(at_ns, edge)| {
             queue.edge(edge, at_ns);
-            StampedLifecycle { edge, at_ns }
+            StampedLifecycle {
+                edge,
+                at_ns,
+                input_ns: at_ns,
+            }
         })
         .collect::<Vec<_>>();
     (queue.drain().lifecycle == expected)
@@ -645,7 +651,8 @@ fn contended_input_claim(
         batch.lifecycle,
         [StampedLifecycle {
             edge: Lifecycle::Thermal(3),
-            at_ns: 500
+            at_ns: 500,
+            input_ns: 50,
         }]
     );
     assert!(frame.drain().inputs.is_empty());
@@ -778,11 +785,13 @@ fn contended_pause_claim(contacts: i32, walk_before_claim: bool) -> (usize, usiz
         [
             StampedLifecycle {
                 edge: Lifecycle::Pause,
-                at_ns: 300
+                at_ns: 300,
+                input_ns: 30,
             },
             StampedLifecycle {
                 edge: Lifecycle::Thermal(3),
-                at_ns: 400
+                at_ns: 400,
+                input_ns: 40,
             },
         ],
     );
@@ -984,7 +993,11 @@ fn interleaved_append_work(pairs: usize, copy_lifecycle: bool) -> Result<(), usi
         let before_trim = shared.state.load_full();
         let edge = Lifecycle::TrimMemory(pair as i32);
         assert!(crossing.0.lifecycle(edge, pair, pair));
-        expected_edges.push_back(StampedLifecycle { edge, at_ns: pair });
+        expected_edges.push_back(StampedLifecycle {
+            edge,
+            at_ns: pair,
+            input_ns: pair,
+        });
         if copy_lifecycle {
             shared.edit(|state| {
                 let stamps = state.lifecycle.take_prefix(None);

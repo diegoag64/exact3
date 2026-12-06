@@ -6,17 +6,31 @@ license.workspace = true
 description = "Opt-in Android standalone Vulkan game host adapter over exact-game-mount (LLP 1183.026, LLP 1183.014)"
 publish = false
 
+# A development build that reads each tick (LLP 1183.014 N14).
+[features]
+readings = ["exact-game-hosted/dev-observer"]
+
 [dependencies]
 exact-android-shell = { path = "../../android/shell" }
 exact-game-core.workspace = true
 exact-game-data.workspace = true
 exact-game-host.workspace = true
+exact-game-hosted.workspace = true
 exact-game-input.workspace = true
 exact-game-mount.workspace = true
 exact-gpu-device.workspace = true
+exact-game-session.workspace = true
 
-[target.'cfg(any(target_os = "android", target_os = "linux"))'.dev-dependencies]
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 exact-gpu-vulkan = { path = "../../gpu/vulkan", features = ["frame-pacing"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+exact-game-drift.workspace = true
+exact-game-greybox = { path = "../fixtures/greybox" }
+exact-game-hosted = { workspace = true, features = ["dev-observer"] }
+exact-game-render-core.workspace = true
+exact-gpu-bake = { path = "../../gpu/bake", features = ["vulkan"] }
+exact-gpu-manifest.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 jni = { version = "0.22.4", features = ["invocation"] }

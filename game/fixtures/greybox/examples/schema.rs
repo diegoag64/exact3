@@ -1,9 +1,14 @@
 //! The page's schema: arguments, input, the count the HUD reads, the actions it
 //! presses, and the names a delivery does not carry.
+// An Android build links neither the page's crates nor the scenario drive:
+// there this example's main says so and fails.
+#[cfg(not(target_os = "android"))]
 use exact_game_greybox::{Args, Greybox as Drift};
+#[cfg(not(target_os = "android"))]
 mod exact_game_drift {
     pub const SEED: u64 = exact_game_greybox::SEED;
 }
+#[cfg(not(target_os = "android"))]
 mod schema {
     use super::*;
     include!("../../../web/fixture/examples/schema/body.rs");
@@ -21,6 +26,13 @@ mod schema {
         main();
     }
 }
+#[cfg(not(target_os = "android"))]
 fn main() {
     schema::print();
+}
+
+#[cfg(target_os = "android")]
+fn main() {
+    eprintln!("unsupported on android");
+    std::process::exit(1);
 }

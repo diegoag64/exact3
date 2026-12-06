@@ -51,6 +51,12 @@ pub fn make_hosted_with_bundle(
     now: WallTime,
     bundle: Option<&[u8]>,
 ) -> Result<Made<DeviceEvent>, Refusal> {
+    hosted_from_args(args, bundle)?.into_made(kept, now)
+}
+
+/// The world a launch's argument object names, before `into_made`, so a host
+/// can install its hooks first.
+pub fn hosted_from_args(args: &str, bundle: Option<&[u8]>) -> Result<HostedWorld, Refusal> {
     let fields = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(args)
         .map_err(|why| Refusal(format!("supply a Grey Box argument object: {why}")))?;
     let mut args = Args::default();
@@ -71,5 +77,5 @@ pub fn make_hosted_with_bundle(
             _ => return Err(wrong()),
         }
     }
-    hosted_with_bundle(args, bundle)?.into_made(kept, now)
+    hosted_with_bundle(args, bundle)
 }

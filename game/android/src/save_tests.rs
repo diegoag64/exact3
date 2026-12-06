@@ -203,3 +203,91 @@ fn seeded_writers_without_the_lock_before_the_number_are_refused() {
         Err("the writer did not wait for the game's lock".into())
     );
 }
+
+/// How a mount takes its writer and number.
+type OpenMount = fn(&Path) -> (AtomicSaveWriter, u64);
+
+fn reserved(dir: &Path) -> (AtomicSaveWriter, u64) {
+    let (writer, mounted) = AtomicSaveWriter::open_mount(dir, "drift").unwrap();
+    (writer, mounted.mount_id)
+}
+
+/// The number one past the published envelope's, read after the lock is let go.
+fn derived_from_the_envelope(dir: &Path) -> (AtomicSaveWriter, u64) {
+    let writer = AtomicSaveWriter::open(dir, "drift").unwrap();
+    let mount_id = writer.last_written().mount_id + 1;
+    (writer, mount_id)
+}
+
+/// Two Activities open one game's saves before either writes; the older one
+/// saves, then the newer one, then the older again. The newer one's save is
+/// the one kept, and the older one's late save is refused as stale.
+fn overlapping_opens(label: &str, open: OpenMount) -> Result<(), String> {
+    let dir = scratch(label);
+    let (mut seed, _) = open(&dir);
+    seed.write_envelope(
+        SaveSeq {
+            mount_id: 3,
+            seq: 9,
+        },
+        b"before",
+        None,
+    )
+    .unwrap();
+    let (mut older, older_id) = open(&dir);
+    let (mut newer, newer_id) = open(&dir);
+    let seq = |mount_id, seq| SaveSeq { mount_id, seq };
+    older
+        .write_envelope(seq(older_id, 1), b"older", None)
+        .map_err(|Refusal(why)| format!("the older mount's first save: {why}"))?;
+    let newer_saved = newer.write_envelope(seq(newer_id, 1), b"newer", None);
+    let late = older.write_envelope(seq(older_id, 2), b"older-late", None);
+    let kept = AtomicSaveWriter::open(&dir, "drift").unwrap().read_latest();
+    let _ = fs::remove_dir_all(&dir);
+    newer_saved.map_err(|Refusal(why)| format!("the newer mount's save was refused: {why}"))?;
+    if late.is_ok() {
+        return Err("the older mount's late save replaced the newer one".into());
+    }
+    if kept.as_deref() != Some(b"newer") {
+        return Err(format!("kept {:?}", kept.map(String::from_utf8)));
+    }
+    if older_id <= 3 || newer_id <= older_id {
+        return Err(format!("mounts numbered {older_id} and {newer_id}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn overlapping_mounts_of_one_game_reserve_distinct_numbers_and_keep_the_newer_save() {
+    overlapping_opens("overlap", reserved).unwrap();
+}
+
+#[test]
+fn seeded_mounts_numbered_from_the_envelope_lose_the_newer_save() {
+    let why = overlapping_opens("overlap-seed", derived_from_the_envelope).unwrap_err();
+    assert!(
+        why.contains("the newer mount's save was refused"),
+        "refused for another reason: {why}"
+    );
+}
+
+/// Eight threads open one game's saves at once; every mount's number differs.
+#[test]
+fn mounts_opened_at_once_are_numbered_apart() {
+    let dir = scratch("overlap-threads");
+    fs::create_dir_all(&dir).unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let opens: Vec<_> = (0..8)
+        .map(|_| {
+            let (dir, barrier) = (dir.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                reserved(&dir).1
+            })
+        })
+        .collect();
+    let mut ids: Vec<u64> = opens.into_iter().map(|t| t.join().unwrap()).collect();
+    ids.sort_unstable();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(ids, (1..=8).collect::<Vec<_>>());
+}

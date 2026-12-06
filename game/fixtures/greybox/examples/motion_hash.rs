@@ -1,11 +1,18 @@
 //! Records a turn from device callbacks and checks each recorded tick on the proof's hosts.
 #![forbid(unsafe_code)]
 
+// An Android build links neither the page's crates nor the scenario drive:
+// there this example's main says so and fails.
+#[cfg(not(target_os = "android"))]
 use exact_game_core::{data, Tick};
+#[cfg(not(target_os = "android"))]
 use exact_game_greybox::{bindings, Args, Greybox, IDENTITY, SEED};
+#[cfg(not(target_os = "android"))]
 use exact_game_scenario::{Drive, DriveInput, DrivePin, History};
+#[cfg(not(target_os = "android"))]
 use exact_game_web::{devices, Session};
 
+#[cfg(not(target_os = "android"))]
 fn record() -> Drive {
     let mut host = Session::new(1, 0);
     host.bytes = data::encode(&Args::default());
@@ -42,6 +49,7 @@ fn record() -> Drive {
     drive
 }
 
+#[cfg(not(target_os = "android"))]
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [mode, path] = args.as_slice() else {
@@ -73,4 +81,10 @@ fn main() {
             hash.tick.0, hash.world, hash.emitted
         );
     }
+}
+
+#[cfg(target_os = "android")]
+fn main() {
+    eprintln!("unsupported on android");
+    std::process::exit(1);
 }

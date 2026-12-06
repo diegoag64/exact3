@@ -431,16 +431,19 @@ fn activity_while_drain_holds_snapshot(
             .map(|at| StampedLifecycle {
                 edge: Lifecycle::TrimMemory(at as i32),
                 at_ns: at as u64,
+                input_ns: 0,
             })
             .collect::<VecDeque<_>>();
         expected.extend([
             StampedLifecycle {
                 edge: Lifecycle::Pause,
                 at_ns: 300,
+                input_ns: 30,
             },
             StampedLifecycle {
                 edge: Lifecycle::Destroy,
                 at_ns: 302,
+                input_ns: 32,
             },
         ]);
         assert_eq!(records, expected);
@@ -619,6 +622,7 @@ fn lifecycle_work(
             StampedLifecycle {
                 edge: Lifecycle::TrimMemory(at as i32),
                 at_ns: at as u64,
+                input_ns: 0,
             }
         );
     }
@@ -942,7 +946,8 @@ fn stalled_frame_windows(complete_early: bool) -> Result<(), &'static str> {
             batch.lifecycle,
             [StampedLifecycle {
                 edge: Lifecycle::Destroy,
-                at_ns: 15
+                at_ns: 15,
+                input_ns: 15,
             }]
         );
         assert_eq!(drops.try_iter().collect::<Vec<_>>(), [2, 3, 4]);
@@ -1020,7 +1025,8 @@ fn open_window_focus_loss(input_ns: u64) -> Result<(), VecDeque<Input>> {
         batch.lifecycle,
         [StampedLifecycle {
             edge: Lifecycle::Destroy,
-            at_ns: 400
+            at_ns: 400,
+            input_ns,
         }]
     );
     (batch.inputs

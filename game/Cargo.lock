@@ -525,12 +525,31 @@ dependencies = [
  "exact-android-shell",
  "exact-game-core",
  "exact-game-data",
+ "exact-game-drift",
+ "exact-game-greybox",
  "exact-game-host",
+ "exact-game-hosted",
  "exact-game-input",
  "exact-game-mount",
+ "exact-game-render-core",
+ "exact-game-session",
+ "exact-gpu-bake",
  "exact-gpu-device",
+ "exact-gpu-manifest",
  "exact-gpu-vulkan",
  "jni",
+ "libc",
+]
+
+[[package]]
+name = "exact-game-android-surface"
+version = "0.1.0"
+dependencies = [
+ "exact-android-shell",
+ "exact-game-android",
+ "exact-game-drift",
+ "exact-game-greybox",
+ "exact-gpu-vulkan",
  "libc",
 ]
 

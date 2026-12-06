@@ -402,7 +402,8 @@ fn fifth_holder_failure(discard_refusal: bool) -> Result<(), usize> {
         batch.lifecycle,
         [StampedLifecycle {
             edge: Lifecycle::Destroy,
-            at_ns: 805
+            at_ns: 805,
+            input_ns: 5,
         }]
     );
     assert_eq!(released.try_iter().collect::<Vec<_>>(), [1, 2, 3, 4]);

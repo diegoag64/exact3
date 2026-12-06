@@ -4,6 +4,8 @@
 //! the page moves an action to another key, and a row the shell cannot read is
 //! refused before anything changes. Each `seeded_` test is a mutation the check
 //! beside it refuses.
+// An Android build links neither the page's crates nor the scenario drive.
+#![cfg(not(target_os = "android"))]
 
 mod support;
 

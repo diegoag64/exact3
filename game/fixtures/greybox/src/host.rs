@@ -5,7 +5,7 @@
 use exact_game_3d::{Material, MaterialId, Shape, ShapeId, Solids, Vertex};
 use exact_game_audio::{Audio, Envelope, Filter, Noise, Oscillator, SoundId, Source, Wave};
 use exact_game_core::math::Vec3;
-use exact_game_core::{Identity, ViewId};
+use exact_game_core::ViewId;
 use exact_game_render_core::Renderer;
 
 /// The shapes the producer is given, in this order.
@@ -133,6 +133,7 @@ pub fn producers(renderer: &mut Renderer) {
     renderer.light(ViewId(0));
 }
 
+#[cfg(not(target_os = "android"))]
 impl exact_game_web::WebGame for crate::Greybox {
     fn renderer(generation: u32, lifetime: u64) -> exact_game_web::Renderer {
         exact_game_web::Renderer::for_post(Default::default(), generation, lifetime)
@@ -140,7 +141,7 @@ impl exact_game_web::WebGame for crate::Greybox {
     fn producers(renderer: &mut exact_game_web::Renderer) {
         producers(renderer);
     }
-    fn identity() -> Identity {
+    fn identity() -> exact_game_core::Identity {
         crate::IDENTITY
     }
 }

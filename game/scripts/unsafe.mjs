@@ -31,6 +31,13 @@ export const rules = {
     'exact-game-drift': [
       'fixtures/drift/src/lib.rs: #[cfg(all(target_arch = "wasm32", exact_architecture))] #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn drift_hash(ticks: u32) -> u64',
     ],
+    // The library an Android package loads: the window the executor takes, the
+    // platform's API level, and the loader's entry.
+    'exact-game-android-surface': [
+      'android/surface/src/lib.rs: #[allow(unsafe_code)] fn android_window(owner: &Owner) -> AndroidWindow',
+      'android/surface/src/lib.rs: #[allow(unsafe_code)] fn api_level() -> u32',
+      'android/surface/src/lib.rs: #[unsafe(no_mangle)] #[allow(unsafe_code)] pub unsafe extern "system" fn JNI_OnLoad(vm: *mut RawJavaVm, _: *mut c_void) -> i32',
+    ],
     'exact-game-audio-web': [
       'audio/web/src/exports.rs: #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn $name($($arg: $ty),*) -> $out',
     ],

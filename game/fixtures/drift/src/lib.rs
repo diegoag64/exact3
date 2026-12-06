@@ -558,4 +558,6 @@ pub mod interactive;
 #[cfg(not(target_arch = "wasm32"))]
 mod hosted;
 #[cfg(not(target_arch = "wasm32"))]
-pub use hosted::{hosted, hosted_with_bundle, make_hosted, make_hosted_with_bundle};
+pub use hosted::{
+    hosted, hosted_from_args, hosted_with_bundle, make_hosted, make_hosted_with_bundle,
+};

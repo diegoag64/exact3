@@ -29,6 +29,7 @@ fn contended_activity_post(
         expected.push_back(StampedLifecycle {
             edge: Lifecycle::TrimMemory(1),
             at_ns,
+            input_ns: 20,
         });
     }
 
@@ -36,9 +37,13 @@ fn contended_activity_post(
     let before = shared.admission_attempts.load(Ordering::Relaxed);
     let started = Instant::now();
     let mut overflow = 0;
-    let mut record = |edge, at_ns, accepted| {
+    let mut record = |edge, at_ns, input_ns, accepted| {
         if accepted {
-            expected.push_back(StampedLifecycle { edge, at_ns });
+            expected.push_back(StampedLifecycle {
+                edge,
+                at_ns,
+                input_ns,
+            });
         } else {
             overflow += 1;
         }
@@ -72,6 +77,7 @@ fn contended_activity_post(
             record(
                 Lifecycle::Thermal(1),
                 at,
+                30,
                 main.lifecycle(Lifecycle::Thermal(1), at, 30),
             );
             if offset + 1 != optimistic_budget {
@@ -132,10 +138,10 @@ fn contended_activity_post(
         return Err("Activity exceeded the publication attempt bound");
     }
     assert_eq!(work, 4);
-    record(Lifecycle::Thermal(2), 350, prepared_and_fresh);
-    record(Lifecycle::Pause, 400, activity_accepted);
+    record(Lifecycle::Thermal(2), 350, 35, prepared_and_fresh);
+    record(Lifecycle::Pause, 400, 40, activity_accepted);
     if let Some(accepted) = fresh {
-        record(Lifecycle::Thermal(3), 450, accepted);
+        record(Lifecycle::Thermal(3), 450, 45, accepted);
     }
     if batch.lifecycle != expected {
         return Err("a fresh writer overtook the pending Activity operation");
@@ -340,15 +346,18 @@ fn pause_after_contention(schedule: Resumption) -> Result<(), &'static str> {
     let pause = StampedLifecycle {
         edge: Lifecycle::Pause,
         at_ns: 400,
+        input_ns: 40,
     };
     if matches!(schedule, Resumption::WritersInFlight) {
         let prepared = StampedLifecycle {
             edge: Lifecycle::Thermal(2),
             at_ns: 350,
+            input_ns: 35,
         };
         let fresh = StampedLifecycle {
             edge: Lifecycle::Thermal(3),
             at_ns: 450,
+            input_ns: 45,
         };
         assert!(
             lifecycle == [prepared, pause, fresh]

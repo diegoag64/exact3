@@ -1,11 +1,13 @@
 //! `exact_game_mount::FrameHost<D>` implementation for Android standalone Vulkan
 //! (LLP 1183.014 N4, N8, N9, N10; LLP 1183.026 A1, A2, A5).
 
+use crate::pump::{FirstPicture, Pictured, Pictures};
 use crate::save::{AtomicSaveWriter, SaveSeq};
 use exact_android_shell::LaunchClock;
 use exact_game_host::{Format, HostTime, Refusal, WallTime};
-use exact_game_mount::{Closure, FrameExecutor, FrameHost, Output};
-use exact_gpu_device::{Device, SurfaceId};
+use exact_game_mount::{Closure, FrameExecutor, FrameHost, Output, Reading};
+use exact_gpu_device::{Device, SubmissionId, SurfaceId};
+use std::collections::VecDeque;
 
 /// Mandatory Android surface format (`LLP 1183.014` N9, `LLP 1187.001` B1).
 pub const ANDROID_FORMAT: Format = Format::Rgba8Unorm;
@@ -67,9 +69,16 @@ pub struct AndroidFrameHost<
     saves: AtomicSaveWriter,
     mount_id: u64,
     next_seq: u64,
-    outputs: Vec<Output>,
+    outputs: VecDeque<Output>,
+    dropped: u64,
+    first: FirstPicture,
     _device: std::marker::PhantomData<D>,
 }
+
+/// The outputs a frame host keeps for its reader, newest last. The mount emits
+/// one a picture; past this count the oldest is dropped and counted, so a host
+/// whose reader is late holds no more on its thousandth frame than its first.
+pub const OUTPUTS: usize = 32;
 
 impl<D: Device, E: FrameExecutor<D>, S: AndroidSurfaceOps<D>, C: AndroidClocks>
     AndroidFrameHost<D, E, S, C>
@@ -92,13 +101,26 @@ impl<D: Device, E: FrameExecutor<D>, S: AndroidSurfaceOps<D>, C: AndroidClocks>
             saves,
             mount_id,
             next_seq,
-            outputs: Vec::new(),
+            outputs: VecDeque::with_capacity(OUTPUTS),
+            dropped: 0,
+            first: None,
             _device: std::marker::PhantomData,
         }
     }
 
+    /// Takes the kept outputs, oldest first.
     pub fn take_outputs(&mut self) -> Vec<Output> {
-        std::mem::take(&mut self.outputs)
+        self.outputs.drain(..).collect()
+    }
+
+    /// The kept outputs, oldest first, for a reader that holds the mount.
+    pub fn outputs(&self) -> impl Iterator<Item = &Output> {
+        self.outputs.iter()
+    }
+
+    /// Outputs dropped, oldest first, because no reader took them in time.
+    pub fn dropped_outputs(&self) -> u64 {
+        self.dropped
     }
 
     pub fn saves(&self) -> &AtomicSaveWriter {
@@ -163,6 +185,23 @@ impl<D: Device, E: FrameExecutor<D>, S: AndroidSurfaceOps<D>, C: AndroidClocks> 
     }
 
     fn output(&mut self, value: Output) {
-        self.outputs.push(value);
+        if let Output::Reading(reading @ Reading::Picture { .. }) = &value {
+            Pictured::latch(&mut self.first, reading);
+        }
+        if self.outputs.len() == OUTPUTS {
+            self.outputs.pop_front();
+            self.dropped += 1;
+        }
+        self.outputs.push_back(value);
+    }
+}
+
+impl<D: Device, E: FrameExecutor<D>, S: AndroidSurfaceOps<D>, C: AndroidClocks> Pictures
+    for AndroidFrameHost<D, E, S, C>
+{
+    /// Latched as each reading is output, so a reader that comes late, or
+    /// after the kept outputs dropped it, still reads the first.
+    fn first_picture(&self, unsettled: Option<SubmissionId>) -> Option<Pictured> {
+        Pictured::settled(self.first, unsettled)
     }
 }

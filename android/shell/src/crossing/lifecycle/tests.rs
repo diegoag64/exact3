@@ -23,7 +23,8 @@ fn refused_loss_after_gain(preserve_loss: bool, lost_wall_stamp: bool) -> Result
             (3..66)
                 .map(|at_ns| StampedLifecycle {
                     edge: Lifecycle::TrimMemory(1),
-                    at_ns
+                    at_ns,
+                    input_ns: at_ns,
                 })
                 .collect::<VecDeque<_>>()
         );
@@ -72,11 +73,13 @@ fn refused_loss_after_gain(preserve_loss: bool, lost_wall_stamp: bool) -> Result
             batch.lifecycle,
             std::iter::once(StampedLifecycle {
                 edge: gain,
-                at_ns: 67
+                at_ns: 67,
+                input_ns: 67,
             })
             .chain((68..130).map(|at_ns| StampedLifecycle {
                 edge: Lifecycle::TrimMemory(1),
-                at_ns
+                at_ns,
+                input_ns: at_ns,
             }))
             .collect::<VecDeque<_>>()
         );

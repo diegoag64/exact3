@@ -1,0 +1,123 @@
+//! The shell's product over a library's games (LLP 1183.014 N1, N5, N11): it
+//! chooses a registered game, opens its saves and the Vulkan executor, and on
+//! the shell's frame thread carries each batch to the mount and turns it. The
+//! library that registers it (`libexact_surface.so`) supplies the two native
+//! calls it needs; this crate holds no unsafe code.
+
+use crate::host::{AndroidFrameHost, PlatformClocks};
+use crate::hosted::{chosen, Registered};
+use crate::keys::android_keycode_to_physical;
+use crate::pump::{Lease, Pump};
+#[cfg(debug_assertions)]
+use crate::readings::DevelopmentReadings;
+use crate::save::AtomicSaveWriter;
+use crate::vulkan::{Owner, VulkanSurface, CAPABILITIES};
+use exact_android_shell::android::{Boot, NativeWindow, Product};
+use exact_android_shell::FrameHandle;
+use exact_game_host::Refusal;
+use exact_game_hosted::DeviceEvent;
+use exact_game_mount::{channel, FrameExecutor, Launch, Mount};
+use exact_gpu_vulkan::{AndroidWindow, VulkanFrameExecutor};
+use std::ffi::CString;
+use std::io::Read;
+use std::marker::PhantomData;
+
+/// What a library registers: its games, the first when the intent names none,
+/// and its native calls.
+pub trait Library {
+    const GAMES: &'static [Registered];
+    /// The view's window as the executor takes it: one more owned reference.
+    fn window(owner: &Owner) -> AndroidWindow;
+    /// The platform's API level, which chooses the memory trim mapping (N8).
+    fn api_level() -> u32;
+}
+
+/// The shell's product over a library's games.
+pub struct Hosted<L>(PhantomData<L>);
+
+impl<L: Library> Product for Hosted<L> {
+    fn run(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result<(), String> {
+        run::<L>(boot, frame).map_err(|Refusal(why)| why)
+    }
+
+    fn claims_key(code: i32) -> bool {
+        android_keycode_to_physical(code).is_some()
+    }
+}
+
+/// The game's baked shader bundle, an asset of the package (N11).
+fn bundle(boot: &Boot, game: &str) -> Result<Vec<u8>, Refusal> {
+    let name = format!("{game}.shaders");
+    let path = CString::new(name.clone()).unwrap();
+    let mut asset = boot.assets().open(&path).ok_or_else(|| {
+        Refusal(format!(
+            "the package has no asset {name}; fix: package the game's Vulkan bundle"
+        ))
+    })?;
+    let mut bytes = Vec::new();
+    asset
+        .read_to_end(&mut bytes)
+        .map_err(|e| Refusal(format!("read the asset {name} failed: {e}")))?;
+    Ok(bytes)
+}
+
+fn run<L: Library>(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result<(), Refusal> {
+    let game = chosen(L::GAMES, boot.game.as_deref())?;
+    let bundle = bundle(&boot, game.name)?;
+    let (saves, mounted) = AtomicSaveWriter::open_mount(&boot.files_dir, game.name)?;
+    let mut executor = VulkanFrameExecutor::android(CAPABILITIES, false);
+    let device = executor.recover(None, 1).map_err(Refusal)?;
+    let (mut handle, notices) = channel::<DeviceEvent, Lease<Owner>>();
+    let mut pump = Pump::new(L::api_level());
+    if mounted.kept.is_some() {
+        pump = pump.restoring();
+    }
+    pump.register_wake(frame, notices.wake());
+    // Edges and inputs before the first window wait in the pump for the mount.
+    let (window, facts, at) = loop {
+        pump.clear_wake();
+        let mut batch = frame.drain();
+        let opening = pump.opening(&mut batch)?;
+        let pumped = pump.take(batch)?;
+        pumped.refuse_overflow()?;
+        if let Some(opening) = opening {
+            break opening;
+        }
+        if pumped.ended {
+            return Ok(());
+        }
+        pump.park();
+    };
+    let host = AndroidFrameHost::new(
+        executor,
+        VulkanSurface::new(L::window),
+        PlatformClocks,
+        boot.clock,
+        saves,
+        mounted.mount_id,
+    );
+    // A development build reads each frame and the ticks the launch asked
+    // for, and writes what it read when the loop returns (N14).
+    #[cfg(debug_assertions)]
+    let readings = DevelopmentReadings::requested(&boot.files_dir, game.name)?;
+    #[cfg(debug_assertions)]
+    let make = game.make(Some(&bundle), Some(readings.frames()), readings.prepare());
+    #[cfg(not(debug_assertions))]
+    let make = game.make(Some(&bundle), None, |_| {});
+    let launch = Launch {
+        make,
+        args: "{}",
+        at,
+        kept: mounted.kept.as_deref(),
+        window,
+        facts,
+    };
+    let Some(mut mount) = Mount::open(host, device, notices, launch)? else {
+        return Ok(());
+    };
+    let report = boot.report.clone();
+    let ran = pump.drive(&mut mount, frame, &mut handle, |_| report(Ok(())));
+    #[cfg(debug_assertions)]
+    let ran = ran.and(readings.write(&boot.files_dir, game.name));
+    ran
+}

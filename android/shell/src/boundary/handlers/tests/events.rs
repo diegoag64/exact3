@@ -906,10 +906,11 @@ fn held_key_repeat(
         .map(|offset| StampedLifecycle {
             edge: Lifecycle::Thermal(1),
             at_ns: 900 + offset,
+            input_ns: (900 + offset) / 10,
         })
         .collect::<VecDeque<_>>();
     for edge in &expected {
-        assert!(main.lifecycle(edge.edge, edge.at_ns, edge.at_ns / 10));
+        assert!(main.lifecycle(edge.edge, edge.at_ns, edge.input_ns));
     }
     let before_exchanges = main.snapshot_exchanges();
     let before_visits = crate::crossing::tests::pending_lifecycle_visits(main);
@@ -970,11 +971,13 @@ fn pending_focus_loss_refuses_a_repeat_even_when_focus_returns() {
         [
             StampedLifecycle {
                 edge: Lifecycle::Pause,
-                at_ns: 900
+                at_ns: 900,
+                input_ns: 90,
             },
             StampedLifecycle {
                 edge: Lifecycle::Resume,
-                at_ns: 910
+                at_ns: 910,
+                input_ns: 91,
             },
         ]
     );

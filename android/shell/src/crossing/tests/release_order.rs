@@ -50,6 +50,7 @@ fn save_suffix_case(before_drain: impl FnOnce(&mut State<()>)) -> Result<(), &'s
         != [StampedLifecycle {
             edge: Lifecycle::Start,
             at_ns: 67,
+            input_ns: 67,
         }]
     {
         return Err("save suffix preceded focus loss");
@@ -68,15 +69,18 @@ fn save_suffix_case(before_drain: impl FnOnce(&mut State<()>)) -> Result<(), &'s
         [
             StampedLifecycle {
                 edge: Lifecycle::Pause,
-                at_ns: 680
+                at_ns: 680,
+                input_ns: 68,
             },
             StampedLifecycle {
                 edge: Lifecycle::Stop,
-                at_ns: 690
+                at_ns: 690,
+                input_ns: 690,
             },
             StampedLifecycle {
                 edge: Lifecycle::TrimMemory(1),
-                at_ns: 700
+                at_ns: 700,
+                input_ns: 700,
             },
         ]
     );
@@ -104,6 +108,7 @@ fn terminal_case(before_drain: impl FnOnce(&mut State<()>)) -> Result<(), &'stat
         .map(|index| StampedLifecycle {
             edge: Lifecycle::TrimMemory(index),
             at_ns: 100 + index as u64,
+            input_ns: 100 + index as u64,
         })
         .collect::<Vec<_>>();
     for trim in &trims {
@@ -135,7 +140,8 @@ fn terminal_case(before_drain: impl FnOnce(&mut State<()>)) -> Result<(), &'stat
         terminal.lifecycle,
         [StampedLifecycle {
             edge: Lifecycle::Destroy,
-            at_ns: 900
+            at_ns: 900,
+            input_ns: 90,
         }]
     );
     assert_eq!(terminal.lifecycle_overflow, 1);

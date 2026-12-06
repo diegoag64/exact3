@@ -96,7 +96,11 @@ pub enum Lifecycle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StampedLifecycle {
     pub edge: Lifecycle,
+    /// Wall time, for lifecycle effects such as saving.
     pub at_ns: u64,
+    /// `CLOCK_MONOTONIC` time, the clock of input stamps, for ordering the
+    /// edge among inputs.
+    pub input_ns: u64,
 }
 
 #[derive(Debug, Default)]
@@ -405,14 +409,8 @@ impl<W: Send + 'static> State<W> {
             || self.windows.can_drain()
     }
 
-    fn apply_edge(
-        &mut self,
-        &Edge {
-            stamp,
-            input_ns,
-            accepted,
-        }: &Edge,
-    ) {
+    fn apply_edge(&mut self, &Edge { stamp, accepted }: &Edge) {
+        let input_ns = stamp.input_ns;
         let was_focused = self.resumed && self.window_focused;
         match stamp.edge {
             Lifecycle::Resume if accepted => self.resumed = true,

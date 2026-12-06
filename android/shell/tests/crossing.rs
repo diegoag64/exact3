@@ -408,7 +408,8 @@ fn destroy_answers_the_waiting_holder_before_frame_teardown() {
             batch.lifecycle,
             [StampedLifecycle {
                 edge: Lifecycle::Destroy,
-                at_ns: 10
+                at_ns: 10,
+                input_ns: 10,
             }]
         );
         drop(window);
@@ -435,6 +436,7 @@ fn lifecycle_overflow_counts_refusals_and_preserves_destroy() {
             *record,
             StampedLifecycle {
                 edge: Lifecycle::TrimMemory(at_ns as i32),
+                input_ns: at_ns as u64,
                 at_ns: at_ns as u64
             }
         );

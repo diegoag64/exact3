@@ -137,6 +137,9 @@ pub struct AndroidInputAdapter {
     resumed: bool,
     window_focused: bool,
     focused: bool,
+    /// Whether `focused` is the world's focus. A restored world's is unknown
+    /// until the first focus record is sent.
+    told: bool,
     waiting_gain: Option<(HostTime, WallTime)>,
     pending: Vec<AndroidEvent>,
     pub dropped_downs: u64,
@@ -161,6 +164,7 @@ impl AndroidInputAdapter {
             resumed: false,
             window_focused: false,
             focused: true,
+            told: true,
             waiting_gain: None,
             pending: Vec::new(),
             dropped_downs: 0,
@@ -197,6 +201,22 @@ impl AndroidInputAdapter {
 
     pub fn derived_focused(&self) -> bool {
         self.resumed && self.window_focused
+    }
+
+    /// The world's focus is unknown (a world restored from a save): the next
+    /// focus the platform reports is sent whatever the world was last told.
+    pub fn forget_world_focus(&mut self) {
+        self.told = false;
+    }
+
+    /// Whether admitted events wait for the next `drain`.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Admitted events waiting for the next `drain`, and a gain held back for room.
+    pub fn waiting(&self) -> usize {
+        self.pending.len() + usize::from(self.waiting_gain.is_some())
     }
 
     /// Takes the admitted events. A waiting gain becomes the first of the next.
@@ -469,7 +489,9 @@ impl AndroidInputAdapter {
     }
 
     fn admit_focus(&mut self, focused: bool, at: HostTime, wall: WallTime) {
-        if (!focused && self.waiting_gain.take().is_some()) || focused == self.focused {
+        if (!focused && self.waiting_gain.take().is_some())
+            || (self.told && focused == self.focused)
+        {
             return;
         }
         if focused && (self.waiting_gain.is_some() || self.pending.len() >= MAX_INPUTS) {
@@ -477,6 +499,7 @@ impl AndroidInputAdapter {
             return;
         }
         self.focused = focused;
+        self.told = true;
         if !focused {
             self.active_pointer = None;
             self.held_keys.clear();

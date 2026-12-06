@@ -20,6 +20,7 @@ use exact_gpu_device::{Capabilities, Recorder, SurfaceId};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const JAVA_ACTIVITY_SOURCE: &str = include_str!("../java/ExactGameActivity.java");
 
 #[test]

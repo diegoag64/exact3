@@ -134,6 +134,9 @@ impl Ledger {
     pub fn is_empty(&self) -> bool {
         self.pictures.is_empty()
     }
+    pub fn earliest(&self) -> Option<SubmissionId> {
+        self.pictures.iter().map(|p| p.id).min_by_key(|id| id.0)
+    }
     pub fn picture(
         &mut self,
         id: SubmissionId,

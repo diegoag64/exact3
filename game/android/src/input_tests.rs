@@ -122,3 +122,46 @@ fn seeded_scanning_every_held_key_per_input_is_refused() {
     assert_eq!(law(3, scanning), Err(vec![4, 6, 7, 6, 4, 0]));
     assert_eq!(law(24, scanning), Err(vec![25, 48, 49, 48, 46, 0]));
 }
+
+/// The platform's focus returns, then a key goes down. `restored` makes the
+/// adapter's world one restored from a save made while unfocused.
+fn focus_then_key(restored: bool) -> Vec<AndroidEvent> {
+    let mut adapter = AndroidInputAdapter::new(1.0);
+    if restored {
+        adapter.forget_world_focus();
+    }
+    let focus = ShellInput::Focus {
+        focused: true,
+        at_ns: 5,
+        wall_ns: 1_005,
+    };
+    adapter.on_shell_input(focus);
+    let (code, _) = KEY_TABLE[0];
+    adapter.on_shell_input(key(1, code, Phase::Down, 10));
+    adapter.drain()
+}
+
+#[test]
+fn a_restored_world_is_given_the_first_focus_the_platform_reports() {
+    let drained = focus_then_key(true);
+    assert_eq!(
+        drained.first(),
+        Some(&AndroidEvent::Focus {
+            at: HostTime(5),
+            wall: WallTime(1_005),
+            focused: true,
+        })
+    );
+    assert_eq!(drained.len(), 2, "{drained:?}");
+}
+
+#[test]
+fn seeded_a_restored_world_assumed_focused_never_hears_focus_return() {
+    let drained = focus_then_key(false);
+    assert!(
+        !drained
+            .iter()
+            .any(|event| matches!(event, AndroidEvent::Focus { .. })),
+        "{drained:?}"
+    );
+}

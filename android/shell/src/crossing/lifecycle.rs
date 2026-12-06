@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 pub(super) struct Edge {
     pub(super) stamp: StampedLifecycle,
-    pub(super) input_ns: u64,
     pub(super) accepted: bool,
 }
 
@@ -42,8 +41,11 @@ impl LifecycleInbox {
         if accepted || loss & self.refused_losses != loss {
             self.newest = Some(Arc::new(Post {
                 edge: Edge {
-                    stamp: StampedLifecycle { edge, at_ns },
-                    input_ns,
+                    stamp: StampedLifecycle {
+                        edge,
+                        at_ns,
+                        input_ns,
+                    },
                     accepted,
                 },
                 previous: self.newest.take(),
