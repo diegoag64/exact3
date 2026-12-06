@@ -144,6 +144,7 @@ grow = [
   [3, "Watch toolchain/device/release.toml directory and symlink chain in ReadFiles::read."],
   [44, "Reconcile apple headroom shared with main and move app_product to products.rs to keep build.rs under 1,500 lines."],
   [30, "Wire Table::Gesture side-table text lookup, SessionView gestureFace, RowRecycle reset, and optional bridge attachment helper (LLP 1215.002)."],
+  [172, "Wire live UIKit transform and CADisplayLink sampling in GestureBridge and on-demand gestures staticlib in apple/tool (LLP 1215.002)."],
 ]
 
 [[piece]]

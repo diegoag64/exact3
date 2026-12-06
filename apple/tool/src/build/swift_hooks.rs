@@ -17,7 +17,8 @@ uint32_t exact_gesture_step_pointer(void *, uint32_t, uint32_t, double, double, 
 uint32_t exact_gesture_advance(void *, double);\n\
 double exact_gesture_next_deadline(void *);\n\
 void exact_gesture_detach_node(void *, uint64_t);\n\
-size_t exact_gesture_take_haptics(void *, uint32_t *, size_t);\n";
+size_t exact_gesture_take_haptics(void *, uint32_t *, size_t);\n\
+bool exact_gesture_sample_transform(void *, uint64_t, double, double *);\n";
 
 /// Returns `true` when `plan` declares a `gesture="..."` DSL (`exact-gesture` dataset key).
 pub(super) fn plan_uses_gestures(plan: &exact_plan::Plan) -> bool {
@@ -40,6 +41,97 @@ pub(super) fn attach_optional_bridges(
         header.push_str(GESTURE_BRIDGE_C_HEADER);
         sources.push(root.join("apple/swift/GestureBridge.swift"));
     }
+}
+
+/// Selects the prebuilt Rust scene catalogue directory name for an Apple build.
+pub(super) fn scene_catalogue(
+    vectors: bool,
+    scene_admission: bool,
+    native_hints: bool,
+    typography: bool,
+    images: bool,
+) -> String {
+    let base = if vectors && scene_admission {
+        "rust-vectors-admission"
+    } else if vectors && native_hints {
+        "rust-vectors-native"
+    } else if vectors && typography {
+        "rust-vectors-typography"
+    } else if vectors {
+        "rust-vectors"
+    } else if scene_admission {
+        "rust-admission"
+    } else if native_hints {
+        "rust-native"
+    } else if typography {
+        "rust-typography"
+    } else {
+        "rust"
+    };
+    if vectors && images {
+        format!("{base}-images")
+    } else {
+        base.into()
+    }
+}
+
+/// Builds the opt-in `gestures`-enabled staticlib for plans that declare `gesture="..."`
+/// (`LLP 1215.002` D2, P9: default prebuilt catalogues never compile `exact-motion`).
+pub(super) fn gesture_session_archive(
+    target: &str,
+    catalogue: &str,
+    piece: &str,
+) -> crate::Result<std::path::PathBuf> {
+    let dir = format!("target/skelios/{catalogue}-gestures");
+    let package = format!("exact-apple-{}", piece.replace('_', "-"));
+    let feature = if piece == "session" {
+        "gestures"
+    } else {
+        "exact-apple-session/gestures"
+    };
+    let mut args = super::strings(&[
+        "rustc",
+        "--locked",
+        "-p",
+        &package,
+        "--features",
+        feature,
+        "--release",
+        "--lib",
+        "--target",
+        target,
+        "--crate-type",
+        "staticlib",
+        "--target-dir",
+        &dir,
+        "--config",
+        super::catalogue::RELEASE_CONFIG,
+    ]);
+    let mut cfgs = Vec::new();
+    if catalogue.contains("vectors") {
+        cfgs.push("'--cfg','exact_vectors'");
+    }
+    if catalogue.contains("admission") {
+        cfgs.push(
+            "'--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'",
+        );
+    } else if catalogue.contains("native") {
+        cfgs.push("'--cfg','exact_typography','--cfg','exact_native'");
+    } else if catalogue.contains("typography") {
+        cfgs.push("'--cfg','exact_typography'");
+    }
+    if catalogue.ends_with("-images") {
+        cfgs.push("'--cfg','exact_vector_images'");
+    }
+    if !cfgs.is_empty() {
+        args.push("--config".into());
+        args.push(format!("build.rustflags=[{}]", cfgs.join(",")));
+    }
+    super::run("cargo", &args)?;
+    Ok(super::root()
+        .join(dir)
+        .join(target)
+        .join(format!("release/libexact_apple_{piece}.a")))
 }
 
 /// Optional Swift host hooks emitted into generated `Links.swift`.
@@ -983,5 +1075,14 @@ mod tests {
         assert!(wired.contains("ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl)"));
         assert!(wired.contains("ExactGestureBridge.detach(view)"));
         assert!(wired.contains("(bridge as? ExactGestureBridge)?.close()"));
+        assert!(super::GESTURE_BRIDGE_C_HEADER.contains("exact_gesture_sample_transform"));
+        assert_eq!(
+            super::scene_catalogue(false, false, true, true, false),
+            "rust-native"
+        );
+        assert_eq!(
+            super::scene_catalogue(true, false, true, true, true),
+            "rust-vectors-native-images"
+        );
     }
 }
