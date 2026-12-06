@@ -114,6 +114,16 @@ public final class ExactGestureBridge implements AutoCloseable {
         return ExactJni.gestureTakeHaptics(handle);
     }
 
+    public String[] takeCommits() {
+        long handle = requireOpenHandle();
+        return ExactJni.gestureTakeCommits(handle);
+    }
+
+    public boolean observeStyle(long nodeId, int propCode, double x, double y, double nowS) {
+        long handle = requireOpenHandle();
+        return ExactJni.gestureObserveStyle(handle, nodeId, propCode, x, y, nowS);
+    }
+
     private long requireOpenHandle() {
         if (closed || nativeHandle == 0L) {
             throw new IllegalStateException("gesture bridge is closed or detached from JNI");

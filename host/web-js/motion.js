@@ -160,7 +160,7 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
   // Height drags: each handle and the owner its `heightDragFor` names, and
   // the one owner the engine follows (Host::reconcile_height_drags: the
   // first valid target, never stolen by a second).
-  const handles = new Map(), heights = new Map();
+  const handles = new Map(), heights = new Map(), gpHeightNodes = new Set();
   let owner = null;
   const eligible = el => el?.isConnected && !inertAncestor(el) && !el.closest('[disabled]') && el.getClientRects().length > 0;
   function reconcileHeights() {
@@ -182,7 +182,7 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
     }
   }
   function observeHeight(id, [h, transition] = []) {
-    if (id !== owner || typeof h !== 'number') return;
+    if ((id !== owner && !gpHeightNodes.has(id)) || typeof h !== 'number') return;
     let n = nodes.get(id);
     if (!n) nodes.set(id, n = {});
     if (n.transition !== transition) { n.transition = transition; w.m_transitions(id, put(transition ?? '')); }
@@ -265,6 +265,14 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
       } else if (tag === 3 && i + 3 <= n) {
         out.push({ type: 'haptic', node: f[i + 1], kind: GP_HAPTICS[f[i + 2]] ?? 'selection' });
         i += 3;
+      } else if (tag === 4 && i + 9 <= n) {
+        out.push({
+          type: 'commit',
+          node: f[i + 1],
+          wireKind: f[i + 2],
+          values: [f[i + 3], f[i + 4], f[i + 5], f[i + 6], f[i + 7], f[i + 8]],
+        });
+        i += 9;
       } else {
         break;
       }
@@ -320,7 +328,7 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
       const status = w.m_gp_cancel_node?.(node) ?? 0;
       return { status, events: status & 2 ? readGpEvents() : [] };
     },
-    attachProgram(el, programId, { onEvent, onPresent, onHaptic, ancestorScrollAxes } = {}) {
+    attachProgram(el, programId, { onEvent, onPresent, onHaptic, onCommit, ancestorScrollAxes, cancelNodeOnDetach } = {}) {
       const id = viewId(el);
       if (id == null) return () => {};
       const prevTouchAction = el.style?.touchAction ?? '';
@@ -369,6 +377,17 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
             onPresent?.(ev);
           } else if (ev.type === 'haptic') {
             onHaptic?.(ev);
+          } else if (ev.type === 'commit') {
+            const ok = targetEl?.isConnected && !inertAncestor(targetEl) && !targetEl.closest?.('[disabled]');
+            if (ok) {
+              const v = ev.values;
+              if (ev.wireKind === 9) targetEl.$swipe?.();
+              else if (ev.wireKind === 10) targetEl.$swipeleft?.();
+              else if (ev.wireKind === 11 && Number.isFinite(v[0]) && Number.isFinite(v[1])) targetEl.$detentrelease?.(v[0], v[1]);
+              else if (ev.wireKind === 12 && Number.isFinite(v[0]) && Number.isFinite(v[1])) targetEl.$heightrelease?.(v[0], v[1]);
+              else if (ev.wireKind === 13 && v.every(Number.isFinite) && v[2] > 0) targetEl.$trelease?.(v[0], v[1], v[2], v[3], v[4], v[5]);
+              onCommit?.(ev);
+            }
           }
         }
         if (status & 4) applyBatch(ops(lower()));
@@ -381,7 +400,8 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
         detached = true;
         for (const t of types) el.removeEventListener?.(t, onPointer);
         if (el.style) el.style.touchAction = prevTouchAction;
-        if (programId) gestureProgram.remove(programId);
+        if (cancelNodeOnDetach) gestureProgram.cancelNode(id);
+        else if (programId) gestureProgram.remove(programId);
         const set = gpDetachers.get(id);
         if (set) { set.delete(detach); if (!set.size) gpDetachers.delete(id); }
       };
@@ -409,7 +429,7 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
       api.attachHeightDrag(el, id, (t, g) => el.addEventListener(t, g));
       reconcileHeights();
     },
-    gone(id) { unwatchVis(id); const ds = gpDetachers.get(id); if (ds) for (const d of [...ds]) d(); T.gone(id); A.gone(id); if (handles.delete(id) | heights.delete(id)) reconcileHeights(); nodes.delete(id); authored.delete(id); for (const [k, v] of holds) if (v === id) holds.delete(k); w.m_remove(id); api.destroy(id); },
+    gone(id) { unwatchVis(id); gpHeightNodes.delete(id); const ds = gpDetachers.get(id); if (ds) for (const d of [...ds]) d(); T.gone(id); A.gone(id); if (handles.delete(id) | heights.delete(id)) reconcileHeights(); nodes.delete(id); authored.delete(id); for (const [k, v] of holds) if (v === id) holds.delete(k); w.m_remove(id); api.destroy(id); },
     gesture(el, dsl, opts) {
       if (!w.m_gp_register_dsl) return null;
       if (el.$gestureDsl === dsl && el.$gestureDetach) return el.$gestureDetach;
@@ -419,9 +439,15 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
       if (id == null) return null;
       const pid = gestureProgram.registerDsl(id, dsl);
       if (!pid) return null;
-      const rawDetach = gestureProgram.attachProgram(el, pid, opts);
+      const bindsHeight = /\b(?:height-drag|detents\s*\(\s*height\b)/.test(dsl);
+      if (bindsHeight) {
+        gpHeightNodes.add(id);
+        if (heights.has(id)) observeHeight(id, heights.get(id));
+      }
+      const rawDetach = gestureProgram.attachProgram(el, pid, { ...opts, cancelNodeOnDetach: true });
       const detach = () => {
         if (el.$gestureDetach === detach) { el.$gestureDetach = null; el.$gestureDsl = null; }
+        if (bindsHeight) gpHeightNodes.delete(id);
         rawDetach();
       };
       el.$gestureDsl = dsl;
@@ -436,17 +462,7 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
         const dir = el.$swipe && el.$swipeleft ? 2 : el.$swipeleft ? 1 : 0;
         const pid = gestureProgram.registerSwipe(id, dir, w.m_gesture(0) || 64, w.m_gesture(1) || 0.2, null);
         if (pid) {
-          let lastX = 0;
-          gestureProgram.attachProgram(el, pid, {
-            onPresent: ev => { if (ev.property === 'translate') lastX = ev.value[0]; },
-            onEvent: ev => {
-              if (ev.kind === 'ended') {
-                const knee = w.m_gesture(0) || 64;
-                if (lastX >= knee && el.$swipe) el.$swipe();
-                else if (lastX <= -knee && el.$swipeleft) el.$swipeleft();
-              }
-            },
-          });
+          gestureProgram.attachProgram(el, pid);
           return;
         }
       }

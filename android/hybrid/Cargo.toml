@@ -13,6 +13,7 @@ exact-engine-api = { path = "../../engine/api" }
 exact-loader = { path = "../../loader" }
 exact-motion = { path = "../../motion" }
 exact-plan = { path = "../../plan" }
+exact-scene = { path = "../../scene" }
 
 [target.'cfg(not(exact_core_product))'.dependencies]
 exact-engine-images = { path = "../../engine/images" }
@@ -27,7 +28,6 @@ exact-core-plan = { path = "../../engine/core-plan" }
 exact-core-layout = { path = "../../engine/core-layout" }
 exact-core-eval = { path = "../../engine/core-eval" }
 exact-core-fetch = { path = "../../engine/core-fetch" }
-exact-scene = { path = "../../scene" }
 
 [dev-dependencies]
 contract = { path = "../../contract/cli" }

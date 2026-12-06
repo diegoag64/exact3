@@ -20,7 +20,7 @@ pub use jni::errors::{Result, ThrowRuntimeExAndDefault};
 pub use jni::objects::{JByteArray, JClass, JDoubleArray, JIntArray, JLongArray, JObject, JString};
 use jni::objects::{JByteBuffer, JValue};
 use jni::strings::JNIString;
-pub use jni::sys::{jboolean, jbyteArray, jdouble, jint, jintArray, jlong, jobject};
+pub use jni::sys::{jboolean, jbyteArray, jdouble, jint, jintArray, jlong, jobject, jobjectArray};
 pub use jni::{jni_sig, jni_str, Env, EnvUnowned};
 use std::io::Write;
 use std::sync::Arc;
@@ -560,6 +560,48 @@ macro_rules! __android_gesture_jni_entries {
                 arr.set_region(env, 0, &codes)?;
             }
             Ok(arr.into_raw())
+        });
+        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureTakeCommits(
+            env, raw: jlong
+        ) -> jobjectArray {
+            let shell = reported(env, unsafe { gesture_session(raw) })?;
+            let mut session = reported(env, shell.open())?;
+            let commits = session.take_commits();
+            let cls = env.find_class(jni_str!("java/lang/String"))?;
+            let empty = env.new_string("")?;
+            let arr = env.new_object_array((commits.len() * 3) as jint, cls, &empty)?;
+            for (i, c) in commits.into_iter().enumerate() {
+                let s0 = env.new_string(c.node.to_string())?;
+                let s1 = env.new_string(c.wire_id().to_string())?;
+                let s2 = env.new_string(c.format_payload())?;
+                let base = (i * 3) as usize;
+                arr.set_element(env, base, s0)?;
+                arr.set_element(env, base + 1, s1)?;
+                arr.set_element(env, base + 2, s2)?;
+            }
+            Ok(arr.into_raw())
+        });
+        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureObserveStyle(
+            env, raw: jlong, node_id: jlong, prop_code: jint, x: jdouble, y: jdouble, now_s: jdouble
+        ) -> jboolean {
+            let shell = reported(env, unsafe { gesture_session(raw) })?;
+            let mut session = reported(env, shell.open())?;
+            let Some(prop) = (match prop_code {
+                0 => Some(exact_motion::Property::Translate),
+                1 => Some(exact_motion::Property::Scale),
+                2 => Some(exact_motion::Property::Rotate),
+                3 => Some(exact_motion::Property::Opacity),
+                4 => Some(exact_motion::Property::Height),
+                _ => None,
+            }) else {
+                return Ok(false);
+            };
+            Ok(session.observe_when_idle(
+                node_id as u64,
+                prop,
+                exact_motion::Value::new(x, y),
+                now_s,
+            ))
         });
     };
 }

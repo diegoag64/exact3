@@ -3,7 +3,7 @@
 //! All mutable state hangs off [`HybridGestureSession`] (zero process-wide globals, `P12`).
 
 use exact_motion::gesture::{
-    parse_gesture_dsl, EdgeDistances, GestureClause, GestureEventKind, GestureId,
+    parse_gesture_dsl, EdgeDistances, GestureClause, GestureCommit, GestureEventKind, GestureId,
     GestureProgramEvent, GestureRuntime, GestureSpec, HapticCue, HapticKind, PlatformFeel,
     PointerPhase, PointerSample, ScrollAxes,
 };
@@ -28,6 +28,7 @@ pub struct HybridGestureSession {
     engine: Engine,
     runtime: GestureRuntime,
     pending_haptics: Vec<HapticCue>,
+    pending_commits: Vec<GestureCommit>,
 }
 
 impl HybridGestureSession {
@@ -43,6 +44,7 @@ impl HybridGestureSession {
             engine: Engine::new(),
             runtime,
             pending_haptics: Vec::new(),
+            pending_commits: Vec::new(),
         }
     }
 
@@ -235,6 +237,53 @@ impl HybridGestureSession {
         self.runtime.handoff_detent_bounds(node)
     }
 
+    /// Feeds an authored style update into `Engine` when `prop_code` (`0=Translate,1=Scale,2=Rotate,3=Opacity,4=Height`)
+    /// is not currently held by a gesture; returns `true` when the target changed and spring animation should wake.
+    pub fn observe_style(&mut self, node: u64, prop_code: u32, x: f64, y: f64, now_s: f64) -> bool {
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        let Some(prop) = (match prop_code {
+            0 => Some(Property::Translate),
+            1 => Some(Property::Scale),
+            2 => Some(Property::Rotate),
+            3 => Some(Property::Opacity),
+            4 => Some(Property::Height),
+            _ => None,
+        }) else {
+            return false;
+        };
+        if self.engine.is_held(node, prop) {
+            return false;
+        }
+        let value = Value::new(x, y);
+        if self.engine.target(node, prop) == Some(value) {
+            return false;
+        }
+        let t = now_s.max(self.engine.now());
+        if self.engine.advance(t).is_err() {
+            return false;
+        }
+        let ok = self
+            .engine
+            .observe(Change {
+                node,
+                property: prop,
+                value,
+                velocity: None,
+            })
+            .is_ok();
+        if ok {
+            let _ = self.engine.frame();
+        }
+        ok
+    }
+
+    /// Drains queued committed gesture actions once (`LLP 1215.003` D3).
+    pub fn take_commits(&mut self) -> Vec<GestureCommit> {
+        core::mem::take(&mut self.pending_commits)
+    }
+
     /// Drains queued haptic wire codes (`0=Selection, 1=Light, 2=Medium, 3=Commit`).
     pub fn take_haptics(&mut self) -> Vec<i32> {
         self.pending_haptics
@@ -261,10 +310,100 @@ impl HybridGestureSession {
                     };
                 }
                 GestureProgramEvent::Haptic(cue) => self.pending_haptics.push(cue),
+                GestureProgramEvent::Commit(commit) => self.pending_commits.push(commit),
                 GestureProgramEvent::Present { .. } => {}
             }
         }
         state
+    }
+}
+
+/// Encodes the trailing gesture spec + authored transform style sections of a hybrid delta
+/// (`LLP 1215.002`, `LLP 1215.003` D4).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_gesture_tail(
+    buf: &mut Vec<u8>,
+    whole: bool,
+    removed: &[u32],
+    gesture_updates: &[(u32, String)],
+    removed_gestures: &[u32],
+    gesture_nodes: &mut std::collections::BTreeSet<u32>,
+    prev_gesture_styles: &mut std::collections::HashMap<u32, (u8, [u32; 5])>,
+    #[cfg(not(exact_core_product))] kernel: Option<&exact_kernel::Kernel>,
+) {
+    let push_u32 = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+    let push_f32 = |b: &mut Vec<u8>, v: f32| b.extend_from_slice(&v.to_le_bytes());
+    push_u32(buf, gesture_updates.len() as u32);
+    for (id, spec) in gesture_updates {
+        push_u32(buf, *id);
+        let bytes = spec.as_bytes();
+        push_u32(buf, bytes.len() as u32);
+        buf.extend_from_slice(bytes);
+        if spec.is_empty() {
+            gesture_nodes.remove(id);
+            prev_gesture_styles.remove(id);
+        } else {
+            gesture_nodes.insert(*id);
+        }
+    }
+    push_u32(buf, removed_gestures.len() as u32);
+    for &id in removed_gestures {
+        push_u32(buf, id);
+        gesture_nodes.remove(&id);
+        prev_gesture_styles.remove(&id);
+    }
+    if whole {
+        gesture_nodes.clear();
+        prev_gesture_styles.clear();
+        for (id, spec) in gesture_updates {
+            if !spec.is_empty() {
+                gesture_nodes.insert(*id);
+            }
+        }
+    } else {
+        for &id in removed {
+            gesture_nodes.remove(&id);
+            prev_gesture_styles.remove(&id);
+        }
+    }
+    let mut style_updates: Vec<(u32, u8, [f32; 5])> = Vec::new();
+    #[cfg(not(exact_core_product))]
+    if let Some(k) = kernel {
+        use exact_kernel::generated::StyleId;
+        for &gid in gesture_nodes.iter() {
+            let Some(kn) = k.node(gid) else { continue };
+            let s = kn.style;
+            let mut smask = 0u8;
+            if s.mask.has(StyleId::Translate) {
+                smask |= 1 << 0;
+            }
+            if s.mask.has(StyleId::Scale) {
+                smask |= 1 << 1;
+            }
+            if s.mask.has(StyleId::Rotate) {
+                smask |= 1 << 2;
+            }
+            if s.mask.has(StyleId::Opacity) {
+                smask |= 1 << 3;
+            }
+            if smask == 0 {
+                continue;
+            }
+            let vals = [s.translate.x, s.translate.y, s.scale, s.rotate, s.opacity];
+            let key = (smask, vals.map(f32::to_bits));
+            if whole || prev_gesture_styles.get(&gid) != Some(&key) {
+                prev_gesture_styles.insert(gid, key);
+                style_updates.push((gid, smask, vals));
+            }
+        }
+    }
+    push_u32(buf, style_updates.len() as u32);
+    for (gid, smask, vals) in style_updates {
+        push_u32(buf, gid);
+        buf.push(smask);
+        for v in vals {
+            push_f32(buf, v);
+        }
     }
 }
 
@@ -313,6 +452,134 @@ mod tests {
             !still_active && (done[0] + 110.0).abs() < 1e-2,
             "settled tx={}",
             done[0]
+        );
+        let commits = s.take_commits();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].node, 1);
+        assert_eq!(
+            commits[0].wire_id(),
+            exact_motion::gesture::COMMIT_WIRE_SWIPE_LEFT
+        );
+        assert!(s.take_commits().is_empty());
+        // Programmatic two-way state reset springs card cleanly back to 0.
+        assert!(!s.observe_style(1, 0, -110.0, 0.0, 2.0));
+        assert!(s.observe_style(1, 0, 0.0, 0.0, 2.0));
+        let (reset, still) = s.sample_transform(1, 4.0);
+        assert!(!still && reset[0].abs() < 1e-2, "reset tx={}", reset[0]);
+    }
+
+    #[cfg(exact_native)]
+    #[test]
+    fn session_native_event_delivers_gesture_commits_and_projects_authored_translate() {
+        use crate::{AndroidMeasure, Session};
+        use exact_engine_api::{Metrics, SafeAreaInsets, Viewport};
+        use exact_motion::gesture::{COMMIT_WIRE_DETENT_RELEASE, COMMIT_WIRE_SWIPE_RIGHT};
+
+        struct StubMeasure;
+        impl AndroidMeasure for StubMeasure {
+            fn measure(&self, text: &str, fs: f32, _: u16, lh: f32, _: bool, _: f32) -> Metrics {
+                Metrics {
+                    width: text.len() as f32 * fs * 0.5,
+                    height: if lh > 0.0 { lh } else { fs * 1.25 },
+                    baseline: fs,
+                }
+            }
+        }
+
+        let src = r##"
+component App
+  state swipes = 0
+  state detent = 0
+  action onRight
+    swipes = swipes + 1
+  action onSnap(target, velocity)
+    detent = target
+  action resetSheet
+    detent = 0
+  view
+    column width="100%" height="100%"
+      column width=200 height=80 gesture="swipe(both, knee=64, commit=110)" swiperight=onRight
+        text `Swipes: ${swipes}`
+      column width=200 height=80 gesture="detents(translate, -220, -110, 0)" detentrelease=onSnap translate=`0px ${detent}px`
+        text `Detent: ${detent}`
+      button press=resetSheet
+        text "Close"
+"##;
+        let plan = contract::compile(src).unwrap().encode();
+        let vp = Viewport {
+            width: 390.0,
+            height: 844.0,
+            font: 16.0,
+        };
+        let mut session =
+            Session::boot(&plan, 1, vp, SafeAreaInsets::default(), StubMeasure).unwrap();
+        let _ = session.take_delta().expect("initial delta");
+
+        let rev = session.snapshot().header.revision;
+        let mut swipe_node = None;
+        let mut sheet_node = None;
+        let mut btn_node = None;
+        let mut stack: Vec<u32> = session.roots().to_vec();
+        while let Some(id) = stack.pop() {
+            let Some(item) = session.snapshot().item(id) else {
+                continue;
+            };
+            let g = item.node.generation;
+            for &cid in &item.children {
+                stack.push(cid);
+                if let Some((_, txt)) = session.snapshot().row::<crate::Text>(cid) {
+                    if txt.starts_with("Swipes:") {
+                        swipe_node = Some((id, g));
+                    } else if txt.starts_with("Detent:") {
+                        sheet_node = Some((id, g));
+                    } else if txt == "Close" {
+                        btn_node = Some((id, g));
+                    }
+                }
+            }
+        }
+        let (sid, sgen) = swipe_node.expect("swipe card");
+        let (did, dgen) = sheet_node.expect("detent sheet");
+        let (bid, bgen) = btn_node.expect("reset button");
+
+        // 1. Swipe-right commit increments state.
+        assert!(session.native_event(rev, sid, sgen, COMMIT_WIRE_SWIPE_RIGHT, String::new(), 10));
+        let d1 = session.take_delta().expect("swipe delta").to_vec();
+        assert!(
+            d1.windows(b"Swipes: 1".len()).any(|w| w == b"Swipes: 1"),
+            "expected swipe commit to increment counter"
+        );
+
+        // 2. Detent-release commit updates detent state and projects authored translate.
+        let rev2 = session.snapshot().header.revision;
+        assert!(session.native_event(
+            rev2,
+            did,
+            dgen,
+            COMMIT_WIRE_DETENT_RELEASE,
+            "-220,0".into(),
+            20
+        ));
+        let d2 = session.take_delta().expect("detent delta").to_vec();
+        assert!(
+            d2.windows(b"Detent: -220".len())
+                .any(|w| w == b"Detent: -220"),
+            "expected detent commit to update state"
+        );
+        // Trailing gesture_styles section should encode (-220f32).to_le_bytes().
+        let y_bytes = (-220.0f32).to_le_bytes();
+        assert!(
+            d2.windows(4).any(|w| w == y_bytes),
+            "expected authored translate -220px in trailing gesture_styles delta"
+        );
+
+        // 3. Button press resets detent back to 0 and emits updated authored translate 0px!
+        let rev3 = session.snapshot().header.revision;
+        assert!(session.press(rev3, bid, bgen, 30));
+        let d3 = session.take_delta().expect("reset delta").to_vec();
+        assert!(
+            d3.windows(b"Detent: 0".len()).any(|w| w == b"Detent: 0"),
+            "expected button press to reset detent to 0"
         );
     }
 }

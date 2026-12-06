@@ -21,6 +21,7 @@ class GestureController(
     private val scene: SceneState,
     private val density: Float,
     private val touchSlopDp: Float,
+    private val onCommit: (Int, Int, String) -> Unit,
 ) {
     class TransformState {
         var tx: Float = 0f
@@ -125,17 +126,37 @@ class GestureController(
         }
 
         for (id in scene.gestureNodeIds) {
-            val spec = scene.nodes[id]?.gestureSpec ?: continue
+            val node = scene.nodes[id] ?: continue
+            val spec = node.gestureSpec
             if (spec.isEmpty()) continue
-            if (registeredSpecs[id] == spec) continue
-            val gid = Native.gestureRegisterDsl(h, id.toLong(), spec)
-            if (gid > 0) {
-                registeredSpecs[id] = spec
-                gestureIds[id] = gid
-                transforms.getOrPut(id) { TransformState() }
-                if (Native.gestureHandoffBounds(h, id.toLong(), tmp2)) {
-                    handoffBounds[id] = floatArrayOf(tmp2[0].toFloat(), tmp2[1].toFloat())
+            if (registeredSpecs[id] != spec) {
+                val gid = Native.gestureRegisterDsl(h, id.toLong(), spec)
+                if (gid > 0) {
+                    registeredSpecs[id] = spec
+                    gestureIds[id] = gid
+                    transforms.getOrPut(id) { TransformState() }
+                    if (Native.gestureHandoffBounds(h, id.toLong(), tmp2)) {
+                        handoffBounds[id] = floatArrayOf(tmp2[0].toFloat(), tmp2[1].toFloat())
+                    }
                 }
+            }
+            val smask = node.gestureStyleMask
+            if (smask != 0 && registeredSpecs.containsKey(id)) {
+                val nowS = nowSeconds()
+                var wake = false
+                if ((smask and (1 shl 0)) != 0) {
+                    if (Native.gestureObserveStyle(h, id.toLong(), 0, node.gestureAuthoredTx.toDouble(), node.gestureAuthoredTy.toDouble(), nowS)) wake = true
+                }
+                if ((smask and (1 shl 1)) != 0) {
+                    if (Native.gestureObserveStyle(h, id.toLong(), 1, node.gestureAuthoredScale.toDouble(), 0.0, nowS)) wake = true
+                }
+                if ((smask and (1 shl 2)) != 0) {
+                    if (Native.gestureObserveStyle(h, id.toLong(), 2, node.gestureAuthoredRot.toDouble(), 0.0, nowS)) wake = true
+                }
+                if ((smask and (1 shl 3)) != 0) {
+                    if (Native.gestureObserveStyle(h, id.toLong(), 3, node.gestureAuthoredOpacity.toDouble(), 0.0, nowS)) wake = true
+                }
+                if (wake) ensureAnimating()
             }
         }
 
@@ -241,6 +262,7 @@ class GestureController(
                 activePointerIds.remove(pid)
                 val nowS = nowSeconds()
                 stepPointer(pid, PHASE_UP, event.getX(idx), event.getY(idx), nowS, EMPTY_LONGS)
+                drainCommits()
                 sampleAllNow(nowS)
                 ensureAnimating()
                 return if (gestureRecognized) TouchDecision.CLAIMED else TouchDecision.PASS_THROUGH
@@ -263,6 +285,7 @@ class GestureController(
                 val idx = event.actionIndex
                 val pid = event.getPointerId(idx)
                 stepPointer(pid, PHASE_UP, event.getX(idx), event.getY(idx), nowS, EMPTY_LONGS)
+                drainCommits()
                 sampleAllNow(nowS)
                 ensureAnimating()
                 resetTouchState()
@@ -412,6 +435,22 @@ class GestureController(
             tr.opacity = tmp5[4].toFloat().coerceIn(0f, 1f)
         }
         hostView.invalidate()
+    }
+
+    private fun drainCommits() {
+        val h = handle
+        if (h == 0L) return
+        val flat = Native.gestureTakeCommits(h) ?: return
+        var i = 0
+        while (i + 2 < flat.size) {
+            val nodeId = flat[i].toIntOrNull()
+            val wireKind = flat[i + 1].toIntOrNull()
+            val payload = flat[i + 2]
+            i += 3
+            if (nodeId != null && wireKind != null) {
+                onCommit(nodeId, wireKind, payload)
+            }
+        }
     }
 
     private fun drainHaptics() {

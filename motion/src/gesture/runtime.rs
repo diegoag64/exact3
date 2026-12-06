@@ -2,6 +2,7 @@
 
 use crate::engine::{Change, Engine, HoldEnd, HoldToken, TransformHold};
 use crate::gesture::arena::GestureArena;
+use crate::gesture::commit::{GestureCommit, GestureCommitKind};
 use crate::gesture::dsl::{parse_gesture_dsl, DslRelation, GestureClause};
 use crate::gesture::program::{
     domain_floors, rubber_band, rubber_band_inv, scale_rubber_band, scale_rubber_band_inv,
@@ -748,8 +749,18 @@ fn apply_single_event(
             let vel_value = mask_and_clamp_velocity(program.property, program.channel, held_v);
             let scalar_v = read_bound_scalar(program.property, program.channel, vel_value);
 
-            let (new_scalar_target, committed) = match &program.release {
-                ReleaseRule::ReturnToRest => (None, false),
+            let (new_scalar_target, committed, commit_kind) = match &program.release {
+                ReleaseRule::ReturnToRest => {
+                    let commit = if program.property == Property::Height {
+                        Some(GestureCommitKind::HeightRelease {
+                            height: a.last_presented_scalar.clamp(0.0, f32::MAX as f64),
+                            velocity: scalar_v,
+                        })
+                    } else {
+                        None
+                    };
+                    (None, false, commit)
+                }
                 ReleaseRule::SnapDetents {
                     detents,
                     projection_tau_s,
@@ -760,7 +771,18 @@ fn apply_single_event(
                         *projection_tau_s,
                         detents,
                     );
-                    (Some(chosen), true)
+                    let commit = if program.property == Property::Height {
+                        Some(GestureCommitKind::HeightRelease {
+                            height: chosen.clamp(0.0, f32::MAX as f64),
+                            velocity: scalar_v,
+                        })
+                    } else {
+                        Some(GestureCommitKind::DetentRelease {
+                            target: chosen,
+                            velocity: scalar_v,
+                        })
+                    };
+                    (Some(chosen), true, commit)
                 }
                 ReleaseRule::CommitThreshold {
                     threshold,
@@ -785,9 +807,23 @@ fn apply_single_event(
                             }
                             CommitDirection::Positive => *committed_target,
                         };
-                        (signed_target, true)
+                        let commit = if program.property == Property::Translate {
+                            let is_right = match direction {
+                                CommitDirection::Positive => true,
+                                CommitDirection::Negative => false,
+                                CommitDirection::Either => projected >= 0.0,
+                            };
+                            Some(if is_right {
+                                GestureCommitKind::SwipeRight
+                            } else {
+                                GestureCommitKind::SwipeLeft
+                            })
+                        } else {
+                            None
+                        };
+                        (signed_target, true, commit)
                     } else {
-                        (*rest_target, false)
+                        (*rest_target, false, None)
                     }
                 }
             };
@@ -839,6 +875,15 @@ fn apply_single_event(
                 committed,
                 velocity: [vel_value.x, vel_value.y],
             });
+            if let Some(kind) = commit_kind {
+                let commit = GestureCommit {
+                    node: program.node,
+                    kind,
+                };
+                if commit.is_valid() {
+                    out.push(GestureProgramEvent::Commit(commit));
+                }
+            }
         }
         GestureEventKind::Cancelled => {
             let Some(a) = active.take() else {
@@ -1189,6 +1234,20 @@ fn apply_transform_event(
                 committed: true,
                 velocity: [sv.x, 0.0],
             });
+            let commit = GestureCommit {
+                node: program.node,
+                kind: GestureCommitKind::TransformRelease {
+                    x: tx,
+                    y: ty,
+                    scale: clamped_scale,
+                    vx: tv.x,
+                    vy: tv.y,
+                    vscale: sv.x,
+                },
+            };
+            if commit.is_valid() {
+                out.push(GestureProgramEvent::Commit(commit));
+            }
         }
         GestureEventKind::Cancelled => {
             let Some(a) = active.take() else {

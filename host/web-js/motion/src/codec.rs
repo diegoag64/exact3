@@ -4,7 +4,8 @@
 //! exercises every wire tag, node-ID check, and status bitmask directly.
 
 use exact_motion::gesture::{
-    CommitDirection, GestureEventKind, GestureProgramEvent, HapticKind, PointerPhase, TouchAction,
+    CommitDirection, GestureCommitKind, GestureEventKind, GestureProgramEvent, HapticKind,
+    PointerPhase, TouchAction,
 };
 use exact_motion::Property;
 
@@ -20,6 +21,8 @@ pub const TAG_LIFECYCLE: f64 = 1.0;
 pub const TAG_PRESENT: f64 = 2.0;
 /// Event stream tag for `GestureProgramEvent::Haptic` (3 floats).
 pub const TAG_HAPTIC: f64 = 3.0;
+/// Event stream tag for `GestureProgramEvent::Commit` (9 floats: `[tag, node, wire_id, v0..v5]`).
+pub const TAG_COMMIT: f64 = 4.0;
 
 /// Status bitmask returned by `m_gp_pointer` / `m_gp_advance` / `m_gp_cancel_node`.
 pub const STATUS_ACCEPTED: u32 = 1 << 0;
@@ -168,6 +171,38 @@ pub fn encode_program_events(events: &[GestureProgramEvent], out: &mut Vec<f64>)
             }
             GestureProgramEvent::Haptic(cue) => {
                 out.extend_from_slice(&[TAG_HAPTIC, cue.node as f64, haptic_kind_to_f64(cue.kind)]);
+            }
+            GestureProgramEvent::Commit(commit) => {
+                let (v0, v1, v2, v3, v4, v5) = match commit.kind {
+                    GestureCommitKind::SwipeRight | GestureCommitKind::SwipeLeft => {
+                        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+                    }
+                    GestureCommitKind::DetentRelease { target, velocity } => {
+                        (target, velocity, 0.0, 0.0, 0.0, 0.0)
+                    }
+                    GestureCommitKind::HeightRelease { height, velocity } => {
+                        (height, velocity, 0.0, 0.0, 0.0, 0.0)
+                    }
+                    GestureCommitKind::TransformRelease {
+                        x,
+                        y,
+                        scale,
+                        vx,
+                        vy,
+                        vscale,
+                    } => (x, y, scale, vx, vy, vscale),
+                };
+                out.extend_from_slice(&[
+                    TAG_COMMIT,
+                    commit.node as f64,
+                    f64::from(commit.wire_id()),
+                    v0,
+                    v1,
+                    v2,
+                    v3,
+                    v4,
+                    v5,
+                ]);
             }
         }
     }

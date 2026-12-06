@@ -233,8 +233,8 @@ fn android_piece_ceilings_are_independent() {
     let table: toml::Value = toml::from_str(include_str!("../../../pieces.toml")).unwrap();
     let pieces = table["piece"].as_array().unwrap();
     for (path, bound, un_grown) in [
-        // Opt-in delivery grows both rows (LLP 1172.014).
-        ("android", 2546, false),
+        // Opt-in delivery and gesture commits grow android (LLP 1172.014, LLP 1215.003).
+        ("android", 2636, false),
         ("android/tool", 1568, false),
         ("android/hello", 85, true),
         ("android/shell", 3496, true),

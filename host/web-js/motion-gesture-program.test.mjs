@@ -254,7 +254,7 @@ describe('host/web-js/motion.js GestureProgram attachProgram wiring (LLP 1215.00
           return 1 | 2;
         }
         if (phase === 2) {
-          writeGp([1, 88, 9, 0, 2, 0, 0, 0, 200, 0]);
+          writeGp([1, 88, 9, 0, 2, 0, 0, 0, 200, 0, 4, 9, 9, 0, 0, 0, 0, 0, 0]);
           return 1 | 2 | 4;
         }
         gpOutLen = 0;

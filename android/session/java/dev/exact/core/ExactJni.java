@@ -43,4 +43,9 @@ public final class ExactJni {
     public static native boolean gestureHandoffBounds(long handle, long nodeId, double[] out2);
 
     public static native int[] gestureTakeHaptics(long handle);
+
+    public static native String[] gestureTakeCommits(long handle);
+
+    public static native boolean gestureObserveStyle(
+            long handle, long nodeId, int propCode, double x, double y, double nowS);
 }

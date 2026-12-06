@@ -277,17 +277,23 @@ export function mo(e, f) {
   });
 }
 /** `swiperight` and `swipeleft`: the motion piece's (motion-glue.js `attachSwipe`, one
- * for both); the action runs when the hold passes the knee that way (motion.js `action`). */
+ * for both); when a node carries `gesture="..."`, `onGesture` owns pointer capture and
+ * dispatches the commit callback without colliding with the legacy swipe path (`LLP 1215.003`). */
 export function onSwipe(e, f) {
   e.$swipe = f;
-  motion(m => m.swipe(e));
+  if (!e.$hasGesture) motion(m => m.swipe(e));
 }
 export function onSwipeLeft(e, f) {
   e.$swipeleft = f;
-  motion(m => m.swipe(e));
+  if (!e.$hasGesture) motion(m => m.swipe(e));
+}
+/** `detentrelease`: committed detent target and release velocity (`LLP 1215.003`). */
+export function onDetentRelease(e, f) {
+  e.$detentrelease = f;
 }
 /** Declarative `gesture="..."` DSL binding (`LLP 1215.002` D3). */
 export function onGesture(e, spec) {
+  e.$hasGesture = true;
   onEnd(() => motion(m => m.gone(viewId(e))));
   motion(m => m.gesture(e, spec));
 }
@@ -301,22 +307,28 @@ export function mh(e, f) {
     motion(m => m.height(id, v));
   });
 }
-/** `heightrelease`: motion-glue's height drag on the handle's named ancestor. */
+/** `heightrelease`: motion-glue's height drag on the handle's named ancestor, or
+ * commit action when `gesture="..."` owns height drag on this node (`LLP 1215.003`). */
 export function onHeight(e, f) {
   e.$heightrelease = f;
-  onEnd(() => motion(m => m.gone(viewId(e))));
-  motion(m => m.heightDrag(e));
+  if (!e.$hasGesture) {
+    onEnd(() => motion(m => m.gone(viewId(e))));
+    motion(m => m.heightDrag(e));
+  }
 }
 /** `transformgeometry`: the pair's geometry, the page's observation. */
 export function onTGeom(e, f) {
   e.$tgeom = f;
 }
 /** `transformrelease`: motion-glue's transform drag on the handle, holding
- * its named ancestor's translate and scale inside its parent clip (LLP 1057.001 §4). */
+ * its named ancestor's translate and scale inside its parent clip (LLP 1057.001 §4), or
+ * commit action when `gesture="photo-transform(...)"` owns the gesture (`LLP 1215.003`). */
 export function onTRelease(e, f) {
   e.$trelease = f;
-  onEnd(() => motion(m => m.gone(viewId(e))));
-  motion(m => m.transformDrag(e));
+  if (!e.$hasGesture) {
+    onEnd(() => motion(m => m.gone(viewId(e))));
+    motion(m => m.transformDrag(e));
+  }
 }
 /** A `reorderFor` grip on the strict ancestor it names, and a
  * virtualized list's `reorderdrop`: Arrange, motion-glue's reorder drag

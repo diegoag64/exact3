@@ -543,6 +543,11 @@ impl<S: Answering> Interim<S> {
                     exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave => {
                         EventKind::Hover
                     }
+                    exact_scene::NativeEvent::SwipeRight => EventKind::Swiperight,
+                    exact_scene::NativeEvent::SwipeLeft => EventKind::Swipeleft,
+                    exact_scene::NativeEvent::DetentRelease => EventKind::Detentrelease,
+                    exact_scene::NativeEvent::HeightRelease => EventKind::Heightrelease,
+                    exact_scene::NativeEvent::TransformRelease => EventKind::Transformrelease,
                     #[cfg(exact_canvas_field_events)]
                     exact_scene::NativeEvent::Focus => EventKind::Focus,
                     #[cfg(exact_canvas_field_events)]

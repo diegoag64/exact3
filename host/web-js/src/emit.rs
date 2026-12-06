@@ -1398,6 +1398,7 @@ impl Em<'_> {
                 // The motion piece's: the swipe's holds, a pan's velocity.
                 EventKind::Swiperight
                 | EventKind::Swipeleft
+                | EventKind::Detentrelease
                 | EventKind::Panrelease
                 | EventKind::Heightrelease
                 | EventKind::Transformgeometry

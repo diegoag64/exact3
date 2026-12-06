@@ -5,8 +5,9 @@
 
 use core::ffi::c_void;
 use exact_motion::gesture::{
-    EdgeDistances, GestureEventKind, GestureId, GestureProgramEvent, GestureRuntime, HapticCue,
-    HapticKind, PlatformFeel, PointerPhase, PointerSample, ProgramId, ScrollAxes,
+    EdgeDistances, GestureCommit, GestureCommitKind, GestureEventKind, GestureId,
+    GestureProgramEvent, GestureRuntime, HapticCue, HapticKind, PlatformFeel, PointerPhase,
+    PointerSample, ProgramId, ScrollAxes,
 };
 use exact_motion::{
     Change, Engine, Property, TimingFunction, Transition, TransitionProperty, Transitions, Value,
@@ -36,6 +37,7 @@ pub struct AppleGestureSession {
     runtime: GestureRuntime,
     last_events: Vec<GestureProgramEvent>,
     pending_haptics: Vec<HapticCue>,
+    pending_commits: Vec<GestureCommit>,
 }
 
 impl Default for AppleGestureSession {
@@ -54,6 +56,7 @@ impl AppleGestureSession {
             runtime,
             last_events: Vec::new(),
             pending_haptics: Vec::new(),
+            pending_commits: Vec::new(),
         }
     }
 
@@ -207,9 +210,32 @@ impl AppleGestureSession {
         self.record_events(evs);
     }
 
+    /// Observes an authored style update when `property` is not currently held by a gesture,
+    /// returning `true` when the target changed and a display-link animation should wake (`LLP 1215.003` D4).
+    pub fn observe_when_idle(
+        &mut self,
+        node: u64,
+        property: Property,
+        value: Value,
+        now_s: f64,
+    ) -> bool {
+        if self.engine.is_held(node, property) {
+            return false;
+        }
+        if self.engine.target(node, property) == Some(value) {
+            return false;
+        }
+        self.observe(node, property, value, now_s)
+    }
+
     /// Drains queued haptic cues into `out` and clears the internal haptic queue.
     pub fn take_haptics(&mut self) -> Vec<HapticCue> {
         core::mem::take(&mut self.pending_haptics)
+    }
+
+    /// Drains queued committed gesture actions once (`LLP 1215.003` D3).
+    pub fn take_commits(&mut self) -> Vec<GestureCommit> {
+        core::mem::take(&mut self.pending_commits)
     }
 
     /// Borrows the last stepped [`GestureProgramEvent`] batch.
@@ -231,6 +257,9 @@ impl AppleGestureSession {
                 }
                 GestureProgramEvent::Haptic(cue) => {
                     self.pending_haptics.push(*cue);
+                }
+                GestureProgramEvent::Commit(commit) => {
+                    self.pending_commits.push(*commit);
                 }
                 GestureProgramEvent::Present { .. } => {}
             }
@@ -480,6 +509,88 @@ pub unsafe extern "C" fn exact_gesture_take_haptics(
     n
 }
 
+/// Drains up to `cap` queued gesture commits (`LLP 1215.003` D3).
+/// Writes `node` into `out_nodes[i]`, wire `NativeEvent` ID (`9..=13`) into `out_kinds[i]`,
+/// and up to 6 numeric payload values into `out_vals[i * 6 .. i * 6 + 6]`.
+///
+/// # Safety
+/// `raw` must be a live handle; output buffers must be valid for `cap` (`cap * 6` for `out_vals`).
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_take_commits(
+    raw: *mut c_void,
+    out_nodes: *mut u64,
+    out_kinds: *mut u32,
+    out_vals: *mut f64,
+    cap: usize,
+) -> usize {
+    if raw.is_null() {
+        return 0;
+    }
+    let session = &mut *raw.cast::<AppleGestureSession>();
+    let commits = session.take_commits();
+    if cap == 0 || out_nodes.is_null() || out_kinds.is_null() || out_vals.is_null() {
+        return 0;
+    }
+    let nodes = core::slice::from_raw_parts_mut(out_nodes, cap);
+    let kinds = core::slice::from_raw_parts_mut(out_kinds, cap);
+    let vals = core::slice::from_raw_parts_mut(out_vals, cap * 6);
+    let n = commits.len().min(cap);
+    for (i, c) in commits.into_iter().take(n).enumerate() {
+        nodes[i] = c.node;
+        kinds[i] = c.wire_id();
+        let slot = &mut vals[i * 6..i * 6 + 6];
+        let packed = match c.kind {
+            GestureCommitKind::SwipeRight | GestureCommitKind::SwipeLeft => [0.0; 6],
+            GestureCommitKind::DetentRelease { target, velocity } => {
+                [target, velocity, 0.0, 0.0, 0.0, 0.0]
+            }
+            GestureCommitKind::HeightRelease { height, velocity } => {
+                [height, velocity, 0.0, 0.0, 0.0, 0.0]
+            }
+            GestureCommitKind::TransformRelease {
+                x,
+                y,
+                scale,
+                vx,
+                vy,
+                vscale,
+            } => [x, y, scale, vx, vy, vscale],
+        };
+        slot.copy_from_slice(&packed);
+    }
+    n
+}
+
+/// Feeds an authored style change into the gesture engine when not held (`0=Translate,1=Scale,2=Rotate,3=Opacity,4=Height`).
+///
+/// # Safety
+/// `raw` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_observe_style(
+    raw: *mut c_void,
+    node: u64,
+    prop_code: u32,
+    x: f64,
+    y: f64,
+    now_s: f64,
+) -> bool {
+    if raw.is_null() || !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    let Some(prop) = (match prop_code {
+        0 => Some(Property::Translate),
+        1 => Some(Property::Scale),
+        2 => Some(Property::Rotate),
+        3 => Some(Property::Opacity),
+        4 => Some(Property::Height),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let session = &mut *raw.cast::<AppleGestureSession>();
+    session.observe_when_idle(node, prop, Value::new(x, y), now_s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,6 +665,23 @@ mod tests {
             "settled ty = {}",
             settled[1]
         );
+        // Commit action queued once on release (DetentRelease -> 600.0) and drained once.
+        let commits = s.take_commits();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].node, 10);
+        assert!(matches!(
+            commits[0].kind,
+            GestureCommitKind::DetentRelease { target, .. } if (target - 600.0).abs() < 1e-6
+        ));
+        assert!(s.take_commits().is_empty());
+        // Two-way sync: writing back the same detent (600) is an idempotent no-op;
+        // resetting via "Close" (0.0) wakes the spring smoothly back to 0!
+        assert!(!s.observe_when_idle(10, Property::Translate, Value::new(0.0, 600.0), 2.0));
+        assert!(s.observe_when_idle(10, Property::Translate, Value::new(0.0, 0.0), 2.0));
+        let (closing, active) = s.sample_transform(10, 2.05);
+        assert!(active && closing[1] < 590.0 && closing[1] > 10.0);
+        let (closed, still) = s.sample_transform(10, 4.0);
+        assert!(!still && closed[1].abs() < 1e-2);
 
         // 3. C-ABI round-trip smoke test (create -> register_dsl -> sample_transform -> free).
         unsafe {

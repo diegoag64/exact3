@@ -36,6 +36,11 @@ impl CapturedInputs {
                         | EventKind::Change
                         | EventKind::Key
                         | EventKind::Hover
+                        | EventKind::Swiperight
+                        | EventKind::Swipeleft
+                        | EventKind::Detentrelease
+                        | EventKind::Heightrelease
+                        | EventKind::Transformrelease
                 )
             });
         (clock || shown || scroll || companion).then_some(Self { clock, shown })
@@ -705,9 +710,10 @@ pub(super) fn emit_installers(
     swift: &mut String,
     canvas: bool,
     resident: bool,
-    selected: [bool; 4],
+    selected: [bool; 5],
 ) {
     if !selected.contains(&true) {
+        *swift += "@inline(__always) func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool { true }\n";
         return;
     }
     let prefix = if canvas {
@@ -722,6 +728,7 @@ pub(super) fn emit_installers(
             "install_field_submit",
             "install_key_receiver",
             "install_hover_receiver",
+            "install_gesture_receiver",
         ])
         .filter(|(selected, _)| *selected)
         .map(|(_, name)| {

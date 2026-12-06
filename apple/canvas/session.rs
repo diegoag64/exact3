@@ -763,6 +763,7 @@ crate::native_input_installers!(
     install_field_submit,
     install_key_receiver,
     install_hover_receiver,
+    install_gesture_receiver,
 );
 
 /// # Safety

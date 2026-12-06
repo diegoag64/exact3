@@ -20,6 +20,7 @@ final class GestureSessionHost {
   private var touchOwners: [ObjectIdentifier: ObjectIdentifier] = [:]
   private var nextTouchId: UInt32 = 1
   private var displayLink: CADisplayLink?
+  var onCommit: ((UInt64, UInt32, [Double]) -> Void)?
   private let selectionHaptic = UISelectionFeedbackGenerator()
   private let impactHaptics = [
     UIImpactFeedbackGenerator(style: .light),
@@ -141,6 +142,32 @@ final class GestureSessionHost {
     }
   }
 
+  func drainCommits() {
+    guard let raw, let onCommit else { return }
+    let cap = 8
+    var nodes = [UInt64](repeating: 0, count: cap)
+    var kinds = [UInt32](repeating: 0, count: cap)
+    var vals = [Double](repeating: 0, count: cap * 6)
+    let count = nodes.withUnsafeMutableBufferPointer { nb in
+      kinds.withUnsafeMutableBufferPointer { kb in
+        vals.withUnsafeMutableBufferPointer { vb in
+          exact_gesture_take_commits(raw, nb.baseAddress, kb.baseAddress, vb.baseAddress, cap)
+        }
+      }
+    }
+    for i in 0..<count {
+      let base = i * 6
+      onCommit(nodes[i], kinds[i], Array(vals[base..<(base + 6)]))
+    }
+  }
+
+  func observeStyle(nodeId: UInt64, prop: UInt32, x: Double, y: Double, now: Double) {
+    guard let raw else { return }
+    if exact_gesture_observe_style(raw, nodeId, prop, x, y, now) {
+      setDisplayLink(true)
+    }
+  }
+
   func close() {
     setDisplayLink(false)
     bridges.removeAll()
@@ -203,8 +230,11 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
 
   static func sync(
     _ view: UIView, in host: AnyObject? = nil, nodeId: UInt64, dsl: String?,
-    paintLayer: CALayer? = nil
+    paintLayer: CALayer? = nil, onCommit: ((UInt64, UInt32, [Double]) -> Void)? = nil
   ) {
+    if let host, let onCommit {
+      GestureSessionHost.forHost(host).onCommit = onCommit
+    }
     let existing = (view.gestureRecognizers ?? []).compactMap { $0 as? ExactGestureBridge }
     if let dsl, existing.count == 1, existing[0].nodeId == nodeId, existing[0].dsl == dsl {
       existing[0].paintLayer = paintLayer
@@ -214,6 +244,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     if let dsl {
       view.isMultipleTouchEnabled = true
       let sessionHost = host.map(GestureSessionHost.forHost)
+      if let onCommit { sessionHost?.onCommit = onCommit }
       let bridge = ExactGestureBridge(nodeId: nodeId, dsl: dsl, sessionHost: sessionHost)
       bridge.paintLayer = paintLayer
       view.addGestureRecognizer(bridge)
@@ -381,6 +412,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
       if sampleAndApply(now: latestTime) { hostSession.setDisplayLink(true) }
       hostSession.drainHaptics()
     }
+    if phase >= 2 { hostSession.drainCommits() }
   }
 
   private func applyState(_ code: UInt32, phase: UInt32) {

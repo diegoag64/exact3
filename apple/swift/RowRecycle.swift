@@ -51,6 +51,7 @@ extension SessionView {
     guard pool.layers.count < 128, canPoolLayer(layer) else { return }
     (layer.sublayers, layer.mask, layer.backgroundColor, layer.borderColor) = (nil, nil, nil, nil)
     (layer.borderWidth, layer.cornerRadius, layer.zPosition) = (0, 0, 0)
+    (layer.transform, layer.opacity) = (CATransform3DIdentity, 1)
     pool.layers.append(layer)
   }
   func takePooledLayer() -> CALayer? { (recyclePool as? RecyclePool)?.layers.popLast() }

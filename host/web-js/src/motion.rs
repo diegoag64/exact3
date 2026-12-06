@@ -229,10 +229,28 @@ impl Em<'_> {
             .any(|b| b.kind == BindingKind::Prop && b.id == PropId::ReorderFor as u16)
     }
 
+    /// Whether node `i` declares a `gesture="..."` DSL program that binds `Property::Height`
+    /// (`height-drag(...)` or `detents(height, ...)`), requiring `mh(...)` observation.
+    fn gesture_binds_height(&self, i: u32) -> bool {
+        let Some(dsl) = self.gesture_dsl(i) else {
+            return false;
+        };
+        exact_motion::gesture::parse_gesture_dsl(&dsl).is_ok_and(|spec| {
+            spec.clauses.iter().any(|c| {
+                matches!(
+                    c,
+                    exact_motion::gesture::GestureClause::Program(
+                        exact_motion::gesture::GestureProgram::Single(s)
+                    ) if s.property == exact_motion::Property::Height
+                )
+            })
+        })
+    }
+
     /// A height drag's owner (rt.js `mh`): its numeric height and its
     /// `transition`, which a released drag springs by.
     pub(crate) fn height_owner(&mut self, i: u32, e: &str, scope: &Scope) -> Result<(), String> {
-        if !self.heights.contains(&i) {
+        if !self.heights.contains(&i) && !self.gesture_binds_height(i) {
             return Ok(());
         }
         self.motion = true;
@@ -289,5 +307,23 @@ mod tests {
             .unwrap()
             .js;
         assert!(!decoy_js.contains("onGesture"), "{decoy_js}");
+    }
+
+    #[test]
+    fn gesture_commit_handlers_and_height_binding_emit_cleanly() {
+        let sheet = "component App\n  state d = 0\n  state h = 320\n  action snap(target, velocity)\n    d = target\n  action onH(height, velocity)\n    h = height\n  view\n    column\n      column gesture=\"detents(translate, 0, 300, 600)\" detentrelease=snap\n        text \"translate sheet\"\n      column gesture=\"detents(height, 120, 320, 520)\" heightrelease=onH height=320\n        text \"height sheet\"\n";
+        let js = crate::emit::emit(&contract::compile(sheet).unwrap(), false, false)
+            .unwrap()
+            .js;
+        assert!(js.contains("onGesture("), "expected onGesture: {js}");
+        assert!(
+            js.contains("onDetentRelease("),
+            "expected onDetentRelease: {js}"
+        );
+        assert!(js.contains("onHeight("), "expected onHeight: {js}");
+        assert!(
+            js.contains("mh("),
+            "expected mh() height observation for detents(height, ...): {js}"
+        );
     }
 }

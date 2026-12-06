@@ -41,6 +41,7 @@ object Native {
     @JvmStatic external fun failHttp(handle: Long, id: Long, nowMs: Long): Boolean
     @JvmStatic external fun press(handle: Long, revision: Long, node: Int, generation: Int, nowMs: Long): Boolean
     @JvmStatic external fun text(handle: Long, revision: Long, node: Int, generation: Int, value: String, nowMs: Long): Boolean
+    @JvmStatic external fun nativeEvent(handle: Long, revision: Long, node: Int, generation: Int, wireKind: Int, value: String, nowMs: Long): Boolean
     @JvmStatic external fun scroll(handle: Long, node: Int, offsetY: Float, nowMs: Long): Boolean
     @JvmStatic external fun quietInterval(handle: Long, node: Int, out: FloatArray): Boolean
     @JvmStatic external fun back(handle: Long, nowMs: Long): Boolean
@@ -79,6 +80,8 @@ object Native {
     @JvmStatic external fun gestureSampleTransform(handle: Long, nodeId: Long, nowS: Double, out5: DoubleArray): Boolean
     @JvmStatic external fun gestureHandoffBounds(handle: Long, nodeId: Long, out2: DoubleArray): Boolean
     @JvmStatic external fun gestureTakeHaptics(handle: Long): IntArray?
+    @JvmStatic external fun gestureTakeCommits(handle: Long): Array<String>?
+    @JvmStatic external fun gestureObserveStyle(handle: Long, nodeId: Long, propCode: Int, x: Double, y: Double, nowS: Double): Boolean
 }
 
 /**

@@ -35,12 +35,29 @@ uint32_t exact_gesture_advance(void *, double);\n\
 double exact_gesture_next_deadline(void *);\n\
 void exact_gesture_detach_node(void *, uint64_t);\n\
 size_t exact_gesture_take_haptics(void *, uint32_t *, size_t);\n\
+size_t exact_gesture_take_commits(void *, uint64_t *, uint32_t *, double *, size_t);\n\
+bool exact_gesture_observe_style(void *, uint64_t, uint32_t, double, double, double);\n\
 bool exact_gesture_sample_transform(void *, uint64_t, double, double *);\n\
 bool exact_gesture_handoff_bounds(void *, uint64_t, double *, double *);\n";
 
 /// Returns `true` when `plan` declares a `gesture="..."` DSL (`exact-gesture` dataset key).
 pub(super) fn plan_uses_gestures(plan: &exact_plan::Plan) -> bool {
     (0..plan.strings.len()).any(|i| plan.str(exact_plan::StrId(i as u32)) == "exact-gesture")
+}
+
+/// Returns `true` when `plan` binds any declarative gesture commit handler (`LLP 1215.003` D1).
+pub(super) fn plan_uses_gesture_commits(plan: &exact_plan::Plan) -> bool {
+    use exact_plan::EventKind;
+    plan.handlers.iter().any(|h| {
+        matches!(
+            h.event,
+            EventKind::Swiperight
+                | EventKind::Swipeleft
+                | EventKind::Detentrelease
+                | EventKind::Heightrelease
+                | EventKind::Transformrelease
+        )
+    })
 }
 
 /// Attaches `WindowHost.swift` (all routed apps) and `SplitHost.swift` (split-route apps only, `P9`).
@@ -238,6 +255,7 @@ pub(super) struct SwiftHooks {
     pub ibex_carrier: bool,
     pub delivery: DeliveryHooks,
     pub gestures: bool,
+    pub gesture_commits: bool,
     pub window_host: bool,
     pub route_split: bool,
 }
@@ -410,10 +428,28 @@ impl SwiftHooks {
         }
         if self.gestures {
             let paint = if self.appearance { "layers[id]" } else { "nil" };
+            let commit_arg = if self.gesture_commits {
+                ", onCommit: { [weak self] nid, wire, vals in self?.dispatchGestureCommit(nid, wire, vals) }"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "  @MainActor func gestureFace(_ id: UInt32) {{ guard let view = views[id], let s = snapshot else {{ return }}; let dsl: String? = (s.row(id, .gesture) as ExactSceneGesture?).map {{ _ in stringBytes {{ exact_snapshot_side_text(s.raw, SceneTable.gesture.rawValue, UInt64(id), $0) }} }}; ExactGestureBridge.sync(view, in: self, nodeId: UInt64(id), dsl: dsl, paintLayer: {paint}) }}"
+                "  @MainActor func gestureFace(_ id: UInt32) {{ guard let view = views[id], let s = snapshot else {{ return }}; let dsl: String? = (s.row(id, .gesture) as ExactSceneGesture?).map {{ _ in stringBytes {{ exact_snapshot_side_text(s.raw, SceneTable.gesture.rawValue, UInt64(id), $0) }} }}; ExactGestureBridge.sync(view, in: self, nodeId: UInt64(id), dsl: dsl, paintLayer: {paint}{commit_arg}) }}"
             );
+            if self.gesture_commits {
+                out.push_str("  @MainActor func dispatchGestureCommit(_ nodeId: UInt64, _ wire: UInt32, _ vals: [Double]) {\n");
+                out.push_str("    guard let target = snapshot?.nativeTarget(UInt32(nodeId)), let kind = SceneNativeEvent(rawValue: wire) else { return }\n");
+                out.push_str("    let payload: String\n");
+                out.push_str("    switch wire {\n");
+                out.push_str("    case 9, 10: payload = \"\"\n");
+                out.push_str("    case 11, 12: payload = \"\\(vals[0]),\\(vals[1])\"\n");
+                out.push_str("    case 13: payload = \"\\(vals[0]),\\(vals[1]),\\(vals[2]),\\(vals[3]),\\(vals[4]),\\(vals[5])\"\n");
+                out.push_str("    default: return\n");
+                out.push_str("    }\n");
+                out.push_str("    nativeInput(target, kind, value: payload, reportError: false)\n");
+                out.push_str("  }\n");
+            }
             out.push_str("  @MainActor func resetRecycledGesture(_ view: UIView) { ExactGestureBridge.detach(view) }\n");
             let _ = writeln!(
                 out,
@@ -421,6 +457,8 @@ impl SwiftHooks {
             );
             out.push_str("  @MainActor func detachGestureBridge(_ id: UInt32) { if let view = views[id] { ExactGestureBridge.detach(view) } }\n");
             out.push_str("  @MainActor func detachAllGestureBridges() { views.values.forEach { ExactGestureBridge.detach($0) }; ExactGestureBridge.closeSession(self) }\n");
+            out.push_str("  @inline(__always) func frameView(_ v: UIView, _ f: CGRect) { if v.transform == .identity { if v.frame != f { v.frame = f } } else { (v.bounds.size, v.center) = (f.size, CGPoint(x: f.midX, y: f.midY)) } }\n");
+            out.push_str("  @inline(__always) func frameLayer(_ l: CALayer, _ f: CGRect) { if CATransform3DIsIdentity(l.transform) { if l.frame != f { l.frame = f } } else { (l.bounds.size, l.position) = (f.size, CGPoint(x: f.midX, y: f.midY)) } }\n");
         } else {
             out.push_str("  @inline(__always) func gestureFace(_ id: UInt32) {}\n");
             out.push_str("  @inline(__always) func resetRecycledGesture(_ view: UIView) {}\n");
@@ -429,6 +467,8 @@ impl SwiftHooks {
             );
             out.push_str("  @inline(__always) func detachGestureBridge(_ id: UInt32) {}\n");
             out.push_str("  @inline(__always) func detachAllGestureBridges() {}\n");
+            out.push_str("  @inline(__always) func frameView(_ v: UIView, _ f: CGRect) { if v.frame != f { v.frame = f } }\n");
+            out.push_str("  @inline(__always) func frameLayer(_ l: CALayer, _ f: CGRect) { if l.frame != f { l.frame = f } }\n");
         }
         self.emit_feature_hooks(out);
         self.emit_acceptance_hooks(out);

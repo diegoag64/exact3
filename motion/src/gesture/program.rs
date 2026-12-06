@@ -1,6 +1,7 @@
 //! Bounded main-thread Gesture Programs, velocity-projected detents, Schmitt-trigger
 //! haptics, and `Engine` spring handoff (`LLP 1215.001`).
 
+use crate::gesture::commit::GestureCommit;
 use crate::gesture::types::{
     GestureError, GestureEventKind, ProgramId, ScrollPolicy, MAX_COMPANIONS, MAX_DETENTS,
     MAX_HAPTIC_THRESHOLDS, MIN_RESISTANCE,
@@ -762,4 +763,6 @@ pub enum GestureProgramEvent {
     },
     /// Threshold haptic cue (`E16`).
     Haptic(HapticCue),
+    /// Committed gesture action emitted on clean `Up` release (`LLP 1215.003` D2).
+    Commit(GestureCommit),
 }

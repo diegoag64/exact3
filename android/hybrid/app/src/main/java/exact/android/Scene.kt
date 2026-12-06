@@ -99,6 +99,12 @@ class SceneNode(var id: Int) {
     var imageUrl: String = ""
     var placeholder: String = ""
     var gestureSpec: String = ""
+    var gestureStyleMask: Int = 0
+    var gestureAuthoredTx: Float = 0f
+    var gestureAuthoredTy: Float = 0f
+    var gestureAuthoredScale: Float = 1f
+    var gestureAuthoredRot: Float = 0f
+    var gestureAuthoredOpacity: Float = 1f
 
     // Platform-owned scroll state for scrollable containers.
     var scrollY: Float = 0f
@@ -140,6 +146,8 @@ class SceneNode(var id: Int) {
         quietLo = Float.POSITIVE_INFINITY; quietHi = Float.NEGATIVE_INFINITY
         inert = false; children = EMPTY_INTS
         text = ""; label = ""; testId = ""; imageUrl = ""; placeholder = ""; gestureSpec = ""
+        gestureStyleMask = 0; gestureAuthoredTx = 0f; gestureAuthoredTy = 0f
+        gestureAuthoredScale = 1f; gestureAuthoredRot = 0f; gestureAuthoredOpacity = 1f
         scrollY = 0f; renderDirty = true
         cachedLayout = null; cachedLayoutWidthPx = -1; singleLineState = 0; singleLineWidthPx = 0f
         cachedShader = null; cachedShaderBmp = null; cachedShaderW = -1f; cachedShaderH = -1f; cachedShaderFit = -1
@@ -500,6 +508,28 @@ class SceneState {
                 val gid = buf.int
                 nodes[gid]?.gestureSpec = ""
                 if (gestureNodeIds.remove(gid)) gesturesChanged = true
+            }
+        }
+        if (buf.remaining() >= 4) {
+            val styleCount = buf.int
+            for (i in 0 until styleCount) {
+                val gid = buf.int
+                val smask = buf.get().toInt() and 0xFF
+                val tx = buf.float
+                val ty = buf.float
+                val sc = buf.float
+                val rot = buf.float
+                val op = buf.float
+                val node = nodes[gid]
+                if (node != null) {
+                    node.gestureStyleMask = smask
+                    node.gestureAuthoredTx = tx
+                    node.gestureAuthoredTy = ty
+                    node.gestureAuthoredScale = sc
+                    node.gestureAuthoredRot = rot
+                    node.gestureAuthoredOpacity = op
+                    gesturesChanged = true
+                }
             }
         }
     }

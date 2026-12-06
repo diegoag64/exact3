@@ -43,12 +43,16 @@ class ExactCanvasView(
     private val images: ImageStore,
     private val onPress: (Long, Int, Int) -> Unit,
     private val onScrollReport: (Int, Float) -> Unit,
+    private val onGestureCommit: (Long, Int, Int, Int, String) -> Unit,
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val minFlingVel = ViewConfiguration.get(context).scaledMinimumFlingVelocity
     private val maxFlingVel = ViewConfiguration.get(context).scaledMaximumFlingVelocity
-    private val gestures = GestureController(this, scene, density, touchSlop / density)
+    private val gestures = GestureController(this, scene, density, touchSlop / density) { nodeId, wireKind, payload ->
+        val node = scene.nodes[nodeId] ?: return@GestureController
+        onGestureCommit(scene.revision, nodeId, node.generation, wireKind, payload)
+    }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rectFillPaint = Paint().apply { style = Paint.Style.FILL }

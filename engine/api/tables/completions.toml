@@ -553,3 +553,18 @@ interim = "selected pointer hover receiver"
 evidence = "engine/interim/src/shown_input.rs: check_shown; engine/interim/src/input_slots.rs: run_reader, live_reader"
 scope = "The pending hover transition carries session and construction, a nonzero displayed revision at most the publisher's retained revision, and a live node at that generation with an authored hover handler. Disabled, inert and covered owners do not receive a turn."
 finding = []
+
+[[row]]
+configuration = ["exact_native", "exact_typography+exact_native", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
+id = "e-native-gesture-commit"
+family = "E"
+kind = "input"
+protocol = ["exact_scene::NativeEvent::SwipeRight", "exact_scene::NativeEvent::SwipeLeft", "exact_scene::NativeEvent::DetentRelease", "exact_scene::NativeEvent::HeightRelease", "exact_scene::NativeEvent::TransformRelease"]
+via = ["exact_engine_api::Event::Native", "exact_engine_api::ShownInputs::post_shown"]
+compares = { session = true, generation = true, owner = true }
+in_turn = "queued"
+status = "carried"
+interim = "selected gesture commit receiver"
+evidence = "engine/interim/src/shown_input.rs: enqueue_input, check_shown; engine/interim/src/input_slots.rs: install_gesture_receiver, gesture_commit, live_reader; engine/core-engine/src/input.rs"
+scope = "Posting enforces 0-byte swipe payloads and 256-byte numeric tuple bounds. Delivery checks session, construction, displayed revision, live node generation, authored gesture commit handler, and finite domain payloads before dispatching into the runner. Disabled, inert, covered, and stale targets drop without running."
+finding = []

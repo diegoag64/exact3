@@ -431,7 +431,14 @@ impl<S: Answering> Interim<S> {
             }
         };
         let result = match kind {
-            NativeEvent::Key | NativeEvent::HoverEnter | NativeEvent::HoverLeave => {
+            NativeEvent::Key
+            | NativeEvent::HoverEnter
+            | NativeEvent::HoverLeave
+            | NativeEvent::SwipeRight
+            | NativeEvent::SwipeLeft
+            | NativeEvent::DetentRelease
+            | NativeEvent::HeightRelease
+            | NativeEvent::TransformRelease => {
                 unreachable!("a captured input selects its reader before legacy dispatch")
             }
             NativeEvent::Activate => dispatch(exact_plan::EventKind::Press, Raw::Press),

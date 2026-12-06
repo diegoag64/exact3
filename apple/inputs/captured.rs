@@ -669,6 +669,7 @@ macro_rules! enable {
             install_field_policy,
             install_key_receiver,
             install_hover_receiver,
+            install_gesture_receiver,
         );
     };
     (clock, $prefix:literal, $shown:literal) => {

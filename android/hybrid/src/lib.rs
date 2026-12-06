@@ -8,12 +8,12 @@
 use exact_engine_api::InsetViewport;
 use exact_engine_api::{
     Acknowledgement, Engine, Event, FailureKind, Measurement, Metrics, Reply, SafeAreaInsets,
-    ScrollMotion, StyledPlatform, Verdict, Viewport,
+    ScrollMotion, ShownInputs, StyledPlatform, Verdict, Viewport,
 };
 #[cfg(not(exact_core_product))]
 use exact_engine_images::Imaged;
 #[cfg(not(exact_core_product))]
-use exact_engine_interim::{Interim, Links};
+use exact_engine_interim::{CapturedInputs, Interim, Links};
 #[cfg(not(exact_core_product))]
 use exact_kernel::{generated::StyleId, AxisOffer, ColorValue, ObjectFit, PropId, TextAlign};
 use exact_loader::{Exchange, Loader, Request, Transport};
@@ -250,14 +250,14 @@ const MASK_META_STR: u8 = 1 << 7;
 const MASK_ALL: u8 = 0xFF;
 
 #[cfg(not(exact_core_product))]
-type ActiveEngine = Interim;
+type ActiveEngine = Interim<CapturedInputs<false, true>>;
 #[cfg(exact_core_product)]
 type ActiveEngine = core_engine::CoreEngine;
 
 /// One owner-thread Android session holding the engine, loader, and retained scene snapshot.
 pub struct Session {
     #[cfg(not(exact_core_product))]
-    imaged: Imaged,
+    imaged: Imaged<CapturedInputs<false, true>>,
     #[cfg(exact_core_product)]
     engine: core_engine::CoreEngine,
     loader: Loader<<ActiveEngine as Engine>::Capability>,
@@ -268,6 +268,8 @@ pub struct Session {
     prev_quiet: HashMap<u32, (u32, u32)>,
     sent_nodes: HashMap<u32, u32>,
     sent_children: HashMap<u32, Vec<u32>>,
+    gesture_nodes: BTreeSet<u32>,
+    prev_gesture_styles: HashMap<u32, (u8, [u32; 5])>,
     #[cfg(exact_core_product)]
     test_id_cursor: Option<(u64, u64)>,
     #[cfg(exact_core_product)]
@@ -334,14 +336,17 @@ impl Session {
         #[cfg(not(exact_core_product))]
         let mut engine = {
             let links = Interim::required_links(plan).unwrap_or(Links::ALL);
-            let mut engine = Interim::from_styled_plan(
+            let mut engine = exact_engine_interim::Calling::<CapturedInputs<false, true>>::from_styled_plan_inputs::<true>(
                 plan,
                 session_id,
                 Box::new(CachedMeasure::new(measure)),
                 viewport,
                 links,
-            )?;
+            )?
+            .into_interim();
             engine.set_row_reuse(true);
+            #[cfg(exact_native)]
+            engine.install_gesture_receiver();
             engine
         };
         #[cfg(exact_core_product)]
@@ -375,6 +380,8 @@ impl Session {
             prev_quiet: HashMap::new(),
             sent_nodes: HashMap::with_capacity(512),
             sent_children: HashMap::with_capacity(256),
+            gesture_nodes: BTreeSet::new(),
+            prev_gesture_styles: HashMap::new(),
             #[cfg(exact_core_product)]
             test_id_cursor: None,
             #[cfg(exact_core_product)]
@@ -500,10 +507,24 @@ impl Session {
         {
             return false;
         }
-        if self.engine_mut().post(Event::Press { node }) != Verdict::Queued {
-            return false;
-        }
-        let v = self.run_engine();
+        #[cfg(not(exact_core_product))]
+        let v = {
+            let target = ::exact_scene::Target::new(revision, node, generation);
+            let id = self.imaged.engine.shown_identity();
+            self.imaged.scene.dispatch_shown(
+                &mut self.imaged.engine,
+                id,
+                target,
+                Event::Press { node },
+            )
+        };
+        #[cfg(exact_core_product)]
+        let v = {
+            if self.engine_mut().post(Event::Press { node }) != Verdict::Queued {
+                return false;
+            }
+            self.run_engine()
+        };
         self.pump_loader(now_ms);
         matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
     }
@@ -523,12 +544,83 @@ impl Session {
         {
             return false;
         }
-        if self.engine_mut().post(Event::Text { node, text: value }) != Verdict::Queued {
-            return false;
-        }
-        let v = self.run_engine();
+        #[cfg(not(exact_core_product))]
+        let v = {
+            let target = ::exact_scene::Target::new(revision, node, generation);
+            let id = self.imaged.engine.shown_identity();
+            self.imaged.scene.dispatch_shown(
+                &mut self.imaged.engine,
+                id,
+                target,
+                Event::Text { node, text: value },
+            )
+        };
+        #[cfg(exact_core_product)]
+        let v = {
+            if self.engine_mut().post(Event::Text { node, text: value }) != Verdict::Queued {
+                return false;
+            }
+            self.run_engine()
+        };
         self.pump_loader(now_ms);
         matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
+    }
+
+    /// Post and run a captured-shown native event (including gesture commits, `LLP 1215.003` D3).
+    pub fn native_event(
+        &mut self,
+        revision: u64,
+        node: u32,
+        generation: u32,
+        wire_kind: u32,
+        value: String,
+        now_ms: u64,
+    ) -> bool {
+        #[cfg(all(exact_native, not(exact_core_product)))]
+        {
+            let target = ::exact_scene::Target::new(revision, node, generation);
+            let Some(kind) = ::exact_scene::NativeEvent::of(wire_kind) else {
+                return false;
+            };
+            let id = self.imaged.engine.shown_identity();
+            let v = self.imaged.scene.dispatch_shown(
+                &mut self.imaged.engine,
+                id,
+                target,
+                Event::Native {
+                    target,
+                    kind,
+                    request: 0,
+                    value,
+                },
+            );
+            self.pump_loader(now_ms);
+            matches!(v, Verdict::Accepted | Verdict::Idle)
+        }
+        #[cfg(all(exact_native, exact_core_product))]
+        {
+            let target = Target::new(revision, node, generation);
+            let Some(kind) = exact_scene::NativeEvent::of(wire_kind) else {
+                return false;
+            };
+            let ev = Event::Native {
+                target,
+                kind,
+                request: 0,
+                value,
+            };
+            if self.engine_mut().post(ev) != Verdict::Queued {
+                return false;
+            }
+            let v = self.run_engine();
+            self.pump_loader(now_ms);
+            matches!(v, Verdict::Accepted | Verdict::Idle)
+        }
+        #[cfg(not(exact_native))]
+        {
+            let _ = (revision, node, generation, wire_kind, value, now_ms);
+            false
+        }
     }
 
     /// Post and run a scroll offset update for a scroll or list container.
@@ -1312,15 +1404,27 @@ impl Session {
             }
         }
 
-        push_u32(&mut buf, gesture_updates.len() as u32);
-        for (id, spec) in gesture_updates {
-            push_u32(&mut buf, *id);
-            push_str(&mut buf, spec);
-        }
-        push_u32(&mut buf, removed_gestures.len() as u32);
-        for &id in removed_gestures {
-            push_u32(&mut buf, id);
-        }
+        #[cfg(not(exact_core_product))]
+        crate::gestures::encode_gesture_tail(
+            &mut buf,
+            whole,
+            removed,
+            gesture_updates,
+            removed_gestures,
+            &mut self.gesture_nodes,
+            &mut self.prev_gesture_styles,
+            kernel,
+        );
+        #[cfg(exact_core_product)]
+        crate::gestures::encode_gesture_tail(
+            &mut buf,
+            whole,
+            removed,
+            gesture_updates,
+            removed_gestures,
+            &mut self.gesture_nodes,
+            &mut self.prev_gesture_styles,
+        );
 
         self.delta_buf = buf;
     }

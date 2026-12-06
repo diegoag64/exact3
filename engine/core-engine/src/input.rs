@@ -299,10 +299,68 @@ where
                 self.deliver_action(id, kind, None, writes)
             }
             #[cfg(exact_native)]
+            Event::Native {
+                target,
+                kind:
+                    kind @ (exact_scene::NativeEvent::SwipeRight
+                    | exact_scene::NativeEvent::SwipeLeft
+                    | exact_scene::NativeEvent::DetentRelease
+                    | exact_scene::NativeEvent::HeightRelease
+                    | exact_scene::NativeEvent::TransformRelease),
+                value,
+                ..
+            } => {
+                let Some((event_kind, args)) = parse_core_gesture_commit(*kind, value) else {
+                    return Verdict::AppRefused;
+                };
+                let Some(id) = session.shown_target(&self.numbers, target.node, target.generation)
+                else {
+                    return Verdict::Dropped;
+                };
+                if session.handler(id, event_kind).is_none() {
+                    return Verdict::Dropped;
+                }
+                self.deliver_action_args(id, event_kind, &args, writes)
+            }
+            #[cfg(exact_native)]
             Event::Native { .. } => Verdict::Dropped,
             #[cfg(exact_native)]
             Event::Submit { .. } => Verdict::AppRefused,
         }
+    }
+
+    #[cfg(exact_native)]
+    fn deliver_action_args(
+        &mut self,
+        id: exact_core::SlotId,
+        kind: exact_plan::EventKind,
+        extra_args: &[Value],
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        let session = self.session.as_mut().expect("mounted target");
+        let sample = self.clock.as_mut().map(|clock| clock());
+        let changed = match session.dispatch_at_args(id, kind, extra_args, sample) {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.refused.push((
+                    self.forgotten + self.turns.len() as u64,
+                    refusal::Reason::Action(ActionRefusal {
+                        action: session.handler(id, kind),
+                        retry: false,
+                        error,
+                    }),
+                ));
+                return Verdict::CommitRefused;
+            }
+        };
+        for slot in changed {
+            writes.push(journal::write(
+                &self.plan,
+                slot,
+                session.slot(slot).unwrap(),
+            ));
+        }
+        Verdict::Accepted
     }
 
     #[cfg(exact_native)]
@@ -774,4 +832,114 @@ where
 
 fn secure(control: Option<&str>) -> bool {
     control.is_some_and(|c| c.eq_ignore_ascii_case("password"))
+}
+
+#[cfg(exact_native)]
+fn parse_core_gesture_commit(
+    kind: exact_scene::NativeEvent,
+    value: &str,
+) -> Option<(exact_plan::EventKind, Vec<Value>)> {
+    use exact_plan::EventKind;
+    use exact_scene::NativeEvent;
+    let pixel = |v: f64| v.is_finite() && (v as f32).is_finite();
+    let parse_n = |s: &str, expected: usize| -> Option<Vec<f64>> {
+        if s.len() > 256 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(expected);
+        for part in s.split(',') {
+            let v = part.parse::<f64>().ok()?;
+            if !v.is_finite() {
+                return None;
+            }
+            out.push(v);
+        }
+        (out.len() == expected).then_some(out)
+    };
+    match kind {
+        NativeEvent::SwipeRight => value
+            .is_empty()
+            .then(|| (EventKind::Swiperight, Vec::new())),
+        NativeEvent::SwipeLeft => value.is_empty().then(|| (EventKind::Swipeleft, Vec::new())),
+        NativeEvent::DetentRelease => {
+            let nums = parse_n(value, 2)?;
+            pixel(nums[0]).then(|| {
+                (
+                    EventKind::Detentrelease,
+                    vec![Value::Number(nums[0]), Value::Number(nums[1])],
+                )
+            })
+        }
+        NativeEvent::HeightRelease => {
+            let nums = parse_n(value, 2)?;
+            (pixel(nums[0]) && nums[0] >= 0.0 && nums[0] <= f32::MAX as f64).then(|| {
+                (
+                    EventKind::Heightrelease,
+                    vec![Value::Number(nums[0]), Value::Number(nums[1])],
+                )
+            })
+        }
+        NativeEvent::TransformRelease => {
+            let nums = parse_n(value, 6)?;
+            (pixel(nums[0])
+                && pixel(nums[1])
+                && pixel(nums[2])
+                && nums[2] > 0.0
+                && (nums[2] as f32) > 0.0)
+                .then(|| {
+                    (
+                        EventKind::Transformrelease,
+                        nums.into_iter().map(Value::Number).collect(),
+                    )
+                })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(all(test, exact_native))]
+mod gesture_commit_tests {
+    use super::*;
+    use exact_scene::NativeEvent;
+
+    #[test]
+    fn gesture_commit_core_parser_validates_domains_and_bounds() {
+        assert_eq!(
+            parse_core_gesture_commit(NativeEvent::SwipeRight, ""),
+            Some((exact_plan::EventKind::Swiperight, vec![]))
+        );
+        assert_eq!(
+            parse_core_gesture_commit(NativeEvent::SwipeLeft, "extra"),
+            None
+        );
+        assert_eq!(
+            parse_core_gesture_commit(NativeEvent::DetentRelease, "-220,-12.5"),
+            Some((
+                exact_plan::EventKind::Detentrelease,
+                vec![Value::Number(-220.0), Value::Number(-12.5)]
+            ))
+        );
+        assert_eq!(
+            parse_core_gesture_commit(NativeEvent::HeightRelease, "-1,0"),
+            None
+        );
+        assert_eq!(
+            parse_core_gesture_commit(NativeEvent::TransformRelease, "10,20,1.5,1,2,0.1"),
+            Some((
+                exact_plan::EventKind::Transformrelease,
+                vec![
+                    Value::Number(10.0),
+                    Value::Number(20.0),
+                    Value::Number(1.5),
+                    Value::Number(1.0),
+                    Value::Number(2.0),
+                    Value::Number(0.1),
+                ]
+            ))
+        );
+        assert_eq!(
+            parse_core_gesture_commit(NativeEvent::TransformRelease, "10,20,0,1,2,0.1"),
+            None
+        );
+    }
 }

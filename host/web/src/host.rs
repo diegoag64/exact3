@@ -421,6 +421,11 @@ impl<D: DataSource> Host<D> {
         if self.drag.is_some_and(|drag| !(drag.valid_event)(&event)) {
             return self.finish(Batch::new(), Some("invalid transform event"));
         }
+        if let Event::DetentRelease { target, velocity } = &event {
+            if !target.is_finite() || !velocity.is_finite() {
+                return self.finish(Batch::new(), Some("invalid detent release"));
+            }
+        }
         if let Event::HeightRelease { height, velocity } = &event {
             if !height.is_finite()
                 || !(0.0..=f32::MAX as f64).contains(height)

@@ -484,6 +484,33 @@ pub unsafe extern "C" fn Java_exact_android_Native_text(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn Java_exact_android_Native_nativeEvent(
+    env: JNIEnv,
+    _class: JClass,
+    handle: JLong,
+    revision: JLong,
+    node: JInt,
+    generation: JInt,
+    wire_kind: JInt,
+    value: JString,
+    now_ms: JLong,
+) -> JBoolean {
+    if handle == 0 || wire_kind < 0 {
+        return 0;
+    }
+    let session = &mut *(handle as *mut Session);
+    let payload = read_jstring(env, value);
+    u8::from(session.native_event(
+        revision as u64,
+        node as u32,
+        generation as u32,
+        wire_kind as u32,
+        payload,
+        now_ms.max(0) as u64,
+    ))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn Java_exact_android_Native_scroll(
     _env: JNIEnv,
     _class: JClass,
@@ -794,4 +821,45 @@ pub unsafe extern "C" fn Java_exact_android_Native_gestureTakeHaptics(
         set(env, arr, 0, codes.len() as JSize, codes.as_ptr());
     }
     arr
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_exact_android_Native_gestureTakeCommits(
+    env: JNIEnv,
+    _class: JClass,
+    handle: JLong,
+) -> JObjectArray {
+    if handle == 0 {
+        return ptr::null_mut();
+    }
+    let session = &mut *(handle as *mut HybridGestureSession);
+    let commits = session.take_commits();
+    if commits.is_empty() {
+        return ptr::null_mut();
+    }
+    let mut flat = Vec::with_capacity(commits.len() * 3);
+    for c in commits {
+        flat.push(c.node.to_string());
+        flat.push(c.wire_id().to_string());
+        flat.push(c.format_payload());
+    }
+    new_string_array(env, &flat)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_exact_android_Native_gestureObserveStyle(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: JLong,
+    node_id: JLong,
+    prop_code: JInt,
+    x: JDouble,
+    y: JDouble,
+    now_s: JDouble,
+) -> JBoolean {
+    if handle == 0 || prop_code < 0 {
+        return 0;
+    }
+    let session = &mut *(handle as *mut HybridGestureSession);
+    u8::from(session.observe_style(node_id as u64, prop_code as u32, x, y, now_s))
 }

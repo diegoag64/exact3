@@ -3,7 +3,7 @@
 use super::{App, Application, Arc};
 pub use crate::delivery::AndroidDeliveryHost;
 use crate::handles::{Kind, SharedShell, Shell};
-use ::jni::sys::jlong;
+use jni::sys::jlong;
 
 /// # Safety
 /// Supply zero or an issued handle. A `Delivery` handle serves every thread, so background

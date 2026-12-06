@@ -97,7 +97,14 @@ fn legacy_native_identity_matrix() {
         }
         let kind = kind.expect("each selected native kind is accepted");
         let (id, draft) = match kind {
-            NativeEvent::Key | NativeEvent::HoverEnter | NativeEvent::HoverLeave => continue,
+            NativeEvent::Key
+            | NativeEvent::HoverEnter
+            | NativeEvent::HoverLeave
+            | NativeEvent::SwipeRight
+            | NativeEvent::SwipeLeft
+            | NativeEvent::DetentRelease
+            | NativeEvent::HeightRelease
+            | NativeEvent::TransformRelease => continue,
             NativeEvent::Activate | NativeEvent::Navigate => ("action", "start"),
             NativeEvent::Close | NativeEvent::RequestClose => ("dialog", "start"),
             #[cfg(exact_canvas_field_events)]

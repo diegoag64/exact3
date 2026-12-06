@@ -121,6 +121,8 @@ describe('Real motion.wasm + host/web-js/motion.js GestureProgram E2E (LLP 1215.
       const lifecycle = [];
       const haptics = [];
       const presents = [];
+      const detentCommits = [];
+      sheet.$detentrelease = (target, velocity) => detentCommits.push([target, velocity]);
       const detach = mo.gesture(sheet, 'detents(translate, 0, 300, 600, resistance=0.2)', {
         onEvent: ev => lifecycle.push(ev),
         onHaptic: ev => haptics.push(ev),
@@ -155,6 +157,11 @@ describe('Real motion.wasm + host/web-js/motion.js GestureProgram E2E (LLP 1215.
       expect(ended.committedTarget).toBeDefined();
       // High downward velocity projects cleanly onto the 600px detent!
       expect(ended.committedTarget[1]).toBe(600);
+      // Real Rust TAG_COMMIT invoked sheet.$detentrelease(target, velocity)!
+      expect(detentCommits.length).toBe(1);
+      expect(detentCommits[0][0]).toBe(600);
+      expect(Number.isFinite(detentCommits[0][1])).toBe(true);
+      expect(detentCommits[0][1]).toBeGreaterThan(0);
       // Committed inline translate was written BEFORE real Rust m_lower animated the spring!
       expect(sheet.style.translate).toBe('0px 600px');
       expect(translateWhenSpringAnimated).toBe('0px 600px');
@@ -189,6 +196,19 @@ describe('Real motion.wasm + host/web-js/motion.js GestureProgram E2E (LLP 1215.
       nowMs = 245;
       card.dispatch({ type: 'pointerup', pointerId: 3, clientX: 170, clientY: 50, timeStamp: 245 });
       expect(swipedRight).toBe(1);
+
+      // 4c. Disabled card refuses commit dispatch (P13 guard).
+      card.closest = sel => (sel === '[disabled]' ? card : null);
+      nowMs = 300;
+      card.dispatch({ type: 'pointerdown', pointerId: 4, clientX: 40, clientY: 50, timeStamp: 300 });
+      nowMs = 315;
+      card.dispatch({ type: 'pointermove', pointerId: 4, clientX: 55, clientY: 50, timeStamp: 315 });
+      nowMs = 330;
+      card.dispatch({ type: 'pointermove', pointerId: 4, clientX: 170, clientY: 50, timeStamp: 330 });
+      nowMs = 345;
+      card.dispatch({ type: 'pointerup', pointerId: 4, clientX: 170, clientY: 50, timeStamp: 345 });
+      expect(swipedRight).toBe(1);
+      card.closest = undefined;
 
       // 5. Unmount cleanup restores touchAction and detaches listeners cleanly.
       mo.gone(7);

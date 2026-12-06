@@ -496,4 +496,85 @@ mod tests {
         let cyc_err = lower_src(bad_cycle).expect_err("combinator cycle must fail closed");
         assert_eq!(cyc_err.id, "lower-gesture-spec", "got {cyc_err:?}");
     }
+
+    #[test]
+    fn gesture_commit_pairing_and_refusals() {
+        let lower_src = |src: &str| {
+            let file = contract_syntax::parse(src).expect("parse");
+            let checked = contract_types::check(&file, crate::tags::style).expect("type check");
+            let analysis = contract_analyze::check(&checked).expect("analyze");
+            crate::lower(&checked, &analysis, None)
+        };
+
+        // Valid pairings: swipe, detents(translate)->detentrelease, detents(height)->heightrelease,
+        // and photo-transform->transformrelease (relaxed without transformgeometry!).
+        let ok = r#"component App
+  state count = 0
+  state detent = 0
+  state h = 200
+  state scale = 1
+  action onRight
+    count = count + 1
+  action onLeft
+    count = count - 1
+  action onDetent(target: number, velocity: number)
+    detent = target
+  action onHeight(height: number, velocity: number)
+    h = height
+  action onTransform(x: number, y: number, s: number, vx: number, vy: number, vs: number)
+    scale = s
+  view
+    column
+      column gesture="swipe(both, knee=64, commit=110)" swiperight=onRight swipeleft=onLeft
+        text "Swipe"
+      column gesture="detents(translate, -220, -110, 0)" detentrelease=onDetent
+        text "Sheet"
+      column gesture="detents(height, 100, 300, 500)" heightrelease=onHeight
+        text "Drawer"
+      column gesture="photo-transform(min-scale=0.6, max-scale=3.0)" transformrelease=onTransform
+        text "Photo"
+"#;
+        let plan = lower_src(ok).expect("valid gesture commit pairings must lower");
+        assert!(plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Detentrelease));
+        assert!(plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Transformrelease));
+
+        // Mismatched swipe(right) + swipeleft must fail closed with lower-gesture-handler.
+        let bad_swipe = r#"component App
+  action onLeft
+    let x = 1
+  view
+    column gesture="swipe(right, knee=64)" swipeleft=onLeft
+      text "Bad"
+"#;
+        let err = lower_src(bad_swipe).expect_err("swipe(right) + swipeleft must fail");
+        assert_eq!(err.id, "lower-gesture-handler", "got {err:?}");
+
+        // Mismatched detents(translate) + heightrelease must fail closed.
+        let bad_detent = r#"component App
+  action onH(height: number, velocity: number)
+    let x = height
+  view
+    column gesture="detents(translate, -200, 0)" heightrelease=onH
+      text "Bad"
+"#;
+        let err = lower_src(bad_detent).expect_err("detents(translate) + heightrelease must fail");
+        assert_eq!(err.id, "lower-gesture-handler", "got {err:?}");
+
+        // Combining pan= with gesture="detents(...)" must fail closed.
+        let bad_pan = r#"component App
+  action onPan(dx: number, dy: number)
+    let x = dx
+  view
+    column gesture="detents(translate, -200, 0)" pan=onPan
+      text "Bad"
+"#;
+        let err = lower_src(bad_pan).expect_err("pan + detents must fail");
+        assert_eq!(err.id, "lower-gesture-handler", "got {err:?}");
+    }
 }

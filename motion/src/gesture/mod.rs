@@ -7,6 +7,7 @@
 //! `EngineLinks` so apps that do not link gestures pay zero bytes (`P9`).
 
 pub mod arena;
+pub mod commit;
 pub mod dsl;
 pub mod program;
 pub mod runtime;
@@ -14,6 +15,10 @@ pub mod script;
 pub mod types;
 
 pub use arena::GestureArena;
+pub use commit::{
+    GestureCommit, GestureCommitKind, COMMIT_WIRE_DETENT_RELEASE, COMMIT_WIRE_HEIGHT_RELEASE,
+    COMMIT_WIRE_SWIPE_LEFT, COMMIT_WIRE_SWIPE_RIGHT, COMMIT_WIRE_TRANSFORM_RELEASE,
+};
 pub use dsl::{parse_gesture_dsl, DslRelation, GestureClause, GestureDsl};
 pub use program::{
     rubber_band, rubber_band_inv, scale_rubber_band, scale_rubber_band_inv, CommitDirection,

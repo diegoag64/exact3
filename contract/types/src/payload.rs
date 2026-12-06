@@ -46,6 +46,7 @@ fn payload(event: &str, control: Option<&str>) -> Vec<(&'static str, &'static st
         ("resize", _) => numbers(&["width", "height"]),
         ("pan", _) => numbers(&["dx", "dy"]),
         ("panrelease", _) => numbers(&["vx", "vy"]),
+        ("detentrelease", _) => numbers(&["target", "velocity"]),
         ("heightrelease", _) => numbers(&["height", "velocity"]),
         ("transformgeometry", _) => numbers(&["bw", "bh", "pw", "ph"]),
         ("transformrelease", _) => numbers(&["x", "y", "scale", "vx", "vy", "vscale"]),

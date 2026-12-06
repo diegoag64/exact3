@@ -1,0 +1,339 @@
+//! W1 seeded tests for `LLP 1215.003` D2 (`GestureCommit` single-source projection).
+
+use exact_motion::gesture::{
+    GestureCommit, GestureCommitKind, GestureProgramEvent, GestureRuntime, PointerPhase,
+    PointerSample, COMMIT_WIRE_DETENT_RELEASE, COMMIT_WIRE_HEIGHT_RELEASE, COMMIT_WIRE_SWIPE_LEFT,
+    COMMIT_WIRE_SWIPE_RIGHT, COMMIT_WIRE_TRANSFORM_RELEASE,
+};
+use exact_motion::{Change, Engine, Property, Value};
+
+fn seed_all(engine: &mut Engine, node: u64, height: Option<f64>) {
+    for (p, v) in [
+        (Property::Translate, Value::new(0.0, 0.0)),
+        (Property::Scale, Value::new(1.0, 0.0)),
+        (Property::Rotate, Value::new(0.0, 0.0)),
+        (Property::Opacity, Value::new(1.0, 0.0)),
+    ] {
+        engine
+            .observe(Change {
+                node,
+                property: p,
+                value: v,
+                velocity: None,
+            })
+            .unwrap();
+    }
+    if let Some(h) = height {
+        engine
+            .observe(Change {
+                node,
+                property: Property::Height,
+                value: Value::scalar(h),
+                velocity: None,
+            })
+            .unwrap();
+    }
+    engine.frame();
+}
+
+fn commits(evs: &[GestureProgramEvent]) -> Vec<GestureCommit> {
+    evs.iter()
+        .filter_map(|e| match e {
+            GestureProgramEvent::Commit(c) => Some(*c),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn seeded_gesture_commit_projection_and_cancel_refusal() {
+    // 1. Commit-less swipe(both, knee=64) with zero release velocity resolves exact direction from projection!
+    let mut engine = Engine::new();
+    let mut rt = GestureRuntime::new();
+    seed_all(&mut engine, 1, None);
+    rt.register_dsl(1, "swipe(both, knee=64)").unwrap();
+
+    // Drag left past knee (-80), dwell 120ms so velocity ~= 0, then release -> SwipeLeft!
+    rt.step_down(
+        PointerSample::new(1, PointerPhase::Down, 200.0, 50.0, 0.0),
+        &[1],
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(1, PointerPhase::Move, 180.0, 50.0, 0.01),
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(1, PointerPhase::Move, 110.0, 50.0, 0.04),
+        &mut engine,
+    )
+    .unwrap();
+    let evs = rt
+        .step(
+            PointerSample::new(1, PointerPhase::Up, 110.0, 50.0, 0.20),
+            &mut engine,
+        )
+        .unwrap();
+    let cs = commits(&evs);
+    assert_eq!(cs.len(), 1);
+    assert_eq!(cs[0].node, 1);
+    assert_eq!(cs[0].kind, GestureCommitKind::SwipeLeft);
+    assert_eq!(cs[0].wire_id(), COMMIT_WIRE_SWIPE_LEFT);
+    assert_eq!(cs[0].format_payload(), "");
+
+    // Sub-knee release -> ZERO commits!
+    rt.step_down(
+        PointerSample::new(2, PointerPhase::Down, 200.0, 50.0, 0.50),
+        &[1],
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(2, PointerPhase::Move, 210.0, 50.0, 0.51),
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(2, PointerPhase::Move, 235.0, 50.0, 0.52),
+        &mut engine,
+    )
+    .unwrap();
+    let sub = rt
+        .step(
+            PointerSample::new(2, PointerPhase::Up, 235.0, 50.0, 0.54),
+            &mut engine,
+        )
+        .unwrap();
+    assert!(commits(&sub).is_empty(), "sub-knee swipe must never commit");
+
+    // Cancel past knee -> ZERO commits!
+    rt.step_down(
+        PointerSample::new(3, PointerPhase::Down, 200.0, 50.0, 1.00),
+        &[1],
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(3, PointerPhase::Move, 212.0, 50.0, 1.01),
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(3, PointerPhase::Move, 320.0, 50.0, 1.03),
+        &mut engine,
+    )
+    .unwrap();
+    let cancelled = rt
+        .step(
+            PointerSample::new(3, PointerPhase::Cancel, 320.0, 50.0, 1.05),
+            &mut engine,
+        )
+        .unwrap();
+    assert!(
+        commits(&cancelled).is_empty(),
+        "Cancel must never emit GestureCommit"
+    );
+
+    // Swipe right past knee -> SwipeRight!
+    rt.step_down(
+        PointerSample::new(4, PointerPhase::Down, 200.0, 50.0, 1.50),
+        &[1],
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(4, PointerPhase::Move, 212.0, 50.0, 1.51),
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(4, PointerPhase::Move, 290.0, 50.0, 1.53),
+        &mut engine,
+    )
+    .unwrap();
+    let right = rt
+        .step(
+            PointerSample::new(4, PointerPhase::Up, 290.0, 50.0, 1.55),
+            &mut engine,
+        )
+        .unwrap();
+    let cs_r = commits(&right);
+    assert_eq!(cs_r.len(), 1);
+    assert_eq!(cs_r[0].kind, GestureCommitKind::SwipeRight);
+    assert_eq!(cs_r[0].wire_id(), COMMIT_WIRE_SWIPE_RIGHT);
+
+    // 2. Detent sheet (translate) -> DetentRelease(target, velocity); LostCapture -> ZERO commits!
+    seed_all(&mut engine, 2, None);
+    rt.register_dsl(2, "detents(translate, -240, -120, 0, resistance=0.2)")
+        .unwrap();
+    rt.step_down(
+        PointerSample::new(5, PointerPhase::Down, 100.0, 300.0, 2.00),
+        &[2],
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(5, PointerPhase::Move, 100.0, 150.0, 2.04),
+        &mut engine,
+    )
+    .unwrap();
+    let lost = rt
+        .step(
+            PointerSample::new(5, PointerPhase::LostCapture, 100.0, 150.0, 2.05),
+            &mut engine,
+        )
+        .unwrap();
+    assert!(commits(&lost).is_empty(), "LostCapture must never commit");
+
+    rt.step_down(
+        PointerSample::new(6, PointerPhase::Down, 100.0, 300.0, 2.50),
+        &[2],
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(6, PointerPhase::Move, 100.0, 280.0, 2.51),
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(6, PointerPhase::Move, 100.0, 150.0, 2.54),
+        &mut engine,
+    )
+    .unwrap();
+    let detent_end = rt
+        .step(
+            PointerSample::new(6, PointerPhase::Up, 100.0, 150.0, 2.56),
+            &mut engine,
+        )
+        .unwrap();
+    let dc = commits(&detent_end);
+    assert_eq!(dc.len(), 1);
+    assert_eq!(dc[0].wire_id(), COMMIT_WIRE_DETENT_RELEASE);
+    match dc[0].kind {
+        GestureCommitKind::DetentRelease { target, velocity } => {
+            assert!((target - (-240.0)).abs() < 1e-6, "target={target}");
+            assert!(velocity.is_finite());
+        }
+        other => panic!("expected DetentRelease, got {other:?}"),
+    }
+
+    // 3. Height detents -> HeightRelease(height, velocity) with wire ID 12.
+    seed_all(&mut engine, 3, Some(100.0));
+    rt.register_dsl(3, "detents(height, 100, 300, 500, resistance=0.2)")
+        .unwrap();
+    rt.step_down(
+        PointerSample::new(7, PointerPhase::Down, 100.0, 100.0, 3.00),
+        &[3],
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(7, PointerPhase::Move, 100.0, 120.0, 3.01),
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(7, PointerPhase::Move, 100.0, 320.0, 3.04),
+        &mut engine,
+    )
+    .unwrap();
+    let h_end = rt
+        .step(
+            PointerSample::new(7, PointerPhase::Up, 100.0, 320.0, 3.06),
+            &mut engine,
+        )
+        .unwrap();
+    let hc = commits(&h_end);
+    assert_eq!(hc.len(), 1);
+    assert_eq!(hc[0].wire_id(), COMMIT_WIRE_HEIGHT_RELEASE);
+    assert!(matches!(
+        hc[0].kind,
+        GestureCommitKind::HeightRelease { height, velocity } if height >= 300.0 && velocity.is_finite()
+    ));
+
+    // 4. photo-transform coalesces Translate + Scale into ONE TransformRelease(x, y, scale, vx, vy, vscale)!
+    seed_all(&mut engine, 4, None);
+    rt.register_dsl(4, "photo-transform(min-scale=0.6, max-scale=3.0)")
+        .unwrap();
+    rt.step_down(
+        PointerSample::new(10, PointerPhase::Down, -40.0, 0.0, 4.00),
+        &[4],
+        &mut engine,
+    )
+    .unwrap();
+    rt.step_down(
+        PointerSample::new(11, PointerPhase::Down, 40.0, 0.0, 4.005),
+        &[4],
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(10, PointerPhase::Move, -70.0, 10.0, 4.03),
+        &mut engine,
+    )
+    .unwrap();
+    rt.step(
+        PointerSample::new(11, PointerPhase::Move, 90.0, 10.0, 4.035),
+        &mut engine,
+    )
+    .unwrap();
+    let mut tc = Vec::new();
+    tc.extend(commits(
+        &rt.step(
+            PointerSample::new(10, PointerPhase::Up, -70.0, 10.0, 4.05),
+            &mut engine,
+        )
+        .unwrap(),
+    ));
+    tc.extend(commits(
+        &rt.step(
+            PointerSample::new(11, PointerPhase::Up, 90.0, 10.0, 4.06),
+            &mut engine,
+        )
+        .unwrap(),
+    ));
+    assert_eq!(
+        tc.len(),
+        1,
+        "photo-transform must coalesce Translate+Scale into exactly ONE commit"
+    );
+    assert_eq!(tc[0].wire_id(), COMMIT_WIRE_TRANSFORM_RELEASE);
+    match tc[0].kind {
+        GestureCommitKind::TransformRelease {
+            x,
+            y,
+            scale,
+            vx,
+            vy,
+            vscale,
+        } => {
+            assert!(x.is_finite() && y.is_finite());
+            assert!(scale > 1.2 && scale <= 3.0, "scale={scale}");
+            assert!(vx.is_finite() && vy.is_finite() && vscale.is_finite());
+            let parts: Vec<f64> = tc[0]
+                .format_payload()
+                .split(',')
+                .map(|p| p.parse().unwrap())
+                .collect();
+            assert_eq!(parts, vec![x, y, scale, vx, vy, vscale]);
+        }
+        other => panic!("expected TransformRelease, got {other:?}"),
+    }
+
+    // 5. Seeded invalid domain check: scale <= 0 or NaN is refused by is_valid().
+    let bad = GestureCommit {
+        node: 4,
+        kind: GestureCommitKind::TransformRelease {
+            x: 0.0,
+            y: 0.0,
+            scale: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            vscale: 0.0,
+        },
+    };
+    assert!(!bad.is_valid(), "W1 seed: scale=0 must be refused");
+}

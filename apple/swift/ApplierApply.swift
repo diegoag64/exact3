@@ -909,7 +909,7 @@ extension SessionView {
       }
       if framing {
         worked("framed", id)
-        if object.frame != frame { object.frame = frame }
+        frameView(object, frame)
       }
       if object is UIScrollView { locateScrollInset(id, under: target) }
       #if BUTTON
@@ -936,7 +936,7 @@ extension SessionView {
         } else if layer.superlayer !== target.layer {
           target.layer.addSublayer(layer)
         }
-        if layer.frame != frame { layer.frame = frame }
+        frameLayer(layer, frame)
       }
     #endif
     return target

@@ -3294,7 +3294,12 @@
     ["navigate", 3],
     ["key", 6],
     ["hover-enter", 7],
-    ["hover-leave", 8]
+    ["hover-leave", 8],
+    ["swipe-right", 9],
+    ["swipe-left", 10],
+    ["detent-release", 11],
+    ["height-release", 12],
+    ["transform-release", 13]
   ],
   "native_field_events": [["focus", 4], ["blur", 5]],
   "native_commands": {

@@ -116,7 +116,12 @@ impl Lowerer<'_> {
         }
         if matches!(
             event,
-            "pan" | "panrelease" | "heightrelease" | "transformgeometry" | "transformrelease"
+            "pan"
+                | "panrelease"
+                | "detentrelease"
+                | "heightrelease"
+                | "transformgeometry"
+                | "transformrelease"
         ) && self.types.components[0].actions[ai][args.len()..]
             .iter()
             .any(|ty| *ty != Ty::Number)

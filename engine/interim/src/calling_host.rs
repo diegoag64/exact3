@@ -150,4 +150,9 @@ impl<S: Answering> Calling<S> {
         )
         .map(Self)
     }
+
+    /// Unwrap the underlying [`Interim<S>`] engine.
+    pub fn into_interim(self) -> Interim<S> {
+        self.0
+    }
 }

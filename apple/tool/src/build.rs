@@ -531,10 +531,11 @@ fn build_at(
         field_input = resident.is_some()
             || field_change
             || crate::selection::field_handles(&plan, exact_plan::EventKind::Input);
-        if alerts || hrefs || canvas_field_events || field_keys || hover {
+        gestures = swift_hooks::plan_uses_gestures(&plan);
+        let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
+        if alerts || hrefs || canvas_field_events || field_keys || hover || gesture_commits {
             sources.push(root().join("apple/swift/NativeInput.swift"));
         }
-        gestures = swift_hooks::plan_uses_gestures(&plan);
         native_hints |= crate::selection::native_hints(&plan)
             || scene_admission
             || alerts
@@ -769,7 +770,13 @@ fn build_at(
             &mut registry,
             canvas,
             resident_submit,
-            [field_policy, field_submit, field_keys, hover],
+            [
+                field_policy,
+                field_submit,
+                field_keys,
+                hover,
+                gesture_commits,
+            ],
         );
         if development && app == "apple-fields" {
             sources.push(root().join("apple/tool/tests/fields/Checks.swift"));
@@ -882,6 +889,7 @@ fn build_at(
             native_callback_acceptance,
             ibex_carrier,
             gestures,
+            gesture_commits,
             window_host: navigation,
             route_split: !plan.route_splits.is_empty(),
             delivery: delivery::hooks(&delivery_json, &origin, probe),

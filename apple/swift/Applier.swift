@@ -263,9 +263,7 @@ final class SessionView: UIView {
             }
           }
         #endif
-        #if FIELD_POLICY || FIELD_KEYS || HOVER
-          guard installAppInputs(raw) else { throw NSError(domain: rawError(), code: 1) }
-        #endif
+        guard installAppInputs(raw) else { throw NSError(domain: rawError(), code: 1) }
         #if CLOCK && !RESIDENT && !CANVAS
           if openAtCreation {
             guard exact_session_live_clock(raw, { hostNow() }) else {
@@ -291,11 +289,9 @@ final class SessionView: UIView {
             let raw = try makeMountedCanvasSession()
             var committed = false
             defer { if !committed { exact_session_free(raw) } }
-            #if FIELD_POLICY || FIELD_KEYS || HOVER
-              guard installAppInputs(raw) else {
-                throw NSError(domain: stringBytes { exact_session_error(raw, $0) }, code: 1)
-              }
-            #endif
+            guard installAppInputs(raw) else {
+              throw NSError(domain: stringBytes { exact_session_error(raw, $0) }, code: 1)
+            }
             session = raw
             committed = true
             #if !VIEWPORT

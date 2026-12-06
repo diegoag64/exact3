@@ -12,6 +12,7 @@ pub(super) mod field_submit;
 type FieldPolicy<S> = fn(&Runner<S>, &NodeRef<'_>, Option<field_submit::Receive<S>>) -> u32;
 type Key<S> = fn(&mut Interim<S>, Target, String) -> Verdict;
 type Hover<S> = fn(&mut Interim<S>, Target, bool) -> Verdict;
+type GestureCommit<S> = fn(&mut Interim<S>, Target, NativeEvent, String) -> Verdict;
 type Dispatch<S> = fn(&mut Interim<S>, Event, bool) -> Verdict;
 type Admit<S> = fn(&mut Interim<S>, Target) -> Result<(), Verdict>;
 
@@ -52,6 +53,7 @@ pub(super) struct InputSlots<S: Answering> {
     text: Option<FieldText<S>>,
     key: Option<Key<S>>,
     hover: Option<Hover<S>>,
+    gesture_commit: Option<GestureCommit<S>>,
     hover_policy: Option<HoverPolicy<S>>,
     dispatch: Option<Dispatch<S>>,
     admit: Option<Admit<S>>,
@@ -85,6 +87,7 @@ impl<S: Answering> Default for InputSlots<S> {
             text: None,
             key: None,
             hover: None,
+            gesture_commit: None,
             hover_policy: None,
             dispatch: None,
             admit: None,
@@ -255,6 +258,11 @@ impl<S: Answering> Interim<S> {
             Some(|runner, node| runner.handlers_of(node).contains(&EventKind::Hover));
     }
 
+    /// Installs the plan-selected gesture commit receiver (`LLP 1215.003` D3, P9).
+    pub fn install_gesture_receiver(&mut self) {
+        self.readers().gesture_commit = Some(Self::gesture_commit);
+    }
+
     fn readers(&mut self) -> &mut InputSlots<S> {
         let slots = &mut self.input_slots;
         slots.dispatch = Some(Self::dispatch_reader);
@@ -269,7 +277,16 @@ impl<S: Answering> Interim<S> {
 
     #[doc(hidden)]
     pub fn native_reader_selected(&self, kind: NativeEvent) -> bool {
-        self.input_slots.dispatch.is_some() && reader(kind)
+        match kind {
+            NativeEvent::Key => self.input_slots.key.is_some(),
+            NativeEvent::HoverEnter | NativeEvent::HoverLeave => self.input_slots.hover.is_some(),
+            NativeEvent::SwipeRight
+            | NativeEvent::SwipeLeft
+            | NativeEvent::DetentRelease
+            | NativeEvent::HeightRelease
+            | NativeEvent::TransformRelease => self.input_slots.gesture_commit.is_some(),
+            _ => false,
+        }
     }
 
     pub(super) fn run_reader(&mut self, event: Event, shown_secure: bool) -> Verdict {
@@ -338,7 +355,22 @@ impl<S: Answering> Interim<S> {
                 let entered = kind == NativeEvent::HoverEnter;
                 self.turn(cause(value), |me| receive(me, target, entered))
             }
-            _ => unreachable!("only a key or hover selects a reader"),
+            NativeEvent::SwipeRight
+            | NativeEvent::SwipeLeft
+            | NativeEvent::DetentRelease
+            | NativeEvent::HeightRelease
+            | NativeEvent::TransformRelease => {
+                let Some(receive) = self.input_slots.gesture_commit else {
+                    return Verdict::AppRefused;
+                };
+                let event_kind = gesture_event_kind(kind);
+                if !self.live_reader(target, event_kind) {
+                    return Verdict::Dropped;
+                }
+                let recorded = value.clone();
+                self.turn(cause(recorded), |me| receive(me, target, kind, value))
+            }
+            _ => unreachable!("only a key, hover, or gesture commit selects a reader"),
         }
     }
 
@@ -452,17 +484,243 @@ impl<S: Answering> Interim<S> {
         self.reader_event(target.node, Raw::Hover(entered))
     }
 
+    fn gesture_commit(&mut self, target: Target, kind: NativeEvent, value: String) -> Verdict {
+        let parsed = match kind {
+            NativeEvent::SwipeRight => value.is_empty().then_some(Raw::Swiperight),
+            NativeEvent::SwipeLeft => value.is_empty().then_some(Raw::Swipeleft),
+            NativeEvent::DetentRelease => Raw::detent_release_payload(&value),
+            NativeEvent::HeightRelease => Raw::height_release_payload(&value),
+            NativeEvent::TransformRelease => Raw::transform_release_payload(&value),
+            _ => None,
+        };
+        let Some(raw) = parsed else {
+            self.at.refusal = Some("gesture commit payload is invalid or out of domain".into());
+            return Verdict::AppRefused;
+        };
+        self.reader_event(target.node, raw)
+    }
+
     fn reader_event(&mut self, node: u32, event: Raw) -> Verdict {
         let runner = self.runner.as_mut().expect("reader target is live");
         committed(&mut self.at.refusal, runner.dispatch(node, event))
     }
 }
 
+fn gesture_event_kind(kind: NativeEvent) -> EventKind {
+    match kind {
+        NativeEvent::SwipeRight => EventKind::Swiperight,
+        NativeEvent::SwipeLeft => EventKind::Swipeleft,
+        NativeEvent::DetentRelease => EventKind::Detentrelease,
+        NativeEvent::HeightRelease => EventKind::Heightrelease,
+        NativeEvent::TransformRelease => EventKind::Transformrelease,
+        _ => unreachable!("not a gesture commit event"),
+    }
+}
+
 pub(super) fn reader(kind: NativeEvent) -> bool {
     matches!(
         kind,
-        NativeEvent::Key | NativeEvent::HoverEnter | NativeEvent::HoverLeave
+        NativeEvent::Key
+            | NativeEvent::HoverEnter
+            | NativeEvent::HoverLeave
+            | NativeEvent::SwipeRight
+            | NativeEvent::SwipeLeft
+            | NativeEvent::DetentRelease
+            | NativeEvent::HeightRelease
+            | NativeEvent::TransformRelease
     )
+}
+
+#[cfg(all(test, exact_native))]
+mod gesture_commit_tests {
+    use super::*;
+    use exact_engine_api::{Engine, ShownInputs, Viewport};
+
+    struct Fixed;
+    impl Platform for Fixed {
+        fn measure(&self, _: &str, size: f32, _: f32) -> Metrics {
+            Metrics {
+                width: 20.,
+                height: size,
+                baseline: size,
+            }
+        }
+    }
+
+    #[test]
+    fn gesture_commit_intake_checks_selection_domain_and_stale_targets() {
+        let src = r#"component App
+  state count = 0
+  state detent = 0
+  action inc
+    count = count + 1
+  action snap(target: number, velocity: number)
+    detent = target
+  view
+    column
+      column gesture="swipe(both, knee=64)" swiperight=inc testId="card"
+        text `Count ${count}`
+      column gesture="detents(translate, -220, -110, 0)" detentrelease=snap testId="sheet"
+        text `Detent ${detent}`
+"#;
+        let plan = contract::compile(src).expect("compile").encode();
+        let vp = Viewport {
+            width: 390.0,
+            height: 844.0,
+            font: 16.0,
+        };
+        let mut engine = Interim::<CapturedInputs<false, true>>::from_captured_plan::<false>(
+            &plan,
+            1,
+            Box::new(Fixed),
+            vp,
+            Links::ALL,
+        )
+        .expect("from_captured_plan");
+        assert!(engine.open("/").is_ok());
+        let rev = engine
+            .take_revision()
+            .expect("take_revision")
+            .expect("initial revision");
+        let revision = rev.header.revision;
+        let mut snap = exact_scene::Snapshot::default();
+        snap.apply(&rev).unwrap();
+        let _ = engine.acknowledge(exact_engine_api::Acknowledgement::new(
+            rev.header.session,
+            revision,
+            rev.header.generation,
+        ));
+        let identity = engine.shown_identity();
+
+        let card = (1..=32u32)
+            .find(|&id| {
+                engine
+                    .kernel()
+                    .and_then(|k| k.node(id))
+                    .and_then(|n| n.props.str(PropId::TestId))
+                    == Some("card")
+            })
+            .expect("card node");
+        let sheet = (1..=32u32)
+            .find(|&id| {
+                engine
+                    .kernel()
+                    .and_then(|k| k.node(id))
+                    .and_then(|n| n.props.str(PropId::TestId))
+                    == Some("sheet")
+            })
+            .expect("sheet node");
+        let card_gen = snap.item(card).unwrap().node.generation;
+        let sheet_gen = snap.item(sheet).unwrap().node.generation;
+
+        // 1. Before install_gesture_receiver: per-kind selection is false even if hover is installed!
+        engine.install_hover_receiver();
+        assert!(!engine.native_reader_selected(NativeEvent::SwipeRight));
+        assert_eq!(
+            engine.post_shown(
+                identity,
+                revision,
+                card_gen,
+                Event::Native {
+                    target: Target::new(revision, card, card_gen),
+                    kind: NativeEvent::SwipeRight,
+                    request: 0,
+                    value: String::new(),
+                },
+            ),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::AppRefused);
+
+        // 2. Install gesture receiver -> valid SwipeRight & DetentRelease run and update state!
+        engine.install_gesture_receiver();
+        assert!(engine.native_reader_selected(NativeEvent::SwipeRight));
+        assert!(engine.native_reader_selected(NativeEvent::DetentRelease));
+
+        // Non-empty swipe payload is refused at enqueue_input (pre-queue cap = 0).
+        assert_eq!(
+            engine.post_shown(
+                identity,
+                revision,
+                card_gen,
+                Event::Native {
+                    target: Target::new(revision, card, card_gen),
+                    kind: NativeEvent::SwipeRight,
+                    request: 0,
+                    value: "bad".into(),
+                },
+            ),
+            Verdict::AppRefused
+        );
+
+        // Valid SwipeRight -> Accepted!
+        assert_eq!(
+            engine.post_shown(
+                identity,
+                revision,
+                card_gen,
+                Event::Native {
+                    target: Target::new(revision, card, card_gen),
+                    kind: NativeEvent::SwipeRight,
+                    request: 0,
+                    value: String::new(),
+                },
+            ),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+
+        // Malformed DetentRelease -> AppRefused!
+        assert_eq!(
+            engine.post_shown(
+                identity,
+                revision,
+                sheet_gen,
+                Event::Native {
+                    target: Target::new(revision, sheet, sheet_gen),
+                    kind: NativeEvent::DetentRelease,
+                    request: 0,
+                    value: "NaN,0".into(),
+                },
+            ),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::AppRefused);
+
+        // Valid DetentRelease -> Accepted!
+        assert_eq!(
+            engine.post_shown(
+                identity,
+                revision,
+                sheet_gen,
+                Event::Native {
+                    target: Target::new(revision, sheet, sheet_gen),
+                    kind: NativeEvent::DetentRelease,
+                    request: 0,
+                    value: "-220,-120.5".into(),
+                },
+            ),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+
+        // Stale generation -> Dropped!
+        assert_eq!(
+            engine.post_shown(
+                identity,
+                revision,
+                sheet_gen.wrapping_add(1),
+                Event::Native {
+                    target: Target::new(revision, sheet, sheet_gen.wrapping_add(1)),
+                    kind: NativeEvent::DetentRelease,
+                    request: 0,
+                    value: "-110,0".into(),
+                },
+            ),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Dropped);
+    }
 }
 
 fn field_policy<S: Answering>(

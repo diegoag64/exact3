@@ -45,16 +45,16 @@ extension SessionView: UINavigationControllerDelegate, UIAdaptivePresentationCon
     let entries = snapshot?.entries ?? []
     #if NATIVE_HINTS
       let tabbed = entries.contains { $0.presented_stack != 0 }
+      let visible = entries.filter { !tabbed || $0.presented_stack != 0 }
+    #else
+      let visible = entries
     #endif
     var grouped: [UInt32: [ExactSceneEntry]] = [:]
     var order: [UInt32] = []
     var outlet: UInt32 = 0
-    for entry in entries {
-      if entry.node != 0 { outlet = entry.outlet }
+    for entry in entries where entry.node != 0 { outlet = entry.outlet }
+    for entry in visible {
       guard entry.modal_group != 0 else { continue }
-      #if NATIVE_HINTS
-        if tabbed && entry.presented_stack == 0 { continue }
-      #endif
       if grouped[entry.modal_group] == nil { order.append(entry.modal_group) }
       grouped[entry.modal_group, default: []].append(entry)
     }
@@ -111,22 +111,7 @@ extension SessionView: UINavigationControllerDelegate, UIAdaptivePresentationCon
           } == true
       #endif
       for entry in group {
-        #if NATIVE_HINTS
-          let controller = entryController(entry)
-        #else
-          let controller = controllers[entry.visit] ?? UIViewController()
-          if controllers[entry.visit] == nil {
-            let content = SceneContent()
-            content.host = self
-            content.tag = Int(entry.node)
-            controller.view = content
-            controller.view.backgroundColor = .systemBackground
-            if seeded("forces-back-title") { controller.navigationItem.backButtonTitle = "Back" }
-          }
-          controller.view.tag = Int(entry.node)
-          controllers[entry.visit] = controller
-        #endif
-        stacks[outlet, default: []].append(controller)
+        stacks[outlet, default: []].append(modalEntryController(entry, forcesBackTitle: true))
       }
       #if DEVELOPMENT
         if resets { stacks[outlet]?.removeLast() }
@@ -230,7 +215,9 @@ extension SessionView: UINavigationControllerDelegate, UIAdaptivePresentationCon
     while responder != nil && !(responder is UIViewController) { responder = responder?.next }
     return responder as? UIViewController
   }
-  private func modalEntryController(_ entry: ExactSceneEntry) -> UIViewController {
+  private func modalEntryController(_ entry: ExactSceneEntry, forcesBackTitle: Bool = false)
+    -> UIViewController
+  {
     #if NATIVE_HINTS
       return entryController(entry)
     #else
@@ -244,6 +231,9 @@ extension SessionView: UINavigationControllerDelegate, UIAdaptivePresentationCon
       content.tag = Int(entry.node)
       content.backgroundColor = .systemBackground
       modalController.view = content
+      if forcesBackTitle && seeded("forces-back-title") {
+        modalController.navigationItem.backButtonTitle = "Back"
+      }
       controllers[entry.visit] = modalController
       return modalController
     #endif

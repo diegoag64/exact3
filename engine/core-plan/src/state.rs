@@ -389,6 +389,22 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
     }
+
+    /// Sample live time for a multi-argument event delivery (`LLP 1215.003` D3).
+    pub fn dispatch_at_args(
+        &mut self,
+        target: SlotId,
+        kind: EventKind,
+        extra_args: &[Value],
+        now: Option<f64>,
+    ) -> Result<Vec<SlotsId>, ActionError> {
+        let missing = ActionError::Event(EventError::UnknownTarget(target));
+        self.sampled(now, missing, |s| {
+            let (action, mut args, context) = s.invocation(target, kind, None)?;
+            args.extend_from_slice(extra_args);
+            s.invoke(action, &args, context, |_, _| Ok(()))
+        })
+    }
     /// Run one turn at the sampled live time; a refused turn keeps the earlier time.
     fn sampled<T>(
         &mut self,

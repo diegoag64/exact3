@@ -197,6 +197,15 @@ class ExactActivity : Activity() {
                     }
                 }
             },
+            onGestureCommit = { rev, node, gen, wireKind, payload ->
+                owner.execute {
+                    val h = sessionHandle
+                    if (h != 0L) {
+                        Native.nativeEvent(h, rev, node, gen, wireKind, payload, nowMs())
+                        drainOwner()
+                    }
+                }
+            },
         )
         canvasView.isDarkMode = darkMode
         rootLayout.addView(

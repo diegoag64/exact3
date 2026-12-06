@@ -88,6 +88,7 @@ grow = [
   [206, "Serialize Web delivery writers under the origin's lock, verify a recovery's manifest and blobs before a migration or demotion, bound decoded response bodies, compare timestamp keys on a binary upgrade, and tie pins to tab sessions, per LLP 1172.014."],
   [5, "Read the Web activation clock after the recovery is verified, persist the manifest text verified, and bound a cross-origin body by its decoded bytes, per LLP 1172.014."],
   [261, "Add closure-local navApi, cross-tab auth-fence, declarative Target/Rel, imperative openWindow, plan.route_splits foldable CSS/runtime, and embedded memory/hash history adapters (LLP 1212.000 D2-D5)."],
+  [1, "Add EventKind::Detentrelease disposition arm in web/src/events.rs (LLP 1215.003)."],
 ]
 
 [[piece]]
@@ -185,6 +186,7 @@ grow = [
   [134, "Resolve an origin product's delivered envelope before its start and hand the host to the mounted view, and read the host clock inside activation, per LLP 1172.014."],
   [18, "Take the activation clock as a callback in both Apple delivery bridges, so a test can move it while the recovery is verified, per LLP 1172.014."],
   [684, "Add atomic DismissModal FFI, ExactApp/NavSnapshot/WindowIntent C ABI, and NON_APPLIER WindowHost/SplitHost wired via Links.swift (LLP 1212.000 D1-D4)."],
+  [161, "Add Apple gesture commit dispatch, observeStyle two-way sync, CapturedInputs gesture receiver selection, and non-identity bounds/center framing hooks (LLP 1215.003)."],
 ]
 
 [[piece]]
@@ -286,6 +288,7 @@ grow = [
   [390, "Admit open computed layout/paint styles, sticky positioning, literal CSS clears, request-rendered routes, and remaining event handlers in Core with Core-vs-Interim tests."],
   [905, "Add ExactApp multi-window handle, Arc PlanRef sharing, adaptive split column projection, WindowIntent drain, auth-fence broadcast, fenced NavSnapshot codec, and atomic Event::DismissModal (LLP 1212.000 D1-D4)."],
   [285, "Admit SVG viewports/shapes, vector fill/stroke paint, CSS aspect-ratio, and currentColor border sides in Core with Core-vs-Interim tests."],
+  [394, "Add plan-selected gesture commit native event intake, pre-queue byte caps, finite domain validation, and CoreEngine multi-arg commit dispatch (LLP 1215.003)."],
 ]
 
 [[piece]]
@@ -966,6 +969,7 @@ grow = [
   [568, "Add opt-in Android off-UI delivery worker, ExactDelivery JNI split, active generation plan boot, and crash-marker rollback tests per LLP 1172.014 and LLP 1193."],
   [225, "Read the host clock inside activation on the delivery worker, beside main's gesture session, per LLP 1172.014."],
   [18, "Carry the activation clock to the Android delivery worker as a callback, so a test can move it while the recovery is verified, per LLP 1172.014."],
+  [90, "Expose feature-gated gestureTakeCommits and gestureObserveStyle across android/session JNI and Java 8 ExactGestureBridge (LLP 1215.003)."],
 ]
 
 [[piece]]
@@ -979,6 +983,7 @@ grow = [
   [158, "Add bitmask delta wire encoding, pooled SceneNode/UTF-8 decoding, tactile press ripple overlay, and build-std/version-script release stripping."],
   [574, "Project Table::Gesture into hybrid deltas and add session-scoped HybridGestureSession with Choreographer spring sampling, scroll=handoff, and haptics (LLP 1215.002)."],
   [219, "Add opt-in exact_core_product session backend on CoreEngine with direct scene table encoding and zero interim/kernel dependencies."],
+  [263, "Wire Android hybrid Session::native_event gesture commit dispatch, trailing authored transform delta projection, and two-way GestureController style observation (LLP 1215.003)."],
 ]
 
 [[piece]]

@@ -375,6 +375,13 @@ pub enum Event {
     /// An iframe guest's `newwindow` or `download` (@ref LLP 1020.002 D5),
     /// with its `FrameNewWindow` or `FrameDownload` record.
     FrameRecord(EventKind, Box<Value>),
+    /// A detent sheet settled on pointer release: target detent and signed release velocity (`LLP 1215.003` D1).
+    DetentRelease {
+        /// Finite logical pixels of the committed detent anchor.
+        target: f64,
+        /// Finite signed logical pixels per second.
+        velocity: f64,
+    },
     /// An authored sheet handle released: logical height and signed pixels/second.
     HeightRelease {
         /// Finite logical pixels in [0, f32::MAX].
@@ -683,6 +690,9 @@ impl Event {
         match *self {
             Self::Pan(x, y) if !pixel(x) || !pixel(y) => Some("pan"),
             Self::PanRelease(vx, vy) if !vx.is_finite() || !vy.is_finite() => Some("panrelease"),
+            Self::DetentRelease { target, velocity } if !pixel(target) || !velocity.is_finite() => {
+                Some("detentrelease")
+            }
             Self::HeightRelease { height, velocity } if !valid_height_release(height, velocity) => {
                 Some("heightrelease")
             }
@@ -725,6 +735,12 @@ impl Event {
             "false" => Some(ControlValue::Checked(false)),
             _ => None,
         }
+    }
+
+    /// Decode exactly `target,velocity` for `detentrelease` (`LLP 1215.003` D1).
+    pub fn detent_release_payload(payload: &str) -> Option<Self> {
+        let [target, velocity] = tuple::<2>(payload)?;
+        (pixel(target) && velocity.is_finite()).then_some(Self::DetentRelease { target, velocity })
     }
 
     /// Decode exactly `height,velocity`. Hosts must parse before advancing time.
@@ -1072,6 +1088,7 @@ impl<D: DataSource> Runner<D> {
             Event::Intersect { .. } => "intersect",
             Event::Pan(_, _) => "pan",
             Event::PanRelease(_, _) => "panrelease",
+            Event::DetentRelease { .. } => "detentrelease",
             Event::Media(kind, _) | Event::Clipboard(kind, ..) => kind.name(),
             Event::SelectionChange { .. } | Event::FieldSelectionChange(..) => "selectionchange",
             Event::BeforeInput(..) => "beforeinput",
@@ -1285,6 +1302,7 @@ impl<D: DataSource> Runner<D> {
             Event::SelectionChange { .. } => (EventKind::Selectionchange, None, "selectionchange"),
             Event::Pan(_, _) => (EventKind::Pan, None, "pan"),
             Event::PanRelease(_, _) => (EventKind::Panrelease, None, "panrelease"),
+            Event::DetentRelease { .. } => (EventKind::Detentrelease, None, "detentrelease"),
             Event::HeightRelease { .. } => (EventKind::Heightrelease, None, "heightrelease"),
             Event::TransformGeometry { .. } => {
                 (EventKind::Transformgeometry, None, "transformgeometry")
@@ -1377,6 +1395,9 @@ impl<D: DataSource> Runner<D> {
             | Event::Pan(left, top)
             | Event::PanRelease(left, top) => {
                 args.extend([Value::Number(left), Value::Number(top)])
+            }
+            Event::DetentRelease { target, velocity } => {
+                args.extend([Value::Number(target), Value::Number(velocity)]);
             }
             Event::HeightRelease { height, velocity } => {
                 args.extend([Value::Number(height), Value::Number(velocity)]);

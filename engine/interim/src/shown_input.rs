@@ -62,21 +62,35 @@ impl<S: Answering> Interim<S> {
         secure_at_capture: bool,
     ) -> Verdict {
         #[cfg(exact_native)]
-        if let Event::Native {
-            kind: exact_scene::NativeEvent::Key,
-            value,
-            ..
-        } = match &event {
+        if let Event::Native { kind, value, .. } = match &event {
             Event::Shown { input, .. } => input.as_ref(),
             event => event,
         } {
-            let too_long = self
-                .key_payload_bound()
-                .is_some_and(|bound| bound(exact_scene::NativeEvent::Key, value.len()).is_err());
-            #[cfg(test)]
-            let too_long = too_long && self.native_seed() != crate::native_tests::Seed::KeyLength;
-            if too_long {
-                return Verdict::AppRefused;
+            match kind {
+                exact_scene::NativeEvent::Key => {
+                    let too_long = self.key_payload_bound().is_some_and(|bound| {
+                        bound(exact_scene::NativeEvent::Key, value.len()).is_err()
+                    });
+                    #[cfg(test)]
+                    let too_long =
+                        too_long && self.native_seed() != crate::native_tests::Seed::KeyLength;
+                    if too_long {
+                        return Verdict::AppRefused;
+                    }
+                }
+                exact_scene::NativeEvent::SwipeRight | exact_scene::NativeEvent::SwipeLeft => {
+                    if !value.is_empty() {
+                        return Verdict::AppRefused;
+                    }
+                }
+                exact_scene::NativeEvent::DetentRelease
+                | exact_scene::NativeEvent::HeightRelease
+                | exact_scene::NativeEvent::TransformRelease => {
+                    if value.len() > 256 {
+                        return Verdict::AppRefused;
+                    }
+                }
+                _ => {}
             }
         }
         if self.posted_len() >= QUEUE_BOUND {
@@ -408,7 +422,12 @@ pub(super) fn captured_field(event: &Event) -> Option<(Node, Option<u32>)> {
             | NativeEvent::RequestClose
             | NativeEvent::Navigate
             | NativeEvent::HoverEnter
-            | NativeEvent::HoverLeave => None,
+            | NativeEvent::HoverLeave
+            | NativeEvent::SwipeRight
+            | NativeEvent::SwipeLeft
+            | NativeEvent::DetentRelease
+            | NativeEvent::HeightRelease
+            | NativeEvent::TransformRelease => None,
             #[cfg(exact_canvas_field_events)]
             NativeEvent::Focus | NativeEvent::Blur => None,
         },

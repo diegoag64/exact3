@@ -526,6 +526,36 @@ fn gesture_dsl_registers_and_runs_detent_sheet() {
             ..
         } if v.y >= 300.0
     )));
+    assert!(ended.iter().any(|e| matches!(
+        e,
+        GestureProgramEvent::Commit(c)
+            if c.node == 11 && c.wire_id() == exact_motion::gesture::COMMIT_WIRE_DETENT_RELEASE
+    )));
+    let mut encoded = Vec::new();
+    crate::codec::encode_program_events(&ended, &mut encoded);
+    // Find the 9-float TAG_COMMIT frame in the self-framing GP_EVENTS stream.
+    let mut i = 0;
+    let mut saw_commit = false;
+    while i < encoded.len() {
+        match encoded[i] {
+            t if t == crate::codec::TAG_LIFECYCLE => i += 10,
+            t if t == crate::codec::TAG_PRESENT => i += 6,
+            t if t == crate::codec::TAG_HAPTIC => i += 3,
+            t if t == crate::codec::TAG_COMMIT => {
+                assert_eq!(encoded[i + 1], 11.0);
+                assert_eq!(
+                    encoded[i + 2],
+                    f64::from(exact_motion::gesture::COMMIT_WIRE_DETENT_RELEASE)
+                );
+                assert!(encoded[i + 3] >= 300.0);
+                assert!(encoded[i + 4].is_finite());
+                saw_commit = true;
+                i += 9;
+            }
+            other => panic!("unexpected GP_EVENTS tag {other}"),
+        }
+    }
+    assert!(saw_commit, "expected TAG_COMMIT frame in encoded GP_EVENTS");
     assert!(m
         .register_gesture_dsl(11, "detents(translate, 300, 100)")
         .is_err());

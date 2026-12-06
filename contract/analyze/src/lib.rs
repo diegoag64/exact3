@@ -370,7 +370,7 @@ fn check_tasks(c: &Component) -> Vec<AnalyzeError> {
 
 /// The handler attributes (the web's events, LLP 1005 §3): `press`,
 /// `change`, `input`, `hover`, `focus`, `blur`, `key`, `submit`, `load`, `message`.
-pub const HANDLERS: [&str; 87] = [
+pub const HANDLERS: [&str; 88] = [
     "press",
     "change",
     "input",
@@ -492,6 +492,7 @@ pub const HANDLERS: [&str; 87] = [
     // An agent-controlled frame's dialog (LLP 1020.002 D9), with a
     // `FrameUserPrompt`.
     "userpromptopened",
+    "detentrelease",
     "heightrelease",
     "transformgeometry",
     "transformrelease",
@@ -550,7 +551,8 @@ pub fn handler_arity(attr: &str, given: usize) -> Option<std::ops::RangeInclusiv
     let payload = match attr {
         "transformgeometry" => 4,
         "transformrelease" => 6,
-        "scroll" | "pan" | "panrelease" | "heightrelease" | "reorderdrop" | "resize" => 2,
+        "scroll" | "pan" | "panrelease" | "detentrelease" | "heightrelease" | "reorderdrop"
+        | "resize" => 2,
         _ => usize::from(handler_payload(attr).is_some()),
     };
     // Then the event's record, the action's to take or leave.
@@ -774,7 +776,12 @@ fn check_handler(
         }
         if matches!(
             attr,
-            "pan" | "panrelease" | "heightrelease" | "transformgeometry" | "transformrelease"
+            "pan"
+                | "panrelease"
+                | "detentrelease"
+                | "heightrelease"
+                | "transformgeometry"
+                | "transformrelease"
         ) && params[given..].iter().any(|ty| *ty != Ty::Number)
         {
             return err(

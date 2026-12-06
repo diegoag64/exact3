@@ -596,6 +596,7 @@ pub(crate) fn handler_attr(name: &str) -> bool {
             | "scrolldragend"
             | "pan"
             | "panrelease"
+            | "detentrelease"
             | "heightrelease"
             | "transformgeometry"
             | "transformrelease"
@@ -814,7 +815,8 @@ fn refine_params_from_view(
                                 // A drag's numbers and a drop's keys, as
                                 // analysis's `handler_arity` counts them
                                 // (LLP 1057 §1.1).
-                                "scroll" | "pan" | "panrelease" | "heightrelease" | "resize" => {
+                                "scroll" | "pan" | "panrelease" | "detentrelease"
+                                | "heightrelease" | "resize" => {
                                     vec![Ty::Number, Ty::Number]
                                 }
                                 "transformgeometry" => vec![Ty::Number; 4],

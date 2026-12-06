@@ -4,8 +4,9 @@
 //! `Hello` APKs never link `exact-motion` and add 0 bytes.
 
 use exact_motion::gesture::{
-    parse_gesture_dsl, GestureClause, GestureId, GestureProgramEvent, GestureRuntime, GestureSpec,
-    HapticCue, HapticKind, PlatformFeel, PointerPhase, PointerSample, ProgramId, ScrollAxes,
+    parse_gesture_dsl, GestureClause, GestureCommit, GestureId, GestureProgramEvent,
+    GestureRuntime, GestureSpec, HapticCue, HapticKind, PlatformFeel, PointerPhase, PointerSample,
+    ProgramId, ScrollAxes,
 };
 use exact_motion::{
     Change, Engine, Property, TimingFunction, Transition, TransitionProperty, Transitions, Value,
@@ -24,6 +25,7 @@ pub struct AndroidGestureSession {
     runtime: GestureRuntime,
     last_events: Vec<GestureProgramEvent>,
     pending_haptics: Vec<HapticCue>,
+    pending_commits: Vec<GestureCommit>,
 }
 
 impl AndroidGestureSession {
@@ -40,6 +42,7 @@ impl AndroidGestureSession {
             runtime,
             last_events: Vec::new(),
             pending_haptics: Vec::new(),
+            pending_commits: Vec::new(),
         }
     }
 
@@ -251,15 +254,37 @@ impl AndroidGestureSession {
         self.record_events(evs);
     }
 
+    /// Observes an authored style change when `property` is not held (`LLP 1215.003` D4).
+    pub fn observe_when_idle(
+        &mut self,
+        node: u64,
+        property: Property,
+        value: Value,
+        now_s: f64,
+    ) -> bool {
+        if self.engine.is_held(node, property) || self.engine.target(node, property) == Some(value)
+        {
+            return false;
+        }
+        self.observe(node, property, value, now_s)
+    }
+
     /// Drains queued haptic cues once.
     pub fn take_haptics(&mut self) -> Vec<HapticCue> {
         core::mem::take(&mut self.pending_haptics)
     }
 
+    /// Drains queued committed gesture actions once (`LLP 1215.003` D3).
+    pub fn take_commits(&mut self) -> Vec<GestureCommit> {
+        core::mem::take(&mut self.pending_commits)
+    }
+
     fn record_events(&mut self, evs: Vec<GestureProgramEvent>) {
         for ev in &evs {
-            if let GestureProgramEvent::Haptic(cue) = ev {
-                self.pending_haptics.push(*cue);
+            match ev {
+                GestureProgramEvent::Haptic(cue) => self.pending_haptics.push(*cue),
+                GestureProgramEvent::Commit(commit) => self.pending_commits.push(*commit),
+                _ => {}
             }
         }
         self.last_events = evs;
@@ -433,6 +458,18 @@ mod tests {
             "settled ty = {}",
             settled[1]
         );
+        let commits = sheet.take_commits();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].node, 10);
+        assert_eq!(
+            commits[0].wire_id(),
+            exact_motion::gesture::COMMIT_WIRE_DETENT_RELEASE
+        );
+        assert!(sheet.take_commits().is_empty());
+        assert!(!sheet.observe_when_idle(10, Property::Translate, Value::new(0.0, 600.0), 2.0));
+        assert!(sheet.observe_when_idle(10, Property::Translate, Value::new(0.0, 0.0), 2.0));
+        let (closed, still) = sheet.sample_transform(10, 4.0);
+        assert!(!still && closed[1].abs() < 1e-2);
 
         // 4. Shared multi-node session returns real primary GestureId + scroll=handoff bounds.
         let mut shared = AndroidGestureSession::new(8.0);
