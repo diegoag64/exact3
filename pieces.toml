@@ -125,6 +125,7 @@ grow = [
   [586, "Keep the Apple world's save whole on disk in a directory the app gives, set aside a save of another logic, release holds before a save, place samples by the frame's target, tell absence once, end with a refusal over the C ABI, and generate the world table from the app's worlds per LLP 1187.000."],
   [334, "Forward UIKit scene suspension to exact_world_set_suspended, drain refusals reentrancy-safely before closing, preserve each distinct refused save aside with nonblocking lock acquisition, resolve self-packaged worlds, and compile-link-mount Plant Life's generated world table per LLP 1187.000."],
   [6, "Implement FrameExecutor generation-end hooks on HeadlessPacer after merging surface-scoped FrameExecutor trait updates."],
+  [114, "Merge of main: this lane's checked origin open and its inline tests took 117 of the base's spare lines, which main's rows also took; the merge drops 3 lines of parent preparation"],
 ]
 
 [[piece]]
@@ -166,6 +167,11 @@ grow = [
   [370, "Wire keyed modal Entry projection, responsive resize, reset, static redirects, dynamic backGuarded, and declarative scene tests (LLP 1212 D3)."],
   [1018, "Add terminal surface sample, companion snapshot, cell-quantized layout, and terminal admission helpers (LLP 1211)."],
   [14, "Reconcile engine piece ceiling after combining LLP 1212 Imaged::run helpers with LLP 1211 terminal additions."],
+  [50, "Paged writer admission, first-page recovery and checkpoint routing"],
+  [-14, "Hash submitted rows in the page port"],
+  [62, "Check partition launch admission before taking the next epoch"],
+  [19, "Check origin layout ownership under the next writer lease and identify conflicting sources"],
+  [251, "Merge of main: this lane's partition writer admission took 251 of the base's spare lines, which main's rows also took"],
 ]
 
 [[piece]]
@@ -460,6 +466,11 @@ grow = [
   [57, "Add sole-copy durability class, permanent field-number validation, directional FormatRange, and Web OPFS sole-copy refusal (LLP 1209.000 D1/D3)."],
   [724, "Add static operation footprints, streaming dry-run SHA-256 receipts, affordance probing, and delegation gating in store/operation (LLP 1213.000)."],
   [65, "Separate canonical and projected collection Wasm builds, retire pending cancels and refused canonical open leases, and guard canonical frames against projected envelopes (LLP 1208 D6)."],
+  [229, "Check admission under the memory and SQLite directory leases"],
+  [43, "Commit admission batches before claiming the epoch and recheck competing first creation"],
+  [-4, "Use partition leases for SQLite creation and identify paged source refusals"],
+  [143, "Validate checked opens before admission, admit recovered numbered stores, answer unknown outcomes once a store may be published and release the memory registry during empty admission"],
+  [80, "Merge of main: this lane's store admission took the base's 80 spare lines, which main's rows also took"],
 ]
 
 [[piece]]
@@ -634,6 +645,7 @@ seeded = "cargo test -p exact-collection seeded_"
 interface = "store/collection-api/src/lib.rs"
 interim = "store/collection/tests/model"
 ceiling = 6750
+grow = [[291, "Paged source ownership and per-row staging with a private checkpoint"], [15, "Derive the checkpoint digest from the staged page inputs"], [52, "Prepare flat and paged opens from a read-only store view"], [58, "Check source and origin ownership and bind paged rows to the installed declaration"], [8, "Validate paged framing, fingerprint holding and preserve collection read errors"], [11, "Distinguish malformed paged heads from declarations that require migration"], [6, "Read the paged head's framing in flat admission as in paged admission"], [9, "Refuse heads that are neither flat nor paged and report oversized paged keys as wrong keys"]]
 
 [[piece]]
 path = "store/file-host"
@@ -666,6 +678,11 @@ ceiling = 6250
 grow = [
   [151, "Validate and recover durable publication for native ancestors and partitions."],
   [88, "Resolve physical ancestry and renew publication markers before recovering names."],
+  [91, "Read the native store under its lease before certifying an admitted open"],
+  [22, "Sync each newly created ancestor directory entry before opening the partition"],
+  [61, "Remove an ancestor whose sync failed, bound and version-check resumption reads, remove slots last and answer unknown outcomes once the selector is named"],
+  [100, "Merge of main: this lane's native admission took 126 of the base's spare lines and main's took 125; this pass then removes 34 lines of rmdir ancestor creation and adds 9 for thread-safe instruments, the barrier and the six-unit refusal"],
+  [30, "Judge each log of an unfinished incarnation unfollowed and open it without following or truncating, refusing a symlink, a non-regular file or a second link before any log is emptied"],
 ]
 
 [[piece]]

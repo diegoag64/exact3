@@ -1157,6 +1157,7 @@ dependencies = [
  "exact-store-sqlite",
  "exact-store-web",
  "rusqlite",
+ "sha2 0.10.9",
  "tempfile",
 ]
 
@@ -2464,10 +2465,12 @@ dependencies = [
  "exact-plan",
  "exact-runner",
  "exact-store-api",
+ "exact-store-faults",
  "exact-store-file-host",
  "exact-store-memory",
  "exact-store-sqlite",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
 ]
 
