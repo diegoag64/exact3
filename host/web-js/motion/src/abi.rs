@@ -3,12 +3,17 @@
 //! exact below 2^53. One thread, one engine.
 #![allow(static_mut_refs, clippy::missing_safety_doc)]
 
-use super::{Motion, TARGETS};
+use super::{codec, Motion, TARGETS};
+use exact_motion::gesture::{
+    EdgeDistances, GestureProgram, PointerPhase, PointerSample, ProgramId,
+};
 use exact_motion::{LayoutCause, Property, Value};
 
 static mut STATE: Option<Motion> = None;
 static mut IO: Vec<u8> = Vec::new();
 static mut OPS: Vec<f64> = Vec::new();
+static mut F64_IN: Vec<f64> = Vec::new();
+static mut GP_EVENTS: Vec<f64> = Vec::new();
 static mut SCRATCH: [f64; 4] = [0.0; 4];
 
 fn state() -> &'static mut Motion {
@@ -270,4 +275,215 @@ pub extern "C" fn m_pan_sample(view: u32, first: u32, x: f64, y: f64, ms: f64) {
 pub extern "C" fn m_pan_release(view: u32, ms: f64) {
     let v = state().pan_release(view, ms);
     unsafe { SCRATCH[..2].copy_from_slice(&[v.x, v.y]) };
+}
+
+/// Allocates an 8-byte-aligned `f64` input buffer (`len <= MAX_F64_IN`) for Gesture Program calls.
+#[no_mangle]
+pub extern "C" fn m_in_f64(len: u32) -> *mut f64 {
+    let n = len as usize;
+    if n > codec::MAX_F64_IN {
+        return core::ptr::null_mut();
+    }
+    unsafe {
+        F64_IN.clear();
+        F64_IN.resize(n, 0.0);
+        F64_IN.as_mut_ptr()
+    }
+}
+
+/// Number of floats currently queued in the dedicated `GP_EVENTS` output stream.
+#[no_mangle]
+pub extern "C" fn m_gp_events() -> u32 {
+    unsafe { GP_EVENTS.len() as u32 }
+}
+
+/// Pointer to the dedicated `GP_EVENTS` `f64` stream (zero aliasing with `OPS` / `m_lower`).
+#[no_mangle]
+pub extern "C" fn m_gp_events_out() -> *const f64 {
+    unsafe { GP_EVENTS.as_ptr() }
+}
+
+/// Registers a horizontal swipe Gesture Program on `node`; returns `ProgramId` (`0` on refusal).
+#[no_mangle]
+pub extern "C" fn m_gp_register_swipe(
+    node: f64,
+    direction: u32,
+    knee: f64,
+    resistance: f64,
+    has_committed: u32,
+    committed_target: f64,
+) -> u32 {
+    let Some(node_id) = codec::node_from_f64(node) else {
+        return 0;
+    };
+    let Some(dir) = codec::commit_direction_from_u32(direction) else {
+        return 0;
+    };
+    let target = (has_committed != 0).then_some(committed_target);
+    let prog = GestureProgram::swipe(node_id, dir, knee, resistance, target);
+    state()
+        .register_gesture_program(prog)
+        .map(|p| p.0)
+        .unwrap_or(0)
+}
+
+/// Registers a multi-detent sheet or height-drag Gesture Program reading `count` detents from `F64_IN`.
+#[no_mangle]
+pub extern "C" fn m_gp_register_detents(
+    node: f64,
+    property: u32,
+    count: u32,
+    resistance: f64,
+) -> u32 {
+    let Some(node_id) = codec::node_from_f64(node) else {
+        return 0;
+    };
+    let Some(prop) = codec::property_from_u32(property) else {
+        return 0;
+    };
+    let n = count as usize;
+    let detents = unsafe {
+        if n == 0 || n > F64_IN.len() {
+            return 0;
+        }
+        F64_IN[..n].to_vec()
+    };
+    let prog = GestureProgram::sheet_detents(node_id, prop, detents, resistance);
+    state()
+        .register_gesture_program(prog)
+        .map(|p| p.0)
+        .unwrap_or(0)
+}
+
+/// Registers a paired `(Translate, Scale)` photo-transform Gesture Program on `node`.
+#[no_mangle]
+pub extern "C" fn m_gp_register_photo_transform(
+    node: f64,
+    cx: f64,
+    cy: f64,
+    min_scale: f64,
+    max_scale: f64,
+) -> u32 {
+    let Some(node_id) = codec::node_from_f64(node) else {
+        return 0;
+    };
+    let prog = GestureProgram::photo_transform(node_id, [cx, cy], min_scale, max_scale);
+    state()
+        .register_gesture_program(prog)
+        .map(|p| p.0)
+        .unwrap_or(0)
+}
+
+/// Unregisters a Gesture Program by `program_id`, queueing any cancellation events into `GP_EVENTS`.
+#[no_mangle]
+pub extern "C" fn m_gp_remove(program_id: u32) -> u32 {
+    if program_id == 0 {
+        return 0;
+    }
+    let events = state().remove_gesture_program(ProgramId(program_id));
+    unsafe {
+        codec::encode_program_events(&events, &mut GP_EVENTS);
+        codec::status_bitmask(&events)
+    }
+}
+
+/// Returns the 6-bit CSS `TouchAction` bitmask for `node` (`TouchAction::AUTO` when absent/invalid).
+#[no_mangle]
+pub extern "C" fn m_gp_touch_action(node: f64) -> u32 {
+    let Some(node_id) = codec::node_from_f64(node) else {
+        return codec::touch_action_to_u32(exact_motion::gesture::TouchAction::AUTO);
+    };
+    codec::touch_action_to_u32(state().gesture_touch_action(node_id))
+}
+
+/// Steps one pointer sample through `GestureRuntime`; on `Down` reads `hit_len` node IDs from `F64_IN`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn m_gp_pointer(
+    pointer_id: u32,
+    phase: u32,
+    x: f64,
+    y: f64,
+    time_s: f64,
+    edge_leading: f64,
+    edge_trailing: f64,
+    hit_len: u32,
+) -> u32 {
+    let Some(phase) = codec::pointer_phase_from_u32(phase) else {
+        unsafe { GP_EVENTS.clear() };
+        return 0;
+    };
+    let hit_chain = if phase == PointerPhase::Down {
+        let n = hit_len as usize;
+        let slice = unsafe {
+            if n > F64_IN.len() {
+                GP_EVENTS.clear();
+                return 0;
+            }
+            &F64_IN[..n]
+        };
+        let Some(chain) = codec::decode_hit_chain(slice) else {
+            unsafe { GP_EVENTS.clear() };
+            return 0;
+        };
+        chain
+    } else {
+        Vec::new()
+    };
+    let sample = PointerSample {
+        pointer_id,
+        phase,
+        x,
+        y,
+        time_s,
+        edge: EdgeDistances {
+            leading: edge_leading,
+            trailing: edge_trailing,
+        },
+    };
+    match state().gesture_pointer(sample, &hit_chain) {
+        Ok(events) => unsafe {
+            codec::encode_program_events(&events, &mut GP_EVENTS);
+            codec::status_bitmask(&events)
+        },
+        Err(_) => {
+            unsafe { GP_EVENTS.clear() };
+            0
+        }
+    }
+}
+
+/// Advances recognizer deadlines to `now_s`, queueing emitted events into `GP_EVENTS`.
+#[no_mangle]
+pub extern "C" fn m_gp_advance(now_s: f64) -> u32 {
+    match state().gesture_advance(now_s) {
+        Ok(events) => unsafe {
+            codec::encode_program_events(&events, &mut GP_EVENTS);
+            codec::status_bitmask(&events)
+        },
+        Err(_) => {
+            unsafe { GP_EVENTS.clear() };
+            0
+        }
+    }
+}
+
+/// Returns the earliest active gesture deadline in seconds, or `-1.0` when idle.
+#[no_mangle]
+pub extern "C" fn m_gp_next_deadline() -> f64 {
+    state().gesture_next_deadline().unwrap_or(-1.0)
+}
+
+/// Cancels and detaches all gesture programs on `node`, queueing cancellation events into `GP_EVENTS`.
+#[no_mangle]
+pub extern "C" fn m_gp_cancel_node(node: f64) -> u32 {
+    let Some(node_id) = codec::node_from_f64(node) else {
+        unsafe { GP_EVENTS.clear() };
+        return 0;
+    };
+    let events = state().gesture_cancel_node(node_id);
+    unsafe {
+        codec::encode_program_events(&events, &mut GP_EVENTS);
+        codec::status_bitmask(&events)
+    }
 }

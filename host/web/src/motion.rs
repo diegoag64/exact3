@@ -18,6 +18,10 @@
 
 use exact_kernel::motion::{motion_node, targets, transitions, MotionSync};
 use exact_kernel::{CommitReceipt, Kernel, NodeKey, ViewId};
+use exact_motion::gesture::{
+    GestureError, GestureEventKind, GestureProgram, GestureProgramEvent, GestureRuntime,
+    PointerPhase, PointerSample, ProgramId, TouchAction,
+};
 use exact_motion::{
     Change, Engine, EngineError, HoldEnd, HoldStart, HoldToken, LayoutCause, Property,
     SpringDescriptor, TransformHold, Value,
@@ -157,6 +161,10 @@ pub trait Motion {
         cause: LayoutCause,
         now: f64,
     ) -> Result<Vec<Lowered>, EngineError>;
+    /// Borrows the session-scoped [`GestureRuntime`] when motion is linked (`LLP 1215.001`, zero-cost on [`Still`]).
+    fn linked_gestures(&self) -> Option<&GestureRuntime>;
+    /// Mutably borrows [`Springs`] when motion is linked (`LLP 1215.001`, zero-cost on [`Still`]).
+    fn linked_springs_mut(&mut self) -> Option<&mut Springs>;
 }
 
 impl dyn Motion + '_ {
@@ -303,6 +311,14 @@ impl Motion for Still {
         self.now = self.now.max(now);
         Ok(Vec::new())
     }
+
+    fn linked_gestures(&self) -> Option<&GestureRuntime> {
+        None
+    }
+
+    fn linked_springs_mut(&mut self) -> Option<&mut Springs> {
+        None
+    }
 }
 
 /// The spring engine, for an entry that links motion (`exact-web-capabilities`
@@ -324,6 +340,10 @@ pub struct Springs {
     /// One explicit trial owner, bound to its arena generation. Unsupported
     /// styles retire its slot; a later eligible style can adopt it again.
     height_owner: Option<(NodeKey, ViewId)>,
+    /// Multi-owner height nodes adopted by Gesture Programs (`LLP 1215.001` D3/D4).
+    height_program_nodes: BTreeMap<NodeKey, ViewId>,
+    /// Session-scoped Gesture Program runtime (`LLP 1215.001`).
+    gestures: GestureRuntime,
 }
 
 impl Springs {
@@ -348,18 +368,164 @@ impl Springs {
     }
 
     fn reconcile_height(&mut self, kernel: &Kernel, out: &mut Vec<Lowered>) {
-        let Some((key, view)) = self.height_owner else {
-            return;
+        if let Some((key, view)) = self.height_owner {
+            let sync = kernel.height_motion_sync(key);
+            if !sync.retired.is_empty() {
+                self.retire_height(key, view, out);
+            }
+            let applied = sync.apply(&mut self.engine);
+            debug_assert!(applied.is_ok(), "height target is validated kernel input");
+            if kernel.node_by_key(key).is_none() {
+                self.height_owner = None;
+            }
+        }
+        let prog_keys: Vec<(NodeKey, ViewId)> = self
+            .height_program_nodes
+            .iter()
+            .map(|(&k, &v)| (k, v))
+            .collect();
+        for (key, view) in prog_keys {
+            if self.height_owner.is_some_and(|(ok, _)| ok == key) {
+                continue;
+            }
+            let sync = kernel.height_motion_sync(key);
+            if !sync.retired.is_empty() {
+                self.retire_height(key, view, out);
+            }
+            let applied = sync.apply(&mut self.engine);
+            debug_assert!(applied.is_ok(), "height target is validated kernel input");
+            if kernel.node_by_key(key).is_none() {
+                self.height_program_nodes.remove(&key);
+            }
+        }
+    }
+
+    /// Registers a [`GestureProgram`] on `view`, mapping `ViewId` to `motion_node(node.key)`
+    /// and adopting multi-owner `Property::Height` slots when bound (`LLP 1215.001` D4).
+    pub fn register_gesture_program(
+        &mut self,
+        kernel: &Kernel,
+        view: ViewId,
+        program: GestureProgram,
+    ) -> Result<ProgramId, GestureError> {
+        let node = kernel.node(view).ok_or(GestureError::UnknownGesture)?;
+        let mnode = motion_node(node.key);
+        let mapped = program.with_node(mnode);
+        let binds_height = matches!(
+            &mapped,
+            GestureProgram::Single(s) if s.property == Property::Height
+        );
+        if binds_height {
+            let sync = kernel.height_motion_sync(node.key);
+            if sync.changes.is_empty() && self.engine.value(mnode, Property::Height).is_none() {
+                // Fall back to explicit initial_value if provided; otherwise require numeric height.
+                if matches!(
+                    &mapped,
+                    GestureProgram::Single(s) if s.initial_value.is_none()
+                ) {
+                    return Err(GestureError::UnobservedSlot {
+                        node: mnode,
+                        property: Property::Height,
+                    });
+                }
+            } else {
+                let _ = sync.apply(&mut self.engine);
+            }
+        }
+        let pid = self.gestures.register(mapped)?;
+        if binds_height {
+            self.height_program_nodes.insert(node.key, view);
+        }
+        Ok(pid)
+    }
+
+    /// Unregisters a [`GestureProgram`] and lowers any resulting spring changes.
+    pub fn remove_gesture_program(
+        &mut self,
+        kernel: &Kernel,
+        id: ProgramId,
+    ) -> (Vec<GestureProgramEvent>, Vec<Lowered>) {
+        let events = self.gestures.unregister(id, &mut self.engine);
+        let lowered = self.lower_current(kernel);
+        (events, lowered)
+    }
+
+    /// Computes the 6-bit CSS [`TouchAction`] bitmask for `view`.
+    pub fn gesture_touch_action(&self, kernel: &Kernel, view: ViewId) -> TouchAction {
+        let Some(node) = kernel.node(view) else {
+            return TouchAction::AUTO;
         };
-        let sync = kernel.height_motion_sync(key);
-        if !sync.retired.is_empty() {
-            self.retire_height(key, view, out);
+        self.gestures.touch_action_for_node(motion_node(node.key))
+    }
+
+    /// Steps one pointer sample through [`GestureRuntime`], cancelling browser WAAPI springs
+    /// on `Began` and lowering any newly started springs on release/cancel (`LLP 1215.001` D4).
+    pub fn step_gesture_program(
+        &mut self,
+        kernel: &Kernel,
+        sample: PointerSample,
+        hit_views: &[ViewId],
+    ) -> Result<(Vec<GestureProgramEvent>, Vec<Lowered>), GestureError> {
+        let events = if sample.phase == PointerPhase::Down {
+            let hit_nodes: Vec<u64> = hit_views
+                .iter()
+                .filter_map(|&v| kernel.node(v).map(|n| motion_node(n.key)))
+                .collect();
+            self.gestures
+                .step_down(sample, &hit_nodes, &mut self.engine)?
+        } else {
+            self.gestures.step(sample, &mut self.engine)?
+        };
+        let lowered = self.lower_gesture_events(kernel, &events);
+        Ok((events, lowered))
+    }
+
+    /// Advances active recognizer deadlines up to `now_s` and lowers resulting spring updates.
+    pub fn advance_gesture_programs(
+        &mut self,
+        kernel: &Kernel,
+        now_s: f64,
+    ) -> Result<(Vec<GestureProgramEvent>, Vec<Lowered>), GestureError> {
+        let events = self.gestures.advance(now_s, &mut self.engine)?;
+        let lowered = self.lower_gesture_events(kernel, &events);
+        Ok((events, lowered))
+    }
+
+    /// Returns the earliest active recognizer deadline in seconds, or `None` when idle.
+    pub fn gesture_next_deadline(&self) -> Option<f64> {
+        self.gestures.next_deadline()
+    }
+
+    fn lower_gesture_events(
+        &mut self,
+        kernel: &Kernel,
+        events: &[GestureProgramEvent],
+    ) -> Vec<Lowered> {
+        let mut out = Vec::new();
+        for ev in events {
+            match ev {
+                GestureProgramEvent::Lifecycle {
+                    node,
+                    property,
+                    kind: GestureEventKind::Began,
+                    ..
+                } => {
+                    self.playing.remove(&(*node, *property));
+                    if let Some(view) = self.view_of(kernel, *node) {
+                        out.push(Lowered::Cancel {
+                            view,
+                            property: *property,
+                        });
+                    }
+                }
+                GestureProgramEvent::Present { node, property, .. } => {
+                    self.playing.remove(&(*node, *property));
+                }
+                _ => {}
+            }
         }
-        let applied = sync.apply(&mut self.engine);
-        debug_assert!(applied.is_ok(), "height target is validated kernel input");
-        if kernel.node_by_key(key).is_none() {
-            self.height_owner = None;
-        }
+        out.extend(self.lower_current(kernel));
+        out
     }
 
     fn view_of(&self, kernel: &Kernel, node: u64) -> Option<ViewId> {
@@ -594,6 +760,7 @@ impl Motion for Springs {
             // mention these nodes again. Retire ownership directly, without
             // scanning springs belonging to other mounted rows.
             for node in &sync.removed {
+                let _ = self.gestures.detach_node(*node, &mut self.engine);
                 for property in Property::ALL {
                     self.playing.remove(&(*node, property));
                 }
@@ -724,6 +891,14 @@ impl Motion for Springs {
             cause,
         )?;
         Ok(self.lower_current(kernel))
+    }
+
+    fn linked_gestures(&self) -> Option<&GestureRuntime> {
+        Some(&self.gestures)
+    }
+
+    fn linked_springs_mut(&mut self) -> Option<&mut Springs> {
+        Some(self)
     }
 }
 
@@ -869,5 +1044,175 @@ mod tests {
         host.set_motion_still(true);
         assert!(host.is_motion_still());
         assert!(!other.is_motion_still());
+    }
+
+    #[test]
+    fn gesture_program_node_key_resolution_cancel_on_catch_and_still_zero_cost() {
+        crate::link::link_for_tests();
+        let source = "component App\n  state moved = false\n  action go\n    moved = not moved\n  view\n    column\n      button press=go testId=\"go\"\n        text \"Go\"\n      text \"Sheet\" testId=\"sheet\" translate=(moved ? \"0px 300px\" : \"0px 0px\") transition=\"translate -exact-spring(180, 12, 1)\"\n";
+        let plan = contract::compile(source).unwrap().encode();
+        let (mut host, _) = crate::Host::boot(&plan, NoData, Default::default(), "/").unwrap();
+        let view_of = |h: &crate::Host<NoData>, name| {
+            let k = h.runner().kernel();
+            k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
+        };
+        let go = view_of(&host, "go");
+        let sheet = view_of(&host, "sheet");
+
+        let pid = host
+            .register_gesture_program(
+                sheet,
+                GestureProgram::sheet_detents(0, Property::Translate, vec![0.0, 300.0], 0.2),
+            )
+            .expect("register detent sheet via ViewId -> motion_node(NodeKey)");
+        assert_eq!(
+            host.gesture_touch_action(sheet).as_css(),
+            "pan-x pinch-zoom"
+        );
+
+        // Trigger a spring in flight via action commit, then catch it mid-flight via GestureProgram.
+        host.dispatch_at(go, Event::Press, 0.0);
+        assert!(host.springs().frame_compilations() >= 1);
+
+        host.step_gesture_program(
+            PointerSample::new(1, PointerPhase::Down, 50.0, 100.0, 0.08),
+            &[sheet],
+        )
+        .unwrap();
+        let (began_evs, began_batch) = host
+            .step_gesture_program(
+                PointerSample::new(1, PointerPhase::Move, 50.0, 112.0, 0.09),
+                &[],
+            )
+            .unwrap();
+        assert!(
+            began_evs
+                .iter()
+                .any(|e| matches!(e, GestureProgramEvent::Present { program_id, .. } if *program_id == pid)),
+            "expected live Present event on Began"
+        );
+        assert!(
+            began_batch.contains("\"op\":\"animate\"") && began_batch.contains("\"values\":[]"),
+            "catching an active spring must emit Lowered::Cancel in DOM batch: {began_batch}"
+        );
+
+        let (end_evs, end_batch) = host
+            .step_gesture_program(
+                PointerSample::new(1, PointerPhase::Up, 50.0, 112.0, 0.12),
+                &[],
+            )
+            .unwrap();
+        assert!(end_evs.iter().any(|e| matches!(
+            e,
+            GestureProgramEvent::Lifecycle {
+                kind: GestureEventKind::Ended,
+                committed_target: Some(_),
+                ..
+            }
+        )));
+        assert!(
+            end_batch.contains("\"op\":\"animate\""),
+            "releasing GestureProgram must lower spring frames into DOM batch"
+        );
+
+        // Verify Still stays 100% zero-cost and returns None for gesture links.
+        let mut still = Still::default();
+        assert!(still.linked_gestures().is_none());
+        assert!(still.linked_springs_mut().is_none());
+        assert_eq!(std::mem::size_of::<Still>(), std::mem::size_of::<f64>());
+    }
+
+    #[test]
+    fn gesture_program_multi_owner_height_adoption_and_kernel_detach() {
+        crate::link::link_for_tests();
+        let source = "component App\n  state show = true\n  action hide\n    show = false\n  view\n    column\n      button press=hide testId=\"hide\"\n        text \"Hide\"\n      if show\n        column testId=\"p1\" height=200\n          text \"Panel 1\"\n      column testId=\"p2\" height=240\n        text \"Panel 2\"\n";
+        let plan = contract::compile(source).unwrap().encode();
+        let (mut host, _) = crate::Host::boot(&plan, NoData, Default::default(), "/").unwrap();
+        let view_of = |h: &crate::Host<NoData>, name| {
+            let k = h.runner().kernel();
+            k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
+        };
+        let hide = view_of(&host, "hide");
+        let p1 = view_of(&host, "p1");
+        let p2 = view_of(&host, "p2");
+
+        // Register TWO independent height_drag programs in the same session (no single-owner cap!).
+        host.register_gesture_program(
+            p1,
+            GestureProgram::height_drag(0, 100.0, 400.0, vec![120.0, 300.0]),
+        )
+        .expect("adopt height for p1");
+        host.register_gesture_program(
+            p2,
+            GestureProgram::height_drag(0, 100.0, 400.0, vec![120.0, 300.0]),
+        )
+        .expect("adopt height for p2 simultaneously");
+
+        // Start dragging both panels simultaneously.
+        host.step_gesture_program(
+            PointerSample::new(1, PointerPhase::Down, 40.0, 200.0, 0.0),
+            &[p1],
+        )
+        .unwrap();
+        host.step_gesture_program(
+            PointerSample::new(2, PointerPhase::Down, 240.0, 200.0, 0.01),
+            &[p2],
+        )
+        .unwrap();
+        let (evs1, _) = host
+            .step_gesture_program(
+                PointerSample::new(1, PointerPhase::Move, 40.0, 180.0, 0.02),
+                &[],
+            )
+            .unwrap();
+        let (evs2, _) = host
+            .step_gesture_program(
+                PointerSample::new(2, PointerPhase::Move, 240.0, 180.0, 0.03),
+                &[],
+            )
+            .unwrap();
+        assert!(evs1.iter().any(|e| matches!(
+            e,
+            GestureProgramEvent::Present {
+                property: Property::Height,
+                ..
+            }
+        )));
+        assert!(evs2.iter().any(|e| matches!(
+            e,
+            GestureProgramEvent::Present {
+                property: Property::Height,
+                ..
+            }
+        )));
+
+        // Unmount p1 via kernel commit mid-drag: Springs::synchronize detaches p1 cleanly while p2 keeps dragging!
+        host.dispatch_at(hide, Event::Press, 40.0);
+        let (post_p1, _) = host
+            .step_gesture_program(
+                PointerSample::new(1, PointerPhase::Move, 40.0, 140.0, 0.05),
+                &[],
+            )
+            .unwrap();
+        assert!(
+            post_p1.is_empty(),
+            "destroyed p1 must be detached and emit no further events"
+        );
+        let (post_p2, _) = host
+            .step_gesture_program(
+                PointerSample::new(2, PointerPhase::Move, 240.0, 140.0, 0.06),
+                &[],
+            )
+            .unwrap();
+        assert!(
+            post_p2.iter().any(|e| matches!(
+                e,
+                GestureProgramEvent::Present {
+                    property: Property::Height,
+                    ..
+                }
+            )),
+            "surviving p2 height drag must continue unaffected"
+        );
     }
 }

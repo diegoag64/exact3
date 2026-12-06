@@ -8,6 +8,7 @@ mod descriptor;
 mod easing;
 mod engine;
 mod first_frame;
+mod gesture;
 mod height;
 mod hold;
 mod paint;

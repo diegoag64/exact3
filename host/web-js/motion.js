@@ -37,7 +37,7 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
   };
   // Each registered node's last facts: its transition text and targets, and
   // the authored inline style while motion-glue holds it (`authored`).
-  const nodes = new Map(), authored = new Map(), holds = new Map(), observedEls = new Map();
+  const nodes = new Map(), authored = new Map(), holds = new Map(), observedEls = new Map(), gpDetachers = new Map();
   const visObserver = typeof IntersectionObserver === 'function' && w.m_set_visible
     ? new IntersectionObserver(entries => {
         for (const e of entries) {
@@ -211,9 +211,187 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
   // commit: a scroll or view timeline's name is handed to the browser
   // (LLP 1057.003 D5), a drag timeline's consumer held where its source is.
   api.followTimelines();
+  const putF64 = arr => {
+    if (!w.m_in_f64) return 0;
+    const p = w.m_in_f64(arr.length);
+    if (!p && arr.length > 0) return 0;
+    if (arr.length > 0) new Float64Array(w.memory.buffer, p, arr.length).set(arr);
+    return arr.length;
+  };
+  const touchActionCss = mask => {
+    const m = mask & 0x3f;
+    if (m === 0) return 'none';
+    if (m === 0x3f) return 'auto';
+    if (m === 0x1f) return 'manipulation';
+    const parts = [];
+    const lr = m & 0x03, ud = m & 0x0c;
+    if (lr === 0x03) parts.push('pan-x');
+    else if (lr === 0x01) parts.push('pan-left');
+    else if (lr === 0x02) parts.push('pan-right');
+    if (ud === 0x0c) parts.push('pan-y');
+    else if (ud === 0x04) parts.push('pan-up');
+    else if (ud === 0x08) parts.push('pan-down');
+    if (m & 0x10) parts.push('pinch-zoom');
+    return parts.length ? parts.join(' ') : 'none';
+  };
+  const GP_KINDS = ['began', 'changed', 'ended', 'cancelled'];
+  const GP_HAPTICS = ['selection', 'impact-light', 'impact-medium', 'commit'];
+  const readGpEvents = () => {
+    const n = w.m_gp_events?.() ?? 0;
+    if (!n || !w.m_gp_events_out) return [];
+    const f = new Float64Array(w.memory.buffer, w.m_gp_events_out(), n), out = [];
+    for (let i = 0; i < n;) {
+      const tag = f[i];
+      if (tag === 1 && i + 10 <= n) {
+        out.push({
+          type: 'lifecycle',
+          programId: f[i + 1],
+          node: f[i + 2],
+          property: PROPS[f[i + 3]] ?? 'translate',
+          kind: GP_KINDS[f[i + 4]] ?? 'cancelled',
+          committedTarget: f[i + 5] ? [f[i + 6], f[i + 7]] : null,
+          velocity: [f[i + 8], f[i + 9]],
+        });
+        i += 10;
+      } else if (tag === 2 && i + 6 <= n) {
+        out.push({
+          type: 'present',
+          programId: f[i + 1],
+          node: f[i + 2],
+          property: PROPS[f[i + 3]] ?? 'translate',
+          value: [f[i + 4], f[i + 5]],
+        });
+        i += 6;
+      } else if (tag === 3 && i + 3 <= n) {
+        out.push({ type: 'haptic', node: f[i + 1], kind: GP_HAPTICS[f[i + 2]] ?? 'selection' });
+        i += 3;
+      } else {
+        break;
+      }
+    }
+    return out;
+  };
+  const applyLiveProp = (el, prop, val) => {
+    if (!el?.style) return;
+    if (prop === 'translate') el.style.translate = `${val[0]}px ${val[1]}px`;
+    else if (prop === 'scale') el.style.scale = `${val[0]}`;
+    else if (prop === 'rotate') el.style.rotate = `${val[0]}deg`;
+    else if (prop === 'opacity') el.style.opacity = `${val[0]}`;
+    else if (prop === 'height') el.style.height = `${val[0]}px`;
+  };
+  const gestureProgram = {
+    registerSwipe(node, direction = 0, knee = 64, resistance = 0.2, committedTarget = null) {
+      return w.m_gp_register_swipe?.(node, direction, knee, resistance, committedTarget != null ? 1 : 0, committedTarget ?? 0) ?? 0;
+    },
+    registerDetents(node, property = 'translate', detents = [], resistance = 0.2) {
+      const propIdx = typeof property === 'number' ? property : PROPS.indexOf(property);
+      if (propIdx < 0 || !detents.length || !w.m_gp_register_detents) return 0;
+      const n = putF64(detents);
+      return n ? w.m_gp_register_detents(node, propIdx, n, resistance) : 0;
+    },
+    registerPhotoTransform(node, cx = 0, cy = 0, minScale = 1, maxScale = 4) {
+      return w.m_gp_register_photo_transform?.(node, cx, cy, minScale, maxScale) ?? 0;
+    },
+    remove(programId) {
+      const status = w.m_gp_remove?.(programId) ?? 0;
+      return { status, events: status & 2 ? readGpEvents() : [] };
+    },
+    touchAction(node) {
+      return touchActionCss(w.m_gp_touch_action?.(node) ?? 0x3f);
+    },
+    pointer(pointerId, phase, x, y, timeS, hitChain = [], edgeLeading = Infinity, edgeTrailing = Infinity) {
+      if (!w.m_gp_pointer) return { status: 0, events: [] };
+      const hitLen = phase === 0 ? putF64(hitChain) : 0;
+      const status = w.m_gp_pointer(pointerId, phase, x, y, timeS, edgeLeading, edgeTrailing, hitLen);
+      return { status, events: status & 2 ? readGpEvents() : [] };
+    },
+    advance(timeS) {
+      const status = w.m_gp_advance?.(timeS) ?? 0;
+      return { status, events: status & 2 ? readGpEvents() : [] };
+    },
+    nextDeadline() {
+      const d = w.m_gp_next_deadline?.() ?? -1;
+      return d < 0 ? null : d;
+    },
+    cancelNode(node) {
+      const status = w.m_gp_cancel_node?.(node) ?? 0;
+      return { status, events: status & 2 ? readGpEvents() : [] };
+    },
+    attachProgram(el, programId, { onEvent, onPresent, onHaptic, ancestorScrollAxes } = {}) {
+      const id = viewId(el);
+      if (id == null) return () => {};
+      const prevTouchAction = el.style?.touchAction ?? '';
+      if (el.style) el.style.touchAction = gestureProgram.touchAction(id);
+      const PHASE = { pointerdown: 0, pointermove: 1, pointerup: 2, pointercancel: 3, lostpointercapture: 4 };
+      const hitChainOf = start => {
+        const chain = [];
+        for (let cur = start; cur; cur = cur.parentElement) {
+          const cid = viewId(cur);
+          if (cid != null) chain.push(cid);
+        }
+        return chain.length ? chain : [id];
+      };
+      const edgeDistances = e => {
+        const rtl = (typeof getComputedStyle === 'function' ? getComputedStyle(el)?.direction : el.dir) === 'rtl';
+        const vw = typeof globalThis.innerWidth === 'number' && globalThis.innerWidth > 0 ? globalThis.innerWidth : 0;
+        const left = Number.isFinite(e.clientX) ? Math.max(0, e.clientX) : Infinity;
+        const right = vw > 0 && Number.isFinite(e.clientX) ? Math.max(0, vw - e.clientX) : Infinity;
+        return rtl ? [right, left] : [left, right];
+      };
+      const onPointer = e => {
+        if (e.type === 'lostpointercapture' && e.target && e.target !== el) return;
+        const phase = PHASE[e.type];
+        if (phase == null) return;
+        if (phase === 0) { try { el.setPointerCapture?.(e.pointerId); } catch {} }
+        const timeS = (typeof e.timeStamp === 'number' && Number.isFinite(e.timeStamp) && e.timeStamp >= 0 ? e.timeStamp : now()) / 1000;
+        const [lead, trail] = phase === 0 ? edgeDistances(e) : [Infinity, Infinity];
+        const chain = phase === 0 ? hitChainOf(el) : [];
+        const { status, events } = gestureProgram.pointer(e.pointerId ?? 1, phase, e.clientX ?? 0, e.clientY ?? 0, timeS, chain, lead, trail);
+        for (const ev of events) {
+          const targetEl = views.get(ev.node) ?? (ev.node === id ? el : null);
+          if (ev.type === 'lifecycle') {
+            if (ev.kind === 'began') {
+              if (targetEl?.style && !authored.has(ev.node)) authored.set(ev.node, targetEl.style.cssText ?? '');
+              api.animate({ op: 'animate', id: ev.node, property: ev.property, delay: 0, duration: 0, values: [] });
+            } else if (ev.kind === 'ended') {
+              // Persist committed detent target inline BEFORE applyBatch(ops(lower())) so fill:'backwards' settles cleanly!
+              if (ev.committedTarget && targetEl) applyLiveProp(targetEl, ev.property, ev.committedTarget);
+              authored.delete(ev.node);
+            } else if (ev.kind === 'cancelled') {
+              authored.delete(ev.node);
+            }
+            onEvent?.(ev, { ancestorScrollAxes });
+          } else if (ev.type === 'present') {
+            if (targetEl) applyLiveProp(targetEl, ev.property, ev.value);
+            onPresent?.(ev);
+          } else if (ev.type === 'haptic') {
+            onHaptic?.(ev);
+          }
+        }
+        if (status & 4) applyBatch(ops(lower()));
+      };
+      const types = Object.keys(PHASE);
+      for (const t of types) el.addEventListener?.(t, onPointer);
+      let detached = false;
+      const detach = () => {
+        if (detached) return;
+        detached = true;
+        for (const t of types) el.removeEventListener?.(t, onPointer);
+        if (el.style) el.style.touchAction = prevTouchAction;
+        if (programId) gestureProgram.remove(programId);
+        const set = gpDetachers.get(id);
+        if (set) { set.delete(detach); if (!set.size) gpDetachers.delete(id); }
+      };
+      let set = gpDetachers.get(id);
+      if (!set) gpDetachers.set(id, set = new Set());
+      set.add(detach);
+      return detach;
+    },
+  };
   return {
     api, request, now,
     observe,
+    gestureProgram,
     setVisible(id, visible) { w.m_set_visible?.(id, visible ? 1 : 0); },
     setStill(still) { w.m_set_still?.(still ? 1 : 0); },
     // After each commit's tree: lower what it changed, then retire what no
@@ -228,7 +406,7 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
       api.attachHeightDrag(el, id, (t, g) => el.addEventListener(t, g));
       reconcileHeights();
     },
-    gone(id) { unwatchVis(id); T.gone(id); A.gone(id); if (handles.delete(id) | heights.delete(id)) reconcileHeights(); nodes.delete(id); authored.delete(id); for (const [k, v] of holds) if (v === id) holds.delete(k); w.m_remove(id); api.destroy(id); },
+    gone(id) { unwatchVis(id); const ds = gpDetachers.get(id); if (ds) for (const d of [...ds]) d(); T.gone(id); A.gone(id); if (handles.delete(id) | heights.delete(id)) reconcileHeights(); nodes.delete(id); authored.delete(id); for (const [k, v] of holds) if (v === id) holds.delete(k); w.m_remove(id); api.destroy(id); },
     swipe(el) { if (el.$swiping) return; el.$swiping = true; const id = viewId(el); api.attachSwipe(el, id, (t, g) => el.addEventListener(t, g)); }, // once for `swiperight` and `swipeleft` both
     pan: { sample: (id, x, y, t, first) => w.m_pan_sample(id, first ? 1 : 0, x, y, t), velocity: (id, t) => (w.m_pan_release(id, t), [w.m_scratch(0), w.m_scratch(1)]) },
   };

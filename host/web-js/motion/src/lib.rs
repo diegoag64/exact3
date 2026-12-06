@@ -10,6 +10,12 @@
 //!
 //! Nodes are the runtime's view ids. Time is seconds on the page's clock.
 
+pub mod codec;
+
+use exact_motion::gesture::{
+    GestureError, GestureEventKind, GestureProgram, GestureProgramEvent, GestureRuntime,
+    PointerPhase, PointerSample, ProgramId, TouchAction,
+};
 use exact_motion::{
     Change, Engine, EngineError, HoldEnd, HoldToken, LayoutCause, Property, SpringDescriptor,
     TransformHold, Transitions, Value, VelocityTracker,
@@ -34,6 +40,8 @@ pub struct Motion {
     /// Transform pairs by their translate serial.
     pairs: BTreeMap<u64, TransformHold>,
     enabled_translate: BTreeSet<u64>,
+    /// Session-scoped Gesture Program runtime (`LLP 1215.001`).
+    gestures: GestureRuntime,
 }
 
 impl Default for Motion {
@@ -55,6 +63,7 @@ impl Motion {
             pan: None,
             pairs: BTreeMap::new(),
             enabled_translate: BTreeSet::new(),
+            gestures: GestureRuntime::new(),
         }
     }
 
@@ -177,12 +186,89 @@ impl Motion {
         self.engine.remove_property(node, Property::Height)
     }
 
-    /// A node left the tree: forgotten, with its springs.
+    /// A node left the tree: forgotten, with its springs and gesture programs.
     pub fn remove(&mut self, node: u64) {
+        let _ = self.gestures.detach_node(node, &mut self.engine);
         self.engine.remove(node);
         self.enabled_translate.remove(&node);
         self.playing.retain(|(n, _), _| *n != node);
         self.holds.retain(|_, token| token.node() != node);
+    }
+
+    /// Registers a validated [`GestureProgram`] (`LLP 1215.001`).
+    pub fn register_gesture_program(
+        &mut self,
+        program: GestureProgram,
+    ) -> Result<ProgramId, GestureError> {
+        self.gestures.register(program)
+    }
+
+    /// Unregisters a [`GestureProgram`], cancelling any active hold cleanly.
+    pub fn remove_gesture_program(&mut self, id: ProgramId) -> Vec<GestureProgramEvent> {
+        self.gestures.unregister(id, &mut self.engine)
+    }
+
+    /// Computes the intersected 6-bit CSS [`TouchAction`] for `node`.
+    pub fn gesture_touch_action(&self, node: u64) -> TouchAction {
+        self.gestures.touch_action_for_node(node)
+    }
+
+    /// Steps one pointer sample through the session's [`GestureRuntime`].
+    ///
+    /// Clears any cached `self.playing` spring entry on `Began` so a same-clock
+    /// catch + release always lowers fresh spring frames (`LLP 1215.001` D4).
+    pub fn gesture_pointer(
+        &mut self,
+        sample: PointerSample,
+        hit_chain: &[u64],
+    ) -> Result<Vec<GestureProgramEvent>, GestureError> {
+        let events = if sample.phase == PointerPhase::Down {
+            self.gestures
+                .step_down(sample, hit_chain, &mut self.engine)?
+        } else {
+            self.gestures.step(sample, &mut self.engine)?
+        };
+        self.clear_playing_on_began(&events);
+        Ok(events)
+    }
+
+    /// Advances active gesture recognizer deadlines up to `now_s`.
+    pub fn gesture_advance(
+        &mut self,
+        now_s: f64,
+    ) -> Result<Vec<GestureProgramEvent>, GestureError> {
+        let events = self.gestures.advance(now_s, &mut self.engine)?;
+        self.clear_playing_on_began(&events);
+        Ok(events)
+    }
+
+    /// Returns the earliest active recognizer deadline in seconds, or `None` when idle.
+    pub fn gesture_next_deadline(&self) -> Option<f64> {
+        self.gestures.next_deadline()
+    }
+
+    /// Cancels and detaches all gesture programs attached to `node`.
+    pub fn gesture_cancel_node(&mut self, node: u64) -> Vec<GestureProgramEvent> {
+        self.gestures.detach_node(node, &mut self.engine)
+    }
+
+    fn clear_playing_on_began(&mut self, events: &[GestureProgramEvent]) {
+        for ev in events {
+            match ev {
+                GestureProgramEvent::Lifecycle {
+                    node,
+                    property,
+                    kind: GestureEventKind::Began,
+                    ..
+                } => {
+                    self.playing.remove(&(*node, *property));
+                }
+                GestureProgramEvent::Present { node, property, .. } => {
+                    self.playing.remove(&(*node, *property));
+                }
+                _ => {}
+            }
+        }
     }
 
     fn token(&self, serial: u64) -> Option<HoldToken> {

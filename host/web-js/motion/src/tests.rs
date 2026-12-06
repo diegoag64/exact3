@@ -325,3 +325,159 @@ fn environment_layout_cause_snaps_without_lowering_spring_and_visibility_and_sti
     assert!(m.is_still());
     assert!(!other.is_still());
 }
+
+#[test]
+fn gesture_program_codec_validates_nodes_and_encodes_all_tags() {
+    use crate::codec::*;
+    use exact_motion::gesture::{
+        GestureEventKind, GestureProgramEvent, HapticCue, HapticKind, ProgramId,
+    };
+
+    // Valid safe integers pass; NaN, inf, negative, fractional, > 2^53 fail closed.
+    assert_eq!(node_from_f64(0.0), Some(0));
+    assert_eq!(node_from_f64(42.0), Some(42));
+    assert_eq!(node_from_f64(MAX_SAFE_JS_INT), Some((1u64 << 53) - 1));
+    assert_eq!(node_from_f64(f64::NAN), None);
+    assert_eq!(node_from_f64(f64::INFINITY), None);
+    assert_eq!(node_from_f64(-1.0), None);
+    assert_eq!(node_from_f64(1.5), None);
+    assert_eq!(node_from_f64(MAX_SAFE_JS_INT + 2.0), None);
+    assert!(decode_hit_chain(&[1.0, f64::NAN]).is_none());
+    assert_eq!(decode_hit_chain(&[11.0, 10.0]), Some(vec![11, 10]));
+
+    let events = vec![
+        GestureProgramEvent::Lifecycle {
+            program_id: ProgramId(7),
+            node: 12,
+            property: Property::Translate,
+            kind: GestureEventKind::Ended,
+            committed_target: Some(Value::new(0.0, 300.0)),
+            committed: true,
+            velocity: [0.0, 420.0],
+        },
+        GestureProgramEvent::Present {
+            program_id: ProgramId(7),
+            node: 12,
+            property: Property::Translate,
+            value: Value::new(15.0, 80.0),
+        },
+        GestureProgramEvent::Haptic(HapticCue {
+            node: 12,
+            kind: HapticKind::Commit,
+        }),
+    ];
+    let mut encoded = Vec::new();
+    encode_program_events(&events, &mut encoded);
+    // 10 + 6 + 3 = 19 floats
+    assert_eq!(encoded.len(), 19);
+    assert_eq!(
+        &encoded[0..10],
+        &[1.0, 7.0, 12.0, 0.0, 2.0, 1.0, 0.0, 300.0, 0.0, 420.0]
+    );
+    assert_eq!(&encoded[10..16], &[2.0, 7.0, 12.0, 0.0, 15.0, 80.0]);
+    assert_eq!(&encoded[16..19], &[3.0, 12.0, 3.0]);
+    assert_eq!(
+        status_bitmask(&events),
+        STATUS_ACCEPTED | STATUS_HAS_EVENTS | STATUS_RELEASED
+    );
+}
+
+#[test]
+fn gesture_program_live_present_same_clock_catch_and_remove_detach() {
+    use exact_motion::gesture::{
+        GestureEventKind, GestureProgram, GestureProgramEvent, PointerPhase, PointerSample,
+    };
+
+    let mut m = Motion::new();
+    assert!(m.transitions(7, "translate -exact-spring(180, 12, 1)"));
+    m.observe(7, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0], None, 0.0)
+        .unwrap();
+    let pid = m
+        .register_gesture_program(GestureProgram::sheet_detents(
+            7,
+            Property::Translate,
+            vec![0.0, 300.0],
+            0.2,
+        ))
+        .unwrap();
+    assert_eq!(m.gesture_touch_action(7).as_css(), "pan-x pinch-zoom");
+
+    // Start a spring to y = 300 and lower it into self.playing at t = 0.05.
+    m.observe(7, [0.0, 300.0, 0.0, 0.0, 1.0, 0.0, 1.0], None, 0.05)
+        .unwrap();
+    let first_ops = lowered(&mut m, 0.05);
+    assert!(!first_ops.is_empty(), "spring should lower on observe");
+
+    // Catch mid-flight at t = 0.10, move, and release at t = 0.14.
+    m.gesture_pointer(
+        PointerSample::new(1, PointerPhase::Down, 50.0, 100.0, 0.10),
+        &[7],
+    )
+    .unwrap();
+    let began = m
+        .gesture_pointer(
+            PointerSample::new(1, PointerPhase::Move, 50.0, 110.0, 0.10),
+            &[],
+        )
+        .unwrap();
+    assert!(began.iter().any(|e| matches!(
+        e,
+        GestureProgramEvent::Present {
+            program_id,
+            node: 7,
+            property: Property::Translate,
+            ..
+        } if *program_id == pid
+    )));
+    // While held, m.lower skips held properties; Tag 2.0 Present carries live DOM values!
+    let ch = m
+        .gesture_pointer(
+            PointerSample::new(1, PointerPhase::Move, 50.0, 160.0, 0.12),
+            &[],
+        )
+        .unwrap();
+    assert!(ch
+        .iter()
+        .any(|e| matches!(e, GestureProgramEvent::Present { .. })));
+
+    let ended = m
+        .gesture_pointer(
+            PointerSample::new(1, PointerPhase::Up, 50.0, 160.0, 0.14),
+            &[],
+        )
+        .unwrap();
+    assert!(ended.iter().any(|e| matches!(
+        e,
+        GestureProgramEvent::Lifecycle {
+            kind: GestureEventKind::Ended,
+            committed_target: Some(_),
+            ..
+        }
+    )));
+    let release_ops = lowered(&mut m, 0.14);
+    assert!(
+        !release_ops.is_empty() && release_ops[0] == 1.0,
+        "releasing a GestureProgram hold must lower fresh spring frames even after prior self.playing entry"
+    );
+
+    // Start a second drag and remove(7) mid-gesture: node detaches cleanly without panicking.
+    m.gesture_pointer(
+        PointerSample::new(2, PointerPhase::Down, 50.0, 100.0, 0.30),
+        &[7],
+    )
+    .unwrap();
+    m.gesture_pointer(
+        PointerSample::new(2, PointerPhase::Move, 50.0, 120.0, 0.32),
+        &[],
+    )
+    .unwrap();
+    m.remove(7);
+    assert_eq!(m.gesture_touch_action(7).as_css(), "auto");
+    let post = m
+        .gesture_pointer(
+            PointerSample::new(2, PointerPhase::Move, 50.0, 150.0, 0.34),
+            &[],
+        )
+        .unwrap();
+    assert!(post.is_empty());
+}

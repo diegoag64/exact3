@@ -48,6 +48,8 @@ mod height_drag;
 pub use height_drag::HeightDragBinding;
 #[path = "flow_host.rs"]
 mod flow_host;
+#[path = "gesture_host.rs"]
+mod gesture_host;
 #[path = "layers.rs"]
 pub mod layers;
 #[path = "own.rs"]

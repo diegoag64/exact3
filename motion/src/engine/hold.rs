@@ -392,11 +392,37 @@ impl Engine {
         (self.links.end_hold)(self, token, now_s, end)
     }
 
+    /// Like [`Engine::end_hold`], using `fallback_spring` when the node has no
+    /// matching starting transition for `token.property` (LLP 1215.001 D2).
+    /// Honors session-scoped stillness (`is_still()`).
+    pub fn end_hold_with_fallback(
+        &mut self,
+        token: HoldToken,
+        now_s: f64,
+        end: HoldEnd,
+        fallback_spring: Option<crate::spring::SpringConfig>,
+    ) -> Result<bool, EngineError> {
+        if fallback_spring.is_none() {
+            return self.end_hold(token, now_s, end);
+        }
+        self.end_hold_with_fallback_inner(token, now_s, end, fallback_spring)
+    }
+
     pub(super) fn end_hold_full(
         &mut self,
         token: HoldToken,
         now_s: f64,
         end: HoldEnd,
+    ) -> Result<bool, EngineError> {
+        self.end_hold_with_fallback_inner(token, now_s, end, None)
+    }
+
+    fn end_hold_with_fallback_inner(
+        &mut self,
+        token: HoldToken,
+        now_s: f64,
+        end: HoldEnd,
+        fallback_spring: Option<crate::spring::SpringConfig>,
     ) -> Result<bool, EngineError> {
         if !self.has_hold(token) {
             return Ok(false);
@@ -411,16 +437,27 @@ impl Engine {
         let key = (token.node, token.property);
         let slot = self.slots.get_mut(&key).expect("live hold");
         let from = slot.presented();
-        let declaration = self
-            .transitions
-            .get(&token.node)
-            .and_then(|transitions| transitions.matching(token.property))
-            .filter(|transition| transition.starts())
-            .filter(|transition| {
-                from != slot.target
-                    || (velocity != Value::ZERO
-                        && matches!(transition.timing, TimingFunction::Spring(_)))
-            });
+        let fallback_decl = fallback_spring.map(|cfg| {
+            crate::transition::Transition::new(
+                crate::transition::TransitionProperty::All,
+                0.0,
+                TimingFunction::Spring(cfg),
+            )
+        });
+        let declaration = if self.still {
+            None
+        } else {
+            self.transitions
+                .get(&token.node)
+                .and_then(|transitions| transitions.matching(token.property))
+                .filter(|transition| transition.starts())
+                .or(fallback_decl.as_ref())
+                .filter(|transition| {
+                    from != slot.target
+                        || (velocity != Value::ZERO
+                            && matches!(transition.timing, TimingFunction::Spring(_)))
+                })
+        };
         // Do not use observe: its unchanged-target fast path deliberately
         // suppresses redundant commits, whereas this is a presentation release.
         // A fling keeps its release instant; a cancel or a release at rest
