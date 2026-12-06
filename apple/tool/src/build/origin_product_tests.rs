@@ -263,8 +263,8 @@ fn check_origin_of(product: &Product, source: &Path, expected_open: &str) -> Res
         check_map("notebook", &retained.concat(), Some(&envelope)),
         "notebook: 0 live _exact_origin_view_identifiers entries",
     );
-    let contract::PortCompiled::Collection(compiled) =
-        contract::compile_path_ported(source).map_err(|error| error.to_string())?
+    let contract::PortCompiled::Collection(compiled) = contract::compile_path_ported(source)
+        .map_err(|errors| contract::format_compile_errors(&errors))?
     else {
         return Err("Notebook must compile to a collection envelope".into());
     };

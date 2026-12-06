@@ -207,8 +207,8 @@ fn build_at(
             _ => origin::Target::Standalone(app_dir, compile_only),
         };
         let (compiled, selected) =
-            origin::compile_for_build(source, target, qualify_origin, |e| {
-                Failure::finding(format!("app compilation refused: {e}"), &fix)
+            origin::compile_for_build(source, target, qualify_origin, |errors| {
+                Failure::compilation_refusals(errors, &fix)
             })?;
         if qualify_origin && selected.is_none() {
             return Err("origin qualification requires a collection envelope".into());

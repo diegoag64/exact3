@@ -147,7 +147,7 @@ fn the_origin_registry_selects_geometry_used_only_by_a_write_argument() -> Resul
         &source,
         origin::Target::Standalone(&app.0, false),
         true,
-        |error| error.to_string().into(),
+        |errors| contract::format_compile_errors(&errors).into(),
     )?;
     let selected = selected.ok_or("the fixture must admit the origin collection")?;
     let inner = plan.encode();
@@ -179,7 +179,7 @@ fn the_origin_registry_selects_a_clock_used_only_by_a_write_argument() -> Result
             &app.source(),
             origin::Target::Standalone(&app.0, false),
             true,
-            |error| error.to_string().into(),
+            |errors| contract::format_compile_errors(&errors).into(),
         )?;
         let selected = selected.ok_or("the fixture must admit the origin collection")?;
         let ((header, _), _) = crate::selection::swift_origin_registry(&selected.envelope)?;
@@ -260,7 +260,7 @@ fn a_collection_declaration_in_a_string_leaves_the_plan_ordinary() {
     let (selected, selected_map) = origin::compile(
         &source,
         origin::Target::Standalone(&app.0, false),
-        |error| error.to_string().into(),
+        |errors| contract::format_compile_errors(&errors).into(),
     )
     .unwrap();
     let bytes = ordinary.encode();
@@ -376,9 +376,10 @@ fn the_compiler_refuses_a_second_collection_before_apple_selection() {
         ),
     );
     let source = app.source();
-    let Err(error) = contract::compile_path_ported(&source) else {
+    let Err(errors) = contract::compile_path_ported(&source) else {
         panic!("the compiler must refuse a second collection");
     };
+    let error = &errors[0];
     assert_eq!(error.id, "type-collection-count");
     assert_eq!(error.file.as_deref(), Some(source.as_path()));
     assert_eq!((error.span.line, error.span.col), (6, 1));
@@ -393,7 +394,7 @@ fn the_compiler_refuses_a_second_collection_before_apple_selection() {
 }
 
 #[test]
-fn an_ios_build_refuses_the_reached_package_at_its_authored_use() {
+fn an_ios_build_refuses_the_reached_package_at_its_manifest_entry() {
     let app = App::new(
         "module-target",
         include_str!(
@@ -401,6 +402,19 @@ fn an_ios_build_refuses_the_reached_package_at_its_authored_use() {
         ),
     );
     let source = app.source();
+    let plan = contract::compile_path(&source).unwrap();
+    let packages: Vec<_> = plan.package_extensions().into_values().collect();
+    fs::write(
+        app.0.join("app.json"),
+        serde_json::json!({
+            "app": {"id": "example.desktop", "name": "Desktop"},
+            "host": {"linux": {}},
+            "packages": packages,
+            "grants": ["desktop.shell"],
+        })
+        .to_string(),
+    )
+    .unwrap();
     assert!(matches!(
         contract::compile_path_ported(&source),
         Ok(contract::PortCompiled::Ordinary(..))
@@ -417,7 +431,8 @@ fn an_ios_build_refuses_the_reached_package_at_its_authored_use() {
         .unwrap_err()
         .to_string();
         assert!(
-            error.contains("app.contract:1:")
+            error.contains("app.json:0:0")
+                && error.contains("/packages/0")
                 && error.contains("contract-module-target-unsupported")
                 && error.contains("/desktop-shell`"),
             "{error}"
@@ -548,6 +563,32 @@ fn a_timer_without_an_elapsed_read_selects_the_clocked_opener() -> Result<()> {
         "exact_origin_view_open_wall"
     );
     Ok(())
+}
+
+#[test]
+fn an_ios_build_requires_microphone_usage_even_with_a_web_only_manifest() {
+    let app = App::new(
+        "web-microphone",
+        include_str!("../../../../contract/cli/tests/fixtures/preflight/recorder.contract"),
+    );
+    let source = app.source();
+    let plan = contract::compile_path(&source).unwrap();
+    let packages: Vec<_> = plan.package_extensions().into_values().collect();
+    let manifest = serde_json::json!({
+        "app": {"id": "example.audio", "name": "Audio"},
+        "host": {"web": {}},
+        "packages": packages,
+        "grants": ["media.microphone"],
+    });
+    fs::write(app.0.join("app.json"), manifest.to_string()).unwrap();
+    let error = build_preparing(OPTIONS, &source, no_catalogue)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("manifest-usage-description-missing")
+            && error.contains("/apple/permissions/NSMicrophoneUsageDescription"),
+        "{error}"
+    );
 }
 
 #[test]

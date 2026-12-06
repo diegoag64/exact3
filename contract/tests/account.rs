@@ -486,13 +486,23 @@ fn missing_auth_in_an_import_names_the_imported_resource() {
     )
     .unwrap();
     let imported_path = imported.canonicalize().unwrap();
-    let refusal = compile_path_ported(&app.source()).err().unwrap();
+    let refusal = compile_path_ported(&app.source())
+        .err()
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
     assert_eq!(refusal.id, "app-auth-required");
     assert_eq!(refusal.file.as_deref(), Some(imported_path.as_path()));
     assert_eq!(refusal.span.line, 4);
 
     std::fs::write(app.0.join("app.json"), MANIFEST).unwrap();
-    let refusal = compile_path_ported(&app.source()).err().unwrap();
+    let refusal = compile_path_ported(&app.source())
+        .err()
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
     assert_eq!(refusal.id, "type-child-resource");
     std::fs::remove_file(app.0.join("app.json")).unwrap();
 
@@ -506,7 +516,12 @@ fn missing_auth_in_an_import_names_the_imported_resource() {
         "shape Account\n  state: string\nmembers App\n  resource account = exactAccount() as shape Account\n",
     )
     .unwrap();
-    let refusal = compile_path_ported(&app.source()).err().unwrap();
+    let refusal = compile_path_ported(&app.source())
+        .err()
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
     assert_eq!(refusal.id, "app-auth-required", "{refusal}");
     assert_eq!(refusal.file.as_deref(), Some(imported_path.as_path()));
     assert_eq!(refusal.span.line, 4);
@@ -618,7 +633,12 @@ component Child
     let source = mutate(source, "Child(exactSignIn=mark)", "Child(onSignIn=mark)");
     let source = mutate(&source, "exactSignIn: action", "onSignIn: action");
     let app = App::new("unbound-statement", &source, None);
-    let refused = compile_path_ported(&app.source()).err().unwrap();
+    let refused = compile_path_ported(&app.source())
+        .err()
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
     assert_eq!(refused.id, "type-account-send");
     assert!(refused.message.contains("send attempt = exactSignIn()"));
 }
@@ -635,7 +655,12 @@ fn account_sources_alone_still_require_the_auth_manifest() {
         };
         let source = format!("shape Account\n  state: string\nshape Outcome\n  ok: bool\ncomponent App\n{declaration}  view\n    text \"Hello\"\n");
         let app = App::new(name, &source, None);
-        let refused = compile_path_ported(&app.source()).err().unwrap();
+        let refused = compile_path_ported(&app.source())
+            .err()
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
         assert_eq!(refused.id, "app-auth-required");
         assert!(refused.message.contains(name), "{refused:?}");
         assert_eq!(

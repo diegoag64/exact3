@@ -81,6 +81,7 @@ grow = [
   [64, "Add opt-in .well-known/exact-agent.json static web sidecar emission and tests (LLP 1213.001 D3)."],
   [64, "Reconcile web ceiling after merging main and adding lazy composite virtualized list windows, slot scope retirement, and shape-matched DOM slot reuse."],
   [162, "Add E5 _context codec/session handling, static redirects in routes.json, standalone routeAdmit/routeGuardEnforce, auth-fence, Navigation API fallback, and cross-host difftests (LLP 1212 D4)."],
+  [50, "Admit selected package web providers, classify web account refusals, and publish atomic stages in web builds (LLP 1172.008)."],
 ]
 
 [[piece]]
@@ -171,6 +172,7 @@ grow = [
   [9, "Add test-only Product::as_flat helper in apple/origin for feature-independent flat startup tests."],
   [104, "Build image-capable core Apple products without companion archives, expose core snapshot image lookups, and wire core viewport/native/back-guard entries."],
   [1, "Emit exact_session_dismiss_modal link alias in captured_inputs.rs."],
+  [17, "Apple builds admit the selected package declarations and the whole entry graph before publication."],
 ]
 
 [[piece]]
@@ -199,6 +201,7 @@ grow = [
     [143, "Held edits prove their node and keep their own selection, replay cites mounts by the rebuilt plan, and argument edits replay as their splice."],
     [167, "Merge with main: the held-edit and lookup growth and main's session-path growth both used the base's 246 unused lines; this lane's part is 167."],
     [97, "Merge with main: thread CompileMode through startup::prepare and PreparedCollection::compile_in, and reconcile the base slack spent by both branches."],
+    [37, "Admit selected package declarations and verify manifest provider entries in session/src/edit.rs, session/src/lookup.rs, and session/src/origin_tests/manifest.rs (LLP 1172.008)."],
 ]
 
 [[piece]]
