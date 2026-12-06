@@ -153,6 +153,7 @@ grow = [
   [30, "Clip image views to painted corner geometry and match partial-shape children during virtualized row reuse."],
   [254, "Add launch-set HTTP preloading in apple/transport, cross-revision view/layer pooling, and per-container stacking prefix/suffix ordering."],
   [21, "Transform sibling Paint CALayer in lockstep with UIView in ExactGestureBridge (LLP 1215.002)."],
+  [8, "Feed view-center-relative coordinates and guard multitouch lift transitions in GestureBridge (LLP 1215.002)."],
 ]
 
 [[piece]]

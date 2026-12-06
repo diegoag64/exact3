@@ -140,27 +140,35 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     var latestTime = CACurrentMediaTime()
     for touch in touches {
       let id = touchId(for: touch)
-      let pt = touch.location(in: window)
+      let winPt = touch.location(in: window)
+      let pt: CGPoint
+      if let view, let parent = view.superview {
+        let p = touch.location(in: parent)
+        pt = CGPoint(x: p.x - view.center.x, y: p.y - view.center.y)
+      } else {
+        pt = winPt
+      }
       latestTime = touch.timestamp
-      let (leading, trailing) = phase == 0 ? edgeDistances(for: pt) : (.infinity, .infinity)
+      let (leading, trailing) = phase == 0 ? edgeDistances(for: winPt) : (.infinity, .infinity)
       let nextState = hit.withUnsafeBufferPointer {
         exact_gesture_step_pointer(
           raw, id, phase, Double(pt.x), Double(pt.y), touch.timestamp, leading, trailing,
           phase == 0 ? $0.baseAddress : nil, phase == 0 ? $0.count : 0)
       }
-      applyState(nextState)
       if phase >= 2 { touchIds.removeValue(forKey: ObjectIdentifier(touch)) }
+      applyState(nextState, phase: phase)
     }
     if phase >= 2 && touchIds.isEmpty && state == .possible { state = .failed }
     applyTransform(now: latestTime)
     drainHaptics(raw)
   }
 
-  private func applyState(_ code: UInt32) {
+  private func applyState(_ code: UInt32, phase: UInt32) {
     switch code {
     case 1 where state == .possible: state = .began
     case 2 where state == .began || state == .changed: state = .changed
-    case 3, 4:
+    case 3,
+      4 where touchIds.isEmpty || phase == 3:
       if state == .began || state == .changed {
         state = code == 3 ? .ended : .cancelled
       } else if state == .possible {
