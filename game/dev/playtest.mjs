@@ -71,6 +71,8 @@ export async function runLiveRequest({ url, token = '', request, customHook = fa
       json: {
         ok: false,
         refused: 'unsupported_in_live_mode',
+        phase: 'validate',
+        may_have_applied: false,
         message: `op '${request?.op ?? ''}' is headless-only; fix: run with --bin or wire game.playtest`,
       },
     };

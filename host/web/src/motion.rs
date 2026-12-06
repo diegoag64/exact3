@@ -19,8 +19,8 @@
 use exact_kernel::motion::{motion_node, targets, transitions, MotionSync};
 use exact_kernel::{CommitReceipt, Kernel, NodeKey, ViewId};
 use exact_motion::{
-    Change, Engine, EngineError, HoldEnd, HoldStart, HoldToken, Property, SpringDescriptor,
-    TransformHold, Value,
+    Change, Engine, EngineError, HoldEnd, HoldStart, HoldToken, LayoutCause, Property,
+    SpringDescriptor, TransformHold, Value,
 };
 use std::collections::BTreeMap;
 
@@ -139,6 +139,24 @@ pub trait Motion {
     fn commit(&mut self, kernel: &Kernel, receipts: &[CommitReceipt], now: f64) -> Vec<Lowered>;
     /// Lower what changed at the current clock.
     fn lower_current(&mut self, kernel: &Kernel) -> Vec<Lowered>;
+    /// Mark whether `view` is visible on screen for offscreen infinite-animation culling (`LLP 1214.001` D1).
+    fn set_visible(&mut self, kernel: &Kernel, view: ViewId, visible: bool);
+    /// Whether `view` is currently marked visible (defaults to `true`).
+    fn is_visible(&self, kernel: &Kernel, view: ViewId) -> bool;
+    /// Enable or disable session-scoped reduced-motion stillness (`LLP 1214.001` D3).
+    fn set_still(&mut self, still: bool);
+    /// Whether session-scoped reduced-motion stillness is active.
+    fn is_still(&self) -> bool;
+    /// Observe a target change with an explicit [`LayoutCause`] and lower any resulting spring updates (`LLP 1214.001` D2).
+    fn observe_layout_cause(
+        &mut self,
+        kernel: &Kernel,
+        view: ViewId,
+        property: Property,
+        value: Value,
+        cause: LayoutCause,
+        now: f64,
+    ) -> Result<Vec<Lowered>, EngineError>;
 }
 
 impl dyn Motion + '_ {
@@ -259,6 +277,31 @@ impl Motion for Still {
 
     fn lower_current(&mut self, _: &Kernel) -> Vec<Lowered> {
         Vec::new()
+    }
+
+    fn set_visible(&mut self, _: &Kernel, _: ViewId, _: bool) {}
+
+    fn is_visible(&self, _: &Kernel, _: ViewId) -> bool {
+        true
+    }
+
+    fn set_still(&mut self, _: bool) {}
+
+    fn is_still(&self) -> bool {
+        false
+    }
+
+    fn observe_layout_cause(
+        &mut self,
+        _: &Kernel,
+        _: ViewId,
+        _: Property,
+        _: Value,
+        _: LayoutCause,
+        now: f64,
+    ) -> Result<Vec<Lowered>, EngineError> {
+        self.now = self.now.max(now);
+        Ok(Vec::new())
     }
 }
 
@@ -636,6 +679,52 @@ impl Motion for Springs {
         }
         out
     }
+
+    fn set_visible(&mut self, kernel: &Kernel, view: ViewId, visible: bool) {
+        if let Some(node) = kernel.node(view) {
+            self.engine.set_visible(motion_node(node.key), visible);
+        }
+    }
+
+    fn is_visible(&self, kernel: &Kernel, view: ViewId) -> bool {
+        kernel
+            .node(view)
+            .map_or(true, |node| self.engine.is_visible(motion_node(node.key)))
+    }
+
+    fn set_still(&mut self, still: bool) {
+        self.engine.set_still(still);
+    }
+
+    fn is_still(&self) -> bool {
+        self.engine.is_still()
+    }
+
+    fn observe_layout_cause(
+        &mut self,
+        kernel: &Kernel,
+        view: ViewId,
+        property: Property,
+        value: Value,
+        cause: LayoutCause,
+        now: f64,
+    ) -> Result<Vec<Lowered>, EngineError> {
+        let now = now.max(self.engine.now());
+        self.engine.advance(now)?;
+        let Some(node) = kernel.node(view) else {
+            return Ok(Vec::new());
+        };
+        self.engine.observe_with_cause(
+            Change {
+                node: motion_node(node.key),
+                property,
+                value,
+                velocity: None,
+            },
+            cause,
+        )?;
+        Ok(self.lower_current(kernel))
+    }
 }
 
 // Native projection uses f32 CSS lengths. Reject malformed external positions
@@ -742,5 +831,43 @@ mod tests {
             66,
             "same-clock rebegin/release with a new velocity compiles once"
         );
+    }
+
+    #[test]
+    fn visibility_stillness_and_environment_layout_cause_wiring() {
+        crate::link::link_for_tests();
+        let source = "component App\n  view\n    column\n      text \"Box\" testId=\"box\" transition=\"translate -exact-spring(180, 12, 1)\"\n";
+        let plan = contract::compile(source).unwrap().encode();
+        let (mut host, _) = crate::Host::boot(&plan, NoData, Default::default(), "/").unwrap();
+        let (other, _) = crate::Host::boot(&plan, NoData, Default::default(), "/").unwrap();
+        let kernel = host.runner().kernel();
+        let view = kernel
+            .node_by_key(kernel.find_by_test_id("box")[0])
+            .unwrap()
+            .id;
+
+        // Environment layout shift snaps cleanly without compiling spring keyframes.
+        let batch = host
+            .observe_layout_cause(
+                view,
+                Property::Translate,
+                Value::new(120.0, 0.0),
+                LayoutCause::Environment,
+                100.0,
+            )
+            .unwrap();
+        assert!(!batch.contains("\"op\":\"animate\""));
+        assert_eq!(host.springs().frame_compilations(), 0);
+
+        // Visibility and session-scoped stillness stay isolated to this host.
+        assert!(host.is_view_visible(view));
+        host.set_view_visible(view, false);
+        assert!(!host.is_view_visible(view));
+        host.set_view_visible(view, true);
+        assert!(host.is_view_visible(view));
+
+        host.set_motion_still(true);
+        assert!(host.is_motion_still());
+        assert!(!other.is_motion_still());
     }
 }

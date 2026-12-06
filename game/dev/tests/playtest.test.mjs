@@ -51,6 +51,8 @@ describe('playtest CLI & live dev-host hook (LLP 1183.027)', () => {
     expect(refused.status).toBe(400);
     expect(refused.json.ok).toBe(false);
     expect(refused.json.refused).toBe('unsupported_in_live_mode');
+    expect(refused.json.phase).toBe('validate');
+    expect(refused.json.may_have_applied).toBe(false);
   });
 
   test('serve.mjs /tune/playtest requires X-Tune-Token (auth enforced)', async () => {

@@ -37,7 +37,28 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
   };
   // Each registered node's last facts: its transition text and targets, and
   // the authored inline style while motion-glue holds it (`authored`).
-  const nodes = new Map(), authored = new Map(), holds = new Map();
+  const nodes = new Map(), authored = new Map(), holds = new Map(), observedEls = new Map();
+  const visObserver = typeof IntersectionObserver === 'function' && w.m_set_visible
+    ? new IntersectionObserver(entries => {
+        for (const e of entries) {
+          const id = observedEls.get(e.target);
+          if (id != null) w.m_set_visible(id, e.isIntersecting ? 1 : 0);
+        }
+      })
+    : null;
+  const watchVis = id => {
+    if (!visObserver) return;
+    const el = views.get(id);
+    if (!el || observedEls.has(el)) return;
+    observedEls.set(el, id);
+    visObserver.observe(el);
+  };
+  const unwatchVis = id => {
+    if (!visObserver) return;
+    const el = views.get(id);
+    if (el && observedEls.delete(el)) visObserver.unobserve(el);
+    else for (const [k, v] of observedEls) if (v === id) { observedEls.delete(k); visObserver.unobserve(k); }
+  };
   const held = view => [...holds.values()].includes(view);
   const ended = serial => { const view = holds.get(serial); holds.delete(serial); if (!held(view)) authored.delete(view); };
   // `[translate, scale, rotate, opacity, transition, velocity]` as the plan binds them:
@@ -45,9 +66,9 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
   // `space::translate`), rotate degrees; a value the row refuses is the
   // row's initial one.
   const num = (v, d) => { const n = typeof v === 'number' ? v : parseFloat(v); return Number.isFinite(n) ? n : d; };
-  const observe = (id, [tr, scale, rotate, opacity, transition, velocity]) => {
+  const observe = (id, [tr, scale, rotate, opacity, transition, velocity], cause) => {
     let n = nodes.get(id);
-    if (!n) nodes.set(id, n = {});
+    if (!n) { nodes.set(id, n = {}); watchVis(id); }
     const parts = typeof tr === 'string' ? tr.trim().split(/\s+/) : [];
     const axis = p => p.endsWith('%') ? [0, num(p.slice(0, -1), 0)] : [num(p, 0), 0];
     const [[x, px], [y, py]] = [axis(parts[0] ?? '0'), axis(parts[1] ?? '0')];
@@ -57,7 +78,10 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
     const cleared = velocity == null || typeof velocity === 'string' && (!velocity.trim() || velocity.trim().toLowerCase() === 'unset');
     if (!cleared && !supplied && n.velocity !== velocity) say(`motion: -exact-translate-velocity ${JSON.stringify(velocity)} refused`);
     n.velocity = velocity;
-    if (!w.m_observe(id, x, y, px, py, num(scale, 1), num(rotate, 0), num(opacity, 1), supplied ? 1 : 0, supplied ? speed[0] : 0, supplied ? speed[1] : 0, now() / 1000)) say(`motion: targets for #${id} refused`);
+    const ok = cause === 'environment' && w.m_observe_cause
+      ? w.m_observe_cause(id, x, y, px, py, num(scale, 1), num(rotate, 0), num(opacity, 1), supplied ? 1 : 0, supplied ? speed[0] : 0, supplied ? speed[1] : 0, 1, now() / 1000)
+      : w.m_observe(id, x, y, px, py, num(scale, 1), num(rotate, 0), num(opacity, 1), supplied ? 1 : 0, supplied ? speed[0] : 0, supplied ? speed[1] : 0, now() / 1000);
+    if (!ok) say(`motion: targets for #${id} refused`);
   };
   const ops = list => ({ ops: list, timers: false });
   const applyBatch = batch => {
@@ -190,6 +214,8 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
   return {
     api, request, now,
     observe,
+    setVisible(id, visible) { w.m_set_visible?.(id, visible ? 1 : 0); },
+    setStill(still) { w.m_set_still?.(still ? 1 : 0); },
     // After each commit's tree: lower what it changed, then retire what no
     // longer qualifies (glue.js `applyBatch`'s tail).
     flush() { A.before(); reconcileHeights(); applyBatch(ops([...T.reconcile(), ...lower()])); api.commit(); api.followTimelines(); A.reconcile(); },
@@ -202,7 +228,7 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
       api.attachHeightDrag(el, id, (t, g) => el.addEventListener(t, g));
       reconcileHeights();
     },
-    gone(id) { T.gone(id); A.gone(id); if (handles.delete(id) | heights.delete(id)) reconcileHeights(); nodes.delete(id); authored.delete(id); for (const [k, v] of holds) if (v === id) holds.delete(k); w.m_remove(id); api.destroy(id); },
+    gone(id) { unwatchVis(id); T.gone(id); A.gone(id); if (handles.delete(id) | heights.delete(id)) reconcileHeights(); nodes.delete(id); authored.delete(id); for (const [k, v] of holds) if (v === id) holds.delete(k); w.m_remove(id); api.destroy(id); },
     swipe(el) { if (el.$swiping) return; el.$swiping = true; const id = viewId(el); api.attachSwipe(el, id, (t, g) => el.addEventListener(t, g)); }, // once for `swiperight` and `swipeleft` both
     pan: { sample: (id, x, y, t, first) => w.m_pan_sample(id, first ? 1 : 0, x, y, t), velocity: (id, t) => (w.m_pan_release(id, t), [w.m_scratch(0), w.m_scratch(1)]) },
   };

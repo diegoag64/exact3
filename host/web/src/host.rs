@@ -448,6 +448,50 @@ impl<D: DataSource> Host<D> {
         self.springs.as_ref()
     }
 
+    /// Marks whether `view` is visible on screen for offscreen animation culling (`LLP 1214.001` D1).
+    pub fn set_view_visible(&mut self, view: ViewId, visible: bool) {
+        self.springs
+            .set_visible(self.runner.kernel(), view, visible);
+    }
+
+    /// Whether `view` is currently marked visible on this host.
+    pub fn is_view_visible(&self, view: ViewId) -> bool {
+        self.springs.is_visible(self.runner.kernel(), view)
+    }
+
+    /// Sets session-scoped reduced-motion stillness on this host (`LLP 1214.001` D3).
+    pub fn set_motion_still(&mut self, still: bool) {
+        self.springs.set_still(still);
+    }
+
+    /// Whether session-scoped reduced-motion stillness is active on this host.
+    pub fn is_motion_still(&self) -> bool {
+        self.springs.is_still()
+    }
+
+    /// Observes a target change on `view` with an explicit [`exact_motion::LayoutCause`]
+    /// and returns the serialized DOM batch for any lowered spring updates (`LLP 1214.001` D2).
+    pub fn observe_layout_cause(
+        &mut self,
+        view: ViewId,
+        property: Property,
+        value: exact_motion::Value,
+        cause: exact_motion::LayoutCause,
+        now_ms: f64,
+    ) -> Result<String, EngineError> {
+        let lowered = self.springs.observe_layout_cause(
+            self.runner.kernel(),
+            view,
+            property,
+            value,
+            cause,
+            now_ms / 1000.0,
+        )?;
+        let mut batch = Batch::new();
+        Self::emit_lowered(&mut batch, lowered);
+        Ok(self.finish(batch, None))
+    }
+
     /// Register the one numeric-height trial owner (or clear it). Registration
     /// adopts the current authored target without animating from an invented
     /// zero height. Invalid replacement preserves the previous hold and clock.

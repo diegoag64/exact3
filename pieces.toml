@@ -470,6 +470,7 @@ grow = [
     [117, "Pin native Vulkan and Metal manifests through Wharf and system admission, and test unpinned and extended manifest refusals."],
     [500, "Mount Drift and Grey Box on a host-owned surface: the session's native surface parts, the renderer's stated target format, the queue's pausing reading, timestamp-ordered partial ledger admission, and the outbox's in-place drain (LLP 1187.000)."],
     [5, "Expose reset_input, drag, and --gesture-id in game/dev/playtest.mjs (LLP 1214.000)."],
+    [2, "Add phase and may_have_applied to live playtest refusal envelope (LLP 1214.000)."],
 ]
 
 [[piece]]
