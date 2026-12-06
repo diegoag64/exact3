@@ -10,6 +10,7 @@ import UIKit.UIGestureRecognizerSubclass
 final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate {
   private var session: UnsafeMutableRawPointer?
   private let nodeId: UInt64
+  let dsl: String
   private var primaryGestureId: UInt32 = 1
   private var touchIds: [ObjectIdentifier: UInt32] = [:]
   private var nextTouchId: UInt32 = 1
@@ -20,6 +21,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
 
   init(nodeId: UInt64, dsl: String) {
     self.nodeId = nodeId
+    self.dsl = dsl
     super.init(target: nil, action: nil)
     let raw = exact_gesture_session_create()
     self.session = raw
@@ -32,6 +34,25 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     }
     self.delegate = self
     self.cancelsTouchesInView = false
+  }
+
+  static func sync(_ view: UIView, nodeId: UInt64, dsl: String?) {
+    let existing = (view.gestureRecognizers ?? []).compactMap { $0 as? ExactGestureBridge }
+    if let dsl, existing.count == 1, existing[0].nodeId == nodeId, existing[0].dsl == dsl {
+      return
+    }
+    detach(view)
+    if let dsl {
+      view.addGestureRecognizer(ExactGestureBridge(nodeId: nodeId, dsl: dsl))
+    }
+  }
+
+  static func detach(_ view: UIView) {
+    for recognizer in view.gestureRecognizers ?? [] {
+      guard let bridge = recognizer as? ExactGestureBridge else { continue }
+      bridge.close()
+      view.removeGestureRecognizer(bridge)
+    }
   }
 
   func close() {

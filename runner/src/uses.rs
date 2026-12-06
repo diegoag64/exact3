@@ -387,7 +387,12 @@ pub fn uses(plan: &Plan) -> Uses {
                     }
                 }
                 Some(PropId::ListStyle) => uses = uses.with(Capability::GroupedLists),
-                Some(PropId::Dataset) => uses = uses.with(Capability::Dataset),
+                Some(PropId::Dataset) => {
+                    uses = uses.with(Capability::Dataset);
+                    if can_be(&binding, &|v| v == "exact-gesture") {
+                        uses = uses.with(Capability::Motion);
+                    }
+                }
                 Some(PropId::AccessibilityControls) => uses = uses.with(Capability::Tabs),
                 Some(PropId::Tip) if can_be(&binding, &|v| !v.is_empty()) => {
                     uses = uses.with(Capability::Tips);

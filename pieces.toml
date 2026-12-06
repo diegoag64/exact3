@@ -126,6 +126,7 @@ grow = [
   [334, "Forward UIKit scene suspension to exact_world_set_suspended, drain refusals reentrancy-safely before closing, preserve each distinct refused save aside with nonblocking lock acquisition, resolve self-packaged worlds, and compile-link-mount Plant Life's generated world table per LLP 1187.000."],
   [6, "Implement FrameExecutor generation-end hooks on HeadlessPacer after merging surface-scoped FrameExecutor trait updates."],
   [114, "Merge of main: this lane's checked origin open and its inline tests took 117 of the base's spare lines, which main's rows also took; the merge drops 3 lines of parent preparation"],
+  [38, "Add SessionView syncGestureBridge and detachGestureBridge lifecycle hooks (LLP 1215.002)."],
 ]
 
 [[piece]]
@@ -835,6 +836,7 @@ ceiling = 900
 grow = [
   [38, "Count production Java sources in android/session under the piece-table Java extension rule."],
   [381, "Add opt-in Android hybrid gesture session and Java 8 ExactGestureBridge (LLP 1215.002)."],
+  [268, "Expose feature-gated JNI gesture session entries and Java 8 ExactGestureBridge native bindings (LLP 1215.002)."],
 ]
 
 [[piece]]

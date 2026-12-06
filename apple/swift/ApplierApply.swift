@@ -635,6 +635,7 @@ extension SessionView {
     accessCustom.remove(id)
     if let view = views[id] {
       containerAccess.remove(ObjectIdentifier(view))
+      detachGestureBridge(id)
       worked("removed", id)
     }
     #if SCROLL && VIEWPORT

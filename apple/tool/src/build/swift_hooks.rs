@@ -251,6 +251,17 @@ impl SwiftHooks {
         if !self.heading {
             out.push_str("  @inline(__always) func headingFont(_ id: UInt32) -> UIFont? { nil }\n");
         }
+        if self.gestures {
+            out.push_str("  @MainActor func syncGestureBridge(_ id: UInt32, dsl: String?) { if let view = views[id] { ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl) } }\n");
+            out.push_str("  @MainActor func detachGestureBridge(_ id: UInt32) { if let view = views[id] { ExactGestureBridge.detach(view) } }\n");
+            out.push_str("  @MainActor func detachAllGestureBridges() { views.values.forEach { ExactGestureBridge.detach($0) } }\n");
+        } else {
+            out.push_str(
+                "  @inline(__always) func syncGestureBridge(_ id: UInt32, dsl: String?) {}\n",
+            );
+            out.push_str("  @inline(__always) func detachGestureBridge(_ id: UInt32) {}\n");
+            out.push_str("  @inline(__always) func detachAllGestureBridges() {}\n");
+        }
         self.emit_feature_hooks(out);
         self.emit_acceptance_hooks(out);
         out.push_str("}\n");
@@ -932,6 +943,8 @@ mod tests {
         let mut plain = String::new();
         SwiftHooks::default().emit(&mut plain);
         assert!(plain.contains("@inline(__always) func attachGestureBridge("));
+        assert!(plain.contains("@inline(__always) func syncGestureBridge("));
+        assert!(plain.contains("@inline(__always) func detachAllGestureBridges() {}"));
         assert!(!plain.contains("ExactGestureBridge"));
 
         let mut wired = String::new();
@@ -941,6 +954,8 @@ mod tests {
         }
         .emit(&mut wired);
         assert!(wired.contains("ExactGestureBridge(nodeId: nodeId, dsl: dsl)"));
+        assert!(wired.contains("ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl)"));
+        assert!(wired.contains("ExactGestureBridge.detach(view)"));
         assert!(wired.contains("(bridge as? ExactGestureBridge)?.close()"));
     }
 }
