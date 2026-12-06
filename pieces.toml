@@ -284,6 +284,9 @@ grow = [
   [14, "Match whitespace-tolerant [ workspace ] boundaries and .git roots while admitting generated single-package target opt-out shims."],
   [1, "Require target opt-out shims to reference a checkout-owned path dependency under guard_root."],
   [139, "Reconcile loop headroom shared with main after merging origin/main."],
+  [1023, "Closed blocking command policy, scrubbed blocking environment, active Cargo configuration and alias-symlink receipt keying, transitive include tracking, per-workspace Cargo metadata target classification with normalized manifest paths, harness-scoped completion evidence, step-delimited Bun summaries, and post-merge defects/deadlines wiring (LLP 1172.025)."],
+  [6, "Normalize checkout-relative parent manifest segments during game workspace discovery (LLP 1172.025)."],
+  [9, "Verify canonical manifest resolution in Scope::cargo before granting the game/GPU blocking exemption (LLP 1172.025)."],
 ]
 
 [[piece]]
