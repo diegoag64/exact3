@@ -1273,3 +1273,4 @@
 {"command":"cargo test -p tui-log","seconds":0.3,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p tui-monitor","seconds":0.4,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-vim","seconds":0.3,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-js-ibex","seconds":7.032,"build_seconds":0.0,"evidence":"measured"}
