@@ -670,6 +670,55 @@ fn seeded_cross_host_push_missed_delta_action_and_cold_reconnect_replay_parity()
     let sub3 = hub.subscribe("main", None, None, 0);
     let phase3_bytes: Vec<u8> = sub3.catchup_frames.concat();
 
+    // Phase 4 (Web finite-stream atomicity fixtures):
+    // Build a replacement skeleton ("REPLACED_A") paired with (a) mismatched Done,
+    // (b) non-patchable container SlotDelta, and (c) truncated stream without Done.
+    let mut tpl_bad = ScreenTemplate::new("replay-bad", "Bad", digest);
+    tpl_bad.column(StyleSpec::default(), |col| {
+        col.slot_text("slot_a", StyleSpec::default(), "REPLACED_A");
+        col.slot_text("slot_b", StyleSpec::default(), "REPLACED_B");
+        col.button(StyleSpec::default(), "Act", "act_b");
+    });
+    let compiled_bad = tpl_bad.compile(2).unwrap();
+    let bad_init = exact_sdui_wire::encode_stream_frame(&encode_frame(
+        Profile::FirstParty,
+        &Frame::Init {
+            id: "replay-bad".into(),
+            title: "Bad".into(),
+            envelope_digest: digest,
+        },
+    ));
+    let bad_skel = exact_sdui_wire::encode_stream_frame(&compiled_bad.skeleton_bytes);
+    let bad_done_mismatch = exact_sdui_wire::encode_stream_frame(&encode_frame(
+        Profile::FirstParty,
+        &Frame::Done {
+            skeleton_id: compiled_bad.skeleton_id ^ 0xFF,
+        },
+    ));
+    let bad_delta_container = exact_sdui_wire::encode_stream_frame(&encode_frame(
+        Profile::FirstParty,
+        &Frame::SlotDelta {
+            skeleton_id: compiled_bad.skeleton_id,
+            seq: 1,
+            patches: vec![(0, ScalarValue::Str("ILLEGAL_COL".into()))],
+        },
+    ));
+    let good_done_bad_skel = exact_sdui_wire::encode_stream_frame(&encode_frame(
+        Profile::FirstParty,
+        &Frame::Done {
+            skeleton_id: compiled_bad.skeleton_id,
+        },
+    ));
+    let stream_bad_done: Vec<u8> = [bad_init.clone(), bad_skel.clone(), bad_done_mismatch].concat();
+    let stream_bad_delta: Vec<u8> = [
+        bad_init.clone(),
+        bad_skel.clone(),
+        bad_delta_container,
+        good_done_bad_skel,
+    ]
+    .concat();
+    let stream_truncated: Vec<u8> = [bad_init, bad_skel].concat();
+
     // Drive Rust RemoteRegion through all 3 phases and record visible values + resume cursor.
     let mut host = WidgetHost::new(923);
     let mut remote = RemoteRegion::new(SubArenaId(1), digest, [], ["act_b".to_string()]);
@@ -711,6 +760,9 @@ fn seeded_cross_host_push_missed_delta_action_and_cold_reconnect_replay_parity()
         "phase1": phase1_bytes,
         "phase2": phase2_action_bytes,
         "phase3": phase3_bytes,
+        "badDone": stream_bad_done,
+        "badDelta": stream_bad_delta,
+        "truncated": stream_truncated,
     });
     std::fs::write(p.join("replay.json"), serde_json::to_vec(&fx).unwrap()).unwrap();
 
@@ -846,6 +898,34 @@ await phase3Done;
 sub3.cancel();
 assertEq("phase3.texts", visibleTexts(), ["A0", "B2", "Act"]);
 assertEq("phase3.cursor", [String(root._x3state.pushEpoch), String(root._x3state.skeletonId), String(root._x3state.lastSeq)], [fx.epoch, fx.skelId, "3"]);
+
+// Phase 4: Web mountRemoteSurface finite streams MUST fail atomically on bad Done, bad SlotDelta,
+// and missing Done (truncated EOF) without mutating DOM, skeletonId, pushEpoch, or lastSeq!
+for (const [label, bytes, wantErr] of [
+  ["badDone", fx.badDone, "InvalidTag"],
+  ["badDelta", fx.badDelta, "InvalidTag"],
+  ["truncated", fx.truncated, "Truncated"],
+]) {
+  let err = "";
+  let reloadCall = 0;
+  const ctl4 = await mountRemoteSurface(root, "/api/init", {
+    ...opts,
+    fetch: async (url) => {
+      reloadCall++;
+      if (reloadCall === 1) return mkStreamRes(fx.phase3, fx.epoch);
+      return mkStreamRes(bytes, "77777");
+    },
+  });
+  try {
+    await ctl4.reload("/api/bad");
+  } catch (e) {
+    err = e.message;
+  }
+  ctl4.cancel();
+  assertEq(`phase4.${label}.err`, err, wantErr);
+  assertEq(`phase4.${label}.texts`, visibleTexts(), ["A0", "B2", "Act"]);
+  assertEq(`phase4.${label}.cursor`, [String(root._x3state.pushEpoch), String(root._x3state.skeletonId), String(root._x3state.lastSeq)], [fx.epoch, fx.skelId, "3"]);
+}
 console.log("REPLAY_OK");
 "##;
     let out = Command::new("node")

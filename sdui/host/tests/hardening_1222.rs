@@ -1240,3 +1240,50 @@ fn seeded_identical_remount_blessing_full_skeleton_replace_and_atomic_stream_hol
         exact_sdui_host_destroy(host);
     }
 }
+
+#[test]
+fn seeded_long_session_prunes_settled_core_outcomes_past_outcome_limit() {
+    let mut host = WidgetHost::new(1222_400);
+    // Tight cap: without `forget_settled_outcomes()` after ack/bless, turn 33 fails with
+    // `CoreVerdict::ResourceExhausted`.
+    host.session.limits().outcome_records = 32;
+    let frame = build_chart_and_event_widget(4001);
+    let mut region = WidgetRegion::new(SubArenaId(40), 1, 0x4001, "fb");
+    region
+        .mount_skeleton_frame(&mut host, &frame, SubArenaQuota::SANDBOXED_DEFAULT)
+        .unwrap();
+    host.acknowledge_and_bless(1, 0x4001);
+
+    // 200 live slider updates + 200 quiet identical remounts = 400+ turns >> 32 limit!
+    for i in 0..200 {
+        let v = 10.0 + ((i % 80) as f64);
+        region
+            .set_cell(&mut host, 0, ScalarValue::Number(v))
+            .unwrap();
+        host.acknowledge_committed_revision();
+        assert!(
+            host.session.outcomes().len() <= 1,
+            "settled journal outcomes leaked at live turn {i}: len={}",
+            host.session.outcomes().len()
+        );
+    }
+    for i in 0..200 {
+        let res = region
+            .remount_preserving(
+                &mut host,
+                1,
+                0x4001,
+                &frame,
+                "fb",
+                SubArenaQuota::SANDBOXED_DEFAULT,
+            )
+            .unwrap();
+        assert!(res.is_ok(), "quiet remount #{i} must not quarantine");
+        host.acknowledge_and_bless(1, 0x4001);
+        assert!(
+            host.session.outcomes().len() <= 1,
+            "settled journal outcomes leaked at quiet remount {i}: len={}",
+            host.session.outcomes().len()
+        );
+    }
+}

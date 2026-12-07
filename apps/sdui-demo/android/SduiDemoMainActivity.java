@@ -148,11 +148,34 @@ public final class SduiDemoMainActivity extends Activity {
             bridge.registerAction("refresh_feed");
             bridge.registerAction("toggle_unknown");
 
+            ExactSduiTreeView.ChartHostFactory leafVectorFactory = ctx -> {
+                final VectorChartView vec = new VectorChartView(ctx);
+                vec.setScrubEnabled(false);
+                return new ExactSduiTreeView.ChartHost() {
+                    @Override
+                    public android.view.View getView() {
+                        return vec;
+                    }
+
+                    @Override
+                    public void setVectorWire(byte[] wire) {
+                        vec.setVectorWire(wire);
+                    }
+
+                    @Override
+                    public void setScrubEnabled(boolean enabled) {
+                        vec.setScrubEnabled(enabled);
+                    }
+                };
+            };
+
             remoteTreeView = new ExactSduiTreeView(this, ExactSduiTreeView.Profile.FIRST_PARTY, bridge, 1);
+            remoteTreeView.setLeafVectorHostFactory(leafVectorFactory);
             remoteTreeView.registerIsland("NoteScratchpad", "scratch", this::buildNoteScratchpadIsland);
             remoteTreeView.setServerActionListener(this::triggerServerAction);
 
             mortgageTreeView = new ExactSduiTreeView(this, ExactSduiTreeView.Profile.SANDBOXED, bridge, 2);
+            mortgageTreeView.setLeafVectorHostFactory(leafVectorFactory);
             mortgageTreeView.setChartHostFactory(ctx -> {
                 LinearLayout box = new LinearLayout(ctx);
                 box.setOrientation(LinearLayout.VERTICAL);
@@ -181,6 +204,7 @@ public final class SduiDemoMainActivity extends Activity {
                 };
             });
             quizTreeView = new ExactSduiTreeView(this, ExactSduiTreeView.Profile.SANDBOXED, bridge, 3);
+            quizTreeView.setLeafVectorHostFactory(leafVectorFactory);
             quizTreeView.setWidgetEventListener((action, payloadJson) ->
                 statusView.setText("Verified WidgetEvent: " + action + " " + payloadJson)
             );

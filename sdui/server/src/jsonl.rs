@@ -1230,7 +1230,18 @@ impl JsonlCompiler {
                         None,
                     )
                 })?;
+                let label_bytes = lowered.encode_labels_wire().map_err(|_| {
+                    JsonlDiagnostic::new(
+                        line_no,
+                        op,
+                        "diagramKind",
+                        "BUDGET_EXCEEDED",
+                        "diagram labels exceeded wire bounds",
+                        None,
+                    )
+                })?;
                 attrs.push(NodeAttr::VectorScene(lowered.wire));
+                attrs.push(NodeAttr::DiagramSpec(label_bytes));
             }
         }
         if let Some(tbl_name) = obj.get("table").and_then(Value::as_str) {

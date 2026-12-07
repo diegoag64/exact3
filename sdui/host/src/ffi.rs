@@ -1106,3 +1106,58 @@ pub unsafe extern "C" fn exact_sdui_copy_arena_projected_scene_bin(
         SDUI_OK
     })
 }
+
+/// Lower a `<math>` or `<diagram>` leaf node inside `arena_id` (widget or remote) into a
+/// validated binary `SDV1` vector + positioned native text overlay scene (`LLP 1210.000` D6.1).
+///
+/// # Safety
+/// `host` and `out_len` must be valid; `out_ptr..out_ptr+out_cap` must be writable when `out_cap > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_sdui_copy_arena_leaf_scene(
+    host: *const ExactSduiHost,
+    arena_id: u32,
+    node_idx: u32,
+    font_size_pt: f32,
+    out_ptr: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    ffi_guard_i32(|| {
+        let (Some(h), Some(len_ref)) = (unsafe { host.as_ref() }, unsafe { out_len.as_mut() })
+        else {
+            return SDUI_ERR_INVALID_ARG;
+        };
+        let node = h
+            .widgets
+            .get(&arena_id)
+            .and_then(|w| w.nodes.get(node_idx as usize))
+            .or_else(|| {
+                h.remotes
+                    .get(&arena_id)
+                    .and_then(|r| r.nodes.get(node_idx as usize))
+            });
+        let Some(node) = node else {
+            return SDUI_ERR_INVALID_ARG;
+        };
+        let bytes = match crate::leaf_scene::lower_node_leaf_scene(node, font_size_pt) {
+            Ok(b) => b,
+            Err(e) => {
+                *len_ref = 0;
+                return wire_err_code(e);
+            }
+        };
+        *len_ref = bytes.len();
+        if bytes.len() > out_cap {
+            return SDUI_ERR_BUFFER_TOO_SMALL;
+        }
+        if !bytes.is_empty() {
+            if out_ptr.is_null() {
+                return SDUI_ERR_INVALID_ARG;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, bytes.len());
+            }
+        }
+        SDUI_OK
+    })
+}

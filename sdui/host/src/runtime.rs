@@ -59,11 +59,13 @@ impl WidgetHost {
     }
 
     /// Take and acknowledge any pending `CoreSession` revision, releasing ack-quarantined slots
-    /// only when `session.acknowledge(epoch)` succeeds (`LLP 1222.000` D1, D4).
+    /// and pruning settled journal outcomes only when `session.acknowledge(epoch)` succeeds
+    /// (`LLP 1222.000` D1, D4).
     pub fn acknowledge_committed_revision(&mut self) -> Option<u64> {
         let rev = self.session.take_revision()?;
         if self.session.acknowledge(rev.epoch).is_ok() {
             self.arenas.advance_ack(rev.epoch);
+            self.session.forget_settled_outcomes();
             Some(rev.epoch)
         } else {
             None
@@ -76,6 +78,7 @@ impl WidgetHost {
                 if self.session.acknowledge(rev.epoch).is_ok() {
                     self.arenas.advance_ack(rev.epoch);
                     self.arenas.bless_widget(message_id, widget_hash);
+                    self.session.forget_settled_outcomes();
                     Some(rev.epoch)
                 } else {
                     None
@@ -83,8 +86,10 @@ impl WidgetHost {
             }
             None => {
                 // An identical healthy remount commits a quiet turn with no scene diff;
-                // bless the widget so repeated healthy remounts never trip quarantine.
+                // bless the widget so repeated healthy remounts never trip quarantine,
+                // and prune settled journal outcomes so long sessions stay bounded.
                 self.arenas.bless_widget(message_id, widget_hash);
+                self.session.forget_settled_outcomes();
                 None
             }
         }
