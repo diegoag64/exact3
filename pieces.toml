@@ -138,6 +138,7 @@ grow = [
   [27, "Project authored transform and opacity fields through Table::Gesture for native two-way sync (LLP 1215.003)."],
   [11, "Project authored height in points through Table::Gesture for native height-drag presentation (LLP 1215.003)."],
   [11, "Omit opt-in SDUI scene tables on Android builds unless exact_sdui is selected (P9, LLP 1210.000)."],
+  [267, "Add Table::Reorder side table, strict RFC 8259 reorder-drop payload parser, and native reorder projection (LLP 1215.004)."],
 ]
 
 [[piece]]
@@ -212,6 +213,7 @@ grow = [
   [42, "Wire DoubleTap, LongPress, and PanRelease gesture commits and deadline timer scheduling in AppleGestureSession and GestureBridge (LLP 1215.003)."],
   [549, "Complete ExactApp RAII wake/links C ABI, AppDelegate/SceneDelegate multi-window lifecycle, SplitHost authored widths and secondary-column navigation, WindowHost fixes, and gated multi-scene publication (LLP 1212.003 D1-D2)."],
   [58, "Add in-place VectorView.update(record:) sublayer reuse and opt-in ExactSduiTreeView.swift attachment in apple/tool (LLP 1219.002)."],
+  [906, "Add opt-in Apple native drag-to-reorder FFI, ExactReorderRecognizer, elevated overlay, VoiceOver actions, Links.swift hooks, and live XCUITest coverage (LLP 1215.004)."],
 ]
 
 [[piece]]
@@ -327,6 +329,7 @@ grow = [
   [1841, "Admit Canvas/WebView boxes, synchronous host-owned facts (exactTime/exactDelivery/exactActivities/exactSurface), activity mutations, gesture transforms, ColourScope, and live time elements with width reservation in Core, closing all remaining workspace admission gaps."],
   [539, "Add pre-flush per-column split layout styles, native empty= placeholder admission and projection, foldable hinge geometry, and Router::launch_rooted secondary window boot (LLP 1212.003 D1)."],
   [26, "Admit Svg region containers, select IMAGES region templates on boot, accept XST component-use/contract-revision records, and enforce declared tabs in CoreEngine routing (Wave 5A)."],
+  [958, "Add native ReorderDrop intake, validation, single-list and cross-list dispatch, Table::Reorder Core publication, and end-to-end tests in engine/interim and engine/core (LLP 1215.004)."],
 ]
 
 [[piece]]
@@ -1057,6 +1060,7 @@ grow = [
   [10, "Project and sample Property::Height in Android hybrid gesture deltas, GestureController, and ExactCanvasView (LLP 1215.003)."],
   [15, "Expose gestureNextDeadline across Android hybrid Rust FFI and JNI for long-press deadline scheduling (LLP 1215.003)."],
   [972, "Add Android hybrid ExactApp multi-window lifecycle, NavSnapshot restoration, WindowWaker auth-fence, zero-AAR foldable hinge bridge, optional entries delta tail, and per-column occlusion and Predictive Back (LLP 1212.003 D3)."],
+  [539, "Add Android hybrid Table::Reorder delta encoding, JNI reorder exports, private RenderNode overlay, edge auto-scroll, and TalkBack reorder actions (LLP 1215.004)."],
 ]
 
 [[piece]]
