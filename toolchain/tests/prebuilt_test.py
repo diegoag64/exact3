@@ -297,6 +297,15 @@ def warm_reads_denied(origin, cache, components):
     return (origin, *(cache / f"{c['hash']}.tar.gz" for c in components), *installed)
 
 
+def mac_sandbox_ignore(app):
+    """Gives the app `.exact/.gitignore`, so a sandboxed first launch makes no hard link (whose
+    exec check the profile kills). Call it before a snapshot that a sandboxed build is compared with."""
+    ignore = Path(app) / ".exact/.gitignore"
+    if not ignore.exists():
+        ignore.parent.mkdir(exist_ok=True)
+        ignore.write_bytes(b"*\n")
+
+
 def clean_build(root, bootstrap, env, app, origin, cache, out, *, airgapped=False, verify=False,
                 trace=False, allow_execs=(), deny_reads=(), deny_network=False):
     args = [bootstrap, app, origin, cache, *(["--airgapped-origin"] if airgapped else []),
@@ -307,12 +316,7 @@ def clean_build(root, bootstrap, env, app, origin, cache, out, *, airgapped=Fals
         args = ["/usr/bin/strace", "-f", "-qq", "-yy", "-s", "512", "-o", logfile, "-e",
                 "trace=execve,execveat,open,openat,openat2,rename,renameat,renameat2", *args]
     elif trace and IS_MACOS:
-        # Pre-create `.exact/.gitignore` so first launch needs no `.exact` hard-link exec allowance.
-        exact_dir = Path(app) / ".exact"
-        ignore = exact_dir / ".gitignore"
-        if not ignore.exists():
-            exact_dir.mkdir(exist_ok=True)
-            ignore.write_bytes(b"*\n")
+        mac_sandbox_ignore(app)
         prefix = mac_sandbox_profile(root, allow_execs or (bootstrap,), deny_reads=deny_reads,
                                      deny_network=deny_network)
         args = [*prefix, *args]
@@ -829,15 +833,27 @@ class Prebuilt(unittest.TestCase):
 
             cache = root / "signed-cache"
             state = hello / ".exact/trust-state.json"
+            def assert_unchanged(path, before):
+                after = snapshot(path)
+                assert after == before, sorted(
+                    name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+                )
+
             before = snapshot(hello)
             refused_naming(update(release, hello, s.origin, cache, env), "toolchain.origin-invalid", "--airgapped-origin")
+            assert_unchanged(hello, before)
+            assert not cache.exists()
+            if IS_MACOS:
+                mac_sandbox_ignore(hello)
+            before = snapshot(hello)
             unopened = root / "unopened-site"
             result, trace = clean_build(root, release, env, hello, s.origin, cache, unopened,
                                         trace=True, allow_execs=(release,))
             assert result.returncode == 3 and not result.stdout
             assert result.stderr.startswith("toolchain.origin-invalid:") and "--airgapped-origin" in result.stderr
             assert_execs(trace, release)
-            assert snapshot(hello) == before and not cache.exists() and not unopened.exists()
+            assert_unchanged(hello, before)
+            assert not cache.exists() and not unopened.exists()
             passed(update(release, hello, s.origin, cache, env, airgapped=True))
             assert json.loads(state.read_bytes())["targets_seq_floor"] == 1
             assert json.loads((hello / "app.json").read_bytes())["toolchainRelease"]["sequence"] == 1
