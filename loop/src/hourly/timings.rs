@@ -182,6 +182,8 @@ fn changes_replay_input(path: &str) -> bool {
             "loop/src/hourly.rs"
                 | "loop/src/hourly/artifacts.rs"
                 | "loop/src/hourly/artifacts/workspaces.rs"
+                | "loop/src/hourly/layout.rs"
+                | "loop/src/hourly/subset.rs"
                 | "loop/src/hourly/replay.rs"
                 | "loop/src/hourly/schedule.rs"
                 | AUDIT_SOURCE
@@ -245,8 +247,10 @@ pub(crate) fn refusals<'a>(
     });
     let file = record.map_or(FILE, |(path, _)| path);
     let refusal = |reason| Refusal { file, reason, append: None };
+    // Every tier's rows share one timing record, so a daily row may not collide either.
+    let every = super::commands_in(units, crate::units::Platform::Macos, super::Tier::All);
+    refusals.extend(collisions(units, &every).into_iter().map(refusal));
     let commands = commands_for(units, crate::units::Platform::Macos);
-    refusals.extend(collisions(units, &commands).into_iter().map(refusal));
     let Some((_, input)) = record else {
         return Ok(refusals);
     };

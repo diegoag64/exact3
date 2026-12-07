@@ -3,7 +3,8 @@ use crate::units::Units;
 use std::collections::BTreeSet;
 
 use crate::hourly::replay::{simulate, Projection, Run};
-use crate::hourly::timings::{Evidence, Timings, FILE, RECORD_PATHS};
+use crate::hourly::schedule::{EARLY_TARGET, EARLY_TARGETS};
+use crate::hourly::timings::{Evidence, Timing, Timings, FILE, RECORD_PATHS};
 use crate::pieces::{REPLAY, REPLAY_PATHS};
 use crate::work::Work;
 
@@ -110,17 +111,9 @@ fn accepts(
                         .filter(|&&(j, a, b)| {
                             a <= start && start < b && jobs[j].exclusive.contains(resource)
                         })
-                        .map(
-                            |&(j, _, _)| {
-                                if resource == "simulator" {
-                                    jobs[j].simulator_slots
-                                } else {
-                                    1
-                                }
-                            },
-                        )
+                        .map(|&(j, _, _)| jobs[j].slots(resource))
                         .sum::<usize>()
-                        <= if resource == "simulator" { jobs[i].simulator_limit } else { 1 }
+                        <= jobs[i].pools.limit(resource).unwrap_or(1)
                 })
         })
 }
@@ -338,10 +331,10 @@ fn check_replay(
             .iter()
             .enumerate()
             .filter(|(_, j)| j.exclusive.iter().any(|r| r == "simulator"))
-            .take(units.simulator_limit + 1)
+            .take(units.pools.simulator + 1)
             .map(|(i, _)| i)
             .collect();
-        assert_eq!(simulator.len(), units.simulator_limit + 1);
+        assert_eq!(simulator.len(), units.pools.simulator + 1);
         let mut third = runs.clone();
         for row in &mut third {
             if simulator.contains(&row.0) {
@@ -350,6 +343,25 @@ fn check_replay(
             }
         }
         assert!(!accepts(jobs, &durations, &third, &early, ceiling), "third simulator holder seed");
+        for (resource, limit) in [("browser", units.pools.browser), (EARLY_TARGET, EARLY_TARGETS)] {
+            let holders: Vec<_> = (0..rows.len())
+                .filter(|&i| durations[i] > 0.0 && jobs[i].exclusive.iter().any(|r| r == resource))
+                .take(limit + 1)
+                .collect();
+            assert_eq!(holders.len(), limit + 1, "{resource}");
+            let mut over = runs.clone();
+            for row in over.iter_mut().filter(|row| holders.contains(&row.0)) {
+                (row.1, row.2) = (0.0, durations[row.0]);
+            }
+            assert!(
+                !accepts(jobs, &durations, &over, &early, ceiling),
+                "{resource} over its limit seed"
+            );
+            println!(
+                "POOL_PEAK {temperature} {resource} {} of {limit}",
+                peak(jobs, &runs, resource)
+            );
+        }
         let writers: Vec<_> = jobs
             .iter()
             .enumerate()
@@ -665,4 +677,109 @@ fn a_prepared_hourly_harness_applies_the_blocking_tier() {
             );
         }
     }
+}
+
+/// The most rows holding `resource` at any one start of a replay.
+fn peak(jobs: &[schedule::Job], runs: &[Run], resource: &str) -> usize {
+    let holds = |j: usize| jobs[j].exclusive.iter().any(|r| r == resource);
+    runs.iter()
+        .filter(|run| holds(run.0))
+        .map(|&(_, start, _)| {
+            runs.iter().filter(|&&(j, a, b)| holds(j) && a <= start && start < b).count()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Enough waiting rows of a pooled resource overlap up to its limit.
+fn overlaps_to(
+    jobs: &[schedule::Job],
+    runs: &[Run],
+    resource: &str,
+    limit: usize,
+) -> Result<(), String> {
+    match peak(jobs, runs, resource) {
+        peak if peak == limit => Ok(()),
+        peak => Err(format!("{resource} peaks at {peak} of {limit}")),
+    }
+}
+
+#[test]
+fn browser_rows_overlap_up_to_the_browser_limit_and_no_further() {
+    let limit = schedule::default_browsers();
+    let browser = schedule::Job { exclusive: vec!["browser".into()], ..Default::default() };
+    let mut jobs = vec![browser; 6];
+    jobs.push(schedule::Job::default());
+    let mut durations = vec![10.0; 6];
+    durations.push(0.0);
+    let early = vec![true; 6];
+    assert_eq!(schedule::next(&jobs, &[4], &[0, 1, 2]), Some(4));
+    assert_eq!(schedule::next(&jobs, &[4], &[0, 1, 2, 3]), None);
+    let runs = replay(&jobs, &durations, &early);
+    assert!(accepts(&jobs, &durations, &runs, &early, 20.0));
+    overlaps_to(&jobs, &runs, "browser", limit).unwrap();
+    assert_eq!(finish(&runs), 20.0);
+    let mut five = runs.clone();
+    for row in five.iter_mut().filter(|row| row.0 < 5) {
+        (row.1, row.2) = (0.0, 10.0);
+    }
+    assert!(!accepts(&jobs, &durations, &five, &early, 20.0), "five browsers at once seed");
+    let mut clamped = jobs.clone();
+    for job in &mut clamped {
+        job.pools.browser = 1;
+    }
+    let serial = replay(&clamped, &durations, &early);
+    let refusal = overlaps_to(&clamped, &serial, "browser", limit);
+    assert_eq!(refusal, Err(format!("browser peaks at 1 of {limit}")), "browsers clamped seed");
+    assert_eq!(finish(&serial), 60.0);
+}
+
+#[test]
+fn replay_holds_early_rows_to_the_target_pool_the_dispatcher_assigns() {
+    let repo = crate::tests::Repo::new();
+    let rows = 10;
+    let table: String = (0..rows)
+        .map(|i| {
+            format!(
+                "---\ncheck = \"cargo test --offline -p leaf --lib -- --exact case_{i}\"\ngate = false\nplatform = \"linux\"\npaths = [\"leaf\"]\nbuilds = \"The row builds in a private target.\"\nexclusive = [\"independent-{i}\"]\nhourly_seconds = 10.0\n"
+            )
+        })
+        .collect();
+    repo.write_units(&table);
+    let mut units = Units::load(repo.directory.path(), None).unwrap();
+    let commands = hourly::commands_for(&units, crate::units::Platform::Linux);
+    let layout = hourly::Dispatch::new(repo.directory.path(), &units, &commands);
+    let projection = |units: &Units| {
+        let timings: Vec<_> = layout
+            .jobs
+            .iter()
+            .map(|job| Timing {
+                command: String::new(),
+                build_prepare: None,
+                seconds: job.seconds,
+                build_seconds: 0.0,
+                evidence: Evidence::Measured,
+            })
+            .collect();
+        let timings: Vec<_> = timings.iter().collect();
+        let (early, [full, _]) =
+            Projection::from_record(units, &commands, &Timings::default(), &timings);
+        (early, full)
+    };
+    let (early, full) = projection(&units);
+    assert_eq!(early, layout.early);
+    assert_eq!(early.iter().filter(|e| **e).count(), rows);
+    for (dispatched, projected) in layout.jobs.iter().zip(&full.jobs) {
+        assert_eq!(dispatched.exclusive, projected.exclusive, "the replay holds the same slots");
+    }
+    let durations = full.durations(true);
+    let runs = replay(&full.jobs, &durations, &early);
+    assert!(accepts(&full.jobs, &durations, &runs, &early, 30.0));
+    overlaps_to(&full.jobs, &runs, EARLY_TARGET, EARLY_TARGETS).unwrap();
+    assert_eq!(finish(&runs), 30.0, "ten rows in four slots take three turns");
+    units.pools.early_target = rows;
+    let (_, unbounded) = projection(&units);
+    let seeded = replay(&unbounded.jobs, &durations, &early);
+    assert_eq!(finish(&seeded), 10.0);
+    assert!(!accepts(&full.jobs, &durations, &seeded, &early, 30.0), "a replay ignoring the pool");
 }
