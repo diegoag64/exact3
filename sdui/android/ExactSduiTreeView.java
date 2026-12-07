@@ -382,6 +382,13 @@ public final class ExactSduiTreeView extends LinearLayout {
         return null;
     }
 
+    private static String viewKey(ProjectedNode node) {
+        if ("component-island".equals(node.tag) && node.islandComponent != null) {
+            return "component-island:" + node.islandComponent + ":" + (node.islandSlot != null ? node.islandSlot : "");
+        }
+        return node.tag;
+    }
+
     private void reconcileChildren(
         int parentKey, LinearLayout container, List<ProjectedNode> children
     ) {
@@ -389,7 +396,7 @@ public final class ExactSduiTreeView extends LinearLayout {
         String[] nextKeys = new String[n];
         for (int i = 0; i < n; i++) {
             ProjectedNode c = children.get(i);
-            nextKeys[i] = c.nodeIdx + ":" + c.tag;
+            nextKeys[i] = c.nodeIdx + ":" + viewKey(c);
         }
         String[] prev = childOrderByParent.get(parentKey);
         if (prev != null && Arrays.equals(prev, nextKeys)) return;
@@ -413,8 +420,9 @@ public final class ExactSduiTreeView extends LinearLayout {
     private View obtainView(ProjectedNode node) {
         final int idx = node.nodeIdx;
         String tag = node.tag;
+        String vKey = viewKey(node);
         View existing = viewsByNode.get(idx);
-        if (existing != null && tag.equals(tagsByNode.get(idx))) return existing;
+        if (existing != null && vKey.equals(tagsByNode.get(idx))) return existing;
         if (existing != null) {
             if (existing.getParent() instanceof ViewGroup) {
                 ((ViewGroup) existing.getParent()).removeView(existing);
@@ -529,7 +537,7 @@ public final class ExactSduiTreeView extends LinearLayout {
             v = tv;
         }
         viewsByNode.put(idx, v);
-        tagsByNode.put(idx, tag);
+        tagsByNode.put(idx, vKey);
         return v;
     }
 

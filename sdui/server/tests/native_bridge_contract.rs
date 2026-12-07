@@ -313,9 +313,10 @@ fn native_tree_views_enforce_profile_split_ceilings_and_drive_sdui_demo() {
     assert!(swift_tree.contains(".update(record:"));
     assert!(swift_tree.contains("case \"column\", \"row\", \"card\", \"grid\":"));
     assert!(swift_tree.contains("struct ChildKey"));
+    assert!(swift_tree.contains("viewKey("));
     assert!(android_tree.contains("trackingSliders"));
     assert!(android_tree.contains("et.hasFocus()"));
-    assert!(android_tree.contains("c.nodeIdx + \":\" + c.tag"));
+    assert!(android_tree.contains("c.nodeIdx + \":\" + viewKey(c)"));
 
     // Verify single-source vocabulary alignment against exact_sdui_wire::vocab (`LLP 1222.000` D3).
     assert_eq!(exact_sdui_wire::vocab::SANDBOXED_RENDERED_KINDS.len(), 14);
@@ -342,6 +343,7 @@ fn native_tree_views_enforce_profile_split_ceilings_and_drive_sdui_demo() {
     assert!(ios_demo.contains("remotePushFeed"));
     assert!(ios_demo.contains("remoteResumeCursor"));
     assert!(ios_demo.contains("X-Exact-Push-Epoch"));
+    assert!(ios_demo.contains("unmountArena("));
     assert!(!ios_demo.contains("makeSlider("));
     assert!(!ios_demo.contains("Choose A"));
     assert!(android_demo.contains("new ExactSduiTreeView("));
@@ -350,6 +352,8 @@ fn native_tree_views_enforce_profile_split_ceilings_and_drive_sdui_demo() {
     assert!(android_demo.contains("remoteResumeCursor"));
     assert!(android_demo.contains("X-Exact-Push-Epoch"));
     assert!(android_demo.contains("Long.toUnsignedString"));
+    assert!(android_demo.contains("detachFromParent("));
+    assert!(android_demo.contains("unmountArena("));
     assert!(!android_demo.contains("new SeekBar("));
     assert!(!android_demo.contains("Choose A"));
 }

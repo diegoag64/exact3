@@ -347,7 +347,8 @@ public final class ExactSduiTreeView: UIView {
       let view = obtainView(for: node)
       updateView(view, with: node)
       let pKey = node.parentIdx.map { Int($0) } ?? -1
-      childrenByParent[pKey, default: []].append(ChildKey(id: node.nodeIdx, tag: node.tag))
+      childrenByParent[pKey, default: []].append(
+        ChildKey(id: node.nodeIdx, tag: viewKey(for: node)))
     }
 
     reconcileChildren(parentKey: -1, container: rootStack, children: childrenByParent[-1] ?? [])
@@ -463,8 +464,16 @@ public final class ExactSduiTreeView: UIView {
     }
   }
 
+  private func viewKey(for node: ExactSduiProjectedNode) -> String {
+    if node.tag == "component-island", let isl = node.island {
+      return "component-island:\(isl.component):\(isl.slot)"
+    }
+    return node.tag
+  }
+
   private func obtainView(for node: ExactSduiProjectedNode) -> UIView {
-    if let existing = viewsByNode[node.nodeIdx], tagsByNode[node.nodeIdx] == node.tag {
+    let vKey = viewKey(for: node)
+    if let existing = viewsByNode[node.nodeIdx], tagsByNode[node.nodeIdx] == vKey {
       return existing
     }
     if let old = viewsByNode.removeValue(forKey: node.nodeIdx) {
@@ -574,7 +583,7 @@ public final class ExactSduiTreeView: UIView {
       view = lbl
     }
     viewsByNode[idx] = view
-    tagsByNode[idx] = node.tag
+    tagsByNode[idx] = vKey
     return view
   }
 
@@ -715,6 +724,16 @@ public final class ExactSduiTreeView: UIView {
         ) {
           host.apply(record: rec)
         }
+      }
+    case "math", "diagram":
+      if let lbl = view as? UILabel {
+        let fallback =
+          (node.text?.isEmpty == false ? node.text : nil)
+          ?? (node.label?.isEmpty == false ? node.label : nil)
+          ?? "[\(node.tag)]"
+        if lbl.text != fallback { lbl.text = fallback }
+        lbl.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        lbl.textColor = .secondaryLabel
       }
     default:
       break
