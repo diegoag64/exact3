@@ -838,6 +838,7 @@ ceiling = 1200
 grow = [
     [1689, "Add multi-pass FSR 3-style compute upscaler (Fsr3Pass) and end-to-end camera motion, bilinear, Filmic SDR, and EDR tonemap passes in exact-game-upscale (LLP 1183.028)."],
     [202, "Parameterize default-neutral ToneMapGrading uniforms in FilmicToneMapPass and EdrToneMapPass and add unified UpscalerBackend::encode_frame across TaauPass and Fsr3Pass."],
+    [229, "Document GPU handle retirement and add persistent bind-group dispatch to exact-game-upscale (515e4ace84)."],
 ]
 
 [[piece]]
