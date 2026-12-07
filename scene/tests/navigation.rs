@@ -89,16 +89,19 @@ fn gesture_side_table_projects_contract_dsl_raises_view_and_updates_incrementall
         scale: _,
         rotate: _,
         opacity: _,
+        height: _,
         spec_offset: _,
         spec_count: _,
     } = Gesture::default();
     let source = r#"component App
   state open = true
   state detent = -220
+  state h = 120
   action toggle
     open = not open
   action closeSheet
     detent = 0
+    h = 64
   view
     column
       button press=toggle testId="toggle"
@@ -106,7 +109,7 @@ fn gesture_side_table_projects_contract_dsl_raises_view_and_updates_incrementall
       button press=closeSheet testId="close"
         text "Close"
       if open
-        column testId="sheet" translate=`0px ${detent}px` gesture="detents(translate, -220, -110, 0, resistance=0.2)"
+        column testId="sheet" translate=`0px ${detent}px` height=`${h}px` gesture="detents(translate, -220, -110, 0, resistance=0.2)"
           text "Sheet"
 "#;
     let plan = contract::compile(source).expect("compile contract");
@@ -134,7 +137,9 @@ fn gesture_side_table_projects_contract_dsl_raises_view_and_updates_incrementall
     let (row, spec) = snapshot.row::<Gesture>(sheet_id).expect("projected Gesture row");
     assert_eq!(row.node, sheet_id);
     assert_eq!(row.style_mask & 1, 1);
+    assert_eq!(row.style_mask & (1 << 4), 1 << 4);
     assert_eq!(row.ty, -220.0);
+    assert_eq!(row.height, 120.0);
     assert_eq!(spec, "detents(translate, -220, -110, 0, resistance=0.2)");
     assert_eq!(snapshot.tier(sheet_id, Host::Uikit), Some(Tier::View));
     producer
@@ -154,6 +159,7 @@ fn gesture_side_table_projects_contract_dsl_raises_view_and_updates_incrementall
     snapshot.apply(&rev2).unwrap();
     let (row2, _) = snapshot.row::<Gesture>(sheet_id).expect("updated Gesture row");
     assert_eq!(row2.ty, 0.0);
+    assert_eq!(row2.height, 64.0);
     producer
         .acknowledge(&Acknowledgement {
             session: 1,

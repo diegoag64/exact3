@@ -122,6 +122,7 @@ grow = [
   [70, "Add Entry.modal_group, FullScreen/ModalOnCompact presentations, and O(V) PresentedIndex (LLP 1212 D1/D3)."],
   [10, "Add Entry.column field and (outlet, column, selected) EntryIndex partitioning (LLP 1212.000 D2)."],
   [27, "Project authored transform and opacity fields through Table::Gesture for native two-way sync (LLP 1215.003)."],
+  [11, "Project authored height in points through Table::Gesture for native height-drag presentation (LLP 1215.003)."],
 ]
 
 [[piece]]
@@ -189,6 +190,7 @@ grow = [
   [684, "Add atomic DismissModal FFI, ExactApp/NavSnapshot/WindowIntent C ABI, and NON_APPLIER WindowHost/SplitHost wired via Links.swift (LLP 1212.000 D1-D4)."],
   [161, "Add Apple gesture commit dispatch, observeStyle two-way sync, CapturedInputs gesture receiver selection, and non-identity bounds/center framing hooks (LLP 1215.003)."],
   [72, "Feed Table::Gesture authored transforms into ExactGestureBridge observeStyle and admit gesture-carried transform styles in UIKit selection (LLP 1215.003)."],
+  [66, "Sample and animate Property::Height in AppleGestureSession and ExactGestureBridge with anchored touch coordinates (LLP 1215.003)."],
 ]
 
 [[piece]]
@@ -983,6 +985,7 @@ grow = [
   [225, "Read the host clock inside activation on the delivery worker, beside main's gesture session, per LLP 1172.014."],
   [18, "Carry the activation clock to the Android delivery worker as a callback, so a test can move it while the recovery is verified, per LLP 1172.014."],
   [90, "Expose feature-gated gestureTakeCommits and gestureObserveStyle across android/session JNI and Java 8 ExactGestureBridge (LLP 1215.003)."],
+  [13, "Sample Property::Height in AndroidGestureSession and ExactJni.gestureSampleTransform for height-drag parity (LLP 1215.003)."],
 ]
 
 [[piece]]
@@ -998,6 +1001,7 @@ grow = [
   [219, "Add opt-in exact_core_product session backend on CoreEngine with direct scene table encoding and zero interim/kernel dependencies."],
   [263, "Wire Android hybrid Session::native_event gesture commit dispatch, trailing authored transform delta projection, and two-way GestureController style observation (LLP 1215.003)."],
   [-22, "Read authored transform fields directly from Table::Gesture in Android hybrid across both Interim and exact_core_product (LLP 1215.003)."],
+  [10, "Project and sample Property::Height in Android hybrid gesture deltas, GestureController, and ExactCanvasView (LLP 1215.003)."],
 ]
 
 [[piece]]

@@ -245,7 +245,7 @@ fn android_piece_ceilings_are_independent() {
     for (path, bound, un_grown) in [
         // Opt-in delivery and gesture commits grow android (LLP 1172.014, LLP 1215.003); module
         // manifests and the game package grow the tool's (LLP 1183.014 N13).
-        ("android", 2636, false),
+        ("android", 2649, false),
         ("android/tool", 2150, false),
         ("android/hello", 85, true),
         ("android/shell", 3496, true),

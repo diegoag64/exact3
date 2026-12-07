@@ -269,7 +269,7 @@ pub struct Session {
     sent_nodes: HashMap<u32, u32>,
     sent_children: HashMap<u32, Vec<u32>>,
     gesture_nodes: BTreeSet<u32>,
-    prev_gesture_styles: HashMap<u32, (u8, [u32; 5])>,
+    prev_gesture_styles: HashMap<u32, (u8, [u32; 6])>,
     #[cfg(exact_core_product)]
     test_id_cursor: Option<(u64, u64)>,
     #[cfg(exact_core_product)]

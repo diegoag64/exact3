@@ -34,7 +34,7 @@ pub(crate) fn record<S: Sink>(
             .ok()
             .and_then(|v| v.get("exact-gesture")?.as_str().map(str::to_owned))
         {
-            use exact_kernel::StyleId;
+            use exact_kernel::{Dimension, StyleId};
             let s = n.style;
             let mut mask = 0u32;
             if s.mask.has(StyleId::Translate) {
@@ -49,6 +49,16 @@ pub(crate) fn record<S: Sink>(
             if s.mask.has(StyleId::Opacity) {
                 mask |= 1 << 3;
             }
+            let height = if s.mask.has(StyleId::Height) {
+                if let Dimension::Points(h) = s.height {
+                    mask |= 1 << 4;
+                    h
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
             row(
                 sink,
                 Gesture::new(
@@ -59,6 +69,7 @@ pub(crate) fn record<S: Sink>(
                     s.scale,
                     s.rotate,
                     s.opacity,
+                    height,
                 ),
                 || spec,
             )?;

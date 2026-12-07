@@ -206,8 +206,8 @@ impl HybridGestureSession {
         let _ = self.record_events(evs);
     }
 
-    /// Samples `[tx, ty, scale, rotate_deg, opacity]` at `now_s`; returns `true` while active.
-    pub fn sample_transform(&mut self, node: u64, now_s: f64) -> ([f64; 5], bool) {
+    /// Samples `[tx, ty, scale, rotate_deg, opacity, height]` at `now_s`; returns `true` while active.
+    pub fn sample_transform(&mut self, node: u64, now_s: f64) -> ([f64; 6], bool) {
         let t = now_s.max(self.engine.now());
         let _ = self.engine.advance(t);
         let _ = self.engine.frame();
@@ -227,9 +227,16 @@ impl HybridGestureSession {
             .engine
             .value(node, Property::Opacity)
             .unwrap_or(Value::new(1.0, 0.0));
+        let h = if self.runtime.height_program_nodes().contains(&node) {
+            self.engine
+                .value(node, Property::Height)
+                .map_or(f64::NAN, |v| v.x)
+        } else {
+            f64::NAN
+        };
         let active = self.engine.settle_time().is_some()
             || Property::ALL.iter().any(|p| self.engine.is_held(node, *p));
-        ([tr.x, tr.y, sc.x, rot.x, op.x], active)
+        ([tr.x, tr.y, sc.x, rot.x, op.x, h], active)
     }
 
     /// Returns `(min_detent, max_detent)` when `node` declares a vertical `scroll=handoff` detent sheet.
@@ -253,6 +260,9 @@ impl HybridGestureSession {
         }) else {
             return false;
         };
+        if prop == Property::Height && !self.runtime.height_program_nodes().contains(&node) {
+            return false;
+        }
         if self.engine.is_held(node, prop) {
             return false;
         }
@@ -328,7 +338,7 @@ pub(crate) fn encode_gesture_tail(
     gesture_updates: &[(u32, String)],
     removed_gestures: &[u32],
     gesture_nodes: &mut std::collections::BTreeSet<u32>,
-    prev_gesture_styles: &mut std::collections::HashMap<u32, (u8, [u32; 5])>,
+    prev_gesture_styles: &mut std::collections::HashMap<u32, (u8, [u32; 6])>,
     snapshot: &crate::Snapshot,
 ) {
     let push_u32 = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
@@ -367,17 +377,17 @@ pub(crate) fn encode_gesture_tail(
         }
     }
     #[allow(unused_mut)]
-    let mut style_updates: Vec<(u32, u8, [f32; 5])> = Vec::new();
+    let mut style_updates: Vec<(u32, u8, [f32; 6])> = Vec::new();
     #[cfg(exact_native)]
     for &gid in gesture_nodes.iter() {
         let Some((g, _)) = snapshot.row::<crate::Gesture>(gid) else {
             continue;
         };
-        let smask = (g.style_mask & 0x0F) as u8;
+        let smask = (g.style_mask & 0x1F) as u8;
         if smask == 0 {
             continue;
         }
-        let vals = [g.tx, g.ty, g.scale, g.rotate, g.opacity];
+        let vals = [g.tx, g.ty, g.scale, g.rotate, g.opacity, g.height];
         let key = (smask, vals.map(f32::to_bits));
         if whole || prev_gesture_styles.get(&gid) != Some(&key) {
             prev_gesture_styles.insert(gid, key);
