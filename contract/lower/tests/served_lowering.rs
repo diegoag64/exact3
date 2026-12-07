@@ -480,8 +480,15 @@ fn lowering_and_admission_compare_decoded_query_names() {
             &format!("{url}  next from \"/next\" query \"{name}\"\n"),
         )]);
         if accepted {
-            assert_eq!(opened.unwrap(), (plan, paging));
-            assert_eq!(encoded.unwrap().1, frame);
+            // A paged reader's plan carries its paging; the rest is the lowered plan.
+            let (opened, read) = opened.unwrap();
+            assert_eq!(
+                (opened.plan(), opened.declaration()),
+                (plan.plan(), plan.declaration())
+            );
+            assert_eq!((opened.paging(), &read), (Some(&paging), &paging));
+            let encoded = encoded.unwrap();
+            assert_eq!((encoded.0, encoded.1), (opened, frame));
             assert_eq!(refusal(&authored), None);
         } else {
             assert_eq!(opened.err(), Some(refused.clone()));

@@ -849,6 +849,9 @@ fn refuse_outside(engine: &mut AccountEngine) {
                 CollectionOp::Replace { .. } => {
                     CollectionReply::Replaced(Err(ReplaceRefusal::Port(recover)))
                 }
+                CollectionOp::CommitPage(_) => CollectionReply::Paged(Box::new(Err(
+                    exact_collection_door::PageRefused::Replace(ReplaceRefusal::Port(recover)),
+                ))),
                 CollectionOp::Read { .. } => {
                     CollectionReply::Read(Err(OriginRefusal::Store(StoreWhy::RetryWhenAvailable)))
                 }
