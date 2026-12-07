@@ -269,6 +269,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "chronobounce"
+version = "0.1.0"
+dependencies = [
+ "exact-game-audio",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-durable",
+ "exact-game-foresight",
+ "exact-game-math",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -488,6 +500,7 @@ name = "exact-apple-world"
 version = "0.1.0"
 dependencies = [
  "dispatch2",
+ "exact-apple-world",
  "exact-game-core",
  "exact-game-data",
  "exact-game-host",
@@ -855,6 +868,7 @@ dependencies = [
  "exact-game-core",
  "exact-game-math",
  "exact-game-render-core",
+ "naga",
 ]
 
 [[package]]
@@ -1280,6 +1294,7 @@ dependencies = [
  "exact-game-render-core",
  "exact-gpu-device",
  "exact-gpu-wgpu",
+ "naga",
  "pollster",
 ]
 
@@ -1475,6 +1490,7 @@ name = "exact-game-web"
 version = "0.1.0"
 dependencies = [
  "exact-game-core",
+ "exact-game-host",
  "exact-game-scenario",
  "exact-game-session",
  "exact-game-web-store",
@@ -1555,6 +1571,30 @@ dependencies = [
  "naga",
  "naga-types",
  "spirv",
+]
+
+[[package]]
+name = "exact-gpu-census"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-3d",
+ "exact-game-asset",
+ "exact-game-core",
+ "exact-game-fx",
+ "exact-game-mesh",
+ "exact-game-post",
+ "exact-game-render-core",
+ "exact-game-tiles",
+ "exact-gpu-bake",
+ "exact-gpu-device",
+ "exact-gpu-manifest",
+ "exact-gpu-metal",
+ "exact-gpu-vulkan",
+ "exact-gpu-wgpu",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "pollster",
 ]
 
 [[package]]

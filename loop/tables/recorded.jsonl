@@ -1304,3 +1304,25 @@
 {"command":"cargo test -p exact-auth-door --test refresh","seconds":2.843,"build_seconds":0.0,"evidence":"measured"}
 {"command":"cargo test -p exact-auth-oauth","seconds":1.28,"build_seconds":0.0,"evidence":"measured"}
 {"command":"cargo test -p exact-auth-test-idp","seconds":0.482,"build_seconds":0.0,"evidence":"measured"}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_ledger -- --ignored --exact","seconds":16.092448,"build_seconds":0.116975}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_bakes -- --ignored --exact","seconds":81.746699,"build_seconds":0.088329}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_bundles -- --ignored --exact","seconds":20.0522,"build_seconds":0.089287}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_parity -- --ignored --exact","seconds":123.100127,"build_seconds":0.090536}
+{"command":"bun test game/tools/gpu-census/fixtures && cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census -- --include-ignored --skip game_shader_bakes --skip game_shader_bundles --skip game_shader_parity --skip game_shader_metal","seconds":13.335608,"build_seconds":2.309014}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_parity -- --ignored --exact --nocapture","seconds":485.454,"build_seconds":0.088737}
+{"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml --workspace --exclude exact-gpu-bake --exclude exact-gpu-manifest --exclude exact-gpu-metal --exclude exact-gpu-painter","seconds":15.72,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_metal -- --ignored --exact --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_metal -- --ignored --exact --nocapture","seconds":34.335,"build_seconds":0.803}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_metal_pairs -- --ignored --exact --nocapture","seconds":108.045,"build_seconds":0.096}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_metal_parity -- --ignored --exact --nocapture","seconds":156.448,"build_seconds":0.106}
+{"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml --workspace --exclude exact-gpu-bake --exclude exact-gpu-manifest --exclude exact-gpu-metal --exclude exact-gpu-painter --exclude exact-gpu-painter-web","seconds":10.971,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml --workspace --exclude exact-gpu-bake --exclude exact-gpu-manifest --exclude exact-gpu-metal --exclude exact-gpu-painter --exclude exact-gpu-painter-web --exclude exact-gpu-wgpu","seconds":0.656,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test frames -- --ignored --nocapture","seconds":6.96,"build_seconds":6.0}
+{"command":"bun test game/tools/gpu-census/fixtures && cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census -- --include-ignored --skip game_shader_bakes --skip game_shader_bundles --skip game_shader_parity --skip game_shader_metal --skip game_shader_keys --skip game_shader_keyed_bundles","seconds":30.9,"build_seconds":0.1}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_keyed_bundles -- --ignored --exact --nocapture","seconds":85.04,"build_seconds":3.0}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_keys -- --ignored --exact --nocapture","seconds":115.99,"build_seconds":0.1}
+{"command":"bun test game/tools/gpu-census/fixtures && cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census -- --include-ignored --skip game_shader_bakes --skip game_shader_bundles --skip game_shader_parity --skip game_shader_metal --skip game_shader_keys --skip game_shader_keyed_bundles --skip game_text_in_products","seconds":25.56,"build_seconds":3.15,"evidence":"measured"}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test selections -- --include-ignored --nocapture && cargo test --release --manifest-path game/Cargo.toml -p exact-gpu-census --test selections -- --include-ignored","seconds":53.99,"build_seconds":22.55,"evidence":"measured"}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-apple-world","seconds":5.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-android-shell -- --skip jni --skip jvm::","seconds":0.82,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --manifest-path game/Cargo.toml -p exact-android-shell -- jni jvm::","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
