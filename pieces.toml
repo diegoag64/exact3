@@ -296,6 +296,7 @@ grow = [
   [394, "Add plan-selected gesture commit native event intake, pre-queue byte caps, finite domain validation, and CoreEngine multi-arg commit dispatch (LLP 1215.003)."],
   [1253, "Admit HTML table layout (table, caption, thead, tbody, tfoot, tr, th, td, colspan, rowspan) in Core with Core-vs-Interim tests."],
   [582, "Add state/guards.rs two-phase boot/turn guard settlement, settled guard latch and @route_hold, whole-tab-set validation, fail-closed coercion, and land_reply/drive_due auth-fence parity (LLP 1212.001 D1-D2)."],
+  [1095, "Admit NativeProps, CSS math/env(), inset-grouped list metrics, password inputs, top-layer popovers, overflow-wrap/hyphens, covered native route headers, and duo-lab/app with Core-vs-Interim tests."],
 ]
 
 [[piece]]
@@ -861,6 +862,7 @@ grow = [
   [1507, "Pack child lists, box scroll geometry, cache natural-size predicates, reuse work frame pools and inline single-charge asks, add cold inline block and absolute flex fast paths, and preserve grid scroll measurement and single-track clamping."],
   [-2650, "Dispatch children through their registered solvers and remove the duplicated cold block and flex implementations and their private shortcuts."],
   [6545, "Pack AuthoredPercentage and NodeCache, widen SpaceInterner recent cache, add solver-verified cross-solver synchronous cold inline dispatch with previous-fragment child reuse, add cold inline block, flex, and simple-grid fast paths with disjoint eligibility flags and custom/unlinked solver regression tests, and keep single-track flexible grid coalescing active alongside spanning flexible items."],
+  [4, "Expose LayoutJob::intern_calc_value for host-resolved CSS math calculations."],
 ]
 
 [[piece]]
