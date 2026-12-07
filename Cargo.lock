@@ -1710,16 +1710,28 @@ name = "exact-engine-js-carrier"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-auth-door",
+ "exact-auth-oauth",
+ "exact-auth-test-idp",
  "exact-engine-api",
  "exact-engine-carrier",
+ "exact-engine-interim",
+ "exact-engine-origin",
  "exact-js-api",
  "exact-js-ibex",
  "exact-js-ibex-compile",
  "exact-js-ts-build",
  "exact-js-value",
+ "exact-origin-start",
+ "exact-partition-writer",
  "exact-plan",
+ "exact-secrets",
  "exact-session",
+ "exact-store-api",
+ "exact-store-file-host",
  "tempfile",
+ "ureq",
+ "url",
 ]
 
 [[package]]

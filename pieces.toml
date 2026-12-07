@@ -338,6 +338,7 @@ grow = [
   [51, "Add CoreEngine::pop_window_intent FIFO helper and save/restore authored inline styles across adaptive split layout transitions (LLP 1212.003 D1)."],
   [931, "Add CoreEngine armed-deadline clock arm, Lifecycle wrapper, non-native composition observations, standard exactViewport defaults, and ordinary submit admission (Wave 5B)."],
   [20, "Add structural same_type check for inline enum resource signatures in core-data and core-plan, and generalize exact-style read_trace over DataSource (Wave 5C)."],
+  [296, "Answer an account app's app.ts sources on ibex3 beside its partition: one successful bytecode build, one runtime per door and login scope, retired without waiting with its undelivered answers dropped when the door, the link's generation or the login moves, and every owed call failed when its thread ends (LLP 1172.009 E5, E15; LLP 1172.026.006 §8)."],
 ]
 
 [[piece]]
@@ -1135,6 +1136,7 @@ interface = "auth/door/src/lib.rs"
 ceiling = 1750
 grow = [
   [480, "Park bearer requests answered 401 or expired behind one ticketed refresh step without a scan while their engine admits them, give each one shared second chance that a duplicate answer, a cancel before or after it is handed out again, or a retirement ends, send each again once under a newer token whoever committed it, keep a completion landing under a held lease until the record reads, hand any refusal but invalid_grant a retryable failure for the requests of its turn, and keep an answer the store did not take for the next refresh (LLP 1146 D2, LLP 1172.009 E5, E15)."],
+  [9, "Show the door's own identity, drawn at random when it opens, and carry it on each capability the door hands out, so the door admits only its own capabilities and the account app.ts carrier binds each runtime to one door (LLP 1172.026.006 §8)."],
 ]
 
 [[piece]]
