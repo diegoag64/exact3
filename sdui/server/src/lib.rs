@@ -6,12 +6,18 @@
 #![forbid(unsafe_code)]
 
 pub mod demo;
+pub mod diagnostics;
 pub mod diagram;
 pub mod expr_parser;
 pub mod jsonl;
 pub mod math;
 pub mod sdk;
+pub mod template;
 
+pub use diagnostics::{
+    dry_run_widget, is_within_one_edit, suggest_closest, widget_schema_card, DryRunReport,
+    JsonlDiagnostic,
+};
 pub use diagram::{
     layout_diagram, DiagramEdge, DiagramKind, DiagramLowering, DiagramNode, DiagramSpec,
     DiagramTextLabel, MAX_DIAGRAM_EDGES, MAX_DIAGRAM_NODES,
@@ -22,3 +28,7 @@ pub use math::{
     compile_tex_to_wire, lower_math_rules_to_vector, parse_tex_to_math_ast, MAX_TEX_INPUT_BYTES,
 };
 pub use sdk::{validate_first_party_url, ComponentSignature, EnvelopeManifest, ScreenBuilder};
+pub use template::{
+    CompiledScreen, NamedSlotMap, NodeScope, ScreenNode, ScreenSession, ScreenTemplate, StyleSpec,
+    TemplateError,
+};

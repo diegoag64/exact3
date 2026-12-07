@@ -73,15 +73,24 @@ async function setupRemoteFeed(host, entry) {
     },
   };
 
+  const meta = await getMeta().catch(() => ({}));
+  const envelopeDigest = meta?.envelopeDigest ? BigInt(meta.envelopeDigest) : null;
   const ctrl = await mountRemoteSurface(content, `/api/screen?section=${encodeURIComponent(section)}`, {
     islands,
+    envelopeDigest,
+    allowedActions: ["bump_counter", "refresh_feed", "toggle_unknown"],
     onFrame: (frame, bytes) => {
-      badge.textContent = `X3RS binary frame: ${bytes} bytes | section=${section} | version=v${frame.version}`;
+      if (frame.tag === 2) {
+        badge.textContent = `X3RS binary frame: ${bytes} bytes | section=${section} | version=v${frame.version}`;
+      } else if (frame.tag === 3) {
+        badge.textContent = `X3RS SlotDelta patch: ${bytes} bytes (seq=${frame.seq}, ${frame.patches.length} slots in-place) | section=${section}`;
+      }
     },
-    onAction: (name) =>
+    onAction: (name, _digest, ctx) =>
       fetch(`/api/action?name=${encodeURIComponent(name)}&section=${encodeURIComponent(section)}`, {
         method: "POST",
-        headers: { Accept: "application/vnd.exact.x3rs+bin" },
+        headers: ctx?.headers || { Accept: "application/vnd.exact.x3rs+stream, application/vnd.exact.x3rs+bin" },
+        signal: ctx?.signal,
       }),
   });
 

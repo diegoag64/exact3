@@ -11,7 +11,7 @@ use exact_sdui_host::ffi::{
 };
 use exact_sdui_server::demo::{
     build_math_diagram_payload, build_mortgage_x3wd, build_pendulum_artifact_html, build_quiz_x3wd,
-    build_screen_x3rs, demo_envelope_digest, ARTIFACT_CSP,
+    build_screen_x3rs, build_screen_x3rs_stream, demo_envelope_digest, ARTIFACT_CSP,
 };
 use exact_static_web::sdui::stream::sha256_b64;
 use exact_static_web::Build;
@@ -243,12 +243,21 @@ fn sdui_demo_contract_compiles_for_native_bridges_and_drives_x3rs_x3wd_and_tier_
         std::fs::read_to_string(app_dir.join("ios/SduiDemoViewController.swift")).unwrap();
     assert!(ios_src.contains("ExactSduiSessionBridge"));
     assert!(ios_src.contains("presentArtifactSheet"));
-    assert!(ios_src.contains("lowerChartVector"));
+    assert!(ios_src.contains("ExactSduiTreeView"));
+    let ios_tree_src =
+        std::fs::read_to_string(root.join("sdui/apple/ExactSduiTreeView.swift")).unwrap();
+    assert!(ios_tree_src.contains("lowerChartVector"));
 
     let android_src = std::fs::read_to_string(app_dir.join("android/SduiDemoActivity.kt")).unwrap();
     assert!(android_src.contains("ExactSduiBridge.loadLibrary(\"sdui_android\")"));
     assert!(android_src.contains("openArtifactSheet"));
     assert!(android_src.contains("lowerChartVectorWire"));
+    let android_java_src =
+        std::fs::read_to_string(app_dir.join("android/SduiDemoMainActivity.java")).unwrap();
+    assert!(android_java_src.contains("ExactSduiTreeView"));
+    let android_tree_src =
+        std::fs::read_to_string(app_dir.join("android/ExactSduiTreeView.java")).unwrap();
+    assert!(android_tree_src.contains("lowerChartVectorWire"));
 }
 
 fn collect_dir(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
@@ -414,14 +423,35 @@ fn sdui_demo_runs_all_three_routes_live_in_chromium_with_zero_csp_errors() {
 
     thread::spawn(move || {
         for mut stream in app_listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
-            let _ = BufReader::new(stream.try_clone().unwrap()).read_line(&mut line);
+            let _ = reader.read_line(&mut line);
+            let mut headers = BTreeMap::new();
+            loop {
+                let mut hline = String::new();
+                if reader.read_line(&mut hline).unwrap_or(0) == 0 || hline.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = hline.trim().split_once(':') {
+                    headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                }
+            }
             let mut parts = line.split_whitespace();
             let method = parts.next().unwrap_or("GET");
             let target = parts.next().unwrap_or("/");
             let (path, qs) = target.split_once('?').unwrap_or((target, ""));
+            let wants_stream = headers
+                .get("accept")
+                .is_some_and(|a| a.contains("application/vnd.exact.x3rs+stream"));
+            let client_skel = headers
+                .get("x-exact-skeleton-id")
+                .and_then(|s| s.parse::<u64>().ok());
             if path == "/api/meta" {
-                let body = serde_json::json!({ "sandboxOrigin": sb_origin_clone }).to_string();
+                let body = serde_json::json!({
+                    "envelopeDigest": demo_envelope_digest().to_string(),
+                    "sandboxOrigin": sb_origin_clone,
+                })
+                .to_string();
                 write_http(
                     &mut stream,
                     "200 OK",
@@ -437,14 +467,32 @@ fn sdui_demo_runs_all_three_routes_live_in_chromium_with_zero_csp_errors() {
                     .find_map(|p| p.strip_prefix("section="))
                     .unwrap_or("overview");
                 let (rev, clicks, unk) = *state.lock().unwrap();
-                let b = build_screen_x3rs(sec, rev, clicks, unk);
-                write_http(
-                    &mut stream,
-                    "200 OK",
-                    "application/vnd.exact.x3rs+bin",
-                    &[],
-                    &b,
-                );
+                if wants_stream {
+                    let b = build_screen_x3rs_stream(
+                        sec,
+                        rev,
+                        clicks,
+                        unk,
+                        client_skel,
+                        u64::from(rev),
+                    );
+                    write_http(
+                        &mut stream,
+                        "200 OK",
+                        "application/vnd.exact.x3rs+stream",
+                        &[],
+                        &b,
+                    );
+                } else {
+                    let b = build_screen_x3rs(sec, rev, clicks, unk);
+                    write_http(
+                        &mut stream,
+                        "200 OK",
+                        "application/vnd.exact.x3rs+bin",
+                        &[],
+                        &b,
+                    );
+                }
             } else if path == "/api/action" && method == "POST" {
                 let sec = qs
                     .split('&')
@@ -461,14 +509,32 @@ fn sdui_demo_runs_all_three_routes_live_in_chromium_with_zero_csp_errors() {
                 } else if name == "toggle_unknown" {
                     st.2 = !st.2;
                 }
-                let b = build_screen_x3rs(sec, st.0, st.1, st.2);
-                write_http(
-                    &mut stream,
-                    "200 OK",
-                    "application/vnd.exact.x3rs+bin",
-                    &[],
-                    &b,
-                );
+                if wants_stream {
+                    let b = build_screen_x3rs_stream(
+                        sec,
+                        st.0,
+                        st.1,
+                        st.2,
+                        client_skel,
+                        u64::from(st.0),
+                    );
+                    write_http(
+                        &mut stream,
+                        "200 OK",
+                        "application/vnd.exact.x3rs+stream",
+                        &[],
+                        &b,
+                    );
+                } else {
+                    let b = build_screen_x3rs(sec, st.0, st.1, st.2);
+                    write_http(
+                        &mut stream,
+                        "200 OK",
+                        "application/vnd.exact.x3rs+bin",
+                        &[],
+                        &b,
+                    );
+                }
             } else if path == "/api/widget/mortgage" {
                 write_http(
                     &mut stream,
@@ -496,10 +562,12 @@ fn sdui_demo_runs_all_three_routes_live_in_chromium_with_zero_csp_errors() {
                     other => other.trim_start_matches('/'),
                 };
                 if let Some(bytes) = files.get(rel) {
-                    let ct = if rel.ends_with(".mjs") {
+                    let ct = if rel.ends_with(".mjs") || rel.ends_with(".js") {
                         "text/javascript; charset=utf-8"
                     } else if rel.ends_with(".css") {
                         "text/css; charset=utf-8"
+                    } else if rel.ends_with(".json") {
+                        "application/json; charset=utf-8"
                     } else {
                         "text/html; charset=utf-8"
                     };
@@ -573,9 +641,15 @@ try {
   await page.goto(`${cfg.base}/`, { waitUntil: "networkidle" });
   await page.waitForSelector('[data-testid="island-draft"]');
   await page.fill('[data-testid="island-draft"]', "survives refresh");
+  await page.evaluate(() => { window.__draftEl = document.querySelector('[data-testid="island-draft"]'); });
   await page.click('[data-testid="island-counter-btn"]');
   await page.click('button:has-text("Server Action (+1)")');
   await page.waitForFunction(() => document.body.textContent.includes("Server revision: v2"));
+  const metaAfterDelta = await page.textContent('[data-testid="x3rs-meta"]');
+  const sameEl = await page.evaluate(() => document.querySelector('[data-testid="island-draft"]') === window.__draftEl);
+  if (!metaAfterDelta.includes("SlotDelta patch") || !sameEl) {
+    throw new Error(`Expected in-place SlotDelta without DOM teardown: meta=${metaAfterDelta}, sameEl=${sameEl}`);
+  }
   await page.click('button:has-text("Test Unknown Component Fallback")');
   await page.waitForFunction(() => document.body.textContent.includes("FutureChartV9"));
   const draft = await page.inputValue('[data-testid="island-draft"]');

@@ -9,7 +9,7 @@
 
 use exact_sdui_server::demo::{
     build_math_diagram_payload, build_mortgage_x3wd, build_pendulum_artifact_html, build_quiz_x3wd,
-    build_screen_x3rs, demo_envelope_digest, ARTIFACT_CSP,
+    build_screen_x3rs, build_screen_x3rs_stream, demo_envelope_digest, ARTIFACT_CSP,
 };
 use exact_static_web::sdui::stream::sha256_b64;
 use exact_static_web::Build;
@@ -221,15 +221,42 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
             .get("section")
             .map(String::as_str)
             .unwrap_or("overview");
+        let wants_stream = headers
+            .get("accept")
+            .is_some_and(|a| a.contains("application/vnd.exact.x3rs+stream"));
+        let client_skel = headers.get("x-exact-skeleton-id").and_then(|s| {
+            s.parse::<u64>()
+                .ok()
+                .or_else(|| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+        });
         let st = ctx.state.lock().unwrap();
-        let bytes = build_screen_x3rs(section, st.revision, st.server_clicks, st.include_unknown);
-        write_response(
-            &mut stream,
-            "200 OK",
-            "application/vnd.exact.x3rs+bin",
-            &[],
-            &bytes,
-        );
+        if wants_stream {
+            let bytes = build_screen_x3rs_stream(
+                section,
+                st.revision,
+                st.server_clicks,
+                st.include_unknown,
+                client_skel,
+                u64::from(st.revision),
+            );
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/vnd.exact.x3rs+stream",
+                &[],
+                &bytes,
+            );
+        } else {
+            let bytes =
+                build_screen_x3rs(section, st.revision, st.server_clicks, st.include_unknown);
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/vnd.exact.x3rs+bin",
+                &[],
+                &bytes,
+            );
+        }
         return;
     }
 
@@ -242,6 +269,14 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
             .get("name")
             .map(String::as_str)
             .unwrap_or("refresh_feed");
+        let wants_stream = headers
+            .get("accept")
+            .is_some_and(|a| a.contains("application/vnd.exact.x3rs+stream"));
+        let client_skel = headers.get("x-exact-skeleton-id").and_then(|s| {
+            s.parse::<u64>()
+                .ok()
+                .or_else(|| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+        });
         let mut st = ctx.state.lock().unwrap();
         st.revision += 1;
         match name {
@@ -249,14 +284,33 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
             "toggle_unknown" => st.include_unknown = !st.include_unknown,
             _ => {}
         }
-        let bytes = build_screen_x3rs(section, st.revision, st.server_clicks, st.include_unknown);
-        write_response(
-            &mut stream,
-            "200 OK",
-            "application/vnd.exact.x3rs+bin",
-            &[],
-            &bytes,
-        );
+        if wants_stream {
+            let bytes = build_screen_x3rs_stream(
+                section,
+                st.revision,
+                st.server_clicks,
+                st.include_unknown,
+                client_skel,
+                u64::from(st.revision),
+            );
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/vnd.exact.x3rs+stream",
+                &[],
+                &bytes,
+            );
+        } else {
+            let bytes =
+                build_screen_x3rs(section, st.revision, st.server_clicks, st.include_unknown);
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/vnd.exact.x3rs+bin",
+                &[],
+                &bytes,
+            );
+        }
         return;
     }
 

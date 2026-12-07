@@ -25,6 +25,7 @@ fn sample_manifest() -> EnvelopeManifest {
             schema_hash: 0xDEAD_BEEF_1234,
         }],
         server_actions: vec!["save_note".into(), "archive_note".into()],
+        server_action_params: Default::default(),
     }
 }
 

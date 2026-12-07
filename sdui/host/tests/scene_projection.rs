@@ -6,14 +6,23 @@
 use exact_core::scene_delta::StringProperty;
 use exact_core::sub_arena::{SubArenaId, SubArenaProfile, SubArenaQuota};
 use exact_core::{CoreFault, CoreVerdict, RefusalCause};
+use exact_sdui_host::ffi::{
+    exact_sdui_copy_arena_projected_scene_json, exact_sdui_deliver_x3rs_stream,
+    exact_sdui_host_create, exact_sdui_host_destroy, exact_sdui_mount_x3wd_widget,
+    exact_sdui_register_action, exact_sdui_widget_set_bool_cell, exact_sdui_widget_set_string_cell,
+    SDUI_ERR_BUDGET_EXCEEDED, SDUI_ERR_BUFFER_TOO_SMALL, SDUI_OK,
+};
+use exact_sdui_host::scene_project::commit_projected_scene;
 use exact_sdui_host::{
     RemoteRegion, WidgetHost, WidgetRegion, ROLE_BUTTON, ROLE_IMG, ROLE_REGION, ROLE_SLIDER,
     ROLE_TEXT,
 };
 use exact_sdui_wire::{
-    compute_skeleton_id, encode_frame, BinaryOp, CalcDef, CellDef, FormulaExpr, Frame, NodeAction,
-    NodeAttr, NodeKind, NumFmt, Profile, ScalarValue, SeriesDef, WireNode,
+    compute_skeleton_id, encode_frame, encode_stream, BinaryOp, CalcDef, CellDef, FormulaExpr,
+    Frame, NodeAction, NodeAttr, NodeKind, NumFmt, Profile, ScalarValue, SeriesDef, StylePreset,
+    StylePresetTable, WireError, WireNode,
 };
+use std::collections::BTreeMap;
 
 fn build_hand_encoded_x3wd_mortgage() -> Vec<u8> {
     let cells = vec![
@@ -352,4 +361,557 @@ fn seeded_host_quota_and_cross_arena_property_writes_fail_closed() {
     );
     assert_eq!(host.arenas.live_slots(SubArenaId(2)), 0);
     assert_eq!(host.arenas.bytes_used(SubArenaId(2)), 0);
+}
+
+#[test]
+fn seeded_per_arena_projection_node_idx_slot_stability_and_register_propagation() {
+    // 1. Registering SubArenaId::HOST must fail closed instead of being swallowed.
+    let mut host = WidgetHost::new(7010);
+    let err = commit_projected_scene(
+        &mut host.session,
+        &mut host.arenas,
+        SubArenaId::HOST,
+        SubArenaProfile::Sandboxed,
+        SubArenaQuota::SANDBOXED_DEFAULT,
+        1,
+        1,
+        &BTreeMap::new(),
+        Vec::new(),
+    );
+    assert_eq!(err, Err(WireError::BudgetExceeded));
+
+    // Profile mismatch on an existing arena must fail closed with ProfileMismatch.
+    commit_projected_scene(
+        &mut host.session,
+        &mut host.arenas,
+        SubArenaId(9),
+        SubArenaProfile::FirstParty,
+        SubArenaQuota::FIRST_PARTY_DEFAULT,
+        1,
+        1,
+        &BTreeMap::new(),
+        Vec::new(),
+    )
+    .unwrap();
+    let cross_profile = commit_projected_scene(
+        &mut host.session,
+        &mut host.arenas,
+        SubArenaId(9),
+        SubArenaProfile::Sandboxed,
+        SubArenaQuota::SANDBOXED_DEFAULT,
+        1,
+        2,
+        &BTreeMap::new(),
+        Vec::new(),
+    );
+    assert_eq!(cross_profile, Err(WireError::ProfileMismatch));
+
+    // 2. Conditional `when` toggle preserves surviving sibling node's CoreSession SlotId!
+    let mut presets = StylePresetTable::new();
+    let card_style = presets
+        .intern(StylePreset {
+            surface: StylePreset::surface_from_name("card").unwrap(),
+            tone: StylePreset::tone_from_name("accent").unwrap(),
+            emphasis: StylePreset::emphasis_from_name("strong").unwrap(),
+            padding: StylePreset::spacing_from_name("md").unwrap(),
+            gap: StylePreset::spacing_from_name("sm").unwrap(),
+            align: StylePreset::align_from_name("start").unwrap(),
+        })
+        .unwrap();
+    let cond_frame = encode_frame(
+        Profile::Sandboxed,
+        &Frame::Skeleton {
+            skeleton_id: compute_skeleton_id(b"cond-widget"),
+            version: 1,
+            cells: vec![
+                CellDef {
+                    name: "show".into(),
+                    init: ScalarValue::Bool(true),
+                },
+                CellDef {
+                    name: "note".into(),
+                    init: ScalarValue::Str("alpha".into()),
+                },
+            ],
+            tables: vec![],
+            calcs: vec![],
+            series: vec![],
+            nodes: vec![
+                WireNode {
+                    parent: u16::MAX,
+                    kind: NodeKind::Switch,
+                    template_id: 0,
+                    style_rule: card_style,
+                    attrs: vec![
+                        NodeAttr::BindingCell(0),
+                        NodeAttr::TextSink {
+                            sink: 1,
+                            expr: FormulaExpr::Lit(ScalarValue::Str("Show Banner".into())),
+                        },
+                    ],
+                    action: NodeAction::None,
+                },
+                WireNode {
+                    parent: u16::MAX,
+                    kind: NodeKind::Text,
+                    template_id: 0,
+                    style_rule: 0,
+                    attrs: vec![
+                        NodeAttr::Visibility(FormulaExpr::Cell(0)),
+                        NodeAttr::TextSink {
+                            sink: 0,
+                            expr: FormulaExpr::Lit(ScalarValue::Str("Banner".into())),
+                        },
+                    ],
+                    action: NodeAction::None,
+                },
+                WireNode {
+                    parent: u16::MAX,
+                    kind: NodeKind::Input,
+                    template_id: 0,
+                    style_rule: 0,
+                    attrs: vec![
+                        NodeAttr::BindingCell(1),
+                        NodeAttr::TextSink {
+                            sink: 1,
+                            expr: FormulaExpr::Lit(ScalarValue::Str("Note".into())),
+                        },
+                    ],
+                    action: NodeAction::None,
+                },
+            ],
+            style_ir: presets.encode(),
+        },
+    );
+    let mut region = WidgetRegion::new(SubArenaId(10), 1, 0x1010, "Fallback");
+    let first = region
+        .mount_skeleton_frame(&mut host, &cond_frame, SubArenaQuota::SANDBOXED_DEFAULT)
+        .unwrap();
+    assert_eq!(first.projected.profile, "sandboxed");
+    assert_eq!(first.projected.nodes.len(), 3);
+    assert_eq!(first.projected.nodes[0].bool_value, Some(true));
+    assert_eq!(first.projected.nodes[0].style, presets.get_word(card_style));
+    let surviving_input_slot = first.projected.nodes[2].slot_id;
+
+    // Hide node 1 -> node 2 MUST keep its exact SlotId!
+    let hidden = region.set_bool_cell(&mut host, 0, false).unwrap();
+    assert_eq!(hidden.projected.nodes.len(), 2);
+    assert_eq!(hidden.projected.nodes[1].node_idx, 2);
+    assert_eq!(hidden.projected.nodes[1].slot_id, surviving_input_slot);
+    assert_eq!(hidden.projected.nodes[0].bool_value, Some(false));
+
+    // Re-show node 1 -> node 2 STILL keeps its exact SlotId!
+    let shown = region.set_bool_cell(&mut host, 0, true).unwrap();
+    assert_eq!(shown.projected.nodes.len(), 3);
+    assert_eq!(shown.projected.nodes[2].slot_id, surviving_input_slot);
+
+    // 3. Per-arena C-ABI projection: two concurrent arenas must never clobber each other!
+    let digest = 0xCAFE_BABEu64;
+    let ffi_host = exact_sdui_host_create(7011, digest, 844.0);
+    assert!(!ffi_host.is_null());
+    unsafe {
+        assert_eq!(
+            exact_sdui_register_action(ffi_host, b"ping".as_ptr(), 4),
+            SDUI_OK
+        );
+        // Arena 10: Sandboxed widget with bool + string cells + SPT1 style.
+        assert_eq!(
+            exact_sdui_mount_x3wd_widget(
+                ffi_host,
+                10,
+                1,
+                0x11,
+                cond_frame.as_ptr(),
+                cond_frame.len(),
+                b"fb".as_ptr(),
+                2,
+            ),
+            SDUI_OK
+        );
+        assert_eq!(
+            exact_sdui_widget_set_bool_cell(ffi_host, 10, 0, false),
+            SDUI_OK
+        );
+        assert_eq!(
+            exact_sdui_widget_set_string_cell(ffi_host, 10, 1, b"updated".as_ptr(), 7),
+            SDUI_OK
+        );
+        // Oversized > 1024 B string cell must fail closed.
+        let giant = vec![b'x'; 1_025];
+        assert_eq!(
+            exact_sdui_widget_set_string_cell(ffi_host, 10, 1, giant.as_ptr(), giant.len()),
+            SDUI_ERR_BUDGET_EXCEEDED
+        );
+
+        // Arena 20: FirstParty X3RS length-prefixed stream.
+        let skel_id = compute_skeleton_id(b"remote-20");
+        let init = encode_frame(
+            Profile::FirstParty,
+            &Frame::Init {
+                id: "s".into(),
+                title: "S".into(),
+                envelope_digest: digest,
+            },
+        );
+        let skel = encode_frame(
+            Profile::FirstParty,
+            &Frame::Skeleton {
+                skeleton_id: skel_id,
+                version: 1,
+                cells: vec![],
+                tables: vec![],
+                calcs: vec![],
+                series: vec![],
+                nodes: vec![WireNode {
+                    parent: u16::MAX,
+                    kind: NodeKind::Text,
+                    template_id: 0,
+                    style_rule: 0,
+                    attrs: vec![NodeAttr::TextSink {
+                        sink: 0,
+                        expr: FormulaExpr::Lit(ScalarValue::Str("Initial".into())),
+                    }],
+                    action: NodeAction::None,
+                }],
+                style_ir: vec![],
+            },
+        );
+        let delta = encode_frame(
+            Profile::FirstParty,
+            &Frame::SlotDelta {
+                skeleton_id: skel_id,
+                seq: 1,
+                patches: vec![(0, ScalarValue::Str("Streamed!".into()))],
+            },
+        );
+        let done = encode_frame(
+            Profile::FirstParty,
+            &Frame::Done {
+                skeleton_id: skel_id,
+            },
+        );
+        let stream = encode_stream([
+            init.as_slice(),
+            skel.as_slice(),
+            delta.as_slice(),
+            done.as_slice(),
+        ]);
+        assert_eq!(
+            exact_sdui_deliver_x3rs_stream(ffi_host, 20, 1, stream.as_ptr(), stream.len()),
+            SDUI_OK
+        );
+
+        // Read BOTH arenas independently via exact_sdui_copy_arena_projected_scene_json.
+        let read_arena = |arena_id: u32| -> serde_json::Value {
+            let mut len = 0usize;
+            assert_eq!(
+                exact_sdui_copy_arena_projected_scene_json(
+                    ffi_host,
+                    arena_id,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut len,
+                ),
+                SDUI_ERR_BUFFER_TOO_SMALL
+            );
+            let mut buf = vec![0u8; len];
+            let mut written = 0usize;
+            assert_eq!(
+                exact_sdui_copy_arena_projected_scene_json(
+                    ffi_host,
+                    arena_id,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut written,
+                ),
+                SDUI_OK
+            );
+            serde_json::from_slice(&buf[..written]).unwrap()
+        };
+
+        let s10 = read_arena(10);
+        let s20 = read_arena(20);
+        assert_eq!(s10["arenaId"], 10);
+        assert_eq!(s10["profile"], "sandboxed");
+        assert_eq!(s10["nodes"][0]["boolValue"], false);
+        assert_eq!(s10["nodes"][1]["value"], "updated");
+        assert_eq!(s20["arenaId"], 20);
+        assert_eq!(s20["profile"], "first_party");
+        assert_eq!(s20["nodes"][0]["text"], "Streamed!");
+
+        // Also check chartIndex + numberValue on mortgage widget mounted in arena 30.
+        let mortgage = build_hand_encoded_x3wd_mortgage();
+        assert_eq!(
+            exact_sdui_mount_x3wd_widget(
+                ffi_host,
+                30,
+                2,
+                0x30,
+                mortgage.as_ptr(),
+                mortgage.len(),
+                b"fb".as_ptr(),
+                2,
+            ),
+            SDUI_OK
+        );
+        let s30 = read_arena(30);
+        assert_eq!(s30["nodes"][0]["numberValue"], 400_000.0);
+        assert_eq!(s30["nodes"][2]["chartIndex"], 0);
+
+        exact_sdui_host_destroy(ffi_host);
+    }
+}
+
+#[test]
+fn seeded_remote_region_digest_version_slot_bounds_and_atomic_keep_restore() {
+    let digest = 0x55AA_1234u64;
+    let mut host = WidgetHost::new(7020);
+    let mut remote = RemoteRegion::new(
+        SubArenaId(25),
+        digest,
+        ["Editor".to_string()],
+        ["save".to_string()],
+    )
+    .with_canonical_url("https://app.example/notes");
+
+    let skel1_id = compute_skeleton_id(b"s1");
+    let skel2_id = compute_skeleton_id(b"s2");
+
+    // 1. SlotDelta or Done before Skeleton MUST fail with InvalidTag.
+    let early_delta = encode_frame(
+        Profile::FirstParty,
+        &Frame::SlotDelta {
+            skeleton_id: skel1_id,
+            seq: 1,
+            patches: vec![],
+        },
+    );
+    assert_eq!(
+        remote.deliver_frame(&mut host.session, &mut host.arenas, 1, &early_delta),
+        Err(WireError::InvalidTag)
+    );
+    let early_done = encode_frame(
+        Profile::FirstParty,
+        &Frame::Done {
+            skeleton_id: skel1_id,
+        },
+    );
+    assert_eq!(
+        remote.deliver_frame(&mut host.session, &mut host.arenas, 1, &early_done),
+        Err(WireError::InvalidTag)
+    );
+
+    // 2. Init with mismatched envelope_digest poisons that stream_id.
+    let bad_init = encode_frame(
+        Profile::FirstParty,
+        &Frame::Init {
+            id: "notes".into(),
+            title: "Notes".into(),
+            envelope_digest: digest ^ 1,
+        },
+    );
+    assert_eq!(
+        remote.deliver_frame(&mut host.session, &mut host.arenas, 1, &bad_init),
+        Err(WireError::ProfileMismatch)
+    );
+    let skel_v2 = encode_frame(
+        Profile::FirstParty,
+        &Frame::Skeleton {
+            skeleton_id: skel1_id,
+            version: 2,
+            cells: vec![],
+            tables: vec![],
+            calcs: vec![],
+            series: vec![],
+            nodes: vec![
+                WireNode {
+                    parent: u16::MAX,
+                    kind: NodeKind::Text,
+                    template_id: 0,
+                    style_rule: 0,
+                    attrs: vec![NodeAttr::TextSink {
+                        sink: 0,
+                        expr: FormulaExpr::Lit(ScalarValue::Str("Old Title".into())),
+                    }],
+                    action: NodeAction::None,
+                },
+                WireNode {
+                    parent: u16::MAX,
+                    kind: NodeKind::Button,
+                    template_id: 0,
+                    style_rule: 0,
+                    attrs: vec![NodeAttr::TextSink {
+                        sink: 1,
+                        expr: FormulaExpr::Lit(ScalarValue::Str("Save".into())),
+                    }],
+                    action: NodeAction::ServerAction {
+                        action_name: "save".into(),
+                        envelope_digest: digest,
+                    },
+                },
+                WireNode {
+                    parent: u16::MAX,
+                    kind: NodeKind::ComponentIsland,
+                    template_id: 0,
+                    style_rule: 0,
+                    attrs: vec![NodeAttr::IslandRef {
+                        component_id: "Editor".into(),
+                        slot_name: "main".into(),
+                        fallback_node: None,
+                    }],
+                    action: NodeAction::None,
+                },
+            ],
+            style_ir: vec![],
+        },
+    );
+    // Stream 1 stays poisoned even for valid frames.
+    assert_eq!(
+        remote.deliver_frame(&mut host.session, &mut host.arenas, 1, &skel_v2),
+        Err(WireError::ProfileMismatch)
+    );
+
+    // Stream 2 with matching Init + Skeleton(v2) mounts cleanly.
+    let good_init = encode_frame(
+        Profile::FirstParty,
+        &Frame::Init {
+            id: "notes".into(),
+            title: "Notes".into(),
+            envelope_digest: digest,
+        },
+    );
+    remote
+        .deliver_frame(&mut host.session, &mut host.arenas, 2, &good_init)
+        .unwrap();
+    remote
+        .deliver_frame(&mut host.session, &mut host.arenas, 2, &skel_v2)
+        .unwrap();
+
+    // 3. Regressive Skeleton(version=1) for same skeleton_id MUST fail.
+    let skel_v1 = encode_frame(
+        Profile::FirstParty,
+        &Frame::Skeleton {
+            skeleton_id: skel1_id,
+            version: 1,
+            cells: vec![],
+            tables: vec![],
+            calcs: vec![],
+            series: vec![],
+            nodes: vec![],
+            style_ir: vec![],
+        },
+    );
+    assert_eq!(
+        remote.deliver_frame(&mut host.session, &mut host.arenas, 2, &skel_v1),
+        Err(WireError::InvalidTag)
+    );
+
+    // 4. Out-of-bounds slot_idx and non-patchable ComponentIsland slot_idx fail closed.
+    let oob_delta = encode_frame(
+        Profile::FirstParty,
+        &Frame::SlotDelta {
+            skeleton_id: skel1_id,
+            seq: 1,
+            patches: vec![(99, ScalarValue::Str("bad".into()))],
+        },
+    );
+    assert_eq!(
+        remote.deliver_frame(&mut host.session, &mut host.arenas, 2, &oob_delta),
+        Err(WireError::InvalidTag)
+    );
+    let island_delta = encode_frame(
+        Profile::FirstParty,
+        &Frame::SlotDelta {
+            skeleton_id: skel1_id,
+            seq: 1,
+            patches: vec![(2, ScalarValue::Str("hijack".into()))],
+        },
+    );
+    assert_eq!(
+        remote.deliver_frame(&mut host.session, &mut host.arenas, 2, &island_delta),
+        Err(WireError::InvalidTag)
+    );
+
+    // Valid SlotDelta patches Text (0) and Button label (1) uniformly.
+    let good_delta = encode_frame(
+        Profile::FirstParty,
+        &Frame::SlotDelta {
+            skeleton_id: skel1_id,
+            seq: 5,
+            patches: vec![
+                (0, ScalarValue::Str("New Title".into())),
+                (1, ScalarValue::Str("Saved!".into())),
+            ],
+        },
+    );
+    let texts = remote
+        .deliver_frame(&mut host.session, &mut host.arenas, 2, &good_delta)
+        .unwrap();
+    assert!(texts.contains(&"New Title".to_string()));
+    assert!(texts.contains(&"Saved!".to_string()));
+
+    // 5. KeepSnapshot digest/url verification + single-turn atomic restore.
+    let mut bad_snap = remote.save_keep_snapshot();
+    bad_snap.envelope_digest ^= 0xFF;
+    let mut cold_host = WidgetHost::new(7021);
+    let mut cold_remote = RemoteRegion::new(SubArenaId(26), digest, [], [])
+        .with_canonical_url("https://app.example/notes");
+    assert_eq!(
+        cold_remote.restore_keep_snapshot(&mut cold_host.session, &mut cold_host.arenas, &bad_snap),
+        Err(WireError::ProfileMismatch)
+    );
+    assert!(!cold_remote.has_skeleton);
+
+    let good_snap = remote.save_keep_snapshot();
+    let restored = cold_remote
+        .restore_keep_snapshot(&mut cold_host.session, &mut cold_host.arenas, &good_snap)
+        .unwrap();
+    assert!(restored.contains(&"New Title".to_string()));
+    assert!(restored.contains(&"Saved!".to_string()));
+    // Single atomic CoreSession turn -> epoch is exactly 1 (not 2!).
+    assert_eq!(cold_host.session.take_revision().unwrap().epoch, 1);
+
+    // 6. Switching to a new skeleton_id atomically clears slot_values and resets last_seq = 0.
+    let new_skel = encode_frame(
+        Profile::FirstParty,
+        &Frame::Skeleton {
+            skeleton_id: skel2_id,
+            version: 1,
+            cells: vec![],
+            tables: vec![],
+            calcs: vec![],
+            series: vec![],
+            nodes: vec![WireNode {
+                parent: u16::MAX,
+                kind: NodeKind::Text,
+                template_id: 0,
+                style_rule: 0,
+                attrs: vec![NodeAttr::TextSink {
+                    sink: 0,
+                    expr: FormulaExpr::Lit(ScalarValue::Str("Screen 2".into())),
+                }],
+                action: NodeAction::None,
+            }],
+            style_ir: vec![],
+        },
+    );
+    let s2_texts = remote
+        .deliver_frame(&mut host.session, &mut host.arenas, 2, &new_skel)
+        .unwrap();
+    assert_eq!(s2_texts, vec!["Screen 2".to_string()]);
+    assert!(remote.slot_values.is_empty());
+    assert_eq!(remote.last_seq, 0);
+    // seq = 1 is accepted cleanly after skeleton switch!
+    let s2_delta = encode_frame(
+        Profile::FirstParty,
+        &Frame::SlotDelta {
+            skeleton_id: skel2_id,
+            seq: 1,
+            patches: vec![(0, ScalarValue::Str("Screen 2 Live".into()))],
+        },
+    );
+    let s2_live = remote
+        .deliver_frame(&mut host.session, &mut host.arenas, 2, &s2_delta)
+        .unwrap();
+    assert_eq!(s2_live, vec!["Screen 2 Live".to_string()]);
 }
