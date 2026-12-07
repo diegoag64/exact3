@@ -370,7 +370,7 @@ fn check_tasks(c: &Component) -> Vec<AnalyzeError> {
 
 /// The handler attributes (the web's events, LLP 1005 §3): `press`,
 /// `change`, `input`, `hover`, `focus`, `blur`, `key`, `submit`, `load`, `message`.
-pub const HANDLERS: [&str; 88] = [
+pub const HANDLERS: [&str; 89] = [
     "press",
     "change",
     "input",
@@ -493,6 +493,7 @@ pub const HANDLERS: [&str; 88] = [
     // `FrameUserPrompt`.
     "userpromptopened",
     "detentrelease",
+    "longpress",
     "heightrelease",
     "transformgeometry",
     "transformrelease",

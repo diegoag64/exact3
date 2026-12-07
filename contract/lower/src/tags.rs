@@ -573,6 +573,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // @ref LLP 1020.002 D9 — an agent-controlled frame's dialog.
         "userpromptopened" => AttrTarget::Handler("userpromptopened"),
         "detentrelease" => AttrTarget::Handler("detentrelease"),
+        "longpress" => AttrTarget::Handler("longpress"),
         "heightrelease" => AttrTarget::Handler("heightrelease"),
         "transformgeometry" => AttrTarget::Handler("transformgeometry"),
         "transformrelease" => AttrTarget::Handler("transformrelease"),

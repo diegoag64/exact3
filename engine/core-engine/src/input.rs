@@ -330,7 +330,10 @@ where
                     | exact_scene::NativeEvent::SwipeLeft
                     | exact_scene::NativeEvent::DetentRelease
                     | exact_scene::NativeEvent::HeightRelease
-                    | exact_scene::NativeEvent::TransformRelease),
+                    | exact_scene::NativeEvent::TransformRelease
+                    | exact_scene::NativeEvent::DoubleTap
+                    | exact_scene::NativeEvent::LongPress
+                    | exact_scene::NativeEvent::PanRelease),
                 value,
                 ..
             } => {
@@ -968,6 +971,15 @@ fn parse_core_gesture_commit(
             .is_empty()
             .then(|| (EventKind::Swiperight, Vec::new())),
         NativeEvent::SwipeLeft => value.is_empty().then(|| (EventKind::Swipeleft, Vec::new())),
+        NativeEvent::DoubleTap => value.is_empty().then(|| (EventKind::Dblclick, Vec::new())),
+        NativeEvent::LongPress => value.is_empty().then(|| (EventKind::Longpress, Vec::new())),
+        NativeEvent::PanRelease => {
+            let nums = parse_n(value, 2)?;
+            Some((
+                EventKind::Panrelease,
+                vec![Value::Number(nums[0]), Value::Number(nums[1])],
+            ))
+        }
         NativeEvent::DetentRelease => {
             let nums = parse_n(value, 2)?;
             pixel(nums[0]).then(|| {

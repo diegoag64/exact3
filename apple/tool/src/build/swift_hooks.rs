@@ -56,6 +56,9 @@ pub(super) fn plan_uses_gesture_commits(plan: &exact_plan::Plan) -> bool {
                 | EventKind::Detentrelease
                 | EventKind::Heightrelease
                 | EventKind::Transformrelease
+                | EventKind::Longpress
+                | EventKind::Dblclick
+                | EventKind::Panrelease
         )
     })
 }
@@ -452,8 +455,8 @@ impl SwiftHooks {
                 out.push_str("    guard let target = snapshot?.nativeTarget(UInt32(nodeId)), let kind = SceneNativeEvent(rawValue: wire) else { return }\n");
                 out.push_str("    let payload: String\n");
                 out.push_str("    switch wire {\n");
-                out.push_str("    case 9, 10: payload = \"\"\n");
-                out.push_str("    case 11, 12: payload = \"\\(vals[0]),\\(vals[1])\"\n");
+                out.push_str("    case 9, 10, 14, 15: payload = \"\"\n");
+                out.push_str("    case 11, 12, 16: payload = \"\\(vals[0]),\\(vals[1])\"\n");
                 out.push_str("    case 13: payload = \"\\(vals[0]),\\(vals[1]),\\(vals[2]),\\(vals[3]),\\(vals[4]),\\(vals[5])\"\n");
                 out.push_str("    default: return\n");
                 out.push_str("    }\n");

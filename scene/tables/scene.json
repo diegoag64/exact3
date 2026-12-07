@@ -3370,7 +3370,10 @@
     ["swipe-left", 10],
     ["detent-release", 11],
     ["height-release", 12],
-    ["transform-release", 13]
+    ["transform-release", 13],
+    ["double-tap", 14],
+    ["long-press", 15],
+    ["pan-release", 16]
   ],
   "native_field_events": [["focus", 4], ["blur", 5]],
   "native_commands": {
