@@ -812,6 +812,7 @@ dependencies = [
  "exact-loader",
  "exact-motion",
  "exact-plan",
+ "exact-route",
  "exact-scene",
  "exact-scene-images",
 ]
