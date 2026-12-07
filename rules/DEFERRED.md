@@ -74,8 +74,8 @@ Without one of the two, a reviewer refuses the change.
 - **Verification-only syntax in ordinary app source** (`Id<T, carrier>`, `parseId`, `formatId`;
   LLP 1196). It stays opt-in until real apps show it earns its place (D6).
 - **A second primary authoring surface.** The comparison of a bounded TSX-like surface with Contract
-  runs once, before the documents, Exact Studio and the app templates are fixed; one surface is then
-  primary (D6).
+  ran once, before the documents, Exact Studio and the app templates are fixed: Contract is the one
+  primary surface (D6; `trials/surface-compare/RESULTS.md`).
 - **New proof layers.** Lean proofs of asynchronous behaviour (LLP 1172.024 step 6), the
   multi-executor spine of LLP 1201 over engines that do not ship, and properties that only an
   unlinked substrate reads wait until every seeded real-world defect class fails closed on the

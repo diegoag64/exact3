@@ -37,12 +37,28 @@ impl Task {
         let json = |f: &str| -> Result<serde_json::Value, String> {
             serde_json::from_str(&read(f)?).map_err(|e| format!("{f}: {e}"))
         };
-        Ok(Task {
+        let task = Task {
             id: dir.file_name().unwrap().to_string_lossy().into(),
             accept: read("accept.test.contract")?,
             answers: json("answers.json")?,
             effects: json("effects.json")?,
-        })
+        };
+        task.tests()?;
+        Ok(task)
+    }
+
+    /// The acceptance script's tests. A script with none checks nothing,
+    /// so it is refused as task input rather than passed.
+    pub fn tests(&self) -> Result<Vec<contract_syntax::TestDecl>, String> {
+        let tests = contract::tests(&self.accept)
+            .map_err(|e| format!("{}: acceptance script: {e}", self.id))?;
+        if tests.is_empty() {
+            return Err(format!(
+                "{}: accept.test.contract holds no `test` block, so it checks nothing: write one",
+                self.id
+            ));
+        }
+        Ok(tests)
     }
 }
 
@@ -303,8 +319,7 @@ pub fn run(plan: &Plan, task: &Task) -> Result<Outcome, String> {
 
 /// [`run`], each step allowed `rounds` rounds of landing.
 pub fn run_within(plan: &Plan, task: &Task, rounds: usize) -> Result<Outcome, String> {
-    let tests = contract::tests(&task.accept)
-        .map_err(|e| format!("{}: acceptance script: {e}", task.id))?;
+    let tests = task.tests()?;
     let (answers, misfits) = answers(plan, task)?;
     let mut outcome = Outcome::default();
     for t in &tests {

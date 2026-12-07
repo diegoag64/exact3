@@ -61,6 +61,7 @@ pub fn lower(m: &Module) -> R<File> {
             Item::Source { name, params, shape, lines, span } => file.sources.push(SourceDecl {
                 name: name.clone(),
                 params: l.params(params),
+                profile: SourceProfile::Shape,
                 shape: l.ty(shape),
                 lines: lines.iter().map(|(k, v, s)| source_line(k, v, *s)).collect::<R<_>>()?,
                 span: *span,

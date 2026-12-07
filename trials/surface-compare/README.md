@@ -38,3 +38,8 @@ cargo test --locked --manifest-path trials/surface-compare/Cargo.toml
 The two references of every task lower to byte-identical plans, pass every
 hidden check and run identically; every seeded program is refused for its
 reason; a fault seeded in the lowering's output fails the equivalence check.
+
+The round ran once; its protocol, scorecard and decision are in `RESULTS.md`
+(`results.json` holds every trial). `cargo run --bin surface_compare -- check
+<contract|tsx> <file>` prints a candidate's diagnostics, `-- grade <task_dir>
+<contract|tsx> <file>` grades it, and `run_step13.py` runs the round.

@@ -314,6 +314,7 @@ dependencies = [
  "exact-num",
  "exact-stdlib",
  "exact-svg-filter",
+ "exact-svg-parse",
  "exact-textflow",
  "icu_properties",
  "serde",
@@ -420,6 +421,15 @@ dependencies = [
 [[package]]
 name = "exact-svg-filter"
 version = "0.1.0"
+
+[[package]]
+name = "exact-svg-parse"
+version = "0.1.0"
+dependencies = [
+ "exact-color",
+ "exact-num",
+ "serde_json",
+]
 
 [[package]]
 name = "exact-textflow"

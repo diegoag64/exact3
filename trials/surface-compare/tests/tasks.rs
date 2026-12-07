@@ -368,3 +368,62 @@ fn a_wrong_accessible_label_fails_by_name() {
         );
     }
 }
+
+/// The accessible label `spec` assigns the control `id`: the first
+/// ``labelled `…` `` after the control's own name, or after the `<id>-…`
+/// pattern its id matches, with `<id>` read as the control's stem and
+/// `<label>` as the display label the spec gives that stem
+/// (`` `adults` (`Adults` ``).
+fn assigned(spec: &str, id: &str) -> Option<String> {
+    let spec = spec.split_whitespace().collect::<Vec<_>>().join(" ");
+    let labelled_after = |name: &str| {
+        let (_, rest) = spec.split_once(&format!("`{name}`"))?;
+        let (_, rest) = rest.split_once("labelled `")?;
+        Some(rest.split_once('`')?.0.to_string())
+    };
+    if let Some(label) = labelled_after(id) {
+        return Some(label);
+    }
+    let mut phrases = spec.split('`').skip(1).step_by(2);
+    let (pattern, stem) =
+        phrases.find_map(|p| Some((p, id.strip_suffix(p.strip_prefix("<id>")?)?)))?;
+    let display = spec.split_once(&format!("`{stem}` (`"))?.1.split_once('`')?.0;
+    Some(labelled_after(pattern)?.replace("<id>", stem).replace("<label>", display))
+}
+
+/// Each accessible label the hidden grader requires, by control id.
+fn required_labels(task: &str) -> Vec<(String, String)> {
+    let effects: serde_json::Value = serde_json::from_str(&read(task, "effects.json")).unwrap();
+    let tests = effects.as_object().unwrap().values();
+    let labels = tests.filter_map(|t| t["labels"].as_object()).flat_map(|l| l.iter());
+    labels.map(|(id, l)| (id.clone(), l.as_str().unwrap().to_string())).collect()
+}
+
+/// The required labels that are not the one `spec` assigns their control.
+fn unstated(spec: &str, labels: &[(String, String)]) -> Vec<(String, String)> {
+    let wrong = |(id, label): &&(String, String)| assigned(spec, id).as_ref() != Some(label);
+    labels.iter().filter(wrong).cloned().collect()
+}
+
+/// The author sees only the spec, so every label the grader requires is
+/// the one the spec assigns that control. The seeds: the reuse task's spec
+/// without its label sentence is refused for each of its three labels, and
+/// a grader that requires `About Seniors` of `adults-help` is refused.
+#[test]
+fn every_label_the_grader_requires_is_stated_in_the_spec() {
+    let mut checked = 0;
+    for task in TASKS {
+        let labels = required_labels(task);
+        assert_eq!(unstated(&read(task, "spec.md"), &labels), [], "{task}");
+        checked += labels.len();
+    }
+    assert_eq!(checked, 8);
+    let (spec, labels) = (read("04-reuse", "spec.md"), required_labels("04-reuse"));
+    let seeded = spec.replace("`About <label>`", "a label");
+    assert_eq!(unstated(&seeded, &labels), labels);
+    let seniors: Vec<(String, String)> = (labels.iter())
+        .map(|(id, l)| (id.clone(), l.replace("About Adults", "About Seniors")))
+        .collect();
+    let wrong = [("adults-help".to_string(), "About Seniors".to_string())];
+    assert_eq!(unstated(&spec, &seniors), wrong);
+}
