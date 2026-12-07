@@ -1288,3 +1288,9 @@
 {"command":"cargo test --locked -p exact-android-tool --test game -- --include-ignored --nocapture","seconds":900.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-pkg-auth-session -p exact-pkg-sign-in -p exact-pkg-webview -p exact-pkg-notifications --lib swift -- --ignored --nocapture","seconds":9.69,"build_seconds":0.0,"evidence":"measured"}
 {"command":"cargo test -p exact-apple-tool --test gestures -- --ignored --nocapture","seconds":124.2,"build_seconds":0.3,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sdui-server","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sdui-wire","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sdui-wire -p exact-sdui-server","seconds":0.298,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sdui-host","seconds":0.177,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sdui-wire -p exact-sdui-server -- --skip sdui_demo_runs_all_three_routes_live_in_chromium","seconds":1.676,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sdui-server --test sdui_demo_e2e","seconds":2.727,"build_seconds":0.0,"evidence":"apportioned"}

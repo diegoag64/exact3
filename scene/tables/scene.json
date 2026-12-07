@@ -2573,6 +2573,49 @@
         ["symbol_tint", "ColourRole", "color"],
         ["inset", "u32", [0, 15], "Inset shading bits in top, right, bottom, left order"]
       ]
+    },
+    {
+      "name": "RowTemplate",
+      "rows": "row_templates",
+      "feature": "sdui",
+      "sparse_extension": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["template_id", "u32"]
+      ]
+    },
+    {
+      "name": "RuntimeVector",
+      "rows": "runtime_vectors",
+      "feature": "sdui",
+      "sparse_extension": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["flags", "u32"],
+        ["fill_role", "u32"],
+        ["stroke_role", "u32"],
+        ["grad_top", "u32"],
+        ["grad_bottom", "u32"],
+        ["wire", "str"]
+      ]
+    },
+    {
+      "name": "VectorHitTarget",
+      "rows": "vector_hit_targets",
+      "feature": "sdui",
+      "sparse_extension": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["point_count", "u32"],
+        ["x_min", "f32"],
+        ["x_max", "f32"],
+        ["y_min", "f32"],
+        ["y_max", "f32"],
+        ["targets", "str"]
+      ]
     }
   ],
   "uikit_styles": {

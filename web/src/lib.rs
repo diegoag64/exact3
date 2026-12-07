@@ -60,6 +60,7 @@ mod route_scroll;
 pub(crate) mod route_window;
 pub(crate) mod routes;
 pub mod sanitize;
+pub mod sdui;
 mod shapes;
 pub(crate) mod snapshot;
 mod tab_keys;
@@ -1369,15 +1370,19 @@ fn prepare_inner(
         document_files.extend(split.shells.iter().map(|(_, file)| file.clone()));
     }
     let mut tab_scripted = std::collections::BTreeSet::new();
-    for file in document_files {
-        let bytes = files.get_mut(&file).expect("a published document exists");
-        if let Some(authored) = tabs_by_document.remove(&file) {
+    for file in &document_files {
+        let bytes = files.get_mut(file).expect("a published document exists");
+        if let Some(authored) = tabs_by_document.remove(file) {
             tab_scripted.insert(file.clone());
             tab_keys::emit(bytes, options.fragment.as_deref(), authored);
         }
         if options.fragment.is_none() {
             bytes.extend_from_slice(output::DOCUMENT_END.as_bytes());
         }
+    }
+    if options.fragment.is_none() {
+        sdui::publish::attach_if_used(&plan, &document_files, &mut files)
+            .map_err(|why| refusal(diagnostic::STATIC, why, "Restore SDUI publication"))?;
     }
     let static_route_reasons = native_route::settle_reasons(
         &plan,

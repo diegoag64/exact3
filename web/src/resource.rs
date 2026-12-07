@@ -368,6 +368,7 @@ fn nested(
         if node.node_type == NodeType::Head as u8 {
             attrs.push("'data-head':true".into());
         }
+        crate::sdui::publish::push_surface_attr(plan, node_site, &mut attrs);
         let demand = &ink_reach[id];
         let has_color = mode::style(plan, &node, StyleId::TextColor)
             .is_some_and(|b| crate::projection::nodes::keep_style(tag, b.id, b.written));

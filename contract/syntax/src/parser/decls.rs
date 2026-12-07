@@ -13,8 +13,31 @@ impl Parser<'_> {
         let span = self.expect_word("mutation")?;
         let name = self.named_ident(span)?;
         self.expect_word("as")?;
-        self.expect_word("shape")?;
-        let shape = self.type_expr()?;
+        let shape = if self.at_ident("remote") {
+            self.next();
+            let pspan = self.peek().span;
+            match self.peek_kind() {
+                TokenKind::Ident(w) if w == "X3RS" => {
+                    self.next();
+                    TypeExpr::Named("string".into(), pspan)
+                }
+                TokenKind::Ident(w) => {
+                    let bad = w.clone();
+                    return self.err(
+                        "syntax-remote-profile",
+                        format!(
+                            "`as remote {bad}` is not allowed: a remote resource must declare `as remote X3RS`"
+                        ),
+                    );
+                }
+                _ => {
+                    return self.err("syntax-remote-profile", "expected `X3RS` after `as remote`");
+                }
+            }
+        } else {
+            self.expect_word("shape")?;
+            self.type_expr()?
+        };
         let mut continued = false;
         // @ref LLP 1092 D1, LLP 1161.000 D1 — keywords only here: every
         // send of the mutation waits for the one before it, or none waits.
@@ -154,8 +177,31 @@ impl Parser<'_> {
             None
         };
         self.expect_word("as")?;
-        self.expect_word("shape")?;
-        let shape = self.type_expr()?;
+        let shape = if self.at_ident("remote") {
+            self.next();
+            let pspan = self.peek().span;
+            match self.peek_kind() {
+                TokenKind::Ident(w) if w == "X3RS" => {
+                    self.next();
+                    TypeExpr::Named("string".into(), pspan)
+                }
+                TokenKind::Ident(w) => {
+                    let bad = w.clone();
+                    return self.err(
+                        "syntax-remote-profile",
+                        format!(
+                            "`as remote {bad}` is not allowed: a remote resource must declare `as remote X3RS`"
+                        ),
+                    );
+                }
+                _ => {
+                    return self.err("syntax-remote-profile", "expected `X3RS` after `as remote`");
+                }
+            }
+        } else {
+            self.expect_word("shape")?;
+            self.type_expr()?
+        };
         // @ref LLP 1048.003 D6 — what shows until the source answers.
         let placeholder = if self.at_ident("else") {
             if each.is_some() {

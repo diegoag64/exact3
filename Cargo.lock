@@ -844,6 +844,7 @@ dependencies = [
  "exact-motion",
  "exact-plan",
  "exact-scene",
+ "exact-vector",
  "getrandom 0.3.4",
  "jni",
  "ring",
@@ -3319,6 +3320,44 @@ dependencies = [
  "exact-kernel",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "exact-sdui-host"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-engine-wire",
+ "exact-pkg-webview",
+ "exact-sdui-wire",
+ "exact-vector",
+ "jni",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-sdui-server"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-android-session",
+ "exact-core",
+ "exact-markdown",
+ "exact-sdui-host",
+ "exact-sdui-wire",
+ "exact-static-web",
+ "exact-vector",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "exact-sdui-wire"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-engine-wire",
+ "libm",
 ]
 
 [[package]]

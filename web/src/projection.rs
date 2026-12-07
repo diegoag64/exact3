@@ -1039,7 +1039,13 @@ fn emit_checked(
                     attrs.push_str(" data-route-split-empty=\"\"");
                 }
                 id if *split && crate::routes::split::owns_property(plan, site.0 as usize, id) => {}
-                PropId::SemanticTag => {}
+                PropId::SemanticTag => {
+                    if value.as_str() == Some("remote-surface") {
+                        attrs.push_str(" data-exact-surface=\"remote\"");
+                    } else if value.as_str() == Some("widget-surface") {
+                        attrs.push_str(" data-exact-surface=\"widget\"");
+                    }
+                }
                 PropId::NavigationBack if value.as_str() == Some("") => {}
                 PropId::Href if namespace == nodes::HTML => {
                     if tag != "a" {

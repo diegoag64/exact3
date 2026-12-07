@@ -265,6 +265,9 @@ members = [
     "vector",
     "web",
     "web/tests/routes",
+    "sdui/wire",
+    "sdui/host",
+    "sdui/server",
 ]
 # The js/ entries are the custom engine's workspace (js/Cargo.toml).
 exclude = [

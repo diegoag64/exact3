@@ -10,7 +10,7 @@ mod collections;
 pub(crate) use collections::CollectionSyntax;
 pub use collections::{
     CollectionDecl, CollectionFieldPath, CollectionForm, CollectionOp, CollectionPartition,
-    CollectionWrite, ServedFrom, SourceForm, SourceWord, COMPOSITE_KEY,
+    CollectionWrite, ServedFrom, SourceForm, SourceProfile, SourceWord, COMPOSITE_KEY,
 };
 #[cfg(test)]
 mod extent_tests;
@@ -374,15 +374,17 @@ pub struct FnDecl {
     /// Where.
     pub span: Span,
 }
-/// `source name(param: type, …) as shape T` and its request's lines (LLP
-/// 1162.001 D1): a declared HTTP request and reply shape.
+/// `source name(param: type, …) as shape T` or `as remote X3RS` and its request's lines
+/// (LLP 1162.001 D1, LLP 1210.000 D4.1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceDecl {
     /// The source's name, which a `resource` or a `send` calls.
     pub name: String,
     /// Typed parameters.
     pub params: Vec<Param>,
-    /// The answer's shape.
+    /// Declared reply profile (`shape` vs `remote X3RS`).
+    pub profile: SourceProfile,
+    /// The answer's shape (for `RemoteX3rs`, `string` carrying the wire/region handle).
     pub shape: TypeExpr,
     /// The request's lines, in order, as written; lowering reads them.
     pub lines: Vec<SourceLine>,

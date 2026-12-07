@@ -90,6 +90,14 @@ grow = [
   [261, "Add closure-local navApi, cross-tab auth-fence, declarative Target/Rel, imperative openWindow, plan.route_splits foldable CSS/runtime, and embedded memory/hash history adapters (LLP 1212.000 D2-D5)."],
   [1, "Add EventKind::Detentrelease disposition arm in web/src/events.rs (LLP 1215.003)."],
   [243, "Add post-slot multi-guard DAG fixpoint, settled guard latch, gated row.anc/row.idQ, split sibling projection, equal-depth split push/Back, RFC 3986 entity keys, BroadcastChannel reuse, hardened auth-fence, and boot router validation (LLP 1212.001 D1-D3)."],
+  [300, "LLP 1210.000 S0.4 CSP v2 and dynamic SVG, CSS, and MathML sanitizers"],
+  [500, "LLP 1210.000 S2 opt-in Web SDUI Chunk 1 host core and Chunk 2 cell graph"],
+  [300, "LLP 1210.000 S3a hardened 11+4 live SVG chart leaf and main-thread scrubber"],
+  [300, "LLP 1210.000 S3b closed MathML Core math leaf and hardened SVG diagram leaf"],
+  [450, "LLP 1210.000 S4 strict-CSP Web streaming head emitter and <= 512 B exact-stream.mjs"],
+  [400, "LLP 1210.000 auto-emitting SDUI web publisher, strict CSP style hoisting/CSSOM, and live chart/remote DOM projection"],
+  [100, "LLP 1210.000 opt-in exact-sdui/surface-host auto-hydrating Web runtime"],
+  [60, "Reconcile web ceiling after merging main and extracting surface attribute helper from resource.rs (LLP 1210.000)."],
 ]
 
 [[piece]]
@@ -124,6 +132,7 @@ grow = [
   [10, "Add Entry.column field and (outlet, column, selected) EntryIndex partitioning (LLP 1212.000 D2)."],
   [27, "Project authored transform and opacity fields through Table::Gesture for native two-way sync (LLP 1215.003)."],
   [11, "Project authored height in points through Table::Gesture for native height-drag presentation (LLP 1215.003)."],
+  [11, "Omit opt-in SDUI scene tables on Android builds unless exact_sdui is selected (P9, LLP 1210.000)."],
 ]
 
 [[piece]]
@@ -192,6 +201,9 @@ grow = [
   [161, "Add Apple gesture commit dispatch, observeStyle two-way sync, CapturedInputs gesture receiver selection, and non-identity bounds/center framing hooks (LLP 1215.003)."],
   [72, "Feed Table::Gesture authored transforms into ExactGestureBridge observeStyle and admit gesture-carried transform styles in UIKit selection (LLP 1215.003)."],
   [66, "Sample and animate Property::Height in AppleGestureSession and ExactGestureBridge with anchored touch coordinates (LLP 1215.003)."],
+  [400, "LLP 1210.000 S3a/S5 runtime VectorRecord bounds, vertical gradient, 120 Hz scrub reticle, AXChartDescriptor, detent sheets, and canonical swift-format"],
+  [150, "LLP 1210.000 opt-in Apple SDUI Links.swift hooks, selection, and exact-sdui-host staticlib linking"],
+  [120, "Reconcile apple ceiling after merging main (base headroom shared with main; LLP 1210.000)."],
 ]
 
 [[piece]]
@@ -297,6 +309,8 @@ grow = [
   [1253, "Admit HTML table layout (table, caption, thead, tbody, tfoot, tr, th, td, colspan, rowspan) in Core with Core-vs-Interim tests."],
   [582, "Add state/guards.rs two-phase boot/turn guard settlement, settled guard latch and @route_hold, whole-tab-set validation, fail-closed coercion, and land_reply/drive_due auth-fence parity (LLP 1212.001 D1-D2)."],
   [1095, "Admit NativeProps, CSS math/env(), inset-grouped list metrics, password inputs, top-layer popovers, overflow-wrap/hyphens, covered native route headers, and duo-lab/app with Core-vs-Interim tests."],
+  [300, "LLP 1210.000 S0-S2 cumulative decode budget, streaming chat list, and multi-region anchoring"],
+  [30, "Reconcile engine ceiling after merging main and extracting streaming list row invalidation into invalidation.rs (LLP 1210.000)."],
 ]
 
 [[piece]]
@@ -595,6 +609,10 @@ check = "cargo test -p exact-vector"
 seeded = "cargo test -p exact-vector seeds_change_what_they_name"
 interface = "vector/src/record.rs"
 ceiling = 1200
+grow = [
+  [250, "LLP 1210.000 S0.3 runtime vector bounds and dash expansion budget"],
+  [80, "LLP 1210.000 S3a shared decode_runtime returning validated Record"],
+]
 
 [[piece]]
 path = "store"
@@ -943,7 +961,10 @@ check = "cargo test -p exact-module-vertical-slice"
 seeded = "cargo test -p exact-module-vertical-slice seeded_"
 interface = "modules/schema/src/lib.rs"
 ceiling = 40000
-grow = [[4126, "Add the Beta Slice 2 background, notifications, photos and webview packages beside Slice 1's: native hosts, Swift adapters, Web providers and Android manifest fragments."]]
+grow = [
+  [4126, "Add the Beta Slice 2 background, notifications, photos and webview packages beside Slice 1's: native hosts, Swift adapters, Web providers and Android manifest fragments."],
+  [390, "Add LLP 1020/1210.000 Tier 2b artifact jail module and seeded tests in modules/packages/webview."],
+]
 
 [[piece]]
 path = "contract/certify"
@@ -990,6 +1011,8 @@ grow = [
   [18, "Carry the activation clock to the Android delivery worker as a callback, so a test can move it while the recovery is verified, per LLP 1172.014."],
   [90, "Expose feature-gated gestureTakeCommits and gestureObserveStyle across android/session JNI and Java 8 ExactGestureBridge (LLP 1215.003)."],
   [13, "Sample Property::Height in AndroidGestureSession and ExactJni.gestureSampleTransform for height-drag parity (LLP 1215.003)."],
+  [109, "Add LLP 1210.000 runtime VectorRecord canvas bounds and gradient lowering in android/session."],
+  [1, "Gate android/session runtime_vector behind runtime-vector feature on Android so hello pays 0 B (P9, LLP 1210.000)."],
 ]
 
 [[piece]]
@@ -1076,3 +1099,10 @@ ceiling = 4050
 grow = [
   [220, "Add deadline-paced frame loop, live RGBA image refresh, product-scoped Host::boot_product const generics, P9 optional feature gates, and shared IbexModule helper (LLP 1211)."],
 ]
+
+[[piece]]
+path = "sdui"
+check = "cargo test -p exact-sdui-wire -p exact-sdui-host -p exact-sdui-server"
+seeded = "cargo test -p exact-sdui-wire -p exact-sdui-host -p exact-sdui-server seeded_"
+interface = "sdui/wire/src/lib.rs"
+ceiling = 8950

@@ -95,6 +95,7 @@ leaves!(
     Consequence,
     CollectionOp,
     RouteParamKindAst,
+    SourceProfile,
     crate::members::Splice,
     &'static str
 );
@@ -137,7 +138,7 @@ structs! {
     PropertyDecl { span, kind, name, lines }
     PropertyLine { span, form }
     FnDecl { name, params, ret, body, span }
-    SourceDecl { name, params, shape, lines, span }
+    SourceDecl { name, params, profile, shape, lines, span }
     SourceLine { key, words, span }
     ModuleDecl { name, declared, package, extension, kind, options, words, answers, args, raised, hold, budget, handler, live, request, sync, data_only, imported, view_only, substitute, span }
     PlatformWords { platform, package, words }
