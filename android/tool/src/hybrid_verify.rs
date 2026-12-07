@@ -25,6 +25,8 @@ const SURFACE_LIB: &str = "lib/arm64-v8a/libexact_surface.so";
 const HYBRID_PLAN: &str = "assets/app.plan";
 const HYBRID_ADMISSION: &str = "assets/app.plan.admission.json";
 const WORLD_NAME_ASSET: &str = "assets/world.name";
+/// A local-dev origin rewrite (`build.sh --origin`), admitted only with `--allow-cleartext`.
+const ORIGIN_ASSET: &str = "assets/exact-origin.txt";
 const WORLD_SURFACE_CLASS: &str = "dev.exact.shell.ExactWorldSurface";
 const HYBRID_ACTIVITY: &str = "exact.android.ExactActivity";
 const HYBRID_MIN_SDK: u32 = 29;
@@ -437,6 +439,14 @@ pub(crate) fn verify_hybrid_with(
                 sizes.plan += len;
             }
             HYBRID_ADMISSION => sizes.plan += len,
+            ORIGIN_ASSET => {
+                if !expected.allow_cleartext {
+                    return Err(format!(
+                        "release hybrid APK carries the local-dev origin rewrite {ORIGIN_ASSET}; omit --origin or pass --allow-cleartext for local dev"
+                    ));
+                }
+                sizes.plan += len;
+            }
             name if is_dex_entry(name) => {
                 if item.method != 0 {
                     return Err(format!("{name} must be stored uncompressed (zip -0)"));

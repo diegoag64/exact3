@@ -798,6 +798,7 @@ dependencies = [
  "exact-core-eval",
  "exact-core-fetch",
  "exact-core-layout",
+ "exact-core-link",
  "exact-core-plan",
  "exact-engine-api",
  "exact-kernel",
@@ -807,6 +808,7 @@ dependencies = [
  "exact-route",
  "exact-scene",
  "exact-svg-parse",
+ "serde_json",
 ]
 
 [[package]]

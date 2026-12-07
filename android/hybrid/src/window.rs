@@ -31,6 +31,7 @@ impl AndroidApp {
 
 impl Session {
     /// Boot a multi-window session attached to a shared `AndroidApp` instance (`LLP 1212.003` D3).
+    /// A refusal names which step refused: the plan at boot, or the window opening its URL.
     #[allow(clippy::too_many_arguments)]
     pub fn new_in_app<M: AndroidMeasure>(
         app: &AndroidApp,
@@ -52,7 +53,8 @@ impl Session {
             Box::new(crate::CachedMeasure::new(measure)),
             viewport,
             wake,
-        )?;
+        )
+        .map_err(|r| format!("the session refused the plan: {r}"))?;
         let url = if initial_url.is_empty() {
             "/"
         } else {
@@ -65,7 +67,9 @@ impl Session {
         }
         #[cfg(not(exact_native))]
         let _ = insets;
-        engine.open(url).map_err(|r| format!("{r:?}"))?;
+        engine
+            .open(url)
+            .map_err(|r| format!("the window refused to open {url}: {r:?}"))?;
         if let Some(bytes) = saved_nav.filter(|b| !b.is_empty()) {
             let _ = engine.restore_nav_snapshot(bytes);
         }

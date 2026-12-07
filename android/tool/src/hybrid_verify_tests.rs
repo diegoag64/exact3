@@ -462,6 +462,40 @@ fn seeded_hybrid_verify_refuses_every_packaging_p9_and_release_violation() {
     .is_ok());
     assert!(check_cleartext(&clear_tools.tree, false).is_err());
 
+    // 8b. The local-dev origin rewrite is refused in a release APK and admitted only with
+    // allow_cleartext.
+    let with_origin = build_zip(
+        &[
+            ("AndroidManifest.xml", b"manifest", 0),
+            ("resources.arsc", b"res", 0),
+            ("classes.dex", &dex_plain, 0),
+            ("assets/app.plan", b"EXACTPLAN", 0),
+            (
+                "assets/exact-origin.txt",
+                b"https://notes.example\nhttp://127.0.0.1:8790\n",
+                0,
+            ),
+            ("lib/arm64-v8a/libexact_android.so", &so, 0),
+        ],
+        true,
+    );
+    let plain_tools = MockTools::plain("com.exact.hello", false);
+    let err = verify_hybrid_with(
+        &with_origin,
+        &HybridVerifyOptions::default(),
+        &plain_exp,
+        &plain_tools,
+    )
+    .unwrap_err();
+    assert!(err.contains("exact-origin.txt"), "unexpected: {err}");
+    assert!(verify_hybrid_with(
+        &with_origin,
+        &HybridVerifyOptions::default(),
+        &allow_exp,
+        &clear_tools
+    )
+    .is_ok());
+
     // 9. Corrupt cryptographic signature refused even behind valid ZIP signature block framing.
     let mut bad_sig_tools = MockTools::plain("com.exact.hello", false);
     bad_sig_tools.inspect_err = Some("apksigner verify failed: digest mismatch".into());

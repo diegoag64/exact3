@@ -2,11 +2,14 @@
 set -eu
 
 # Build a release ARM64 Android APK for any Exact Contract app using the hybrid HWUI host.
-# Usage: ./android/hybrid/build.sh <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--allow-cleartext]
+# Usage: ./android/hybrid/build.sh <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--allow-cleartext] [--origin <from>=<to>]
+# `--origin` sends requests whose URL starts with <from> to <to> instead (a local replay server
+# reached through `adb reverse`). It is local-dev only: it needs `--allow-cleartext`, and the
+# verifier refuses the rewrite in a release APK. Without it the APK carries no rewrite.
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 if [ $# -lt 1 ]; then
-    echo "usage: $0 <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--allow-cleartext]" >&2
+    echo "usage: $0 <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--allow-cleartext] [--origin <from>=<to>]" >&2
     exit 2
 fi
 
@@ -18,6 +21,8 @@ app_name=""
 profile="web"
 use_core="0"
 allow_cleartext="0"
+origin=""
+origin_set="0"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -27,9 +32,26 @@ while [ $# -gt 0 ]; do
         --profile) profile="$2"; shift 2 ;;
         --core) use_core="1"; shift ;;
         --allow-cleartext) allow_cleartext="1"; shift ;;
+        --origin) origin="${2-}"; origin_set="1"; shift 2 ;;
         *) echo "unknown flag: $1" >&2; exit 2 ;;
     esac
 done
+if [ "$origin_set" = "1" ]; then
+    if [ "$allow_cleartext" != "1" ]; then
+        echo "--origin is a local-dev rewrite; pass it with --allow-cleartext" >&2
+        exit 2
+    fi
+    origin_from="${origin%%=*}"
+    origin_to="${origin#*=}"
+    case "$origin" in
+        *=*) ;;
+        *) origin_from="" ;;
+    esac
+    if [ -z "$origin_from" ] || [ -z "$origin_to" ]; then
+        echo "--origin takes <from>=<to> with both sides non-empty, got: '$origin'" >&2
+        exit 2
+    fi
+fi
 
 world_crate=""
 if [ -f "$app_dir/app.json" ]; then
@@ -130,8 +152,16 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/assets" "$stage/lib/arm64-v8a" "$stage/unstripped" "$stage/classes" "$stage/dex"
 
 echo "[1/6] Compiling Contract plan from $app_dir/app.contract..."
-cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev -p contract --bin contract -- \
-    build "$app_dir/app.contract" -o "$stage/assets/app.plan"
+# `--json` reports refusals and warnings as one value, before the plan-size prose; it is shown
+# only when the build refuses.
+if ! cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev -p contract --bin contract -- \
+    build "$app_dir/app.contract" -o "$stage/assets/app.plan" --json > "$stage/contract.json"; then
+    cat "$stage/contract.json" >&2
+    exit 1
+fi
+if [ "$origin_set" = "1" ]; then
+    printf '%s\n%s\n' "$origin_from" "$origin_to" > "$stage/assets/exact-origin.txt"
+fi
 
 echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profile)..."
 cat > "$stage/jni.map" <<'MAP'
@@ -158,7 +188,16 @@ if [ "$use_core" = "1" ]; then
     if [ "$has_images" = "1" ]; then
         link_images_flag="--images"
     fi
+    # The emitter admits the plan in the device's selection (native tables, and typography
+    # and image nodes when the plan has images): a plain host build links no native table
+    # and the product refuses every plan with a native property at boot. Each selection
+    # builds in its own directory, apart from the other host builds' flags.
+    link_cfg="--cfg exact_native"
+    if [ "$has_images" = "1" ]; then
+        link_cfg="$link_cfg --cfg exact_typography --cfg exact_canvas_images"
+    fi
     # shellcheck disable=SC2086
+    CARGO_TARGET_DIR="$root/target/android/core-link-$has_images" RUSTFLAGS="$link_cfg" \
     cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev \
         -p exact-core-link --bin exact-core-link -- \
         "$stage/assets/app.plan" "$stage/core-links.rs" $link_images_flag
