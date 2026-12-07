@@ -1110,6 +1110,7 @@ grow = [
   [-215, "Delete interim/images/kernel fallback paths from android/hybrid and make CoreEngine unconditional (Wave 5D-1)."],
   [42, "Expose Native surface record/postMessage JNI, opt-in ExactWorldHost, and plant-life HUD W1 test (LLP 1221.000 D4.3)."],
   [32, "Add Material/forma vector symbol encoder, ImageStyle tint forwarding, opt-in ExactSymbolRenderer HWUI renderer, and JniMeasure::new deduplication (LLP 1224.000 D2)."],
+  [83, "Account for Android HWUI symbol renderer Kotlin source lines added in 3d19efe09 (LLP 1224.000 D2)."],
 ]
 
 [[piece]]
