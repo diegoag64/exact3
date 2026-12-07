@@ -1148,6 +1148,7 @@ grow = [
   [243, "Add opt-in release fault capture, offline sidecar symbolication, and bounded RUM/game field telemetry (LLP 1209.004 D1, D3)."],
   [558, "Add shared session-scoped HostSession controller, unified DeliveryBootstrap schema, and streaming metadata/blob staging per LLP 1172.014 and LLP 1193."],
   [38, "Parse the embedded bootstrap at launch without the wall clock, share the crash marker through a slot the session does not own, and sample the activation clock after verification, per LLP 1172.014."],
+  [25, "Take the store's file locks through flock(2) on every Unix host, because std's file locks report Unsupported on Android, per LLP 1172.014."],
 ]
 
 [[piece]]
