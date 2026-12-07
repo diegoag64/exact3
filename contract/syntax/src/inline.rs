@@ -15,8 +15,8 @@
 //! with its own state (owned by the arm around that `children`).
 
 use crate::ast::{
-    Action, Attr, Binding, Component, Expr, File, Node, Param, ResourceDecl, Stmt, StmtMatchArm,
-    TypeExpr,
+    Action, Attr, Binding, Component, Expr, File, MutationDecl, Node, Param, ResourceDecl, Stmt,
+    StmtMatchArm, TypeExpr,
 };
 use crate::notfound::{implicit_notfound, implicit_notfound_view};
 use crate::parser::SyntaxError;
@@ -25,6 +25,7 @@ use std::rc::Rc;
 
 pub mod calls;
 mod derives;
+mod owned;
 pub mod routes;
 mod subst;
 #[cfg(test)]
@@ -101,6 +102,28 @@ pub struct Expanded {
     pub action_instances: Vec<u32>,
     /// Each region tag's declaring instance, for compile-time cost reports.
     pub region_instances: BTreeMap<u32, u32>,
+    /// Each component-owned resource lifted into `root.resources` (LLP
+    /// 1191 S4b), with the use that owns it.
+    pub owned: Vec<OwnedRow>,
+    /// The `root.states` owned by an instance outside every region that
+    /// start with the root's own, before boot settlement: those a
+    /// component-owned resource's arguments or gate read, which that
+    /// settlement asks with.
+    pub early: BTreeSet<usize>,
+}
+
+/// A component-owned resource's row in the expanded root.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnedRow {
+    /// Its root name (`got#3`).
+    pub name: String,
+    /// The component that declares it.
+    pub component: String,
+    /// The use that owns it.
+    pub span: crate::Span,
+    /// What shows that use, in the root's scope (the conjunction of the
+    /// `if` arms around it); `None` outside every region.
+    pub shown: Option<Expr>,
 }
 
 /// One instance expression. Source expansion keeps substitution; lowering
@@ -434,6 +457,7 @@ fn expand_prepared(
         provides: Vec::new(),
         fill: None,
         arms: Vec::new(),
+        gates: Vec::new(),
         tabs: false,
         next_tag: 1,
         region_instances: BTreeMap::new(),
@@ -441,6 +465,8 @@ fn expand_prepared(
         extra_states: Vec::new(),
         extra_actions: Vec::new(),
         extra_resources: Vec::new(),
+        extra_mutations: Vec::new(),
+        owned: Vec::new(),
         route_entry: None,
         instance: 0,
         capture_callers,
@@ -494,7 +520,9 @@ fn expand_prepared(
         action_instances.push(instance);
     }
     root.resources.extend(ctx.extra_resources);
+    root.mutations.extend(ctx.extra_mutations);
     calls::resolve(&mut root.actions, &records, file, &mut ctx.errors);
+    let early = owned::early_states(&root, &owners, &ctx.owned, &mut ctx.errors);
     let errors = ctx.errors;
     let expanded = Expanded {
         root,
@@ -504,6 +532,8 @@ fn expand_prepared(
         region_instances: ctx.region_instances,
         state_instances,
         action_instances,
+        owned: ctx.owned,
+        early,
     };
     (expanded, errors)
 }
@@ -531,6 +561,10 @@ struct Ctx<'a> {
     fill: Option<Rc<Fill>>,
     /// The region arms enclosing the current site, outermost first.
     arms: Vec<Owner>,
+    /// Beside `arms`, what shows each arm, read in the root's scope: an
+    /// `if`'s condition or its negation. `None` for a row, a `match` arm or a
+    /// tab panel, whose showing no root expression states.
+    gates: Vec<Option<Expr>>,
     /// Whether the current site lies between a navigation root and its
     /// routes, where a `tabpanel` is a tab built when first selected.
     tabs: bool,
@@ -543,8 +577,13 @@ struct Ctx<'a> {
     thunks: Vec<Thunk>,
     /// The children's `action`s lifted into the root, with their instance.
     extra_actions: Vec<(Action, u32)>,
-    /// Visit-keyed route-component `resource`s lifted into the root.
+    /// Visit-keyed route-component `resource`s, and the component-owned
+    /// ones (`owned`), lifted into the root.
     extra_resources: Vec<ResourceDecl>,
+    /// Component-owned `mutation`s lifted into the root (`owned`).
+    extra_mutations: Vec<MutationDecl>,
+    /// The component-owned resources among `extra_resources`.
+    owned: Vec<OwnedRow>,
     /// Active declarative route arm `(route_name, entry_var)` when inlining
     /// inside an expanded `outlet` branch.
     route_entry: Option<(String, String)>,
@@ -588,11 +627,19 @@ impl Ctx<'_> {
         tag
     }
 
-    /// Inline under arm `arm` of the region tagged `tag`: what a child used
-    /// there declares, that arm's instance owns.
-    fn in_arm<T>(&mut self, tag: u32, arm: u8, f: impl FnOnce(&mut Self) -> T) -> T {
+    /// Inline under arm `arm` of the region tagged `tag`, which `gate`
+    /// shows: what a child used there declares, that arm's instance owns.
+    fn in_arm<T>(
+        &mut self,
+        tag: u32,
+        arm: u8,
+        gate: Option<Expr>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
         self.arms.push(Owner::Arm { tag, arm });
+        self.gates.push(gate);
         let out = f(self);
+        self.gates.pop();
         self.arms.pop();
         out
     }
@@ -665,14 +712,20 @@ fn inline_when(
 ) -> Result<(), SyntaxError> {
     let tag = ctx.tag();
     let prev_route = routes::route_arm_match(cond).map(|m| ctx.route_entry.replace(m));
-    let then = ctx.in_arm(tag, 0, |ctx| inline_nodes(then, subst, ctx));
+    let cond = subst_expr(cond, subst);
+    let negated = Expr::Unary(crate::ast::UnOp::Not, Box::new(cond.clone()), span);
+    let then = ctx.in_arm(tag, 0, Some(cond.clone()), |ctx| {
+        inline_nodes(then, subst, ctx)
+    });
     if let Some(prev) = prev_route {
         ctx.route_entry = prev;
     }
-    let otherwise = ctx.in_arm(tag, 1, |ctx| inline_nodes(otherwise, subst, ctx));
+    let otherwise = ctx.in_arm(tag, 1, Some(negated), |ctx| {
+        inline_nodes(otherwise, subst, ctx)
+    });
     out.push(Node::When {
         tag,
-        cond: subst_expr(cond, subst),
+        cond,
         then: then?,
         otherwise: otherwise?,
         span,
@@ -693,7 +746,7 @@ fn inline_each(
     out: &mut Vec<Node>,
 ) -> Result<(), SyntaxError> {
     let tag = ctx.tag();
-    let body = ctx.in_arm(tag, 0, |ctx| inline_nodes(body, subst, ctx));
+    let body = ctx.in_arm(tag, 0, None, |ctx| inline_nodes(body, subst, ctx));
     out.push(Node::Each {
         tag,
         var: var.to_string(),
@@ -717,8 +770,8 @@ fn inline_match(
     out: &mut Vec<Node>,
 ) -> Result<(), SyntaxError> {
     let tag = ctx.tag();
-    let body = ctx.in_arm(tag, 0, |ctx| inline_nodes(&some.1, subst, ctx));
-    let none = ctx.in_arm(tag, 1, |ctx| inline_nodes(none, subst, ctx));
+    let body = ctx.in_arm(tag, 0, None, |ctx| inline_nodes(&some.1, subst, ctx));
+    let none = ctx.in_arm(tag, 1, None, |ctx| inline_nodes(none, subst, ctx));
     out.push(Node::Match {
         tag,
         subject: subst_expr(subject, subst),
@@ -837,7 +890,7 @@ fn inline_nodes(
                 // arm does, so that state starts when the tab is built.
                 let children = if panel {
                     let tag = ctx.tag();
-                    let then = ctx.in_arm(tag, 0, |ctx| inline_nodes(children, subst, ctx));
+                    let then = ctx.in_arm(tag, 0, None, |ctx| inline_nodes(children, subst, ctx));
                     then.map(|then| {
                         vec![Node::When {
                             tag,

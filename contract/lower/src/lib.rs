@@ -636,7 +636,7 @@ fn lower_body<'a>(
         let code = l.expr_code(&d.expr, &scope, 0)?;
         l.b.set_derive_body(l.derives[i], code);
     }
-    l.resource_args(root, &scope)?;
+    l.resource_args(root, &scope, &ex.owned)?;
     // @ref LLP 1048.003 D6 — a declared placeholder is a row of its own,
     // after every authored row; its arguments read no state.
     for (i, r) in root.resources.iter().enumerate() {
@@ -786,7 +786,8 @@ fn lower_body<'a>(
     }
     // Child state (LLP 1017 P4c): each lifted state is initialized where its
     // instance is created — in its owning arm's scope, now that the arms
-    // exist, or, for a use outside every region, at the boot render.
+    // exist, or, for a use outside every region, at the boot render (or with
+    // the root's, `early`).
     for (i, owner) in ex.owners.iter().enumerate() {
         l.sharing.instance = ex.state_instances[i];
         let state = &root.states[i];
@@ -795,7 +796,11 @@ fn lower_body<'a>(
             Owner::Instance => {
                 let init = l.expr_code(&state.expr, &scope, 0)?;
                 l.b.set_slot_init(l.slots[i], init);
-                l.b.set_slot_late(l.slots[i]);
+                // A state a component-owned resource reads starts with the
+                // root's, before the boot settlement that asks it.
+                if !ex.early.contains(&i) {
+                    l.b.set_slot_late(l.slots[i]);
+                }
             }
             Owner::Arm { tag, arm } => {
                 let (id, arm_scope) =

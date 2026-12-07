@@ -179,6 +179,9 @@ struct Resource {
     pub placeholder: Value,
     args: Vec<Vec<Step>>,
     gate: Option<Vec<Step>>,
+    /// A component-owned resource's second gate entry: whether its instance
+    /// is mounted (LLP 1191 S4b). Read only while the gate is closed.
+    mount: Option<Vec<Step>>,
     held: Asked,
     family: Option<Box<dyn core::any::Any>>,
     pub binding: usize,
@@ -189,6 +192,7 @@ struct Asked {
     asked: Option<Vec<Value>>,
     active: Option<Capability>,
     closed: bool,
+    unmounted: bool,
     in_flight_http: Option<HttpRequest>,
 }
 
@@ -233,7 +237,19 @@ impl Resource {
             if run(gate, plan, scope).map_err(|t| t.asking(QuestionSite::Gate))?
                 != Value::Bool(true)
             {
-                return Ok((!held.closed).then_some(Question::Close));
+                // Unmounted, the instance is gone: its value goes back to the
+                // stand-in, so the one mounted next never shows it.
+                let unmounted = match self.mount.as_deref() {
+                    Some(mount) => {
+                        run(mount, plan, scope).map_err(|t| t.asking(QuestionSite::Gate))?
+                            != Value::Bool(true)
+                    }
+                    None => false,
+                };
+                return Ok(match unmounted {
+                    true => (!held.unmounted).then(|| Question::Unmount(self.placeholder.clone())),
+                    false => (!held.closed).then_some(Question::Close),
+                });
             }
         }
         let args = self
@@ -311,10 +327,14 @@ pub fn cell(plan: &Plan, resource: usize, part: ResourcePart) -> usize {
     plan.slots.len() + resource * 3 + part as usize
 }
 
+/// What settlement does with a resource. `Unmount` closes it because the
+/// instance that owns it is unmounted: its request is retired and its value
+/// is the stand-in carried here.
 pub enum Question {
     Sample(Value),
     Family(members::Change),
     Close,
+    Unmount(Value),
     Reuse { args: Vec<Value> },
     Rejected { args: Vec<Value>, cause: Failure },
     Ask { args: Vec<Value>, work: Work },
@@ -550,6 +570,7 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool> Data<SENDS, CALL
                 }
                 Question::Sample(_)
                 | Question::Close
+                | Question::Unmount(_)
                 | Question::Reuse { .. }
                 | Question::Rejected { .. } => None,
                 Question::Ask { .. } => Some(prepared.issue(turn)?),
@@ -623,13 +644,14 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool> Data<SENDS, CALL
             }
             row.held.active = cap;
             row.held.in_flight_http = http;
-            row.held.closed = matches!(&question, Question::Close);
+            row.held.closed = matches!(&question, Question::Close | Question::Unmount(_));
+            row.held.unmounted = matches!(&question, Question::Unmount(_));
             row.held.asked = match question {
                 Question::Family(_) => {
                     unreachable!("prepared family change")
                 }
                 Question::Sample(_) => Some(Vec::new()),
-                Question::Close => None,
+                Question::Close | Question::Unmount(_) => None,
                 Question::Reuse { .. } => unreachable!("kept the in-flight request"),
                 Question::Rejected { args, .. } => Some(args),
                 Question::Ask { args, work } => {
@@ -887,6 +909,7 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool>(
             placeholder,
             args: row.args.iter().map(body).collect::<Result<_, _>>()?,
             gate: row.gate.iter().next().map(body).transpose()?,
+            mount: row.gate.iter().nth(1).map(body).transpose()?,
             held: Asked::default(),
             family: each
                 .map(|(list, key)| {

@@ -284,10 +284,11 @@ impl Family {
                             cancel.push(old);
                         }
                         member.asked.in_flight_http = None;
-                        member.asked.closed = matches!(other, Question::Close);
+                        member.asked.closed =
+                            matches!(other, Question::Close | Question::Unmount(_));
                         member.failure = None;
                         match other {
-                            Question::Close => member.asked.asked = None,
+                            Question::Close | Question::Unmount(_) => member.asked.asked = None,
                             Question::Rejected { args, cause } => {
                                 member.asked.asked = Some(args);
                                 member.failure = Some(cause);

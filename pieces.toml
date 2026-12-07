@@ -355,6 +355,7 @@ grow = [
   [33, "Fix exact_core_no_std rounding/BTreeMap/live_now, exact_native reproject hinge args, and iOS Tint::Current (LLP 1221.000 D4.3)."],
   [1093, "Add opt-in CoreEngine development compilation, provenance, turn detail, and read-only style snapshot feature plus StyleRead for CoreEngine (Wave 5E-1b)."],
   [4, "Expose exact_core_eval::equal for canonical compile-time assert evaluation (LLP 1223.002 D1)."],
+  [19, "Read a component-owned resource's mount entry in CoreEngine: unmounted, its request is retired and its value is the stand-in, so a remounted instance never shows the previous one's answer (LLP 1191 S4b); the rest of the lines fit in the row's slack."],
 ]
 
 [[piece]]

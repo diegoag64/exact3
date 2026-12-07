@@ -253,8 +253,9 @@ pub fn check_all(checked: &Checked<'_>) -> Result<Analysis, Vec<AnalyzeError>> {
             related: Vec::new(),
         });
     }
-    // A child may own `state`, `derive`, and `action` (LLP 1017 P4c); that it
-    // owns no `resource`, `mutation`, or `task` is the type pass's refusal
+    // A child may own `state`, `derive`, `action` (LLP 1017 P4c), and its
+    // instance's own `resource`s and `mutation`s (LLP 1191 S4b); that it
+    // owns no `task` or host-owned source is the type pass's refusal
     // (`type-child-resource`), made before its view is checked.
     for (ci, c) in file.components.iter().enumerate() {
         let ct = &types.components[ci];

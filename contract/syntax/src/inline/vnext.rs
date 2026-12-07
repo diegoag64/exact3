@@ -135,7 +135,9 @@ pub(super) fn inline_match_arms(
         .iter()
         .enumerate()
         .map(|(i, arm)| {
-            let body = ctx.in_arm(tag, i as u8, |ctx| inline_nodes(&arm.body, subst, ctx))?;
+            let body = ctx.in_arm(tag, i as u8, None, |ctx| {
+                inline_nodes(&arm.body, subst, ctx)
+            })?;
             Ok(ViewMatchArm {
                 pattern: arm.pattern.clone(),
                 body,

@@ -3,13 +3,14 @@
 use super::*;
 
 /// The component's names that a read takes as a value: its states, derives,
-/// resources, and props and injects that are not actions.
+/// resources, mutations, and props and injects that are not actions.
 fn value_names(c: &Component) -> BTreeSet<String> {
     c.states
         .iter()
         .chain(&c.derives)
         .map(|b| b.name.clone())
         .chain(c.resources.iter().map(|r| r.name.clone()))
+        .chain(c.mutations.iter().map(|m| m.name.clone()))
         .chain(
             c.props
                 .iter()
@@ -441,7 +442,26 @@ fn prepare_use(node: &Node, subst: &mut Subst<'_, Expr>, ctx: &mut Ctx<'_>) -> O
         .iter()
         .filter(|r| !super::reads_device(r))
         .collect();
-    if !data_resources.is_empty() {
+    let routed = ctx.route_entry.as_ref().is_some_and(|(route, _)| {
+        (ctx.file.routes.as_ref()).is_some_and(|d| d.rows.iter().any(|r| &r.name == route))
+    });
+    // Every other request the child declares is its instance's own
+    // (`owned`): read by its root name at this use.
+    let mut owned = super::owned::names(c, n);
+    if routed {
+        owned.retain(|name, _| c.mutations.iter().any(|m| &m.name == name));
+    }
+    // A mutation's name is a send's target; a resource's is a `refresh`'s,
+    // which an action parameter of the same name does not shadow.
+    for (child, root) in &owned {
+        child_subst.insert(child.clone(), Expr::Ident(root.clone(), *span));
+        if c.mutations.iter().any(|m| &m.name == child) {
+            names.insert(child.clone(), root.clone());
+        } else {
+            lifted_resources.insert(child.clone(), root.clone());
+        }
+    }
+    if !data_resources.is_empty() && routed {
         let bound_route = ctx.route_entry.clone().and_then(|(route_name, entry_var)| {
             let routes_decl = ctx.file.routes.as_ref()?;
             let row = routes_decl.rows.iter().find(|r| r.name == route_name)?;
@@ -566,14 +586,6 @@ fn prepare_use(node: &Node, subst: &mut Subst<'_, Expr>, ctx: &mut Ctx<'_>) -> O
                 child_subst.insert(r.name.clone(), view_lookup);
                 action_resource_lookups.push((r.name.clone(), action_lookup));
             }
-        } else {
-            ctx.refuse(
-                "syntax-route-resource-place",
-                format!(
-                    "`{name}` declares a route resource, so it may only be rendered by `routes` `outlet`"
-                ),
-                *span,
-            );
         }
     }
     let resolved: Vec<Expr> = {
@@ -594,6 +606,12 @@ fn prepare_use(node: &Node, subst: &mut Subst<'_, Expr>, ctx: &mut Ctx<'_>) -> O
             span: derive.span,
         });
         child_subst.insert(derive.name.clone(), expr);
+    }
+    if !owned.is_empty() {
+        let thens =
+            super::owned::lift(c, n, &owned, &child_subst, &value_names, *span, routed, ctx);
+        ctx.extra_actions
+            .extend(thens.into_iter().map(|a| (a, instance)));
     }
     let mut child = Subst::new(&child_subst, records)
         .with_value_only(&value_names)
@@ -631,6 +649,9 @@ fn prepare_use(node: &Node, subst: &mut Subst<'_, Expr>, ctx: &mut Ctx<'_>) -> O
         }
         for (rname, lookup) in &action_resource_lookups {
             action_subst.insert(rname.clone(), lookup.clone());
+        }
+        for (child, root) in &owned {
+            action_subst.insert(child.clone(), Expr::Ident(root.clone(), a.span));
         }
         let resolved: Vec<Expr> = {
             let mut base = Subst::new(&action_subst, records)

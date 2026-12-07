@@ -47,6 +47,7 @@ mod literals;
 mod match_arms;
 mod media;
 mod mutations;
+mod owned;
 mod payload;
 mod persist;
 /// Router declaration checking and compile-time path expansion (LLP 1038 D2/D3).
@@ -1430,6 +1431,7 @@ fn check_with_sites(
             span: e.span,
         });
     }
+    owned::host_rows_by_placement(&called, &types, &expanded, &mut sink);
     if let Some(collections) = &types.shapes.collections {
         if let Err(e) = collections::check_placements(collections, &expanded, file) {
             sink.push(e);

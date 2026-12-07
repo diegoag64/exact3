@@ -472,8 +472,9 @@ fn dependencies(expr: &Expr, indices: &BTreeMap<&str, usize>, out: &mut BTreeSet
         .for_each(|child| dependencies(child, indices, out));
 }
 
-/// Every name written in the component's view, states and actions: the
-/// derives any of them may read.
+/// Every name written in the component's view, states, actions and
+/// resources (their arguments, gates and lists): the derives any of them
+/// may read.
 fn read_outside_derives(c: &Component) -> BTreeSet<&str> {
     fn expr<'a>(e: &'a Expr, out: &mut BTreeSet<&'a str>) {
         if let Expr::Ident(name, _) | Expr::Call(name, _, _) = e {
@@ -544,6 +545,15 @@ fn read_outside_derives(c: &Component) -> BTreeSet<&str> {
     }
     for a in &c.actions {
         stmts(&a.body, &mut out);
+    }
+    for r in &c.resources {
+        let each = r
+            .each
+            .iter()
+            .flat_map(|e| std::iter::once(&e.list).chain(&e.key));
+        for e in r.args.iter().chain(&r.gate).chain(each) {
+            expr(e, &mut out);
+        }
     }
     out
 }

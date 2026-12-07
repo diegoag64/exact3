@@ -138,7 +138,7 @@ pub(super) fn boot_question(
         .map_err(|e| format!("resource {resource}: {e:?}"))?;
     let reads = scope.reads;
     if let Some(question) = question {
-        if let Question::Sample(value) = &question {
+        if let Question::Sample(value) | Question::Unmount(value) = &question {
             state.graph.slots[cell(plan, resource, ResourcePart::Value)].value = value.clone();
         }
         state.graph.slots[cell(plan, resource, Pending)].value = Value::Bool(question.pending());
@@ -220,7 +220,7 @@ pub(super) fn stage_question(
             exact_core_eval::equivalent,
         )?;
     }
-    if let Question::Sample(value) = question {
+    if let Question::Sample(value) | Question::Unmount(value) = question {
         candidate.stage(
             &state.graph,
             turn,

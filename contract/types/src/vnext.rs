@@ -25,30 +25,42 @@ impl Shapes {
 /// Children are views over their props, checked standalone before the
 /// root inlines them, so an error in a child is reported in its own terms.
 pub(crate) fn check_children(file: &File, types: &mut Types, sink: &mut Sink) {
+    // A child may own `state`, `derive`, `action`, and its instance's own
+    // `resource`s and `mutation`s (LLP 1017 P4c; LLP 1172.013 E9), which
+    // inlining lifts into the root a row per use; never a `task`: only the
+    // root has a clock.
     for c in file.components.iter().skip(1) {
         let is_route_comp = types.shapes.route_components.contains(&c.name);
         let data = c
             .resources
             .iter()
             .any(|r| !contract_syntax::inline::reads_device(r));
-        if (!is_route_comp && data) || !c.mutations.is_empty() || !c.tasks.is_empty() {
-            let span = if !is_route_comp {
-                c.resources
-                    .iter()
-                    .find(|r| !contract_syntax::inline::reads_device(r))
-                    .map(|r| r.span)
-            } else {
-                None
-            }
-            .or(c.mutations.first().map(|m| m.span))
-            .or(c.tasks.first().map(|t| t.span))
-            .unwrap_or(c.span);
+        // A host's source has one answer for the app; a row per use would
+        // ask it once for each instance.
+        let host = (c.resources.iter()).find(|r| {
+            !contract_syntax::inline::reads_device(r) && exact_plan::host_owned_source(&r.source)
+        });
+        if let Some(r) = host.filter(|_| !is_route_comp) {
+            let root = &file.components[0].name;
             sink.push(TypeError {
                 id: "type-child-resource",
-                message: crate::tasks::child_owns(&file.components[0].name, c),
-                span,
+                message: format!(
+                    "`{}` is the host's, one answer for the app, so only the root (`{root}`) may declare a resource of it; `{}` is a child. Declare `resource {} = {}(…)` in `{root}` and pass `{}` its value as a prop",
+                    r.source, c.name, r.name, r.source, c.name
+                ),
+                span: r.span,
             });
-        } else if is_route_comp && data {
+        }
+        if let Some(task) = c.tasks.first() {
+            sink.push(TypeError {
+                id: "type-child-resource",
+                // The rule and the root lead: a root written
+                // below its helpers reads as the child.
+                message: crate::tasks::child_owns(&file.components[0].name, c),
+                span: task.span,
+            });
+        }
+        if is_route_comp && data {
             let state_names: BTreeSet<&str> = c.states.iter().map(|s| s.name.as_str()).collect();
             let resolved_derives = contract_syntax::inline::resolved_derives(c).unwrap_or_default();
             let state_derives: BTreeSet<&str> = resolved_derives
