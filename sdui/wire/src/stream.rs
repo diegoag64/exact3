@@ -1,9 +1,10 @@
 //! Bounded length-prefixed `[u32_le len][frame]` binary stream encoder and incremental demuxer
-//! (`LLP 1219.001` D1).
+//! (`LLP 1219.001` D1, `LLP 1222.001` D3).
 //!
 //! Enforces pre-allocation length bounds, per-stream cumulative `DecodeBudget` charging
 //! `4 + len` bytes, max finite frame count (`256`), per-frame profile magic verification,
-//! and strict `Frame::Done` + zero-trailer completion checks.
+//! strict `Frame::Done` + zero-trailer rejection (refusing bytes after `Done`), and
+//! zero-allocation 4-byte keepalive counting in persistent push mode.
 
 use crate::codec::{decode_x3rs, decode_x3wd, Frame, Profile, WireError};
 use alloc::vec::Vec;
@@ -33,7 +34,7 @@ pub fn encode_stream<'a>(frames: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> 
     out
 }
 
-/// Incremental, bounded `[u32_le len][frame]` binary stream demuxer.
+/// Incremental, bounded `[u32_le len][frame]` binary stream demuxer for finite responses.
 pub struct StreamDecoder {
     profile: Profile,
     max_frame_bytes: usize,
@@ -46,7 +47,7 @@ pub struct StreamDecoder {
     expected_len: Option<usize>,
     payload_buf: Vec<u8>,
     saw_done: bool,
-    failed: bool,
+    latched_error: Option<WireError>,
     budget: CumulativeBudget,
 }
 
@@ -82,7 +83,7 @@ impl StreamDecoder {
             expected_len: None,
             payload_buf: Vec::new(),
             saw_done: false,
-            failed: false,
+            latched_error: None,
             budget: base_budget.track(),
         }
     }
@@ -109,13 +110,22 @@ impl StreamDecoder {
         self.saw_done
     }
 
+    fn latch(&mut self, err: WireError) -> WireError {
+        self.latched_error = Some(err);
+        err
+    }
+
     /// Feed arbitrary chunked stream bytes and return any complete validated `(Frame, raw_bytes)`.
+    /// Refuses any bytes arriving after `Frame::Done` with `WireError::TrailingBytes`.
     pub fn push(&mut self, mut chunk: &[u8]) -> Result<Vec<(Frame, Vec<u8>)>, WireError> {
-        if self.failed {
-            return Err(WireError::ProfileMismatch);
+        if let Some(err) = self.latched_error {
+            return Err(err);
         }
         let mut out = Vec::new();
         while !chunk.is_empty() {
+            if self.saw_done {
+                return Err(self.latch(WireError::TrailingBytes));
+            }
             if self.expected_len.is_none() {
                 let need = 4 - self.header_len;
                 let take = need.min(chunk.len());
@@ -129,18 +139,15 @@ impl StreamDecoder {
                 let raw_len = u32::from_le_bytes(self.header_buf) as usize;
                 self.header_len = 0;
                 if raw_len == 0 {
-                    self.failed = true;
-                    return Err(WireError::InvalidTag);
+                    return Err(self.latch(WireError::InvalidTag));
                 }
                 if raw_len > self.max_frame_bytes {
-                    self.failed = true;
-                    return Err(WireError::BudgetExceeded);
+                    return Err(self.latch(WireError::BudgetExceeded));
                 }
                 let total_frame = 4usize.saturating_add(raw_len);
                 let next_total = self.stream_bytes_charged.saturating_add(total_frame);
                 if next_total > self.max_stream_bytes || self.frames_decoded >= self.max_frames {
-                    self.failed = true;
-                    return Err(WireError::BudgetExceeded);
+                    return Err(self.latch(WireError::BudgetExceeded));
                 }
                 self.stream_bytes_charged = next_total;
                 self.expected_len = Some(raw_len);
@@ -168,10 +175,7 @@ impl StreamDecoder {
                             self.frames_decoded += 1;
                             out.push((f, raw));
                         }
-                        Err(e) => {
-                            self.failed = true;
-                            return Err(e);
-                        }
+                        Err(e) => return Err(self.latch(e)),
                     }
                 }
             }
@@ -181,12 +185,11 @@ impl StreamDecoder {
 
     /// Finalize a finite stream, failing closed on trailing incomplete bytes or missing `Done`.
     pub fn finish(&mut self) -> Result<(), WireError> {
-        if self.failed {
-            return Err(WireError::ProfileMismatch);
+        if let Some(err) = self.latched_error {
+            return Err(err);
         }
         if self.header_len != 0 || self.expected_len.is_some() || !self.saw_done {
-            self.failed = true;
-            return Err(WireError::Truncated);
+            return Err(self.latch(WireError::Truncated));
         }
         Ok(())
     }
@@ -195,18 +198,18 @@ impl StreamDecoder {
 /// 4-byte zero-length keepalive ping emitted on persistent binary `X3RS` push streams (`LLP 1220.000` D2).
 pub const KEEPALIVE_PING: [u8; 4] = [0, 0, 0, 0];
 
-/// Event emitted by [`PushStreamDecoder`] while demuxing a persistent `X3RS` push stream.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PushEvent {
-    Frame(Frame, Vec<u8>),
-    Keepalive,
+/// Output of one [`PushStreamDecoder::push`] chunk without allocating per keepalive ping (`LLP 1222.001` D3).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PushChunkOutput {
+    pub frames: Vec<(Frame, Vec<u8>)>,
+    pub keepalives: usize,
 }
 
-/// Persistent `FirstParty` (`X3RS`) binary push demuxer (`LLP 1220.000` D2).
+/// Persistent `FirstParty` (`X3RS`) binary push demuxer (`LLP 1220.000` D2, `LLP 1222.001` D3).
 ///
 /// Reuses the exact `[u32_le len][frame]` framing and `1 MiB` per-frame ceiling as
-/// [`StreamDecoder`], while interpreting `len == 0` as a zero-allocation keepalive ping
-/// and validating each pushed frame with a fresh per-frame `DecodeBudget`.
+/// [`StreamDecoder`], while counting `len == 0` pings with zero heap allocation and
+/// validating each pushed frame with a fresh per-frame `DecodeBudget`.
 pub struct PushStreamDecoder {
     max_frame_bytes: usize,
     header_buf: [u8; 4],
@@ -215,7 +218,7 @@ pub struct PushStreamDecoder {
     payload_buf: Vec<u8>,
     frames_decoded: u64,
     keepalives_received: u64,
-    failed: bool,
+    latched_error: Option<WireError>,
 }
 
 impl Default for PushStreamDecoder {
@@ -234,7 +237,7 @@ impl PushStreamDecoder {
             payload_buf: Vec::new(),
             frames_decoded: 0,
             keepalives_received: 0,
-            failed: false,
+            latched_error: None,
         }
     }
 
@@ -255,15 +258,21 @@ impl PushStreamDecoder {
         self.header_len = 0;
         self.expected_len = None;
         self.payload_buf.clear();
-        self.failed = false;
+        self.latched_error = None;
+    }
+
+    fn latch(&mut self, err: WireError) -> WireError {
+        self.latched_error = Some(err);
+        err
     }
 
     /// Feed arbitrary chunked bytes from a persistent HTTP `X3RS` push stream.
-    pub fn push(&mut self, mut chunk: &[u8]) -> Result<Vec<PushEvent>, WireError> {
-        if self.failed {
-            return Err(WireError::ProfileMismatch);
+    /// Zero heap entries are allocated for `0x0000_0000` keepalive pings.
+    pub fn push(&mut self, mut chunk: &[u8]) -> Result<PushChunkOutput, WireError> {
+        if let Some(err) = self.latched_error {
+            return Err(err);
         }
-        let mut out = Vec::new();
+        let mut out = PushChunkOutput::default();
         while !chunk.is_empty() {
             if self.expected_len.is_none() {
                 let need = 4 - self.header_len;
@@ -279,12 +288,11 @@ impl PushStreamDecoder {
                 self.header_len = 0;
                 if raw_len == 0 {
                     self.keepalives_received = self.keepalives_received.saturating_add(1);
-                    out.push(PushEvent::Keepalive);
+                    out.keepalives = out.keepalives.saturating_add(1);
                     continue;
                 }
                 if raw_len > self.max_frame_bytes {
-                    self.failed = true;
-                    return Err(WireError::BudgetExceeded);
+                    return Err(self.latch(WireError::BudgetExceeded));
                 }
                 self.expected_len = Some(raw_len);
                 self.payload_buf.clear();
@@ -307,12 +315,9 @@ impl PushStreamDecoder {
                     match decode_x3rs(&raw, &mut budget) {
                         Ok(f) => {
                             self.frames_decoded = self.frames_decoded.saturating_add(1);
-                            out.push(PushEvent::Frame(f, raw));
+                            out.frames.push((f, raw));
                         }
-                        Err(e) => {
-                            self.failed = true;
-                            return Err(e);
-                        }
+                        Err(e) => return Err(self.latch(e)),
                     }
                 }
             }

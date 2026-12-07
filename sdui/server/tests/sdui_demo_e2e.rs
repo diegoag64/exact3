@@ -11,8 +11,8 @@ use exact_sdui_host::ffi::{
 };
 use exact_sdui_server::demo::{
     build_math_diagram_payload, build_mortgage_x3wd, build_pendulum_artifact_html, build_quiz_x3wd,
-    build_screen_x3rs, build_screen_x3rs_push_frames, build_screen_x3rs_stream,
-    demo_envelope_digest, ARTIFACT_CSP,
+    build_screen_x3rs, compile_demo_screen_session, demo_envelope_digest, demo_screen_slot_updates,
+    ARTIFACT_CSP,
 };
 use exact_sdui_server::PushHub;
 use exact_sdui_wire::KEEPALIVE_PING;
@@ -426,8 +426,7 @@ fn sdui_demo_runs_all_three_routes_live_in_chromium_with_zero_csp_errors() {
     let state = Arc::new(Mutex::new((1u32, 0u32, false)));
     let push_hub = Arc::new(PushHub::new());
     for sec in ["overview", "finance", "study"] {
-        let (skel_id, init_f, skel_f, _) = build_screen_x3rs_push_frames(sec, 1, 0, false, 1);
-        push_hub.publish_skeleton(sec, skel_id, 1, &init_f, &skel_f);
+        push_hub.attach_session(sec, compile_demo_screen_session(sec, false));
     }
     let sb_origin_clone = sandbox_origin.clone();
 
@@ -463,6 +462,9 @@ fn sdui_demo_runs_all_three_routes_live_in_chromium_with_zero_csp_errors() {
                 let wants_stream = headers
                     .get("accept")
                     .is_some_and(|a| a.contains("application/vnd.exact.x3rs+stream"));
+                let client_epoch = headers
+                    .get("x-exact-push-epoch")
+                    .and_then(|s| s.parse::<u64>().ok());
                 let client_skel = headers
                     .get("x-exact-skeleton-id")
                     .and_then(|s| s.parse::<u64>().ok());
@@ -491,13 +493,15 @@ fn sdui_demo_runs_all_three_routes_live_in_chromium_with_zero_csp_errors() {
                         Some("study") => "study",
                         _ => "overview",
                     };
-                    let sub = push_hub.subscribe(sec, client_skel, client_last_seq);
-                    let head = concat!(
-                        "HTTP/1.1 200 OK\r\n",
-                        "Content-Type: application/vnd.exact.x3rs+stream\r\n",
-                        "Cache-Control: no-cache\r\n",
-                        "Transfer-Encoding: chunked\r\n",
-                        "Connection: keep-alive\r\n\r\n",
+                    let sub = push_hub.subscribe(sec, client_epoch, client_skel, client_last_seq);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\n\
+                         Content-Type: application/vnd.exact.x3rs+stream\r\n\
+                         X-Exact-Push-Epoch: {}\r\n\
+                         Cache-Control: no-cache\r\n\
+                         Transfer-Encoding: chunked\r\n\
+                         Connection: keep-alive\r\n\r\n",
+                        sub.epoch
                     );
                     if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
                         return;
@@ -528,51 +532,54 @@ fn sdui_demo_runs_all_three_routes_live_in_chromium_with_zero_csp_errors() {
                                     break;
                                 }
                             }
-                            Err(RecvTimeoutError::Disconnected) => break,
+                            Err(RecvTimeoutError::Disconnected) => {
+                                let _ = stream.write_all(b"0\r\n\r\n");
+                                let _ = stream.flush();
+                                break;
+                            }
                         }
                     }
                 } else if path == "/api/screen" {
-                    let sec = qs
-                        .split('&')
-                        .find_map(|p| p.strip_prefix("section="))
-                        .unwrap_or("overview");
+                    let clean_sec = match qs.split('&').find_map(|p| p.strip_prefix("section=")) {
+                        Some("finance") => "finance",
+                        Some("study") => "study",
+                        _ => "overview",
+                    };
                     let (rev, clicks, unk) = *state.lock().unwrap();
                     if wants_stream {
-                        let b = build_screen_x3rs_stream(
-                            sec,
-                            rev,
-                            clicks,
-                            unk,
-                            client_skel,
-                            u64::from(rev),
-                        );
+                        let (epoch, b) = push_hub
+                            .snapshot_stream_for_channel(clean_sec, client_epoch, client_skel, None)
+                            .unwrap();
+                        let epoch_str = epoch.to_string();
                         write_http(
                             &mut stream,
                             "200 OK",
                             "application/vnd.exact.x3rs+stream",
-                            &[],
+                            &[("X-Exact-Push-Epoch", epoch_str.as_str())],
                             &b,
                         );
                     } else {
-                        let b = build_screen_x3rs(sec, rev, clicks, unk);
+                        let b = build_screen_x3rs(clean_sec, rev, clicks, unk);
+                        let epoch_str = push_hub.channel_epoch(clean_sec).to_string();
                         write_http(
                             &mut stream,
                             "200 OK",
                             "application/vnd.exact.x3rs+bin",
-                            &[],
+                            &[("X-Exact-Push-Epoch", epoch_str.as_str())],
                             &b,
                         );
                     }
                 } else if path == "/api/action" && method == "POST" {
-                    let sec = qs
-                        .split('&')
-                        .find_map(|p| p.strip_prefix("section="))
-                        .unwrap_or("overview");
+                    let clean_sec = match qs.split('&').find_map(|p| p.strip_prefix("section=")) {
+                        Some("finance") => "finance",
+                        Some("study") => "study",
+                        _ => "overview",
+                    };
                     let name = qs
                         .split('&')
                         .find_map(|p| p.strip_prefix("name="))
                         .unwrap_or("");
-                    let (rev, clicks, unk) = {
+                    let (epoch, stream_bytes, rev, clicks, unk) = {
                         let mut st = state.lock().unwrap();
                         st.0 += 1;
                         if name == "bump_counter" {
@@ -580,50 +587,54 @@ fn sdui_demo_runs_all_three_routes_live_in_chromium_with_zero_csp_errors() {
                         } else if name == "toggle_unknown" {
                             st.2 = !st.2;
                         }
-                        *st
+                        let (rev, clicks, unk) = *st;
+                        let (summary_text, island_note) =
+                            demo_screen_slot_updates(clean_sec, rev, clicks);
+                        let updates = [
+                            ("summary", exact_sdui_wire::ScalarValue::Str(summary_text)),
+                            (
+                                "island_status",
+                                exact_sdui_wire::ScalarValue::Str(island_note),
+                            ),
+                        ];
+                        let latest_delta = if name == "toggle_unknown" {
+                            let mut session = compile_demo_screen_session(clean_sec, unk);
+                            let _ = session.diff(&updates);
+                            push_hub.attach_session(clean_sec, session);
+                            None
+                        } else {
+                            push_hub
+                                .update_session(clean_sec, &updates)
+                                .expect("demo session diff")
+                                .1
+                                .map(|(_, d)| d)
+                        };
+                        let (epoch, bytes) = push_hub
+                            .snapshot_stream_for_channel(
+                                clean_sec,
+                                client_epoch,
+                                client_skel,
+                                latest_delta.as_deref(),
+                            )
+                            .unwrap();
+                        (epoch, bytes, rev, clicks, unk)
                     };
-                    let clean_sec = match sec {
-                        "finance" => "finance",
-                        "study" => "study",
-                        _ => "overview",
-                    };
-                    let (skel_id, init_f, skel_f, delta_f) =
-                        build_screen_x3rs_push_frames(clean_sec, rev, clicks, unk, u64::from(rev));
-                    if name == "toggle_unknown" {
-                        push_hub.publish_skeleton(
-                            clean_sec,
-                            skel_id,
-                            u64::from(rev),
-                            &init_f,
-                            &skel_f,
-                        );
-                        push_hub.publish_delta(clean_sec, skel_id, u64::from(rev), &delta_f);
-                    } else {
-                        push_hub.publish_delta(clean_sec, skel_id, u64::from(rev), &delta_f);
-                    }
+                    let epoch_str = epoch.to_string();
                     if wants_stream {
-                        let b = build_screen_x3rs_stream(
-                            sec,
-                            rev,
-                            clicks,
-                            unk,
-                            client_skel,
-                            u64::from(rev),
-                        );
                         write_http(
                             &mut stream,
                             "200 OK",
                             "application/vnd.exact.x3rs+stream",
-                            &[],
-                            &b,
+                            &[("X-Exact-Push-Epoch", epoch_str.as_str())],
+                            &stream_bytes,
                         );
                     } else {
-                        let b = build_screen_x3rs(sec, rev, clicks, unk);
+                        let b = build_screen_x3rs(clean_sec, rev, clicks, unk);
                         write_http(
                             &mut stream,
                             "200 OK",
                             "application/vnd.exact.x3rs+bin",
-                            &[],
+                            &[("X-Exact-Push-Epoch", epoch_str.as_str())],
                             &b,
                         );
                     }

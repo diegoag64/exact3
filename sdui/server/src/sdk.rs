@@ -9,8 +9,9 @@ use crate::template::NamedSlotMap;
 use exact_kernel::NodeType;
 use exact_plan::{Plan, TypeKind, TypesId};
 use exact_sdui_wire::{
-    compute_skeleton_id, encode_frame, FormulaExpr, Frame, NodeAction, NodeAttr, NodeKind, Profile,
-    ScalarValue, WireNode, ALIGN_NAMES, EMPHASIS_NAMES, SPACING_NAMES, SURFACE_NAMES, TONE_NAMES,
+    compute_skeleton_id, try_encode_frame, FormulaExpr, Frame, NodeAction, NodeAttr, NodeKind,
+    Profile, ScalarValue, WireError, WireNode, ALIGN_NAMES, EMPHASIS_NAMES, SPACING_NAMES,
+    SURFACE_NAMES, TONE_NAMES,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -459,9 +460,9 @@ impl ScreenBuilder {
         idx
     }
 
-    /// Encode the `X3RS` `Init` handshake frame carrying `envelope_digest`.
-    pub fn encode_init(&self) -> Vec<u8> {
-        encode_frame(
+    /// Fallibly encode the `X3RS` `Init` handshake frame carrying `envelope_digest`.
+    pub fn try_encode_init(&self) -> Result<Vec<u8>, WireError> {
+        try_encode_frame(
             Profile::FirstParty,
             &Frame::Init {
                 id: self.screen_id.clone(),
@@ -471,9 +472,15 @@ impl ScreenBuilder {
         )
     }
 
-    /// Seal and encode the `X3RS` `Skeleton` frame (`FirstParty` profile magic).
-    pub fn encode_skeleton(&self, version: u32) -> (u64, Vec<u8>) {
-        let provisional = encode_frame(
+    /// Encode the `X3RS` `Init` handshake frame carrying `envelope_digest`.
+    pub fn encode_init(&self) -> Vec<u8> {
+        self.try_encode_init()
+            .expect("ScreenBuilder Init frame exceeds wire limits")
+    }
+
+    /// Fallibly seal and encode the `X3RS` `Skeleton` frame (`FirstParty` profile magic).
+    pub fn try_encode_skeleton(&self, version: u32) -> Result<(u64, Vec<u8>), WireError> {
+        let provisional = try_encode_frame(
             Profile::FirstParty,
             &Frame::Skeleton {
                 skeleton_id: 0,
@@ -485,9 +492,9 @@ impl ScreenBuilder {
                 nodes: self.nodes.clone(),
                 style_ir: Vec::new(),
             },
-        );
+        )?;
         let skeleton_id = compute_skeleton_id(&provisional);
-        let bytes = encode_frame(
+        let bytes = try_encode_frame(
             Profile::FirstParty,
             &Frame::Skeleton {
                 skeleton_id,
@@ -499,8 +506,30 @@ impl ScreenBuilder {
                 nodes: self.nodes.clone(),
                 style_ir: Vec::new(),
             },
-        );
-        (skeleton_id, bytes)
+        )?;
+        Ok((skeleton_id, bytes))
+    }
+
+    /// Seal and encode the `X3RS` `Skeleton` frame (`FirstParty` profile magic).
+    pub fn encode_skeleton(&self, version: u32) -> (u64, Vec<u8>) {
+        self.try_encode_skeleton(version)
+            .expect("ScreenBuilder Skeleton frame exceeds wire limits")
+    }
+
+    /// Fallibly encode a sparse tens-of-bytes `X3RS` `SlotDelta` update (`actor_v2` `seq`).
+    pub fn try_encode_slot_delta(
+        skeleton_id: u64,
+        seq: u64,
+        patches: Vec<(u16, ScalarValue)>,
+    ) -> Result<Vec<u8>, WireError> {
+        try_encode_frame(
+            Profile::FirstParty,
+            &Frame::SlotDelta {
+                skeleton_id,
+                seq,
+                patches,
+            },
+        )
     }
 
     /// Encode a sparse tens-of-bytes `X3RS` `SlotDelta` update (`actor_v2` `seq`).
@@ -509,13 +538,7 @@ impl ScreenBuilder {
         seq: u64,
         patches: Vec<(u16, ScalarValue)>,
     ) -> Vec<u8> {
-        encode_frame(
-            Profile::FirstParty,
-            &Frame::SlotDelta {
-                skeleton_id,
-                seq,
-                patches,
-            },
-        )
+        Self::try_encode_slot_delta(skeleton_id, seq, patches)
+            .expect("ScreenBuilder SlotDelta frame exceeds wire limits")
     }
 }

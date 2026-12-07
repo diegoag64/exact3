@@ -89,6 +89,10 @@ pub struct ProjectedChartSpec {
     pub mark: u8,
     pub series_idx: u16,
     pub fmt: NumFmt,
+    /// Host-only FNV-1a hash over canonical series point bits (`LLP 1222.000` D3).
+    /// Omitted from JSON and `PRJ1` binary (decoded as `0`); ensures `cur != old`
+    /// emits changed chart nodes in `PRJ1` Delta frames with zero wire overhead.
+    pub series_hash: u64,
 }
 
 /// One live projected UI node anchored to a real `CoreSession` `SlotId`.
@@ -257,9 +261,19 @@ impl ProjectedScene {
     }
 
     /// Encode this `ProjectedScene` into compact little-endian `PRJ1` binary format
-    /// (`LLP 1220.000` D1), automatically emitting a `Delta` (`frame_kind = 2`) with only changed
-    /// nodes when `since_revision` matches `prev` (or `self.revision`) and topology is unchanged.
-    pub fn to_prj1_bytes(&self, prev: Option<&ProjectedScene>, since_revision: u32) -> Vec<u8> {
+    /// (`LLP 1220.000` D1, `LLP 1222.000` D3), automatically emitting a `Delta` (`frame_kind = 2`)
+    /// with only changed nodes when `since_revision` matches `prev` (or `self.revision`) and
+    /// topology is unchanged. Refuses scenes exceeding the profile node ceiling (`512` Sandboxed,
+    /// `4,096` FirstParty) with `WireError::BudgetExceeded` instead of truncating.
+    pub fn to_prj1_bytes(
+        &self,
+        prev: Option<&ProjectedScene>,
+        since_revision: u32,
+    ) -> Result<Vec<u8>, WireError> {
+        let max_nodes = prj1_max_nodes_for_profile(self.profile);
+        if self.nodes.len() > max_nodes {
+            return Err(WireError::BudgetExceeded);
+        }
         let same_rev = since_revision != 0 && since_revision == self.revision;
         let can_delta = same_rev
             || prev.is_some_and(|p| {
@@ -296,7 +310,10 @@ impl ProjectedScene {
             "first_party" => PRJ1_PROFILE_FIRST_PARTY,
             _ => PRJ1_PROFILE_SANDBOXED,
         };
-        let count = selected.len().min(PRJ1_MAX_NODES);
+        let count = selected.len();
+        if count > max_nodes {
+            return Err(WireError::BudgetExceeded);
+        }
         let mut out = Vec::with_capacity(25 + count * 32);
         out.extend_from_slice(&PRJ1_MAGIC);
         out.push(PRJ1_VERSION);
@@ -306,13 +323,13 @@ impl ProjectedScene {
         out.extend_from_slice(&self.skeleton_id.to_le_bytes());
         out.extend_from_slice(&self.revision.to_le_bytes());
         out.extend_from_slice(&(count as u16).to_le_bytes());
-        for node in selected.into_iter().take(count) {
+        for node in selected {
             encode_prj1_node(node, &mut out);
         }
-        out
+        Ok(out)
     }
 
-    /// Decode and validate a `PRJ1` binary projection payload (`LLP 1220.000` D1).
+    /// Decode and validate a `PRJ1` binary projection payload (`LLP 1220.000` D1, `LLP 1222.000` D3).
     /// Returns `(is_delta, ProjectedScene)`.
     pub fn from_prj1_bytes(bytes: &[u8]) -> Result<(bool, Self), WireError> {
         if bytes.len() < 25 {
@@ -338,7 +355,8 @@ impl ProjectedScene {
         let skeleton_id = u64::from_le_bytes(bytes[11..19].try_into().unwrap());
         let revision = u32::from_le_bytes(bytes[19..23].try_into().unwrap());
         let node_count = usize::from(u16::from_le_bytes(bytes[23..25].try_into().unwrap()));
-        if node_count > PRJ1_MAX_NODES {
+        let max_nodes = prj1_max_nodes_for_profile(profile);
+        if node_count > max_nodes {
             return Err(WireError::BudgetExceeded);
         }
         let mut cur = 25usize;
@@ -370,6 +388,37 @@ pub const PRJ1_KIND_DELTA: u8 = 2;
 pub const PRJ1_PROFILE_FIRST_PARTY: u8 = 1;
 pub const PRJ1_PROFILE_SANDBOXED: u8 = 2;
 pub const PRJ1_MAX_NODES: usize = 512;
+pub const PRJ1_MAX_NODES_SANDBOXED: usize = 512;
+pub const PRJ1_MAX_NODES_FIRST_PARTY: usize = 4_096;
+
+pub fn prj1_max_nodes_for_profile(profile: &str) -> usize {
+    if profile == "first_party" {
+        PRJ1_MAX_NODES_FIRST_PARTY
+    } else {
+        PRJ1_MAX_NODES_SANDBOXED
+    }
+}
+
+fn hash_series_points(points: Option<&[exact_sdui_wire::SeriesPoint]>) -> u64 {
+    let Some(pts) = points else {
+        return 0;
+    };
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |bytes: [u8; 8]| {
+        for b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    mix((pts.len() as u64).to_le_bytes());
+    for p in pts {
+        let x = if p.x == 0.0 { 0.0f64 } else { p.x };
+        let y = if p.y == 0.0 { 0.0f64 } else { p.y };
+        mix(x.to_bits().to_le_bytes());
+        mix(y.to_bits().to_le_bytes());
+    }
+    h
+}
 
 const PRJ1_FLAG_TEXT: u32 = 1 << 0;
 const PRJ1_FLAG_LABEL: u32 = 1 << 1;
@@ -621,6 +670,7 @@ fn decode_prj1_node(
                 mark,
                 series_idx,
                 fmt: NumFmt::Plain,
+                series_hash: 0,
             }),
             Some(cidx),
         )
@@ -687,20 +737,34 @@ fn project_action(action: &NodeAction) -> ProjectedAction {
 }
 
 /// Evaluate visible `X3WD` nodes against `graph` into structured `ProjectedNode` descriptors.
+/// Cascades container visibility in one forward pass (`parent < index` guaranteed by wire acyclicity).
 pub fn build_widget_nodes(
     nodes: &[WireNode],
     graph: &WidgetCellGraph,
     style_presets: &StylePresetTable,
 ) -> Result<Vec<ProjectedNode>, WireError> {
     let mut out = Vec::with_capacity(nodes.len());
+    let mut visible_flags = Vec::with_capacity(nodes.len());
     let mut next_chart_idx: u32 = 0;
     for (idx, node) in nodes.iter().enumerate() {
-        let mut visible = true;
-        for attr in &node.attrs {
-            if let NodeAttr::Visibility(expr) = attr {
-                visible = graph.eval(expr)?.as_bool();
+        let parent_visible = if node.parent == u16::MAX {
+            true
+        } else {
+            visible_flags
+                .get(usize::from(node.parent))
+                .copied()
+                .unwrap_or(false)
+        };
+        let mut own_visible = true;
+        if parent_visible {
+            for attr in &node.attrs {
+                if let NodeAttr::Visibility(expr) = attr {
+                    own_visible = graph.eval(expr)?.as_bool();
+                }
             }
         }
+        let visible = parent_visible && own_visible;
+        visible_flags.push(visible);
         if !visible {
             continue;
         }
@@ -763,11 +827,13 @@ pub fn build_widget_nodes(
             Some((mark, series_idx)) => {
                 let ci = next_chart_idx;
                 next_chart_idx = next_chart_idx.saturating_add(1);
+                let series_hash = hash_series_points(graph.series_points(series_idx));
                 (
                     Some(ProjectedChartSpec {
                         mark,
                         series_idx,
                         fmt,
+                        series_hash,
                     }),
                     Some(ci),
                 )
@@ -838,7 +904,9 @@ pub fn build_remote_nodes(
             continue;
         }
         let mut text = String::new();
+        let mut text_overridden = false;
         let mut label = None;
+        let mut label_overridden = false;
         let mut value = None;
         let mut placeholder = None;
         let mut aria_label = None;
@@ -847,9 +915,11 @@ pub fn build_remote_nodes(
             match node.kind {
                 NodeKind::DeferredSlot | NodeKind::Text | NodeKind::Kpi => {
                     text = val.to_display();
+                    text_overridden = true;
                 }
                 NodeKind::Button => {
                     label = Some(val.to_display());
+                    label_overridden = true;
                 }
                 _ => {}
             }
@@ -860,8 +930,8 @@ pub fn build_remote_nodes(
                     if let FormulaExpr::Lit(v) = expr {
                         let s = v.to_display();
                         match *sink {
-                            0 if text.is_empty() => text = s,
-                            1 if label.is_none() => label = Some(s),
+                            0 if !text_overridden && text.is_empty() => text = s,
+                            1 if !label_overridden && label.is_none() => label = Some(s),
                             2 => value = Some(s),
                             3 => placeholder = Some(s),
                             4 => aria_label = Some(s),
@@ -909,8 +979,25 @@ pub fn build_remote_nodes(
     out
 }
 
+fn primary_text_for(node: &ProjectedNode) -> &str {
+    if !node.text.is_empty() {
+        node.text.as_str()
+    } else if let Some(l) = &node.label {
+        l.as_str()
+    } else if let Some(v) = &node.value {
+        v.as_str()
+    } else {
+        ""
+    }
+}
+
+fn effective_label_for(node: &ProjectedNode) -> Option<&str> {
+    node.label.as_deref().or(node.aria_label.as_deref())
+}
+
 /// Atomically commit `nodes` into `CoreSession` via `SubArenaTable::run_turn`, keying slot reuse
-/// stably by `node_idx` and propagating arena registration/profile failures fail-closed (`LLP 1219.002` D1).
+/// stably by `node_idx`, removing obsolete slots first (for quota-neutral replacements), and
+/// writing only changed fields relative to `prev` (`P1`, `LLP 1219.002` D1, `LLP 1222.000` D2).
 #[allow(clippy::too_many_arguments)]
 pub fn commit_projected_scene(
     session: &mut CoreSession,
@@ -921,69 +1008,105 @@ pub fn commit_projected_scene(
     skeleton_id: u64,
     revision: u32,
     old_slots: &BTreeMap<u16, SlotId>,
+    prev: Option<&ProjectedScene>,
     mut nodes: Vec<ProjectedNode>,
 ) -> Result<(BTreeMap<u16, SlotId>, ProjectedScene), WireError> {
-    match arenas.profile(arena_id) {
+    let newly_registered = match arenas.profile(arena_id) {
         None => {
             arenas
                 .register(arena_id, profile, quota)
                 .map_err(|_| WireError::BudgetExceeded)?;
+            true
         }
         Some(existing) if existing != profile => {
             return Err(WireError::ProfileMismatch);
         }
-        Some(_) => {}
-    }
-    let slots = arenas
-        .run_turn(session, arena_id, profile, |turn| {
-            let mut next = BTreeMap::new();
-            for node in &nodes {
-                let primary_text = if !node.text.is_empty() {
-                    node.text.as_str()
-                } else if let Some(l) = &node.label {
-                    l.as_str()
-                } else if let Some(v) = &node.value {
-                    v.as_str()
-                } else {
-                    ""
-                };
-                let slot = if let Some(&existing) = old_slots.get(&node.node_idx) {
+        Some(_) => false,
+    };
+    let next_indices: BTreeSet<u16> = nodes.iter().map(|n| n.node_idx).collect();
+    let prev_by_idx: BTreeMap<u16, &ProjectedNode> = prev
+        .map(|p| p.nodes.iter().map(|n| (n.node_idx, n)).collect())
+        .unwrap_or_default();
+
+    let turn_res = arenas.run_turn(session, arena_id, profile, |turn| {
+        // Release obsolete slots first inside the rollbackable turn so quota-neutral
+        // replacements at full slot/byte capacity succeed cleanly (`LLP 1222.000` D2).
+        for (&old_idx, &old_slot) in old_slots {
+            if !next_indices.contains(&old_idx) {
+                turn.remove(old_slot)?;
+            }
+        }
+        let mut next = BTreeMap::new();
+        for node in &nodes {
+            let primary_text = primary_text_for(node);
+            let eff_label = effective_label_for(node);
+            let prev_node = prev_by_idx.get(&node.node_idx).copied();
+            if let Some(&existing) = old_slots.get(&node.node_idx) {
+                let same_kind = prev_node.is_some_and(|p| p.kind == node.kind);
+                if !prev_node.is_some_and(|p| primary_text_for(p) == primary_text) {
                     turn.set_text(existing, primary_text)?;
-                    existing
-                } else {
-                    turn.create_text(primary_text)?
-                };
+                }
+                if !same_kind {
+                    turn.set_string_property(
+                        existing,
+                        StringProperty::SemanticTag,
+                        node.semantic_tag,
+                    )?;
+                    let id_str = format!("x3n-{}", node.node_idx);
+                    turn.set_string_property(existing, StringProperty::Id, &id_str)?;
+                    turn.set_role(existing, role_for_kind(node.kind))?;
+                }
+                if prev_node.and_then(effective_label_for) != eff_label {
+                    if let Some(l) = eff_label {
+                        turn.set_string_property(existing, StringProperty::Label, l)?;
+                    } else {
+                        turn.clear_string_property(existing, StringProperty::Label)?;
+                    }
+                }
+                if prev_node.and_then(|p| p.value.as_deref()) != node.value.as_deref() {
+                    if let Some(val) = &node.value {
+                        turn.set_string_property(existing, StringProperty::Value, val)?;
+                    } else {
+                        turn.clear_string_property(existing, StringProperty::Value)?;
+                    }
+                }
+                if prev_node.and_then(|p| p.placeholder.as_deref()) != node.placeholder.as_deref() {
+                    if let Some(ph) = &node.placeholder {
+                        turn.set_string_property(existing, StringProperty::Placeholder, ph)?;
+                    } else {
+                        turn.clear_string_property(existing, StringProperty::Placeholder)?;
+                    }
+                }
+                next.insert(node.node_idx, existing);
+            } else {
+                let slot = turn.create_text(primary_text)?;
                 turn.set_string_property(slot, StringProperty::SemanticTag, node.semantic_tag)?;
                 let id_str = format!("x3n-{}", node.node_idx);
                 turn.set_string_property(slot, StringProperty::Id, &id_str)?;
-                if let Some(label) = &node.label {
-                    turn.set_string_property(slot, StringProperty::Label, label)?;
-                } else if let Some(aria) = &node.aria_label {
-                    turn.set_string_property(slot, StringProperty::Label, aria)?;
-                } else {
-                    turn.clear_string_property(slot, StringProperty::Label)?;
+                if let Some(l) = eff_label {
+                    turn.set_string_property(slot, StringProperty::Label, l)?;
                 }
                 if let Some(val) = &node.value {
                     turn.set_string_property(slot, StringProperty::Value, val)?;
-                } else {
-                    turn.clear_string_property(slot, StringProperty::Value)?;
                 }
                 if let Some(ph) = &node.placeholder {
                     turn.set_string_property(slot, StringProperty::Placeholder, ph)?;
-                } else {
-                    turn.clear_string_property(slot, StringProperty::Placeholder)?;
                 }
                 turn.set_role(slot, role_for_kind(node.kind))?;
                 next.insert(node.node_idx, slot);
             }
-            for (&old_idx, &old_slot) in old_slots {
-                if !next.contains_key(&old_idx) {
-                    turn.remove(old_slot)?;
-                }
+        }
+        Ok(next)
+    });
+    let slots = match turn_res {
+        Ok(s) => s,
+        Err(_) => {
+            if newly_registered {
+                let _ = arenas.unregister(arena_id);
             }
-            Ok(next)
-        })
-        .map_err(|_| WireError::BudgetExceeded)?;
+            return Err(WireError::BudgetExceeded);
+        }
+    };
     for node in &mut nodes {
         if let Some(&slot) = slots.get(&node.node_idx) {
             node.slot_id = slot;

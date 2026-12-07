@@ -1,7 +1,7 @@
 //! `WidgetRegion` runtime mounting decoded `X3WD` frames into a host `CoreSession` via
 //! `SubArenaTable::run_turn`, write-ahead poison-pill quarantine, real `CoreSession` node
-//! projection (`SemanticTag`/`Label`/`Value`/`Placeholder`/`Role`), and atomic rollback
-//! (`LLP 1210.000` D2, D3, S2).
+//! projection (`SemanticTag`/`Label`/`Value`/`Placeholder`/`Role`), diff-proportional
+//! stage-then-commit updates, and atomic rollback (`LLP 1210.000` D2–D3, `LLP 1222.000` D2–D4).
 
 use crate::chart::{lower_chart, ChartMark, ChartVectorLowering};
 use crate::scene_project::{build_widget_nodes, commit_projected_scene, ProjectedScene};
@@ -9,8 +9,8 @@ use exact_core::sub_arena::{SubArenaId, SubArenaProfile, SubArenaQuota, SubArena
 use exact_core::{CoreSession, SlotId};
 use exact_engine_wire::DecodeBudget;
 use exact_sdui_wire::{
-    decode_x3wd, Frame, NodeAction, NodeAttr, NumFmt, ScalarValue, StylePresetTable,
-    WidgetCellGraph, WireError, WireNode, MAX_EVENT_PAYLOAD_BYTES, MAX_STRING_BYTES,
+    decode_x3wd, encode_widget_event_json, Frame, NodeAction, NodeAttr, NumFmt, ScalarValue,
+    StylePresetTable, WidgetCellGraph, WireError, WireNode, MAX_STRING_BYTES,
 };
 use std::collections::BTreeMap;
 
@@ -28,10 +28,20 @@ pub struct WidgetStepOutcome {
     pub emitted_event: Option<(String, String)>,
 }
 
-/// Host container anchoring multiple isolated `WidgetRegion`s inside one `CoreSession`.
+/// Host container anchoring multiple isolated `WidgetRegion`s and `RemoteRegion`s inside
+/// one `CoreSession`, issuing host-wide monotonic nonzero projection revisions (`LLP 1222.000` D3).
 pub struct WidgetHost {
     pub session: CoreSession,
     pub arenas: SubArenaTable,
+    pub(crate) next_revision: u32,
+}
+
+pub(crate) fn bump_revision(counter: &mut u32) -> u32 {
+    *counter = counter.wrapping_add(1);
+    if *counter == 0 {
+        *counter = 1;
+    }
+    *counter
 }
 
 impl WidgetHost {
@@ -39,15 +49,31 @@ impl WidgetHost {
         Self {
             session: CoreSession::new(session_id),
             arenas: SubArenaTable::default(),
+            next_revision: 0,
+        }
+    }
+
+    /// Issue the next strictly monotonic nonzero projection revision (`1..=u32::MAX`, skipping `0`).
+    pub fn next_revision(&mut self) -> u32 {
+        bump_revision(&mut self.next_revision)
+    }
+
+    /// Take and acknowledge any pending `CoreSession` revision, releasing ack-quarantined slots
+    /// only when `session.acknowledge(epoch)` succeeds (`LLP 1222.000` D1, D4).
+    pub fn acknowledge_committed_revision(&mut self) -> Option<u64> {
+        let rev = self.session.take_revision()?;
+        if self.session.acknowledge(rev.epoch).is_ok() {
+            self.arenas.advance_ack(rev.epoch);
+            Some(rev.epoch)
+        } else {
+            None
         }
     }
 
     pub fn acknowledge_and_bless(&mut self, message_id: u64, widget_hash: u64) -> Option<u64> {
-        let rev = self.session.take_revision()?;
-        let _ = self.session.acknowledge(rev.epoch);
-        self.arenas.advance_ack(rev.epoch);
+        let epoch = self.acknowledge_committed_revision()?;
         self.arenas.bless_widget(message_id, widget_hash);
-        Some(rev.epoch)
+        Some(epoch)
     }
 }
 
@@ -99,7 +125,7 @@ impl WidgetRegion {
     }
 
     /// Decode and mount a sealed `X3WD` skeleton frame inside one atomic `CoreSession::turn()`.
-    /// Persists the write-ahead attempt mark BEFORE decode/mount; any decode, quota, or
+    /// Validates arena profile before touching poison counters; any decode, quota, or
     /// poison-pill fault rolls back cleanly to the static fallback summary card.
     pub fn mount_skeleton_frame(
         &mut self,
@@ -107,6 +133,13 @@ impl WidgetRegion {
         frame_bytes: &[u8],
         quota: SubArenaQuota,
     ) -> Result<WidgetStepOutcome, WireError> {
+        if host
+            .arenas
+            .profile(self.arena_id)
+            .is_some_and(|p| p != SubArenaProfile::Sandboxed)
+        {
+            return Err(WireError::ProfileMismatch);
+        }
         if host
             .arenas
             .is_quarantined(self.message_id, self.widget_hash)
@@ -154,7 +187,8 @@ impl WidgetRegion {
             }
         };
         let projected_nodes = build_widget_nodes(&nodes, &graph, &style_presets)?;
-        let next_rev = self.revision.wrapping_add(1);
+        let next_rev = host.next_revision();
+        let prev_scene = (!self.mounted_slots.is_empty()).then_some(&self.projected);
         match commit_projected_scene(
             &mut host.session,
             &mut host.arenas,
@@ -164,6 +198,7 @@ impl WidgetRegion {
             skeleton_id,
             next_rev,
             &self.mounted_slots,
+            prev_scene,
             projected_nodes,
         ) {
             Ok((slots, projected)) => {
@@ -195,7 +230,123 @@ impl WidgetRegion {
         }
     }
 
-    /// Update a scalar control cell (e.g. slider drag, switch toggle, text input) and re-project into `CoreSession`.
+    /// Remount an updated `X3WD` skeleton onto an existing live `WidgetRegion`, reusing its
+    /// `mounted_slots` and migrating matching `(name, kind)` live cells ONLY when `message_id`
+    /// matches (`LLP 1222.000` D4). If decode, graph build, migration, or commit fails, the prior
+    /// active region, slots, graph, and projection remain untouched.
+    pub fn remount_preserving(
+        &mut self,
+        host: &mut WidgetHost,
+        message_id: u64,
+        widget_hash: u64,
+        frame_bytes: &[u8],
+        fallback: &str,
+        quota: SubArenaQuota,
+    ) -> Result<Result<WidgetStepOutcome, &'static str>, WireError> {
+        if host
+            .arenas
+            .profile(self.arena_id)
+            .is_some_and(|p| p != SubArenaProfile::Sandboxed)
+        {
+            return Err(WireError::ProfileMismatch);
+        }
+        if host.arenas.is_quarantined(message_id, widget_hash) {
+            return Ok(Err("poison-pill quarantined"));
+        }
+        if host
+            .arenas
+            .begin_widget_attempt(message_id, widget_hash)
+            .is_err()
+        {
+            return Ok(Err("poison-pill quarantined"));
+        }
+        let mut budget = DecodeBudget::sandboxed_widget().track();
+        let frame = match decode_x3wd(frame_bytes, &mut budget) {
+            Ok(f) => f,
+            Err(e) => {
+                host.arenas.quarantine_widget(message_id, widget_hash);
+                return Err(e);
+            }
+        };
+        let Frame::Skeleton {
+            skeleton_id,
+            cells,
+            tables,
+            calcs,
+            series,
+            nodes,
+            style_ir,
+            ..
+        } = frame
+        else {
+            return Err(WireError::InvalidTag);
+        };
+        let style_presets = StylePresetTable::decode(&style_ir)?;
+        let mut graph = match WidgetCellGraph::build(cells, tables, calcs, series) {
+            Ok(g) => g,
+            Err(e) => {
+                host.arenas.quarantine_widget(message_id, widget_hash);
+                return Err(e);
+            }
+        };
+        // Scope live-cell migration strictly to the same logical widget (`message_id`).
+        if self.message_id == message_id {
+            if let Some(prev_graph) = &self.graph {
+                let saved = prev_graph.snapshot();
+                if let Err(e) = graph.migrate_from(&saved) {
+                    host.arenas.quarantine_widget(message_id, widget_hash);
+                    return Err(e);
+                }
+            }
+        }
+        let projected_nodes = build_widget_nodes(&nodes, &graph, &style_presets)?;
+        let next_rev = host.next_revision();
+        let prev_scene = (!self.mounted_slots.is_empty()).then_some(&self.projected);
+        match commit_projected_scene(
+            &mut host.session,
+            &mut host.arenas,
+            self.arena_id,
+            SubArenaProfile::Sandboxed,
+            quota,
+            skeleton_id,
+            next_rev,
+            &self.mounted_slots,
+            prev_scene,
+            projected_nodes,
+        ) {
+            Ok((slots, projected)) => {
+                let texts = projected.visible_texts();
+                self.message_id = message_id;
+                self.widget_hash = widget_hash;
+                self.fallback_summary = fallback.to_owned();
+                self.state = WidgetRenderState::Mounted {
+                    skeleton_id,
+                    slots: slots.len(),
+                };
+                self.skeleton_id = skeleton_id;
+                self.revision = next_rev;
+                self.graph = Some(graph);
+                self.nodes = nodes;
+                self.style_presets = style_presets;
+                self.mounted_slots = slots;
+                self.quota = quota;
+                self.projected = projected.clone();
+                Ok(Ok(WidgetStepOutcome {
+                    rendered_texts: texts,
+                    projected,
+                    emitted_event: None,
+                }))
+            }
+            Err(e) => {
+                host.arenas.quarantine_widget(message_id, widget_hash);
+                Err(e)
+            }
+        }
+    }
+
+    /// Update a scalar control cell (e.g. slider drag, switch toggle, text input) and re-project
+    /// into `CoreSession`. No-op writes emit zero revision and zero `CoreSession` turn (`P1`);
+    /// refused commits restore mutable graph state atomically (`P13`).
     pub fn set_cell(
         &mut self,
         host: &mut WidgetHost,
@@ -208,10 +359,24 @@ impl WidgetRegion {
             }
         }
         let graph = self.graph.as_mut().ok_or(WireError::InvalidTag)?;
-        graph.set_cell(cell_idx, value)?;
-        let projected_nodes = build_widget_nodes(&self.nodes, graph, &self.style_presets)?;
-        let next_rev = self.revision.wrapping_add(1);
-        let (slots, projected) = commit_projected_scene(
+        let prev_graph_state = graph.snapshot_mutable_state();
+        let changed = graph.set_cell(cell_idx, value)?;
+        if !changed {
+            return Ok(WidgetStepOutcome {
+                rendered_texts: self.projected.visible_texts(),
+                projected: self.projected.clone(),
+                emitted_event: None,
+            });
+        }
+        let projected_nodes = match build_widget_nodes(&self.nodes, graph, &self.style_presets) {
+            Ok(n) => n,
+            Err(e) => {
+                graph.restore_mutable_state(prev_graph_state);
+                return Err(e);
+            }
+        };
+        let next_rev = host.next_revision();
+        let (slots, projected) = match commit_projected_scene(
             &mut host.session,
             &mut host.arenas,
             self.arena_id,
@@ -220,8 +385,15 @@ impl WidgetRegion {
             self.skeleton_id,
             next_rev,
             &self.mounted_slots,
+            Some(&self.projected),
             projected_nodes,
-        )?;
+        ) {
+            Ok(ok) => ok,
+            Err(e) => {
+                graph.restore_mutable_state(prev_graph_state);
+                return Err(e);
+            }
+        };
         self.revision = next_rev;
         self.mounted_slots = slots;
         self.projected = projected.clone();
@@ -255,8 +427,8 @@ impl WidgetRegion {
         self.set_cell(host, cell_idx, ScalarValue::Str(value.to_owned()))
     }
 
-    /// Press a button node with user-activation check; runs simultaneous pure cell assignments
-    /// and optionally emits a bounded (<= 4 KiB) typed `WidgetEvent`.
+    /// Press a button node with pre-assignment user-activation check; runs simultaneous pure cell
+    /// assignments, encodes canonical `<= 4 KiB` UTF-8 `WidgetEvent`, and commits atomically (`P13`).
     pub fn press_node(
         &mut self,
         host: &mut WidgetHost,
@@ -269,36 +441,53 @@ impl WidgetRegion {
             .ok_or(WireError::InvalidTag)?
             .action
             .clone();
+        if let NodeAction::Local { emit: Some(_), .. } = &action {
+            if !user_gesture {
+                return Err(WireError::ProfileMismatch);
+            }
+        }
         let graph = self.graph.as_mut().ok_or(WireError::InvalidTag)?;
+        let prev_graph_state = graph.snapshot_mutable_state();
         let mut emitted = None;
         if let NodeAction::Local { assignments, emit } = action {
             if !assignments.is_empty() {
-                graph.apply_assignments(&assignments)?;
+                if let Err(e) = graph.apply_assignments(&assignments) {
+                    graph.restore_mutable_state(prev_graph_state);
+                    return Err(e);
+                }
             }
             if let Some((action_name, fields)) = emit {
-                if !user_gesture {
-                    return Err(WireError::ProfileMismatch);
-                }
-                let mut map = serde_json::Map::new();
+                let mut evaluated: Vec<(String, ScalarValue)> = Vec::with_capacity(fields.len());
                 for (k, expr) in fields {
-                    let v = graph.eval(&expr)?;
-                    let jv = match v {
-                        ScalarValue::Number(n) => serde_json::Value::from(n),
-                        ScalarValue::Bool(b) => serde_json::Value::from(b),
-                        ScalarValue::Str(s) => serde_json::Value::from(s),
-                    };
-                    map.insert(k, jv);
+                    match graph.eval(&expr) {
+                        Ok(v) => evaluated.push((k, v)),
+                        Err(e) => {
+                            graph.restore_mutable_state(prev_graph_state);
+                            return Err(e);
+                        }
+                    }
                 }
-                let payload = serde_json::Value::Object(map).to_string();
-                if payload.len() > MAX_EVENT_PAYLOAD_BYTES {
-                    return Err(WireError::BudgetExceeded);
-                }
+                let refs: Vec<(&str, &ScalarValue)> =
+                    evaluated.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                let payload = match encode_widget_event_json(&refs) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        graph.restore_mutable_state(prev_graph_state);
+                        return Err(e);
+                    }
+                };
                 emitted = Some((action_name, payload));
             }
         }
-        let projected_nodes = build_widget_nodes(&self.nodes, graph, &self.style_presets)?;
-        let next_rev = self.revision.wrapping_add(1);
-        let (slots, projected) = commit_projected_scene(
+        let projected_nodes = match build_widget_nodes(&self.nodes, graph, &self.style_presets) {
+            Ok(n) => n,
+            Err(e) => {
+                graph.restore_mutable_state(prev_graph_state);
+                return Err(e);
+            }
+        };
+        let next_rev = host.next_revision();
+        let (slots, projected) = match commit_projected_scene(
             &mut host.session,
             &mut host.arenas,
             self.arena_id,
@@ -307,8 +496,15 @@ impl WidgetRegion {
             self.skeleton_id,
             next_rev,
             &self.mounted_slots,
+            Some(&self.projected),
             projected_nodes,
-        )?;
+        ) {
+            Ok(ok) => ok,
+            Err(e) => {
+                graph.restore_mutable_state(prev_graph_state);
+                return Err(e);
+            }
+        };
         self.revision = next_rev;
         self.mounted_slots = slots;
         self.projected = projected.clone();
@@ -321,6 +517,7 @@ impl WidgetRegion {
 
     /// Lower every visible `<chart>` node in this widget into validated binary `VectorScene`
     /// records, sorted scrub hit-target tables, and native axis text labels (`LLP 1210.000` S3a).
+    /// Cascades parent visibility identically to `build_widget_nodes` (`LLP 1222.000` D2).
     pub fn lower_charts(
         &self,
         viewport_w: f32,
@@ -328,18 +525,33 @@ impl WidgetRegion {
     ) -> Result<Vec<ChartVectorLowering>, WireError> {
         let graph = self.graph.as_ref().ok_or(WireError::InvalidTag)?;
         let mut out = Vec::new();
+        let mut visible_flags = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
-            let mut visible = true;
+            let parent_visible = if node.parent == u16::MAX {
+                true
+            } else {
+                visible_flags
+                    .get(usize::from(node.parent))
+                    .copied()
+                    .unwrap_or(false)
+            };
+            let mut own_visible = true;
             let mut spec = None;
             let mut fmt = NumFmt::Plain;
-            for attr in &node.attrs {
-                match attr {
-                    NodeAttr::Visibility(expr) => visible = graph.eval(expr)?.as_bool(),
-                    NodeAttr::ChartSpec { mark, series_idx } => spec = Some((*mark, *series_idx)),
-                    NodeAttr::FormatHint(f) => fmt = *f,
-                    _ => {}
+            if parent_visible {
+                for attr in &node.attrs {
+                    match attr {
+                        NodeAttr::Visibility(expr) => own_visible = graph.eval(expr)?.as_bool(),
+                        NodeAttr::ChartSpec { mark, series_idx } => {
+                            spec = Some((*mark, *series_idx))
+                        }
+                        NodeAttr::FormatHint(f) => fmt = *f,
+                        _ => {}
+                    }
                 }
             }
+            let visible = parent_visible && own_visible;
+            visible_flags.push(visible);
             if !visible {
                 continue;
             }
@@ -365,7 +577,9 @@ impl WidgetRegion {
             .as_ref()
             .map(|g| g.snapshot())
             .unwrap_or_default();
-        let _ = host.arenas.evict(&mut host.session, self.arena_id);
+        let _ =
+            host.arenas
+                .evict_checked(&mut host.session, self.arena_id, SubArenaProfile::Sandboxed);
         self.mounted_slots.clear();
         self.projected.nodes.clear();
         self.graph = None;
@@ -380,7 +594,9 @@ impl WidgetRegion {
         self.state = WidgetRenderState::FallbackQuarantined {
             reason: reason.to_owned(),
         };
-        let _ = host.arenas.evict(&mut host.session, self.arena_id);
+        let _ =
+            host.arenas
+                .evict_checked(&mut host.session, self.arena_id, SubArenaProfile::Sandboxed);
         self.mounted_slots.clear();
         self.projected.nodes.clear();
         self.graph = None;

@@ -402,16 +402,14 @@ component LiveDashboard
     column gap=12 padding=16
       text "Server-Driven Dashboard" font-size=24
       text summary
-      NoteBadge(title="Alpha")
-      NoteBadge(title="Beta")
+      NoteBadge()
+      NoteBadge()
       button "Refresh" press=refreshFeed
 
 component NoteBadge
-  props
-    title: string
   view
     column background-color="surface"
-      text title color="accent"
+      text "Pinned badge" color="accent"
 "##,
     )
     .unwrap();
@@ -477,6 +475,211 @@ component NoteBadge
         )
         .unwrap();
     assert!(updated.contains(&"Live revision v2".to_string()));
+
+    // 4. Seeded silent-loss refusals (`LLP 1222.000` D5):
+    // 4a. Arg-bearing component use -> UNSUPPORTED_COMPONENT_ARGS
+    let bad_args_path = tmp.path().join("bad_args.contract");
+    std::fs::write(
+        &bad_args_path,
+        r##"component Root
+  view
+    column
+      Badge(title="Alpha")
+      Badge(title="Beta")
+
+component Badge
+  props
+    title: string
+  view
+    text title
+"##,
+    )
+    .unwrap();
+    let bad_args_plan = contract::compile_path(&bad_args_path).unwrap();
+    assert_eq!(
+        compile_plan_to_screen(&bad_args_plan, "bad-args", "Bad", 1)
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED_COMPONENT_ARGS"
+    );
+
+    // 4b. Button without press action -> MISSING_BUTTON_ACTION
+    let bad_btn_path = tmp.path().join("bad_btn.contract");
+    std::fs::write(
+        &bad_btn_path,
+        r##"component Root
+  view
+    column
+      button "No Handler"
+"##,
+    )
+    .unwrap();
+    let bad_btn_plan = contract::compile_path(&bad_btn_path).unwrap();
+    assert_eq!(
+        compile_plan_to_screen(&bad_btn_plan, "bad-btn", "Bad", 1)
+            .unwrap_err()
+            .code,
+        "MISSING_BUTTON_ACTION"
+    );
+
+    // 4c. Conditional view arm -> UNSUPPORTED_CONDITIONAL_ARM
+    let bad_cond_path = tmp.path().join("bad_cond.contract");
+    std::fs::write(
+        &bad_cond_path,
+        r##"component Root
+  state show: bool = true
+  view
+    column
+      if show
+        text "Conditional"
+"##,
+    )
+    .unwrap();
+    let bad_cond_plan = contract::compile_path(&bad_cond_path).unwrap();
+    assert_eq!(
+        compile_plan_to_screen(&bad_cond_plan, "bad-cond", "Bad", 1)
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED_CONDITIONAL_ARM"
+    );
+}
+
+#[test]
+fn seeded_vocab_single_source_diff_limits_retryable_done_and_strict_dry_run_hold() {
+    // 1. Removed currency formats EUR / GBP are refused and NEVER suggested in repair hints.
+    let mut c = JsonlCompiler::new();
+    c.feed_line_checked("{\"op\":\"init\",\"id\":\"v\",\"title\":\"V\"}")
+        .unwrap();
+    for bad_fmt in ["EUR", "GBP", "EURx", "GBPx"] {
+        let line = format!(
+            "{{\"op\":\"node\",\"id\":\"n_{bad_fmt}\",\"parent\":\"root\",\"kind\":\"text\",\"fmt\":\"{bad_fmt}\"}}"
+        );
+        let err = c.feed_line_checked(&line).unwrap_err();
+        assert_eq!(err.code, "UNKNOWN_FMT");
+        if let Some(fix) = &err.fix {
+            assert!(
+                !fix.contains("'EUR'") && !fix.contains("'GBP'"),
+                "removed format suggested for {bad_fmt}: {fix}"
+            );
+        }
+    }
+
+    // 2. Reserved unrendered node kinds return UNSUPPORTED_NODE_KIND.
+    for reserved in ["select", "tabs", "table", "data-table", "each"] {
+        let line = format!(
+            "{{\"op\":\"node\",\"id\":\"r_{reserved}\",\"parent\":\"root\",\"kind\":\"{reserved}\"}}"
+        );
+        let err = c.feed_line_checked(&line).unwrap_err();
+        assert_eq!(
+            err.code, "UNSUPPORTED_NODE_KIND",
+            "expected UNSUPPORTED_NODE_KIND for {reserved}, got {err:?}"
+        );
+    }
+
+    // 3. ScreenSession::diff refuses > 64 patches and > 1,024 UTF-8 byte strings BEFORE mutating seq/state!
+    let digest = demo_envelope_digest();
+    let children: Vec<ScreenNode> = (0..70)
+        .map(|i| ScreenNode::Text {
+            slot: Some(format!("k{i}")),
+            style: exact_sdui_server::StyleSpec::default(),
+            text: format!("init-{i}"),
+        })
+        .collect();
+    let compiled = ScreenTemplate::from_root(
+        "lim",
+        "Lim",
+        digest,
+        ScreenNode::Column {
+            style: exact_sdui_server::StyleSpec::default(),
+            children,
+        },
+    )
+    .compile(1)
+    .unwrap();
+    let mut sess = ScreenSession::new(compiled);
+    assert_eq!(sess.seq(), 0);
+
+    let too_many_owned: Vec<(String, ScalarValue)> = (0..65)
+        .map(|i| (format!("k{i}"), ScalarValue::Str(format!("v{i}"))))
+        .collect();
+    let too_many: Vec<(&str, ScalarValue)> = too_many_owned
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    assert_eq!(sess.diff(&too_many).unwrap_err().code, "TOO_MANY_PATCHES");
+    assert_eq!(sess.seq(), 0, "failed >64 diff must not advance seq");
+
+    let oversized = "€".repeat(342); // 1,026 UTF-8 bytes > 1,024
+    assert!(oversized.len() > 1_024);
+    assert_eq!(
+        sess.diff(&[("k0", ScalarValue::Str(oversized))])
+            .unwrap_err()
+            .code,
+        "STRING_TOO_LONG"
+    );
+    assert_eq!(
+        sess.seq(),
+        0,
+        "failed oversized string diff must not advance seq"
+    );
+
+    // Subsequent valid diff succeeds cleanly at seq == 1!
+    let valid_delta = sess
+        .diff(&[("k0", ScalarValue::Str("clean-v1".into()))])
+        .unwrap()
+        .expect("valid delta emitted");
+    assert!(!valid_delta.is_empty());
+    assert_eq!(sess.seq(), 1);
+
+    // 4. Retryable `done`: failing `done` (e.g., before `init`) must NOT wedge `compiler.done = true`.
+    let mut retry_comp = JsonlCompiler::new();
+    let early_err = retry_comp
+        .feed_line_checked("{\"op\":\"done\"}")
+        .unwrap_err();
+    assert_eq!(early_err.code, "MISSING_INIT");
+    retry_comp
+        .feed_line_checked("{\"op\":\"init\",\"id\":\"r\",\"title\":\"Retry\"}")
+        .unwrap();
+    retry_comp
+        .feed_line_checked("{\"op\":\"node\",\"id\":\"t\",\"parent\":\"root\",\"kind\":\"text\",\"text\":\"Recovered\"}")
+        .unwrap();
+    let recovered = retry_comp.feed_line_checked("{\"op\":\"done\"}").unwrap();
+    assert_eq!(retry_comp.version(), 1);
+    assert_eq!(recovered.len(), 2);
+
+    // 5. dry_run_widget fails closed on text eval error (interpolation > 1,024 B) and respects parent->child `when` cascade!
+    let big_str = "a".repeat(600);
+    let eval_err_widget = format!(
+        "{{\"op\":\"init\",\"id\":\"ovf\",\"title\":\"Ovf\"}}\n\
+         {{\"op\":\"cell\",\"id\":\"s\",\"kind\":\"string\",\"value\":\"{big_str}\"}}\n\
+         {{\"op\":\"node\",\"id\":\"t\",\"parent\":\"root\",\"kind\":\"text\",\"text\":\"{{s}}{{s}}\"}}\n\
+         {{\"op\":\"done\"}}\n"
+    );
+    let ovf_rep = dry_run_widget(&eval_err_widget);
+    assert!(
+        !ovf_rep.ok,
+        "dry_run_widget must fail closed on node text eval error (interp > 1,024 B)"
+    );
+    assert_eq!(ovf_rep.diagnostics[0].code, "EVAL_ERROR");
+
+    let hidden_parent_widget = concat!(
+        "{\"op\":\"init\",\"id\":\"vis\",\"title\":\"Vis\"}\n",
+        "{\"op\":\"cell\",\"id\":\"show\",\"kind\":\"bool\",\"value\":false}\n",
+        "{\"op\":\"node\",\"id\":\"box\",\"parent\":\"root\",\"kind\":\"column\",\"when\":\"show\"}\n",
+        "{\"op\":\"node\",\"id\":\"child\",\"parent\":\"box\",\"kind\":\"text\",\"text\":\"ShouldBeHidden\"}\n",
+        "{\"op\":\"node\",\"id\":\"visible\",\"parent\":\"root\",\"kind\":\"text\",\"text\":\"StillVisible\"}\n",
+        "{\"op\":\"done\"}\n"
+    );
+    let vis_rep = dry_run_widget(hidden_parent_widget);
+    assert!(vis_rep.ok, "diagnostics: {:?}", vis_rep.diagnostics);
+    assert!(vis_rep.preview_texts.contains(&"StillVisible".to_string()));
+    assert!(
+        !vis_rep
+            .preview_texts
+            .contains(&"ShouldBeHidden".to_string()),
+        "child of when=false parent must not appear in dry_run_widget preview_texts: {:?}",
+        vis_rep.preview_texts
+    );
 }
 
 #[test]

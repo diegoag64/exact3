@@ -33,6 +33,8 @@ class ExactSduiBridge(
         fallback: String,
     ): Int = nativeMountX3wdWidget(handle, arenaId, messageId, widgetHash, frame, fallback)
 
+    fun unmountArena(arenaId: Int): Int = nativeUnmountArena(handle, arenaId)
+
     fun setWidgetNumberCell(arenaId: Int, cellIdx: Int, value: Double): Int =
         nativeSetNumberCell(handle, arenaId, cellIdx, value)
 
@@ -45,11 +47,34 @@ class ExactSduiBridge(
     fun pressWidgetNode(arenaId: Int, nodeIdx: Int, userGesture: Boolean): Int =
         nativePressNode(handle, arenaId, nodeIdx, userGesture)
 
+    /** Status-framed `[i32_le status][length-prefixed WidgetEvent if len > 4]`. */
+    fun takeWidgetEventFramed(arenaId: Int): ByteArray =
+        nativeTakeWidgetEvent(handle, arenaId)
+
     fun deliverRemoteFrame(arenaId: Int, streamId: Long, frame: ByteArray): Int =
         nativeDeliverX3rsFrame(handle, arenaId, streamId, frame)
 
     fun deliverRemoteStream(arenaId: Int, streamId: Long, stream: ByteArray): Int =
         nativeDeliverX3rsStream(handle, arenaId, streamId, stream)
+
+    fun remotePushBegin(arenaId: Int, streamId: Long, epoch: Long): Int =
+        nativeRemotePushBegin(handle, arenaId, streamId, epoch)
+
+    /** Feed binary push bytes; writes `[applied, keepalives]` into `outCounts` (len >= 2). */
+    fun remotePushFeed(
+        arenaId: Int,
+        streamId: Long,
+        chunk: ByteArray,
+        outCounts: IntArray,
+    ): Int = nativeRemotePushFeed(handle, arenaId, streamId, chunk, outCounts)
+
+    /** Read committed cursor into `outCursor` (len >= 4): `[hasSkeleton, epoch, skeletonId, lastSeq]`. */
+    fun remoteResumeCursor(arenaId: Int, outCursor: LongArray): Int =
+        nativeRemoteResumeCursor(handle, arenaId, outCursor)
+
+    /** Status-framed `[i32_le status][u64_le digest][u16_le name_len][name_utf8]` on status 0. */
+    fun invokeServerActionFramed(arenaId: Int, nodeIdx: Int): ByteArray =
+        nativeInvokeServerAction(handle, arenaId, nodeIdx)
 
     fun setRemoteIslandNumber(
         arenaId: Int,
@@ -184,6 +209,14 @@ class ExactSduiBridge(
     }
 
     companion object {
+        const val OK: Int = 0
+        const val ERR_INVALID_ARG: Int = -1
+        const val ERR_PROFILE_MISMATCH: Int = -2
+        const val ERR_BUDGET_EXCEEDED: Int = -3
+        const val ERR_INVALID_DATA: Int = -4
+        const val ERR_BUFFER_TOO_SMALL: Int = -5
+        const val ERR_QUARANTINED: Int = -6
+
         private const val ARTIFACT_CSP =
             "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
                 "img-src data:image/png data:image/jpeg data:image/webp data:image/gif; " +
@@ -206,12 +239,24 @@ class ExactSduiBridge(
             frame: ByteArray,
             fallback: String,
         ): Int
+        @JvmStatic external fun nativeUnmountArena(handle: Long, arenaId: Int): Int
         @JvmStatic external fun nativeSetNumberCell(handle: Long, arenaId: Int, cellIdx: Int, value: Double): Int
         @JvmStatic external fun nativeSetBoolCell(handle: Long, arenaId: Int, cellIdx: Int, value: Boolean): Int
         @JvmStatic external fun nativeSetStringCell(handle: Long, arenaId: Int, cellIdx: Int, value: String): Int
         @JvmStatic external fun nativePressNode(handle: Long, arenaId: Int, nodeIdx: Int, userGesture: Boolean): Int
+        @JvmStatic external fun nativeTakeWidgetEvent(handle: Long, arenaId: Int): ByteArray
         @JvmStatic external fun nativeDeliverX3rsFrame(handle: Long, arenaId: Int, streamId: Long, frame: ByteArray): Int
         @JvmStatic external fun nativeDeliverX3rsStream(handle: Long, arenaId: Int, streamId: Long, stream: ByteArray): Int
+        @JvmStatic external fun nativeRemotePushBegin(handle: Long, arenaId: Int, streamId: Long, epoch: Long): Int
+        @JvmStatic external fun nativeRemotePushFeed(
+            handle: Long,
+            arenaId: Int,
+            streamId: Long,
+            chunk: ByteArray,
+            outCounts: IntArray,
+        ): Int
+        @JvmStatic external fun nativeRemoteResumeCursor(handle: Long, arenaId: Int, outCursor: LongArray): Int
+        @JvmStatic external fun nativeInvokeServerAction(handle: Long, arenaId: Int, nodeIdx: Int): ByteArray
         @JvmStatic external fun nativeSetRemoteIslandNumber(
             handle: Long,
             arenaId: Int,

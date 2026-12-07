@@ -13,7 +13,9 @@ use alloc::vec::Vec;
 use exact_core::style_ir::StyleIr;
 use exact_engine_wire::CumulativeBudget;
 
-const SANDBOXED_MAX_STYLE_BYTES: usize = 16_384;
+pub(crate) const SANDBOXED_MAX_STYLE_BYTES: usize = 16_384;
+
+pub use crate::codec_encode::try_encode_frame;
 
 pub const MAGIC_X3RS: [u8; 4] = *b"X3RS";
 pub const MAGIC_X3WD: [u8; 4] = *b"X3WD";
@@ -120,6 +122,13 @@ impl NodeKind {
     pub fn is_first_party_only(self) -> bool {
         matches!(self, Self::ComponentIsland | Self::DeferredSlot)
     }
+
+    pub fn is_reserved_unrendered(self) -> bool {
+        matches!(
+            self,
+            Self::Select | Self::Tabs | Self::TableView | Self::Each
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -225,7 +234,8 @@ pub fn compute_skeleton_id(payload: &[u8]) -> u64 {
     h
 }
 
-/// Encode a typed frame tagged with `profile`'s disjoint 4-byte wire magic (`X3RS` or `X3WD`).
+/// Raw frame encoder retained for negative decoder tests that intentionally synthesize
+/// over-limit frames. Production emitters must use [`try_encode_frame`].
 pub fn encode_frame(profile: Profile, frame: &Frame) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&profile.magic());
@@ -495,7 +505,14 @@ fn decode_with_profile(
                     return Err(WireError::DepthExceeded);
                 }
                 depths.push(depth);
-                validate_node(&node, profile, cells.len(), calcs.len(), &tables)?;
+                validate_node(
+                    &node,
+                    profile,
+                    cells.len(),
+                    calcs.len(),
+                    &tables,
+                    series.len(),
+                )?;
                 nodes.push(node);
             }
             let style_ir = r.bytes_vec(if profile == Profile::Sandboxed {
@@ -600,9 +617,13 @@ fn validate_node(
     cell_count: usize,
     calc_count: usize,
     tables: &[StaticTable],
+    series_count: usize,
 ) -> Result<(), WireError> {
     if profile == Profile::Sandboxed && node.kind.is_first_party_only() {
         return Err(WireError::ProfileMismatch);
+    }
+    if node.kind.is_reserved_unrendered() {
+        return Err(WireError::UnsupportedNodeKind);
     }
     let mut dummy = 0usize;
     for attr in &node.attrs {
@@ -622,6 +643,11 @@ fn validate_node(
             }
             NodeAttr::BindingCell(c) => {
                 if usize::from(*c) >= cell_count {
+                    return Err(WireError::InvalidTag);
+                }
+            }
+            NodeAttr::ChartSpec { mark, series_idx } => {
+                if *mark > 5 || usize::from(*series_idx) >= series_count {
                     return Err(WireError::InvalidTag);
                 }
             }
@@ -669,7 +695,7 @@ fn validate_node(
 
 // --- Binary helpers ---
 
-fn put_u16(out: &mut Vec<u8>, v: u16) {
+pub(crate) fn put_u16(out: &mut Vec<u8>, v: u16) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
@@ -961,7 +987,7 @@ impl<'a> Reader<'a> {
         }
     }
     fn expr(&mut self, depth: usize) -> Result<FormulaExpr, WireError> {
-        if depth > self.profile.max_depth() {
+        if depth > crate::cells::MAX_EXPR_DEPTH {
             return Err(WireError::DepthExceeded);
         }
         match self.u8()? {
@@ -1044,6 +1070,9 @@ impl<'a> Reader<'a> {
     fn node(&mut self) -> Result<WireNode, WireError> {
         let parent = self.u16()?;
         let kind = NodeKind::from_tag(self.u8()?).ok_or(WireError::UnsupportedNodeKind)?;
+        if kind.is_reserved_unrendered() {
+            return Err(WireError::UnsupportedNodeKind);
+        }
         let template_id = self.u32()?;
         let style_rule = self.u16()?;
         let attr_count = usize::from(self.u8()?);
@@ -1070,10 +1099,16 @@ impl<'a> Reader<'a> {
                 3 => {
                     NodeAttr::FormatHint(NumFmt::from_tag(self.u8()?).ok_or(WireError::InvalidTag)?)
                 }
-                4 => NodeAttr::ChartSpec {
-                    mark: self.u8()?,
-                    series_idx: self.u16()?,
-                },
+                4 => {
+                    let mark = self.u8()?;
+                    if mark > 5 {
+                        return Err(WireError::InvalidTag);
+                    }
+                    NodeAttr::ChartSpec {
+                        mark,
+                        series_idx: self.u16()?,
+                    }
+                }
                 5 => NodeAttr::EachTable(self.u16()?),
                 6 => NodeAttr::Visibility(self.expr(0)?),
                 7 => {
@@ -1116,6 +1151,12 @@ impl<'a> Reader<'a> {
                     let mut fields = Vec::with_capacity(field_count);
                     for _ in 0..field_count {
                         let k = self.str(64)?;
+                        if fields
+                            .iter()
+                            .any(|(prev, _): &(String, FormulaExpr)| prev == &k)
+                        {
+                            return Err(WireError::InvalidTag);
+                        }
                         let e = self.expr(0)?;
                         fields.push((k, e));
                     }

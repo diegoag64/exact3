@@ -1,5 +1,6 @@
-// Standalone Android showcase Activity loading `libsdui_android.so` via JNI and rendering
-// 100% server-driven `X3RS` and `X3WD` trees through `ExactSduiTreeView` (`LLP 1210.000`, `LLP 1219.002`).
+// Standalone Android showcase Activity loading `libsdui_android.so` via JNI, rendering
+// 100% server-driven `X3RS` and `X3WD` trees through `ExactSduiTreeView`, and receiving live
+// binary `/api/stream` push deltas (`LLP 1210.000`, `LLP 1219.002`, `LLP 1222.001`).
 package dev.exact.sduidemo;
 
 import android.app.Activity;
@@ -19,14 +20,21 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONObject;
 
 public final class SduiDemoMainActivity extends Activity {
+    private static final int PUSH_STALL_TIMEOUT_MS = 30_000;
+    private static final int PUSH_BASE_BACKOFF_MS = 250;
+    private static final int PUSH_MAX_BACKOFF_MS = 8_000;
+
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private String baseUrl = "http://127.0.0.1:8787";
     private ExactSduiBridge bridge;
@@ -39,6 +47,14 @@ public final class SduiDemoMainActivity extends Activity {
     private ExactSduiTreeView remoteTreeView;
     private ExactSduiTreeView mortgageTreeView;
     private ExactSduiTreeView quizTreeView;
+
+    private volatile boolean destroyed = false;
+    private volatile long pushGeneration = 0L;
+    private volatile Thread pushThread;
+    private volatile HttpURLConnection activePushConn;
+    private long highestPushEpoch = 0L;
+    private long highestPushSkelId = 0L;
+    private long highestPushSeq = 0L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -65,8 +81,14 @@ public final class SduiDemoMainActivity extends Activity {
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         tabs.addView(makeButton("X3RS Feed", this::mountRemoteTab));
-        tabs.addView(makeButton("X3WD Widgets", this::loadWidgetsTab));
-        tabs.addView(makeButton("Tier 2b Jail", this::showArtifactPreview));
+        tabs.addView(makeButton("X3WD Widgets", () -> {
+            stopRemotePush();
+            loadWidgetsTab();
+        }));
+        tabs.addView(makeButton("Tier 2b Jail", () -> {
+            stopRemotePush();
+            showArtifactPreview();
+        }));
         root.addView(tabs);
 
         statusView = new TextView(this);
@@ -90,6 +112,8 @@ public final class SduiDemoMainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
+        stopRemotePush();
         super.onDestroy();
         io.shutdownNow();
         if (bridge != null) {
@@ -100,6 +124,7 @@ public final class SduiDemoMainActivity extends Activity {
 
     private void bootstrapSession() {
         fetchBytes(baseUrl + "/api/meta", "GET", Collections.emptyMap(), bytes -> {
+            if (destroyed) return;
             long digest = 0L;
             try {
                 JSONObject meta = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
@@ -146,6 +171,9 @@ public final class SduiDemoMainActivity extends Activity {
                 };
             });
             quizTreeView = new ExactSduiTreeView(this, ExactSduiTreeView.Profile.SANDBOXED, bridge, 3);
+            quizTreeView.setWidgetEventListener((action, payloadJson) ->
+                statusView.setText("Verified WidgetEvent: " + action + " " + payloadJson)
+            );
 
             mountRemoteTab();
         });
@@ -187,15 +215,194 @@ public final class SduiDemoMainActivity extends Activity {
         loadRemoteFeed(currentSection);
     }
 
-    private void loadRemoteFeed(String section) {
+    private void loadRemoteFeed(final String section) {
+        stopRemotePush();
         statusView.setText("Streaming FirstParty X3RS (" + section + ")...");
         Map<String, String> headers = Collections.singletonMap("Accept", "application/vnd.exact.x3rs+stream");
         fetchBytes(baseUrl + "/api/screen?section=" + section, "GET", headers, bytes -> {
+            if (destroyed || bridge == null || !section.equals(currentSection)) return;
             streamId += 1L;
             int rc = bridge.deliverRemoteStream(1, streamId, bytes);
-            statusView.setText("X3RS stream delivered via JNI (" + bytes.length + " B, rc=" + rc + ")");
+            statusView.setText("X3RS stream delivered via JNI (" + bytes.length + " B, rc=" + rc + "); push live");
             remoteTreeView.refreshFromBridge();
+            startRemotePush(section);
         });
+    }
+
+    private void stopRemotePush() {
+        pushGeneration += 1L;
+        HttpURLConnection conn = activePushConn;
+        activePushConn = null;
+        if (conn != null) {
+            try { conn.disconnect(); } catch (Exception ignored) {}
+        }
+        Thread t = pushThread;
+        pushThread = null;
+        if (t != null) {
+            t.interrupt();
+        }
+    }
+
+    /**
+     * Persistent binary `[u32_le len][frame]` `/api/stream` push loop on a dedicated daemon thread
+     * (`LLP 1222.001` D3). All JNI bridge & UI calls execute serially on the UI thread via
+     * bounded `CountDownLatch` handoffs with `Long.toUnsignedString` cursor headers, 30s stall
+     * timeouts, and progress-gated exponential reconnect backoff.
+     */
+    private void startRemotePush(final String section) {
+        stopRemotePush();
+        final long myGen = pushGeneration;
+        Thread worker = new Thread(() -> runRemotePushLoop(section, myGen), "exact-sdui-push-" + myGen);
+        worker.setDaemon(true);
+        pushThread = worker;
+        worker.start();
+    }
+
+    private boolean runOnUiSync(Runnable task) throws InterruptedException {
+        if (destroyed) return false;
+        final CountDownLatch latch = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                if (!destroyed) task.run();
+            } finally {
+                latch.countDown();
+            }
+        });
+        latch.await();
+        return !destroyed;
+    }
+
+    private void runRemotePushLoop(final String section, final long myGen) {
+        int backoffMs = PUSH_BASE_BACKOFF_MS;
+        while (!destroyed && pushGeneration == myGen) {
+            HttpURLConnection conn = null;
+            try {
+                final long[] cursor = new long[4];
+                final long[] streamIdOut = new long[1];
+                final AtomicInteger curRc = new AtomicInteger(ExactSduiBridge.ERR_INVALID_ARG);
+                if (!runOnUiSync(() -> {
+                    if (bridge == null || pushGeneration != myGen) return;
+                    curRc.set(bridge.remoteResumeCursor(1, cursor));
+                    if (curRc.get() == ExactSduiBridge.OK && cursor[0] != 0L) {
+                        highestPushEpoch = cursor[1];
+                        highestPushSkelId = cursor[2];
+                        highestPushSeq = cursor[3];
+                    }
+                    streamId += 1L;
+                    streamIdOut[0] = streamId;
+                })) {
+                    return;
+                }
+                if (pushGeneration != myGen || curRc.get() != ExactSduiBridge.OK) return;
+                final long myStreamId = streamIdOut[0];
+
+                conn = (HttpURLConnection) new URL(baseUrl + "/api/stream?section=" + section).openConnection();
+                activePushConn = conn;
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(5_000);
+                conn.setReadTimeout(PUSH_STALL_TIMEOUT_MS);
+                conn.setRequestProperty("Accept", "application/vnd.exact.x3rs+stream");
+                if (cursor[0] != 0L) {
+                    if (cursor[1] != 0L) {
+                        conn.setRequestProperty("X-Exact-Push-Epoch", Long.toUnsignedString(cursor[1]));
+                    }
+                    conn.setRequestProperty("X-Exact-Skeleton-Id", Long.toUnsignedString(cursor[2]));
+                    if (cursor[3] != 0L) {
+                        conn.setRequestProperty("X-Exact-Last-Seq", Long.toUnsignedString(cursor[3]));
+                    }
+                }
+                int httpStatus = conn.getResponseCode();
+                if (httpStatus != 200) {
+                    throw new IllegalStateException("Push HTTP status " + httpStatus);
+                }
+                String rawEpoch = conn.getHeaderField("X-Exact-Push-Epoch");
+                long parsedEpoch = 0L;
+                if (rawEpoch != null && !rawEpoch.trim().isEmpty()) {
+                    parsedEpoch = Long.parseUnsignedLong(rawEpoch.trim());
+                }
+                final long effectiveEpoch = parsedEpoch != 0L ? parsedEpoch : (highestPushEpoch != 0L ? highestPushEpoch : 1L);
+                final AtomicInteger beginRc = new AtomicInteger(ExactSduiBridge.ERR_INVALID_ARG);
+                if (!runOnUiSync(() -> {
+                    if (bridge == null || pushGeneration != myGen) return;
+                    beginRc.set(bridge.remotePushBegin(1, myStreamId, effectiveEpoch));
+                })) {
+                    return;
+                }
+                if (beginRc.get() != ExactSduiBridge.OK) {
+                    throw new IllegalStateException("remotePushBegin rc=" + beginRc.get());
+                }
+
+                long lastProgressMs = System.currentTimeMillis();
+                try (InputStream in = conn.getInputStream()) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while (!destroyed && pushGeneration == myGen && (n = in.read(buf)) >= 0) {
+                        if (n == 0) continue;
+                        final byte[] chunk = Arrays.copyOf(buf, n);
+                        final int[] counts = new int[2];
+                        final AtomicInteger feedRc = new AtomicInteger(ExactSduiBridge.ERR_INVALID_ARG);
+                        final boolean[] progressed = new boolean[1];
+                        if (!runOnUiSync(() -> {
+                            if (bridge == null || pushGeneration != myGen) return;
+                            int rc = bridge.remotePushFeed(1, myStreamId, chunk, counts);
+                            feedRc.set(rc);
+                            if (rc != ExactSduiBridge.OK) return;
+                            if (counts[1] > 0) {
+                                progressed[0] = true;
+                            }
+                            if (counts[0] > 0) {
+                                long[] curNow = new long[4];
+                                if (bridge.remoteResumeCursor(1, curNow) == ExactSduiBridge.OK && curNow[0] != 0L) {
+                                    if (curNow[1] != highestPushEpoch
+                                        || curNow[2] != highestPushSkelId
+                                        || Long.compareUnsigned(curNow[3], highestPushSeq) > 0) {
+                                        highestPushEpoch = curNow[1];
+                                        highestPushSkelId = curNow[2];
+                                        highestPushSeq = curNow[3];
+                                        progressed[0] = true;
+                                    }
+                                }
+                                remoteTreeView.refreshFromBridge();
+                                statusView.setText(
+                                    "Live X3RS push (" + section + "): " + counts[0] + " update(s) applied"
+                                );
+                            }
+                        })) {
+                            return;
+                        }
+                        if (feedRc.get() != ExactSduiBridge.OK) {
+                            throw new IllegalStateException("remotePushFeed rc=" + feedRc.get());
+                        }
+                        if (counts[0] > 0 || counts[1] > 0) {
+                            lastProgressMs = System.currentTimeMillis();
+                        } else if (System.currentTimeMillis() - lastProgressMs > PUSH_STALL_TIMEOUT_MS) {
+                            throw new IllegalStateException("Push stream stalled without complete record");
+                        }
+                        if (progressed[0]) {
+                            backoffMs = PUSH_BASE_BACKOFF_MS;
+                        }
+                    }
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (Exception ignored) {
+                // Reconnect with bounded exponential backoff below.
+            } finally {
+                if (activePushConn == conn) activePushConn = null;
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Exception ignored) {}
+                }
+            }
+            if (destroyed || pushGeneration != myGen) return;
+            try {
+                Thread.sleep(backoffMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            backoffMs = Math.min(backoffMs * 2, PUSH_MAX_BACKOFF_MS);
+        }
     }
 
     private void triggerServerAction(String action, Button btn) {
@@ -213,12 +420,14 @@ public final class SduiDemoMainActivity extends Activity {
             headers,
             bytes -> {
                 btn.setEnabled(true);
+                if (destroyed || bridge == null) return;
                 streamId += 1L;
                 int rc = bridge.deliverRemoteStream(1, streamId, bytes);
                 statusView.setText(
                     "Server Action '" + action + "' -> X3RS stream (" + bytes.length + " B, rc=" + rc + ")"
                 );
                 remoteTreeView.refreshFromBridge();
+                startRemotePush(currentSection);
             }
         );
     }
@@ -228,10 +437,12 @@ public final class SduiDemoMainActivity extends Activity {
         bodyContainer.removeAllViews();
         statusView.setText("Fetching Sandboxed X3WD Mortgage + Quiz frames...");
         fetchBytes(baseUrl + "/api/widget/mortgage", "GET", Collections.emptyMap(), mortgageBytes -> {
+            if (destroyed || bridge == null) return;
             int rc1 = bridge.mountSandboxedWidget(
                 2, 1L, 0x1210L, mortgageBytes, "Mortgage unavailable"
             );
             fetchBytes(baseUrl + "/api/widget/quiz", "GET", Collections.emptyMap(), quizBytes -> {
+                if (destroyed || bridge == null) return;
                 int rc2 = bridge.mountSandboxedWidget(
                     3, 2L, 0x1211L, quizBytes, "Quiz unavailable"
                 );
@@ -259,6 +470,7 @@ public final class SduiDemoMainActivity extends Activity {
         statusView.setText("Tier 2b Artifact Preview Card (0 live WebViews in hierarchy).");
         bodyContainer.addView(makeButton("Open Jailed Android WebView Sheet", () ->
             fetchBytes(baseUrl + "/api/artifact/html", "GET", Collections.emptyMap(), bytes -> {
+                if (destroyed || bridge == null) return;
                 String html = new String(bytes, StandardCharsets.UTF_8);
                 bridge.openArtifactSheet(this, "pendulum", html);
             })
@@ -322,10 +534,14 @@ public final class SduiDemoMainActivity extends Activity {
                         buf.write(tmp, 0, n);
                     }
                     final byte[] result = buf.toByteArray();
-                    runOnUiThread(() -> cb.onReady(result));
+                    runOnUiThread(() -> {
+                        if (!destroyed) cb.onReady(result);
+                    });
                 }
             } catch (final Exception e) {
-                runOnUiThread(() -> statusView.setText("Network error: " + e.getMessage()));
+                runOnUiThread(() -> {
+                    if (!destroyed) statusView.setText("Network error: " + e.getMessage());
+                });
             } finally {
                 if (conn != null) conn.disconnect();
             }

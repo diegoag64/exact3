@@ -36,6 +36,8 @@ pub const DIAGRAM_MAX_BROTLI: usize = 1_229;
 
 /// Strips line comments, blank lines, and redundant inter-token whitespace outside
 /// string/regex literals from a published ES module chunk before Brotli compression.
+/// Operates on Unicode scalar values (`char`) so multibyte UTF-8 literals (e.g., `—`, `€`)
+/// are preserved verbatim without Latin-1 corruption (`LLP 1222.002`).
 pub fn emit_module_js(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     for line in source.lines() {
@@ -43,50 +45,50 @@ pub fn emit_module_js(source: &str) -> String {
         if trimmed.is_empty() || trimmed.starts_with("//") {
             continue;
         }
-        let bytes = trimmed.as_bytes();
+        let chars: Vec<char> = trimmed.chars().collect();
         let mut i = 0usize;
-        let mut quote = 0u8;
+        let mut quote = '\0';
         let mut escaped = false;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if quote != 0 {
-                out.push(b as char);
+        while i < chars.len() {
+            let c = chars[i];
+            if quote != '\0' {
+                out.push(c);
                 if escaped {
                     escaped = false;
-                } else if b == b'\\' {
+                } else if c == '\\' {
                     escaped = true;
-                } else if b == quote {
-                    quote = 0;
+                } else if c == quote {
+                    quote = '\0';
                 }
                 i += 1;
                 continue;
             }
-            if matches!(b, b'"' | b'\'' | b'`' | b'/')
-                && (b != b'/'
-                    || out.bytes().last().is_none_or(|p| {
+            if matches!(c, '"' | '\'' | '`' | '/')
+                && (c != '/'
+                    || out.as_bytes().last().is_none_or(|p| {
                         matches!(
                             p,
                             b'(' | b',' | b'=' | b':' | b'?' | b'!' | b'&' | b'|' | b';' | b'{'
                         )
                     }))
             {
-                quote = b;
-                out.push(b as char);
+                quote = c;
+                out.push(c);
                 i += 1;
                 continue;
             }
-            if b == b' ' {
-                let prev = out.bytes().last().unwrap_or(b' ');
-                let next = bytes.get(i + 1).copied().unwrap_or(b' ');
-                let need = (prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'$')
-                    && (next.is_ascii_alphanumeric() || next == b'_' || next == b'$');
+            if c == ' ' {
+                let prev = out.chars().last().unwrap_or(' ');
+                let next = chars.get(i + 1).copied().unwrap_or(' ');
+                let need = (prev.is_ascii_alphanumeric() || prev == '_' || prev == '$')
+                    && (next.is_ascii_alphanumeric() || next == '_' || next == '$');
                 if need {
                     out.push(' ');
                 }
                 i += 1;
                 continue;
             }
-            out.push(b as char);
+            out.push(c);
             i += 1;
         }
         out.push('\n');
@@ -571,6 +573,385 @@ console.log("OK");
         assert!(
             out.status.success(),
             "Web SPT1/stream/SlotDelta test failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn seeded_emit_module_js_preserves_multibyte_utf8_and_published_push_resilience_holds() {
+        // 1. Multibyte UTF-8 characters (em-dash, euro, emoji) must survive emit_module_js verbatim.
+        let sample = "const msg = \"— € 🚀\";\nexport default msg;\n";
+        let emitted = emit_module_js(sample);
+        assert!(
+            emitted.contains("\"— € 🚀\""),
+            "emit_module_js corrupted multibyte UTF-8: {emitted:?}"
+        );
+
+        // 2. Write exact published modules (via emit_module_js) to a tempdir and run Node against them!
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let host_core = emit_module_js(HOST_CORE_MJS);
+        let cell_graph = emit_module_js(CELL_GRAPH_MJS);
+        let chart = emit_module_js(CHART_MJS);
+        let surface_host = emit_module_js(SURFACE_HOST_MJS)
+            .replace("\"exact-sdui/host-core\"", "\"./host-core.mjs\"")
+            .replace("\"exact-sdui/cell-graph\"", "\"./cell-graph.mjs\"")
+            .replace("\"exact-sdui/chart\"", "\"./chart.mjs\"");
+        std::fs::write(p.join("host-core.mjs"), &host_core).unwrap();
+        std::fs::write(p.join("cell-graph.mjs"), &cell_graph).unwrap();
+        std::fs::write(p.join("chart.mjs"), &chart).unwrap();
+        std::fs::write(p.join("surface-host.mjs"), &surface_host).unwrap();
+
+        let script = r##"
+import {
+  decodeFrame,
+  patchWidgetDom,
+  patchRemoteDom,
+  applyRemoteSlotDelta,
+  verifyServerAction,
+  MAGIC_X3RS,
+  MAGIC_X3WD,
+} from "./host-core.mjs";
+import { WidgetCellGraph, formatNumber } from "./cell-graph.mjs";
+import { mountChart } from "./chart.mjs";
+import { StreamDecoder, subscribeRemotePush, mountWidgetSurface } from "./surface-host.mjs";
+
+function u16(v) { return [v & 255, (v >>> 8) & 255]; }
+function u32(v) { return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]; }
+function u64(v) {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, BigInt(v), true);
+  return [...b];
+}
+function str(s) {
+  const b = new TextEncoder().encode(s);
+  return [...u16(b.length), ...b];
+}
+function bytes(arr) { return [...u32(arr.length), ...arr]; }
+function frame(magic, tag, body) {
+  return new Uint8Array([...u32(magic), 1, tag, ...body]);
+}
+function framed(raw) {
+  return new Uint8Array([...u32(raw.length), ...raw]);
+}
+function makeEl(tag, ns = null) {
+  return {
+    tag, ns, textContent: "", value: "", checked: false, hidden: false, className: "",
+    children: [], attrs: {}, listeners: {},
+    style: { props: {}, display: "", setProperty(k, v) { this.props[k] = v; } },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    appendChild(c) { this.children.push(c); return c; },
+    replaceChildren(...xs) { this.children = [...xs]; },
+    addEventListener(k, fn) { (this.listeners[k] ||= []).push(fn); },
+    querySelector() { return null; },
+  };
+}
+const mockDoc = {
+  createElement: (t) => makeEl(t, null),
+  createElementNS: (ns, t) => makeEl(t, ns),
+  createDocumentFragment: () => makeEl("#frag", null),
+};
+
+// A. Fail-closed verifyServerAction refuses missing opts, missing digest, missing/non-array allowedActions.
+for (const badOpts of [undefined, {}, { envelopeDigest: 11n }, { allowedActions: ["save"] }, { envelopeDigest: 11n, allowedActions: "save" }]) {
+  let ok = false;
+  try { verifyServerAction({ kind: 2, name: "save", digest: 11n }, badOpts); }
+  catch (e) { ok = e.message === "ProfileMismatch"; }
+  if (!ok) throw new Error(`verifyServerAction failed open for ${JSON.stringify(badOpts)}`);
+}
+
+// B. KPI label + value DOM split & SlotDelta preserving label; parent->child visibility cascade & flex restore.
+const host = makeEl("div");
+host.ownerDocument = mockDoc;
+const remoteSkel = {
+  tag: 2, skeletonId: 500n, version: 1, stylePresets: [],
+  nodes: [
+    { parent: 0xffff, kind: 0, styleRule: 0, attrs: [], action: null },
+    {
+      parent: 0, kind: 5, styleRule: 0,
+      attrs: [
+        { at: 0, sink: 1, expr: { t: 0, v: { k: 2, v: "Revenue" } } },
+        { at: 0, sink: 2, expr: { t: 0, v: { k: 2, v: "$100" } } },
+      ],
+      action: null,
+    },
+  ],
+};
+patchRemoteDom(host, remoteSkel, {}, null, { envelopeDigest: 11n, allowedActions: [] });
+const colEl = host._x3state.nodes.get(0).el;
+const kpiEl = host._x3state.nodes.get(1).el;
+if (colEl.style.props.display !== "flex") throw new Error("default container flex missing with styleRule=0");
+if (kpiEl._l.textContent !== "Revenue" || kpiEl._v.textContent !== "$100") throw new Error("KPI label/value split failed");
+applyRemoteSlotDelta(host, { tag: 3, skeletonId: 500n, seq: 9007199254740995n, patches: [[1, { k: 2, v: "$250" }]] });
+if (kpiEl._l.textContent !== "Revenue" || kpiEl._v.textContent !== "$250") throw new Error("KPI SlotDelta clobbered label");
+if (host._x3state.lastSeq !== 9007199254740995n) throw new Error("BigInt > 2^53 lastSeq lost precision");
+
+// C. Widget DOM: control label+input wrapper, parent->child visibility cascade, in-place chart identity, untrusted click & oversized emit rollback.
+const wHost = makeEl("div");
+wHost.ownerDocument = mockDoc;
+const wSkel = {
+  tag: 2, skeletonId: 700n, version: 1, stylePresets: [],
+  cells: [
+    { name: "show", init: { k: 1, v: true } },
+    { name: "x", init: { k: 0, v: 5 } },
+    { name: "s", init: { k: 2, v: "€".repeat(300) } },
+  ],
+  tables: [], calcs: [],
+  series: [{
+    name: "ser",
+    from: { t: 0, v: { k: 0, v: 0 } },
+    to: { t: 1, i: 1 },
+    max: 20,
+    x: { t: 3 },
+    y: { t: 5, op: 2, a: { t: 3 }, b: { t: 3 } },
+  }],
+  nodes: [
+    { parent: 0xffff, kind: 0, styleRule: 0, attrs: [{ at: 6, expr: { t: 1, i: 0 } }], action: null },
+    { parent: 0, kind: 7, styleRule: 0, attrs: [{ at: 0, sink: 1, expr: { t: 0, v: { k: 2, v: "Rate" } } }, { at: 2, id: 1 }], action: null },
+    { parent: 0, kind: 14, styleRule: 0, attrs: [{ at: 4, mark: 0, series: 0 }], action: null },
+    {
+      parent: 0xffff, kind: 6, styleRule: 0, attrs: [],
+      action: {
+        kind: 1,
+        assignments: [{ target: 1, expr: { t: 0, v: { k: 0, v: 9 } } }],
+        emit: { name: "go", fields: [["2", { t: 1, i: 1 }], ["1", { t: 0, v: { k: 0, v: 42 } }]] },
+      },
+    },
+    {
+      parent: 0xffff, kind: 6, styleRule: 0, attrs: [],
+      action: {
+        kind: 1,
+        assignments: [{ target: 1, expr: { t: 0, v: { k: 0, v: 11 } } }],
+        emit: {
+          name: "tooBig",
+          fields: [["a", { t: 1, i: 2 }], ["b", { t: 1, i: 2 }], ["c", { t: 1, i: 2 }], ["d", { t: 1, i: 2 }], ["e", { t: 1, i: 2 }]],
+        },
+      },
+    },
+  ],
+};
+const wGraph = new WidgetCellGraph(wSkel);
+const events = [];
+patchWidgetDom(wHost, wSkel, wGraph, (name, pl) => events.push([name, pl]), { mountChart, formatNumber });
+const sliderWrap = wHost._x3els[1];
+const chartWrap = wHost._x3els[2];
+const svgBefore = chartWrap._ch.svg;
+if (sliderWrap.tag !== "label" || sliderWrap._l.textContent !== "Rate" || sliderWrap._i.type !== "range") {
+  throw new Error("slider wrapper label+input missing");
+}
+// Hide parent -> child hidden & parent style.display === "none"; show again -> flex restored!
+wGraph.setCell(0, { k: 1, v: false });
+patchWidgetDom(wHost, wSkel, wGraph, (name, pl) => events.push([name, pl]), { mountChart, formatNumber });
+if (!wHost._x3els[0].hidden || wHost._x3els[0].style.display !== "none" || !sliderWrap.hidden) {
+  throw new Error("visibility cascade failed on hide");
+}
+wGraph.setCell(0, { k: 1, v: true });
+patchWidgetDom(wHost, wSkel, wGraph, (name, pl) => events.push([name, pl]), { mountChart, formatNumber });
+if (wHost._x3els[0].hidden || wHost._x3els[0].style.display !== "flex" || sliderWrap.hidden) {
+  throw new Error("visibility flex restore failed on show");
+}
+// Untrusted click MUST NOT mutate cell 1 or fire onEvent!
+wHost._x3els[3].listeners.click[0]({ isTrusted: false });
+if (wGraph.vals[1].v !== 5 || events.length !== 0) throw new Error("untrusted click mutated state");
+// Trusted click mutates cell 1 -> 9, emits canonical declared-order JSON, and updates chart IN PLACE preserving <svg>!
+wHost._x3els[3].listeners.click[0]({ isTrusted: true });
+if (wGraph.vals[1].v !== 9 || events.length !== 1 || events[0][1] !== '{"2":9,"1":42}') {
+  throw new Error(`unexpected trusted click result: val=${wGraph.vals[1].v} events=${JSON.stringify(events)}`);
+}
+if (chartWrap._ch.svg !== svgBefore) throw new Error("chart update tore down <svg> identity");
+// Oversized UTF-8 WidgetEvent (> 4,096 B) MUST roll back cell 1 back to 9 and NOT call onEvent!
+wHost._x3els[4].listeners.click[0]({ isTrusted: true });
+if (wGraph.vals[1].v !== 9 || events.length !== 1) throw new Error("oversized WidgetEvent failed to roll back");
+
+// D. StreamDecoder rejects trailing bytes after Done and latches original error.
+const initF = frame(MAGIC_X3RS, 1, [...str("s"), ...str("S"), ...u64(11)]);
+const doneF = frame(MAGIC_X3RS, 7, [...u64(77)]);
+const trailingDec = new StreamDecoder(MAGIC_X3RS);
+let trailErr = "";
+try {
+  trailingDec.push(new Uint8Array([...framed(initF), ...framed(doneF), 0x01]));
+} catch (e) { trailErr = e.message; }
+if (trailErr !== "TrailingBytes") throw new Error(`expected TrailingBytes, got ${trailErr}`);
+let latchErr = "";
+try { trailingDec.finish(); } catch (e) { latchErr = e.message; }
+if (latchErr !== "TrailingBytes") throw new Error(`expected latched TrailingBytes, got ${latchErr}`);
+
+// E. mountWidgetSurface enforces hard 131,072 B cap while streaming (cancels before buffering).
+let cancelled = false;
+let overErr = "";
+try {
+  await mountWidgetSurface(makeEl("div"), "/api/widget/big", {
+    fetch: async () => ({
+      ok: true,
+      headers: { get: () => null },
+      body: {
+        getReader() {
+          let i = 0;
+          return {
+            async read() {
+              if (++i <= 4) return { value: new Uint8Array(40000), done: false };
+              return { value: undefined, done: true };
+            },
+            async cancel() { cancelled = true; },
+            releaseLock() {},
+          };
+        },
+      },
+    }),
+  });
+} catch (e) { overErr = e.message; }
+if (overErr !== "BudgetExceeded" || !cancelled) throw new Error(`widget streaming cap failed: err=${overErr} cancelled=${cancelled}`);
+
+// F. subscribeRemotePush: interrupted cold checkpoint, stall watchdog, poison backoff, and keepalive reset!
+const timers = new Map();
+let nextTid = 1;
+const setTimer = (fn, ms) => { const id = nextTid++; timers.set(id, { fn, ms }); return id; };
+const clearTimer = (id) => { timers.delete(id); };
+const fireTimers = async () => {
+  for (const [id, t] of [...timers.entries()]) {
+    timers.delete(id);
+    t.fn();
+  }
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+};
+
+const skelF = frame(MAGIC_X3RS, 2, [
+  ...u64(77), ...u32(1), ...u16(0), ...u16(0), ...u16(0), ...u16(0),
+  ...u16(1), ...u16(0xffff), 4, ...u32(0), ...u16(0), 1, 0, 0, 0, 2, ...str("Initial"), 0,
+  ...bytes([]),
+]);
+const delta1F = frame(MAGIC_X3RS, 3, [...u64(77), ...u64(5), ...u16(1), ...u16(0), 2, ...str("Delta5")]);
+const badF = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
+
+const pushHost = makeEl("div");
+pushHost.ownerDocument = mockDoc;
+const backoffs = [];
+const pushErrs = [];
+const sentHeaders = [];
+let attempt = 0;
+
+const mockPushFetch = async (_url, init) => {
+  attempt++;
+  sentHeaders.push({ ...init.headers });
+  if (attempt === 1) {
+    const chunks = [framed(initF), framed(skelF), framed(delta1F)];
+    let idx = 0;
+    return {
+      ok: true,
+      headers: { get: (k) => (k.toLowerCase() === "x-exact-push-epoch" ? "9001" : null) },
+      body: {
+        getReader() {
+          return {
+            async read() {
+              if (idx < chunks.length) return { value: chunks[idx++], done: false };
+              return { value: undefined, done: true };
+            },
+            async cancel() {},
+            releaseLock() {},
+          };
+        },
+      },
+    };
+  }
+  if (attempt === 2) {
+    let sent = false;
+    return {
+      ok: true,
+      headers: { get: (k) => (k.toLowerCase() === "x-exact-push-epoch" ? "9001" : null) },
+      body: {
+        getReader() {
+          return {
+            async read() {
+              if (!sent) { sent = true; return { value: framed(badF), done: false }; }
+              return { value: undefined, done: true };
+            },
+            async cancel() {},
+            releaseLock() {},
+          };
+        },
+      },
+    };
+  }
+  if (attempt === 3) {
+    let sent = false, cancelResolve = null;
+    return {
+      ok: true,
+      headers: { get: (k) => (k.toLowerCase() === "x-exact-push-epoch" ? "9001" : null) },
+      body: {
+        getReader() {
+          return {
+            read() {
+              if (!sent) { sent = true; return Promise.resolve({ value: new Uint8Array([0x10, 0x00]), done: false }); }
+              return new Promise((resolve) => { cancelResolve = resolve; });
+            },
+            async cancel() { if (cancelResolve) cancelResolve({ value: undefined, done: true }); },
+            releaseLock() {},
+          };
+        },
+      },
+    };
+  }
+  const chunks = [framed(initF), framed(skelF), framed(delta1F), framed(doneF), new Uint8Array([0, 0, 0, 0])];
+  let idx = 0;
+  return {
+    ok: true,
+    headers: { get: (k) => (k.toLowerCase() === "x-exact-push-epoch" ? "9001" : null) },
+    body: {
+      getReader() {
+        return {
+          async read() {
+            if (idx < chunks.length) return { value: chunks[idx++], done: false };
+            return { value: undefined, done: true };
+          },
+          async cancel() {},
+          releaseLock() {},
+        };
+      },
+    },
+  };
+};
+
+const sub = subscribeRemotePush(pushHost, "/api/stream", {
+  envelopeDigest: 11n,
+  allowedActions: [],
+  fetch: mockPushFetch,
+  setTimer,
+  clearTimer,
+  stallTimeoutMs: 30000,
+  onPushError: (e) => pushErrs.push(e.message),
+  onBackoffScheduled: (ms) => backoffs.push(ms),
+});
+
+for (let i = 0; i < 8; i++) await Promise.resolve();
+if (pushHost._x3state?.hasSkeleton) throw new Error("interrupted cold checkpoint mutated live state");
+await fireTimers();
+await fireTimers();
+await fireTimers();
+await fireTimers();
+await fireTimers();
+sub.cancel();
+
+if (backoffs[0] !== 250 || backoffs[1] !== 500 || backoffs[2] !== 1000 || backoffs[3] !== 250) {
+  throw new Error(`unexpected backoff schedule: ${JSON.stringify(backoffs)}`);
+}
+if (!pushErrs.includes("StreamTimeout")) throw new Error(`expected StreamTimeout in ${JSON.stringify(pushErrs)}`);
+if (!pushHost._x3state?.hasSkeleton || pushHost._x3state.lastSeq !== 5n || pushHost._x3state.pushEpoch !== 9001n) {
+  throw new Error("complete Done-delimited cold checkpoint did not commit");
+}
+if (sentHeaders[4]["X-Exact-Push-Epoch"] !== "9001" || sentHeaders[4]["X-Exact-Skeleton-Id"] !== "77" || sentHeaders[4]["X-Exact-Last-Seq"] !== "5") {
+  throw new Error(`unexpected resume headers: ${JSON.stringify(sentHeaders[4])}`);
+}
+console.log("OK");
+"##;
+        let out = Command::new("node")
+            .args(["--input-type=module", "-e", script])
+            .current_dir(p)
+            .output()
+            .expect("node must run published JS resilience verification");
+        assert!(
+            out.status.success(),
+            "Published JS resilience test failed:\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );

@@ -1,9 +1,257 @@
 // Native iOS UIKit showcase driving `ExactSduiSessionBridge` + `ExactSduiTreeView` + `ExactVectors`
-// against `sdui_demo_server` (`LLP 1210.000`, `LLP 1219.002`, `LLP 1020`).
+// against `sdui_demo_server` with persistent binary `/api/stream` push (`LLP 1210.000`, `LLP 1219.002`,
+// `LLP 1222.001`, `LLP 1020`).
 // Zero hardcoded sliders or quiz buttons: Tab 1 (X3RS) and Tab 2 (X3WD) are 100% server-driven.
 import ExactVectors
 import Foundation
 import UIKit
+
+/// Persistent binary `[u32_le len][frame]` `/api/stream` push client for iOS (`LLP 1222.001` D3).
+/// All bridge & UI mutations execute strictly on `DispatchQueue.main` with bounded chunk backpressure,
+/// 30-second complete-record stall watchdog, and progress-gated exponential reconnect backoff.
+private final class RemotePushStreamClient: NSObject, URLSessionDataDelegate {
+  private let baseURL: URL
+  private let arenaId: UInt32
+  private weak var bridge: ExactSduiSessionBridge?
+  private let nextStreamId: () -> UInt64
+  private let onApplied: (UInt32, UInt32, String) -> Void
+  private let onStatus: (String) -> Void
+
+  private var session: URLSession?
+  private var activeTask: URLSessionDataTask?
+  private var activeStreamId: UInt64 = 0
+  private var activeSection: String = "overview"
+  private var stopped = true
+  private var backoffMs: Int = 250
+  private let chunkLock = NSLock()
+  private var inFlightChunks: Int = 0
+  private var highestEpoch: UInt64 = 0
+  private var highestSkelId: UInt64 = 0
+  private var highestSeq: UInt64 = 0
+  private var stallTimer: DispatchSourceTimer?
+  private var reconnectWork: DispatchWorkItem?
+
+  init(
+    baseURL: URL,
+    arenaId: UInt32,
+    bridge: ExactSduiSessionBridge,
+    nextStreamId: @escaping () -> UInt64,
+    onApplied: @escaping (UInt32, UInt32, String) -> Void,
+    onStatus: @escaping (String) -> Void
+  ) {
+    self.baseURL = baseURL
+    self.arenaId = arenaId
+    self.bridge = bridge
+    self.nextStreamId = nextStreamId
+    self.onApplied = onApplied
+    self.onStatus = onStatus
+    super.init()
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+    cfg.timeoutIntervalForRequest = 60
+    cfg.timeoutIntervalForResource = 0
+    self.session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+  }
+
+  deinit {
+    stop()
+    session?.invalidateAndCancel()
+    session = nil
+  }
+
+  func start(section: String) {
+    dispatchPrecondition(condition: .onQueue(.main))
+    stop()
+    stopped = false
+    activeSection = section
+    backoffMs = 250
+    if let bridge {
+      let (rc, cur) = bridge.remoteResumeCursor(arenaId: arenaId)
+      if rc == ExactSduiSessionBridge.ok, cur.hasSkeleton {
+        highestEpoch = cur.epoch
+        highestSkelId = cur.skeletonId
+        highestSeq = cur.lastSeq
+      }
+    }
+    connect()
+  }
+
+  func stop() {
+    dispatchPrecondition(condition: .onQueue(.main))
+    stopped = true
+    reconnectWork?.cancel()
+    reconnectWork = nil
+    clearStallTimer()
+    activeTask?.cancel()
+    activeTask = nil
+    chunkLock.lock()
+    inFlightChunks = 0
+    chunkLock.unlock()
+  }
+
+  private func connect() {
+    dispatchPrecondition(condition: .onQueue(.main))
+    guard !stopped, let bridge, let session else { return }
+    clearStallTimer()
+    activeTask?.cancel()
+    activeTask = nil
+    chunkLock.lock()
+    inFlightChunks = 0
+    chunkLock.unlock()
+
+    var comps = URLComponents(
+      url: baseURL.appendingPathComponent("api/stream"),
+      resolvingAgainstBaseURL: false
+    )!
+    comps.queryItems = [URLQueryItem(name: "section", value: activeSection)]
+    var req = URLRequest(url: comps.url!)
+    req.setValue("application/vnd.exact.x3rs+stream", forHTTPHeaderField: "Accept")
+    let (rc, cur) = bridge.remoteResumeCursor(arenaId: arenaId)
+    if rc == ExactSduiSessionBridge.ok, cur.hasSkeleton {
+      if cur.epoch != 0 {
+        req.setValue(String(cur.epoch), forHTTPHeaderField: "X-Exact-Push-Epoch")
+      }
+      req.setValue(String(cur.skeletonId), forHTTPHeaderField: "X-Exact-Skeleton-Id")
+      if cur.lastSeq != 0 {
+        req.setValue(String(cur.lastSeq), forHTTPHeaderField: "X-Exact-Last-Seq")
+      }
+    }
+    let sid = nextStreamId()
+    activeStreamId = sid
+    let task = session.dataTask(with: req)
+    activeTask = task
+    armStallTimer(for: task)
+    task.resume()
+  }
+
+  private func armStallTimer(for task: URLSessionDataTask) {
+    dispatchPrecondition(condition: .onQueue(.main))
+    clearStallTimer()
+    let timer = DispatchSource.makeTimerSource(queue: .main)
+    timer.schedule(deadline: .now() + .seconds(30))
+    timer.setEventHandler { [weak self, weak task] in
+      guard let self, let task, self.activeTask === task, !self.stopped else { return }
+      self.onStatus("Push stream stalled (30s); reconnecting...")
+      task.cancel()
+    }
+    stallTimer = timer
+    timer.resume()
+  }
+
+  private func clearStallTimer() {
+    stallTimer?.cancel()
+    stallTimer = nil
+  }
+
+  private func scheduleReconnect() {
+    dispatchPrecondition(condition: .onQueue(.main))
+    guard !stopped else { return }
+    let delay = backoffMs
+    backoffMs = min(backoffMs * 2, 8000)
+    let work = DispatchWorkItem { [weak self] in
+      self?.connect()
+    }
+    reconnectWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay), execute: work)
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    dataTask: URLSessionDataTask,
+    didReceive response: URLResponse,
+    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+  ) {
+    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+      completionHandler(.cancel)
+      return
+    }
+    let rawEpoch = http.value(forHTTPHeaderField: "X-Exact-Push-Epoch") ?? "0"
+    let parsedEpoch = UInt64(rawEpoch) ?? 0
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !self.stopped, self.activeTask === dataTask, let bridge = self.bridge else {
+        completionHandler(.cancel)
+        return
+      }
+      let effectiveEpoch = parsedEpoch != 0 ? parsedEpoch : max(self.highestEpoch, 1)
+      let rc = bridge.remotePushBegin(
+        arenaId: self.arenaId, streamId: self.activeStreamId, epoch: effectiveEpoch
+      )
+      if rc == ExactSduiSessionBridge.ok {
+        self.armStallTimer(for: dataTask)
+        completionHandler(.allow)
+      } else {
+        completionHandler(.cancel)
+      }
+    }
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    chunkLock.lock()
+    inFlightChunks += 1
+    let shouldSuspend = inFlightChunks >= 4
+    chunkLock.unlock()
+    if shouldSuspend {
+      dataTask.suspend()
+    }
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      defer {
+        self.chunkLock.lock()
+        self.inFlightChunks = max(0, self.inFlightChunks - 1)
+        let shouldResume = self.inFlightChunks < 2
+        self.chunkLock.unlock()
+        if shouldResume && self.activeTask === dataTask && !self.stopped {
+          dataTask.resume()
+        }
+      }
+      guard !self.stopped, self.activeTask === dataTask, let bridge = self.bridge else {
+        return
+      }
+      let (rc, applied, keepalives) = bridge.remotePushFeed(
+        arenaId: self.arenaId, streamId: self.activeStreamId, chunk: data
+      )
+      if rc != ExactSduiSessionBridge.ok {
+        self.onStatus("Push frame error (rc=\(rc)); reconnecting...")
+        dataTask.cancel()
+        return
+      }
+      if applied > 0 || keepalives > 0 {
+        self.armStallTimer(for: dataTask)
+      }
+      if keepalives > 0 {
+        self.backoffMs = 250
+      }
+      if applied > 0 {
+        let (crc, cur) = bridge.remoteResumeCursor(arenaId: self.arenaId)
+        if crc == ExactSduiSessionBridge.ok, cur.hasSkeleton {
+          if cur.epoch != self.highestEpoch || cur.skeletonId != self.highestSkelId
+            || cur.lastSeq > self.highestSeq
+          {
+            self.highestEpoch = cur.epoch
+            self.highestSkelId = cur.skeletonId
+            self.highestSeq = cur.lastSeq
+            self.backoffMs = 250
+          }
+        }
+        self.onApplied(applied, keepalives, self.activeSection)
+      }
+    }
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.activeTask === task else { return }
+      self.clearStallTimer()
+      self.activeTask = nil
+      self.chunkLock.lock()
+      self.inFlightChunks = 0
+      self.chunkLock.unlock()
+      if !self.stopped {
+        self.scheduleReconnect()
+      }
+    }
+  }
+}
 
 public final class SduiDemoViewController: UIViewController {
   private let baseURL: URL
@@ -18,6 +266,7 @@ public final class SduiDemoViewController: UIViewController {
   private var remoteTreeView: ExactSduiTreeView?
   private var mortgageTreeView: ExactSduiTreeView?
   private var quizTreeView: ExactSduiTreeView?
+  private var pushClient: RemotePushStreamClient?
 
   public init(baseURL: URL = URL(string: "http://127.0.0.1:8787")!) {
     self.baseURL = baseURL
@@ -27,6 +276,10 @@ public final class SduiDemoViewController: UIViewController {
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     fatalError("init(coder:) is unsupported")
+  }
+
+  deinit {
+    pushClient?.stop()
   }
 
   public override func viewDidLoad() {
@@ -97,8 +350,31 @@ public final class SduiDemoViewController: UIViewController {
       }
       self.remoteTreeView = remote
 
+      self.pushClient = RemotePushStreamClient(
+        baseURL: self.baseURL,
+        arenaId: 1,
+        bridge: b,
+        nextStreamId: { [weak self] in
+          guard let self else { return 0 }
+          self.streamId += 1
+          return self.streamId
+        },
+        onApplied: { [weak self] applied, _, section in
+          guard let self, let tree = self.remoteTreeView else { return }
+          tree.refreshFromBridge()
+          self.statusLabel.text = "Live X3RS push (\(section)): \(applied) update(s) applied"
+        },
+        onStatus: { [weak self] msg in
+          self?.statusLabel.text = msg
+        }
+      )
+
       self.mortgageTreeView = ExactSduiTreeView(profile: .sandboxed, bridge: b, arenaId: 2)
-      self.quizTreeView = ExactSduiTreeView(profile: .sandboxed, bridge: b, arenaId: 3)
+      let quiz = ExactSduiTreeView(profile: .sandboxed, bridge: b, arenaId: 3)
+      quiz.onWidgetEvent = { [weak self] action, payload in
+        self?.statusLabel.text = "Verified WidgetEvent: \(action) \(payload)"
+      }
+      self.quizTreeView = quiz
 
       self.mountRemoteTab()
     }
@@ -136,8 +412,12 @@ public final class SduiDemoViewController: UIViewController {
   @objc private func tabChanged() {
     switch tabs.selectedSegmentIndex {
     case 0: mountRemoteTab()
-    case 1: loadWidgetsTab()
-    default: showArtifactPreview()
+    case 1:
+      pushClient?.stop()
+      loadWidgetsTab()
+    default:
+      pushClient?.stop()
+      showArtifactPreview()
     }
   }
 
@@ -170,6 +450,7 @@ public final class SduiDemoViewController: UIViewController {
   }
 
   private func loadRemoteFeed(section: String) {
+    pushClient?.stop()
     statusLabel.text = "Streaming FirstParty X3RS (\(section))..."
     var comps = URLComponents(
       url: baseURL.appendingPathComponent("api/screen"),
@@ -180,10 +461,12 @@ public final class SduiDemoViewController: UIViewController {
     req.setValue("application/vnd.exact.x3rs+stream", forHTTPHeaderField: "Accept")
     fetchBinary(req) { [weak self] data in
       guard let self, let bridge = self.bridge, let tree = self.remoteTreeView else { return }
+      guard self.currentSection == section, self.tabs.selectedSegmentIndex == 0 else { return }
       self.streamId += 1
       let rc = bridge.deliverRemoteStream(arenaId: 1, streamId: self.streamId, stream: data)
-      self.statusLabel.text = "X3RS stream delivered (\(data.count) B, rc=\(rc))"
+      self.statusLabel.text = "X3RS stream delivered (\(data.count) B, rc=\(rc)); push live"
       tree.refreshFromBridge()
+      self.pushClient?.start(section: section)
     }
   }
 
@@ -210,6 +493,9 @@ public final class SduiDemoViewController: UIViewController {
       let rc = bridge.deliverRemoteStream(arenaId: 1, streamId: self.streamId, stream: data)
       self.statusLabel.text = "Server Action '\(name)' -> X3RS stream (\(data.count) B, rc=\(rc))"
       tree.refreshFromBridge()
+      if self.tabs.selectedSegmentIndex == 0 {
+        self.pushClient?.start(section: self.currentSection)
+      }
     }
   }
 

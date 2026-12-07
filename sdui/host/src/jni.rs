@@ -1,5 +1,5 @@
 //! Android JNI trampolines connecting `dev.exact.sdui.ExactSduiBridge` to `ExactSduiHost`
-//! (`LLP 1210.000`, `LLP 1020`, `P9`, `P12`).
+//! (`LLP 1210.000`, `LLP 1219.002`, `LLP 1220.000`, `LLP 1222.000`, `LLP 1222.001`, `P9`, `P12`).
 //!
 //! Exported only into opt-in SDUI Android shared libraries via [`crate::android_sdui_jni!`];
 //! `hello_android.so` links zero bytes of this module (`P9`).
@@ -11,13 +11,16 @@ use crate::ffi::{
     exact_sdui_dismiss_artifact_sheet, exact_sdui_host_create, exact_sdui_host_destroy,
     exact_sdui_mount_x3wd_widget, exact_sdui_open_artifact_sheet, exact_sdui_register_action,
     exact_sdui_register_component, exact_sdui_remote_get_island_number,
-    exact_sdui_remote_set_island_number, exact_sdui_widget_lower_chart,
+    exact_sdui_remote_invoke_server_action, exact_sdui_remote_push_begin,
+    exact_sdui_remote_push_feed, exact_sdui_remote_resume_cursor,
+    exact_sdui_remote_set_island_number, exact_sdui_unmount_arena, exact_sdui_widget_lower_chart,
     exact_sdui_widget_press_node, exact_sdui_widget_set_bool_cell,
-    exact_sdui_widget_set_number_cell, exact_sdui_widget_set_string_cell, ExactSduiHost,
-    SDUI_ERR_BUFFER_TOO_SMALL, SDUI_ERR_INVALID_ARG, SDUI_OK,
+    exact_sdui_widget_set_number_cell, exact_sdui_widget_set_string_cell,
+    exact_sdui_widget_take_event, ExactSduiHost, SDUI_ERR_BUFFER_TOO_SMALL, SDUI_ERR_INVALID_ARG,
+    SDUI_OK,
 };
 pub use ::jni::errors::{Result, ThrowRuntimeExAndDefault};
-pub use ::jni::objects::{JByteArray, JClass, JString};
+pub use ::jni::objects::{JByteArray, JClass, JIntArray, JLongArray, JString};
 pub use ::jni::sys::{jboolean, jbyteArray, jdouble, jfloat, jint, jlong};
 pub use ::jni::{Env, EnvUnowned};
 use std::ptr;
@@ -100,6 +103,15 @@ pub unsafe fn mount_x3wd_widget(
 
 /// # Safety
 /// `raw` must be an active handle returned by [`create_host`].
+pub unsafe fn unmount_arena(raw: jlong, arena_id: jint) -> jint {
+    let (Some(ptr), Ok(arena)) = (handle_from_jlong(raw), u32::try_from(arena_id)) else {
+        return SDUI_ERR_INVALID_ARG;
+    };
+    unsafe { exact_sdui_unmount_arena(ptr, arena) }
+}
+
+/// # Safety
+/// `raw` must be an active handle returned by [`create_host`].
 pub unsafe fn set_number_cell(raw: jlong, arena_id: jint, cell_idx: jint, value: jdouble) -> jint {
     let (Some(ptr), Ok(arena), Ok(cell)) = (
         handle_from_jlong(raw),
@@ -155,6 +167,94 @@ pub unsafe fn press_node(
     unsafe { exact_sdui_widget_press_node(ptr, arena, node, user_gesture) }
 }
 
+/// Status-framed single-shot `WidgetEvent` bytes: `[i32_le status][event_frame_bytes...]`.
+/// Status `0` with 4 bytes means no event pending; status `0` with `> 4` bytes carries
+/// `[u16_le action_len][action_utf8][u32_le payload_len][payload_utf8]`.
+///
+/// # Safety
+/// `raw` must be an active handle returned by [`create_host`].
+pub unsafe fn take_widget_event_framed(raw: jlong, arena_id: jint) -> Vec<u8> {
+    let (Some(ptr), Ok(arena)) = (handle_from_jlong(raw), u32::try_from(arena_id)) else {
+        return SDUI_ERR_INVALID_ARG.to_le_bytes().to_vec();
+    };
+    let mut len = 0usize;
+    let probe = unsafe { exact_sdui_widget_take_event(ptr, arena, ptr::null_mut(), 0, &mut len) };
+    if probe == SDUI_OK && len == 0 {
+        return SDUI_OK.to_le_bytes().to_vec();
+    }
+    if probe != SDUI_ERR_BUFFER_TOO_SMALL && probe != SDUI_OK {
+        return probe.to_le_bytes().to_vec();
+    }
+    let mut out = Vec::with_capacity(4 + len);
+    out.extend_from_slice(&SDUI_OK.to_le_bytes());
+    out.resize(4 + len, 0u8);
+    let mut written = 0usize;
+    let rc = unsafe {
+        exact_sdui_widget_take_event(ptr, arena, out[4..].as_mut_ptr(), len, &mut written)
+    };
+    if rc != SDUI_OK {
+        return rc.to_le_bytes().to_vec();
+    }
+    out.truncate(4 + written);
+    out
+}
+
+/// Status-framed server action authorization result:
+/// - On `0`: `[i32_le 0][u64_le digest][u16_le name_len][name_utf8]`
+/// - On refusal: `[i32_le err_code]` (preserves `-2` ProfileMismatch vs `-4` InvalidData vs `-1`).
+///
+/// # Safety
+/// `raw` must be an active handle returned by [`create_host`].
+pub unsafe fn invoke_server_action_framed(raw: jlong, arena_id: jint, node_idx: jint) -> Vec<u8> {
+    let (Some(ptr), Ok(arena), Ok(node)) = (
+        handle_from_jlong(raw),
+        u32::try_from(arena_id),
+        u32::try_from(node_idx),
+    ) else {
+        return SDUI_ERR_INVALID_ARG.to_le_bytes().to_vec();
+    };
+    let mut len = 0usize;
+    let mut digest = 0u64;
+    let probe = unsafe {
+        exact_sdui_remote_invoke_server_action(
+            ptr,
+            arena,
+            node,
+            ptr::null_mut(),
+            0,
+            &mut len,
+            &mut digest,
+        )
+    };
+    if probe != SDUI_ERR_BUFFER_TOO_SMALL && probe != SDUI_OK {
+        return probe.to_le_bytes().to_vec();
+    }
+    let mut name_buf = vec![0u8; len];
+    let mut written = 0usize;
+    let rc = unsafe {
+        exact_sdui_remote_invoke_server_action(
+            ptr,
+            arena,
+            node,
+            name_buf.as_mut_ptr(),
+            name_buf.len(),
+            &mut written,
+            &mut digest,
+        )
+    };
+    if rc != SDUI_OK {
+        return rc.to_le_bytes().to_vec();
+    }
+    name_buf.truncate(written);
+    let name_len_u16 = u16::try_from(name_buf.len()).unwrap_or(u16::MAX);
+    let mut out = Vec::with_capacity(4 + 8 + 2 + name_buf.len());
+    out.extend_from_slice(&SDUI_OK.to_le_bytes());
+    out.extend_from_slice(&digest.to_le_bytes());
+    out.extend_from_slice(&name_len_u16.to_le_bytes());
+    out.extend_from_slice(&name_buf[..usize::from(name_len_u16)]);
+    out
+}
+
 /// # Safety
 /// `raw` must be an active handle returned by [`create_host`].
 pub unsafe fn deliver_x3rs_frame(
@@ -185,6 +285,78 @@ pub unsafe fn deliver_x3rs_stream(
     unsafe {
         exact_sdui_deliver_x3rs_stream(ptr, arena, stream_id as u64, stream.as_ptr(), stream.len())
     }
+}
+
+/// # Safety
+/// `raw` must be an active handle returned by [`create_host`].
+pub unsafe fn remote_push_begin(
+    raw: jlong,
+    arena_id: jint,
+    stream_id: jlong,
+    epoch: jlong,
+) -> jint {
+    let (Some(ptr), Ok(arena)) = (handle_from_jlong(raw), u32::try_from(arena_id)) else {
+        return SDUI_ERR_INVALID_ARG;
+    };
+    unsafe { exact_sdui_remote_push_begin(ptr, arena, stream_id as u64, epoch as u64) }
+}
+
+/// # Safety
+/// `raw` must be an active handle returned by [`create_host`].
+pub unsafe fn remote_push_feed(
+    raw: jlong,
+    arena_id: jint,
+    stream_id: jlong,
+    chunk: &[u8],
+) -> (jint, jint, jint) {
+    let (Some(ptr), Ok(arena)) = (handle_from_jlong(raw), u32::try_from(arena_id)) else {
+        return (SDUI_ERR_INVALID_ARG, 0, 0);
+    };
+    let mut applied = 0u32;
+    let mut keepalives = 0u32;
+    let rc = unsafe {
+        exact_sdui_remote_push_feed(
+            ptr,
+            arena,
+            stream_id as u64,
+            chunk.as_ptr(),
+            chunk.len(),
+            &mut applied,
+            &mut keepalives,
+        )
+    };
+    (rc, applied as jint, keepalives as jint)
+}
+
+/// # Safety
+/// `raw` must be an active handle returned by [`create_host`].
+pub unsafe fn remote_resume_cursor(raw: jlong, arena_id: jint) -> (jint, [jlong; 4]) {
+    let (Some(ptr), Ok(arena)) = (handle_from_jlong(raw), u32::try_from(arena_id)) else {
+        return (SDUI_ERR_INVALID_ARG, [0; 4]);
+    };
+    let mut has_skel = 0u8;
+    let mut epoch = 0u64;
+    let mut skel_id = 0u64;
+    let mut last_seq = 0u64;
+    let rc = unsafe {
+        exact_sdui_remote_resume_cursor(
+            ptr.cast_const(),
+            arena,
+            &mut has_skel,
+            &mut epoch,
+            &mut skel_id,
+            &mut last_seq,
+        )
+    };
+    (
+        rc,
+        [
+            jlong::from(has_skel),
+            epoch as jlong,
+            skel_id as jlong,
+            last_seq as jlong,
+        ],
+    )
 }
 
 /// # Safety
@@ -353,7 +525,8 @@ pub unsafe fn copy_arena_projected_scene_bin_bytes(
     let (Some(ptr), Ok(arena)) = (handle_from_jlong(raw), u32::try_from(arena_id)) else {
         return None;
     };
-    let since_rev = u32::try_from(since_revision).unwrap_or(0);
+    // Preserve full unsigned 32-bit revision bits across JNI (`LLP 1222.000` D3).
+    let since_rev = since_revision as u32;
     copy_sized(|out_ptr, out_cap, out_len| unsafe {
         exact_sdui_copy_arena_projected_scene_bin(
             ptr.cast_const(),
@@ -373,8 +546,8 @@ pub fn optional_byte_array(env: &mut Env<'_>, bytes: Option<Vec<u8>>) -> Result<
     }
 }
 
-/// Export all 19 `Java_dev_exact_sdui_ExactSduiBridge_native*` JNI entry points from an opt-in
-/// Android `cdylib` (`LLP 1210.000`, `LLP 1219.002`, `P9`).
+/// Export all 26 `Java_dev_exact_sdui_ExactSduiBridge_native*` JNI entry points from an opt-in
+/// Android `cdylib` (`LLP 1210.000`, `LLP 1219.002`, `LLP 1220.000`, `LLP 1222.000`, `LLP 1222.001`, `P9`).
 #[macro_export]
 macro_rules! android_sdui_jni {
     () => {
@@ -424,6 +597,12 @@ macro_rules! android_sdui_jni {
                 })
             });
 
+            $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeUnmountArena(
+                _env, handle: jlong, arena_id: jint
+            ) -> jint {
+                Ok(unsafe { unmount_arena(handle, arena_id) })
+            });
+
             $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeSetNumberCell(
                 _env, handle: jlong, arena_id: jint, cell_idx: jint, value: jdouble
             ) -> jint {
@@ -449,6 +628,13 @@ macro_rules! android_sdui_jni {
                 Ok(unsafe { press_node(handle, arena_id, node_idx, user_gesture) })
             });
 
+            $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeTakeWidgetEvent(
+                env, handle: jlong, arena_id: jint
+            ) -> jbyteArray {
+                let framed = unsafe { take_widget_event_framed(handle, arena_id) };
+                Ok(env.byte_array_from_slice(&framed)?.into_raw())
+            });
+
             $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeDeliverX3rsFrame(
                 env, handle: jlong, arena_id: jint, stream_id: jlong, frame: JByteArray<'frame>
             ) -> jint {
@@ -461,6 +647,46 @@ macro_rules! android_sdui_jni {
             ) -> jint {
                 let stream = env.convert_byte_array(&stream)?;
                 Ok(unsafe { deliver_x3rs_stream(handle, arena_id, stream_id, &stream) })
+            });
+
+            $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeRemotePushBegin(
+                _env, handle: jlong, arena_id: jint, stream_id: jlong, epoch: jlong
+            ) -> jint {
+                Ok(unsafe { remote_push_begin(handle, arena_id, stream_id, epoch) })
+            });
+
+            $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeRemotePushFeed(
+                env,
+                handle: jlong,
+                arena_id: jint,
+                stream_id: jlong,
+                chunk: JByteArray<'frame>,
+                out_counts: JIntArray<'frame>
+            ) -> jint {
+                let chunk = env.convert_byte_array(&chunk)?;
+                let (rc, applied, keepalives) =
+                    unsafe { remote_push_feed(handle, arena_id, stream_id, &chunk) };
+                if !out_counts.is_null() && out_counts.len(env)? >= 2 {
+                    out_counts.set_region(env, 0, &[applied, keepalives])?;
+                }
+                Ok(rc)
+            });
+
+            $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeRemoteResumeCursor(
+                env, handle: jlong, arena_id: jint, out_cursor: JLongArray<'frame>
+            ) -> jint {
+                let (rc, cursor) = unsafe { remote_resume_cursor(handle, arena_id) };
+                if !out_cursor.is_null() && out_cursor.len(env)? >= 4 {
+                    out_cursor.set_region(env, 0, &cursor)?;
+                }
+                Ok(rc)
+            });
+
+            $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeInvokeServerAction(
+                env, handle: jlong, arena_id: jint, node_idx: jint
+            ) -> jbyteArray {
+                let framed = unsafe { invoke_server_action_framed(handle, arena_id, node_idx) };
+                Ok(env.byte_array_from_slice(&framed)?.into_raw())
             });
 
             $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeSetRemoteIslandNumber(
@@ -564,7 +790,7 @@ macro_rules! android_sdui_jni {
 mod tests {
     use super::*;
 
-    // Expand all 19 JNI entry points under Linux tests so every signature typechecks against jni 0.22.4.
+    // Expand all 26 JNI entry points under Linux tests so every signature typechecks against jni 0.22.4.
     crate::android_sdui_jni!();
 
     #[test]
@@ -587,6 +813,10 @@ mod tests {
         assert_eq!(scene, b"{}");
         let missing = unsafe { get_remote_island_number(handle, 1, "NoteInspector", "slot", "k") };
         assert!(missing.is_nan());
+        let (cur_rc, cur) = unsafe { remote_resume_cursor(handle, 1) };
+        assert_eq!(cur_rc, SDUI_OK);
+        assert_eq!(cur, [0, 0, 0, 0]);
+        assert_eq!(unsafe { unmount_arena(handle, 1) }, SDUI_OK);
         unsafe { destroy_host(handle) };
     }
 
@@ -595,7 +825,6 @@ mod tests {
         assert!(handle_from_jlong(0).is_none());
         assert!(handle_from_jlong(-1).is_none());
         assert!(handle_from_jlong(3).is_none());
-        // ARM64 Android TBI/Scudo tagged heap pointer (bit 63 set, properly aligned) must be accepted.
         let tbi_tagged = (0xb400_0070_0000_0010_u64) as jlong;
         assert!(handle_from_jlong(tbi_tagged).is_some());
         assert_eq!(
@@ -611,10 +840,14 @@ mod tests {
             SDUI_ERR_INVALID_ARG
         );
         assert_eq!(unsafe { press_node(0, 1, -1, true) }, SDUI_ERR_INVALID_ARG);
+        assert_eq!(unsafe { unmount_arena(0, 1) }, SDUI_ERR_INVALID_ARG);
+        assert_eq!(
+            unsafe { remote_push_begin(0, 1, 1, 1) },
+            SDUI_ERR_INVALID_ARG
+        );
         assert!(unsafe { lower_chart_bytes(0, 1, 0, 320.0, 200.0) }.is_none());
         assert!(unsafe { copy_projected_scene_bytes(0) }.is_none());
         assert!(unsafe { get_remote_island_number(0, 1, "C", "s", "k") }.is_nan());
-        // Destroying 0 must be a safe no-op.
         unsafe { destroy_host(0) };
     }
 }

@@ -54,10 +54,21 @@ pub fn compile_plan_to_screen(
     let comp_arms: BTreeSet<u32> = plan.component_defs.iter().map(|d| d.arm.0).collect();
 
     // Index non-component-def nodes and component_uses by parent node index (`None` = root).
+    // Refuse conditional view arms cleanly instead of flattening simultaneous branches (`LLP 1222.002` D2).
     let mut child_nodes: BTreeMap<Option<u32>, Vec<(u32, ChildRef)>> = BTreeMap::new();
     for (idx, node) in plan.nodes.iter().enumerate() {
-        if node.arm.is_some_and(|a| comp_arms.contains(&a.0)) {
-            continue;
+        if let Some(arm) = node.arm {
+            if comp_arms.contains(&arm.0) {
+                continue;
+            }
+            return Err(TemplateError {
+                code: "UNSUPPORTED_CONDITIONAL_ARM",
+                message: format!(
+                    "node #{idx} belongs to conditional arm #{}, which cannot be lowered losslessly into a static X3RS skeleton",
+                    arm.0
+                ),
+                fix: Some("extract conditional state into a named server slot or Client ComponentDef island".into()),
+            });
         }
         if NodeType::from_wire(node.node_type) == Some(NodeType::Head) {
             continue;
@@ -69,8 +80,18 @@ pub fn compile_plan_to_screen(
             .push((node.order, ChildRef::Node(idx as u32)));
     }
     for (use_idx, cu) in plan.component_uses.iter().enumerate() {
-        if cu.arm.is_some_and(|a| comp_arms.contains(&a.0)) {
-            continue;
+        if let Some(arm) = cu.arm {
+            if comp_arms.contains(&arm.0) {
+                continue;
+            }
+            return Err(TemplateError {
+                code: "UNSUPPORTED_CONDITIONAL_ARM",
+                message: format!(
+                    "component use #{use_idx} belongs to conditional arm #{}, which cannot be lowered losslessly into a static X3RS skeleton",
+                    arm.0
+                ),
+                fix: Some("move conditional rendering inside the Client ComponentDef island".into()),
+            });
         }
         let parent_key = cu.parent.map(|p| p.0);
         child_nodes
@@ -92,7 +113,7 @@ pub fn compile_plan_to_screen(
     let root_entries = child_nodes.get(&None).cloned().unwrap_or_default();
     let mut roots = Vec::new();
     for (_, entry) in root_entries {
-        if let Some(n) = lower_entry(&mut ctx, entry) {
+        if let Some(n) = lower_entry(&mut ctx, entry)? {
             roots.push(n);
         }
     }
@@ -159,25 +180,42 @@ impl LowerCtx<'_> {
     }
 }
 
-fn lower_entry(ctx: &mut LowerCtx<'_>, entry: ChildRef) -> Option<ScreenNode> {
+fn lower_entry(
+    ctx: &mut LowerCtx<'_>,
+    entry: ChildRef,
+) -> Result<Option<ScreenNode>, TemplateError> {
     match entry {
         ChildRef::ComponentUse(use_idx) => {
-            let cu = ctx.plan.component_uses.iter().nth(use_idx)?;
+            let Some(cu) = ctx.plan.component_uses.iter().nth(use_idx) else {
+                return Ok(None);
+            };
             let def = ctx.plan.component_def(cu.def);
             let comp_name = ctx.plan.str(def.name).to_owned();
+            if !cu.args.is_empty() {
+                return Err(TemplateError {
+                    code: "UNSUPPORTED_COMPONENT_ARGS",
+                    message: format!(
+                        "component island '{comp_name}' call passes {} argument(s), which X3RS island refs cannot carry without dropping props",
+                        cu.args.len
+                    ),
+                    fix: Some(format!(
+                        "declare zero-argument Client Island '{comp_name}' or pass dynamic values through named X3RS child slots"
+                    )),
+                });
+            }
             let slot_name = ctx.claim_slot(format!("{}_slot", comp_name.to_ascii_lowercase()));
-            Some(ScreenNode::Island {
+            Ok(Some(ScreenNode::Island {
                 component: comp_name,
                 slot: slot_name,
                 fallback: None,
                 children: Vec::new(),
-            })
+            }))
         }
         ChildRef::Node(node_idx) => lower_node(ctx, node_idx),
     }
 }
 
-fn lower_node(ctx: &mut LowerCtx<'_>, node_idx: u32) -> Option<ScreenNode> {
+fn lower_node(ctx: &mut LowerCtx<'_>, node_idx: u32) -> Result<Option<ScreenNode>, TemplateError> {
     let node = ctx.plan.node(NodesId(node_idx));
     let ntype = NodeType::from_wire(node.node_type).unwrap_or(NodeType::View);
     let semantic = prop_str_literal(ctx.plan, node_idx, PropId::SemanticTag);
@@ -191,23 +229,23 @@ fn lower_node(ctx: &mut LowerCtx<'_>, node_idx: u32) -> Option<ScreenNode> {
             .clone()
             .unwrap_or_else(|| format!("Island_{node_idx}"));
         let slot = ctx.claim_slot(format!("{comp}_slot"));
-        let children = lower_children(ctx, node_idx);
-        return Some(ScreenNode::Island {
+        let children = lower_children(ctx, node_idx)?;
+        return Ok(Some(ScreenNode::Island {
             component: comp,
             slot,
             fallback: None,
             children,
-        });
+        }));
     }
     if semantic.as_deref() == Some("deferred-slot") {
         let slot = ctx.claim_slot(explicit_slot.unwrap_or_else(|| format!("deferred_{node_idx}")));
         let fallback = prop_str_literal(ctx.plan, node_idx, PropId::Text)
             .unwrap_or_else(|| "Loading...".into());
-        return Some(ScreenNode::DeferredSlot {
+        return Ok(Some(ScreenNode::DeferredSlot {
             slot,
             style,
             fallback,
-        });
+        }));
     }
 
     // Check if node is a button (Pressable/Control or declares a handler invoking an Action).
@@ -215,17 +253,26 @@ fn lower_node(ctx: &mut LowerCtx<'_>, node_idx: u32) -> Option<ScreenNode> {
     if matches!(ntype, NodeType::Pressable | NodeType::Control)
         || (action_name.is_some() && !matches!(ntype, NodeType::Text))
     {
+        let Some(resolved_action) = action_name else {
+            return Err(TemplateError {
+                code: "MISSING_BUTTON_ACTION",
+                message: format!(
+                    "interactive node #{node_idx} has no declared action handler and cannot be lowered without synthesizing a fake action name"
+                ),
+                fix: Some("bind on-press to a declared Contract action".into()),
+            });
+        };
         let label = prop_str_literal(ctx.plan, node_idx, PropId::Text)
             .or_else(|| prop_str_literal(ctx.plan, node_idx, PropId::AccessibilityLabel))
             .or_else(|| first_child_text_literal(ctx.plan, ctx.child_nodes, node_idx))
-            .unwrap_or_else(|| action_name.clone().unwrap_or_else(|| "Action".into()));
+            .unwrap_or_else(|| resolved_action.clone());
         let slot = explicit_slot.map(|s| ctx.claim_slot(s));
-        return Some(ScreenNode::Button {
+        return Ok(Some(ScreenNode::Button {
             slot,
             style,
             label,
-            action: action_name.unwrap_or_else(|| "press".into()),
-        });
+            action: resolved_action,
+        }));
     }
 
     if ntype == NodeType::Text {
@@ -238,28 +285,31 @@ fn lower_node(ctx: &mut LowerCtx<'_>, node_idx: u32) -> Option<ScreenNode> {
         if semantic.as_deref() == Some("kpi") {
             let label = prop_str_literal(ctx.plan, node_idx, PropId::AccessibilityLabel)
                 .unwrap_or_else(|| slot.clone().unwrap_or_else(|| "Metric".into()));
-            return Some(ScreenNode::Kpi {
+            return Ok(Some(ScreenNode::Kpi {
                 slot,
                 style,
                 label,
                 value: text,
-            });
+            }));
         }
-        return Some(ScreenNode::Text { slot, style, text });
+        return Ok(Some(ScreenNode::Text { slot, style, text }));
     }
 
     // Container primitive: Card vs Row vs Column.
-    let children = lower_children(ctx, node_idx);
+    let children = lower_children(ctx, node_idx)?;
     if semantic.as_deref() == Some("card") {
-        return Some(ScreenNode::Card { style, children });
+        return Ok(Some(ScreenNode::Card { style, children }));
     }
     if is_horizontal_container(ctx.plan, node_idx) {
-        return Some(ScreenNode::Row { style, children });
+        return Ok(Some(ScreenNode::Row { style, children }));
     }
-    Some(ScreenNode::Column { style, children })
+    Ok(Some(ScreenNode::Column { style, children }))
 }
 
-fn lower_children(ctx: &mut LowerCtx<'_>, parent_idx: u32) -> Vec<ScreenNode> {
+fn lower_children(
+    ctx: &mut LowerCtx<'_>,
+    parent_idx: u32,
+) -> Result<Vec<ScreenNode>, TemplateError> {
     let entries = ctx
         .child_nodes
         .get(&Some(parent_idx))
@@ -267,11 +317,11 @@ fn lower_children(ctx: &mut LowerCtx<'_>, parent_idx: u32) -> Vec<ScreenNode> {
         .unwrap_or_default();
     let mut out = Vec::with_capacity(entries.len());
     for (_, entry) in entries {
-        if let Some(child) = lower_entry(ctx, entry) {
+        if let Some(child) = lower_entry(ctx, entry)? {
             out.push(child);
         }
     }
-    out
+    Ok(out)
 }
 
 fn first_handler_action(plan: &Plan, node_idx: u32) -> Option<String> {

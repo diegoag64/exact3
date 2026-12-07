@@ -34,20 +34,24 @@ import java.util.Map;
 import java.util.Set;
 
 public final class ExactSduiTreeView extends LinearLayout {
-    public static final int MAX_NODES = 512;
+    public static final int MAX_NODES_SANDBOXED = 512;
+    public static final int MAX_NODES_FIRST_PARTY = 4096;
+    public static final int MAX_NODES = MAX_NODES_SANDBOXED;
 
     public enum Profile {
-        FIRST_PARTY("first_party", 1, 32),
-        SANDBOXED("sandboxed", 2, 16);
+        FIRST_PARTY("first_party", 1, 32, MAX_NODES_FIRST_PARTY),
+        SANDBOXED("sandboxed", 2, 16, MAX_NODES_SANDBOXED);
 
         public final String wireName;
         public final int prj1Code;
         public final int maxDepth;
+        public final int maxNodes;
 
-        Profile(String wireName, int prj1Code, int maxDepth) {
+        Profile(String wireName, int prj1Code, int maxDepth, int maxNodes) {
             this.wireName = wireName;
             this.prj1Code = prj1Code;
             this.maxDepth = maxDepth;
+            this.maxNodes = maxNodes;
         }
     }
 
@@ -77,6 +81,10 @@ public final class ExactSduiTreeView extends LinearLayout {
 
     public interface ServerActionListener {
         void onServerAction(String name, Button button);
+    }
+
+    public interface WidgetEventListener {
+        void onWidgetEvent(String action, String payloadJson);
     }
 
     public interface ArtifactListener {
@@ -137,10 +145,12 @@ public final class ExactSduiTreeView extends LinearLayout {
     private final Profile profile;
     private final ExactSduiBridge bridge;
     private final int arenaId;
+    private final TextView errorBanner;
+    private final LinearLayout contentRoot;
 
     private final SparseArray<View> viewsByNode = new SparseArray<>();
     private final SparseArray<String> tagsByNode = new SparseArray<>();
-    private final SparseArray<int[]> childOrderByParent = new SparseArray<>();
+    private final SparseArray<String[]> childOrderByParent = new SparseArray<>();
     private final SparseBooleanArray trackingSliders = new SparseBooleanArray();
     private final Map<String, IslandBuilder> islandBuilders = new HashMap<>();
     private final Map<String, IslandHost> islandInstances = new HashMap<>();
@@ -152,6 +162,7 @@ public final class ExactSduiTreeView extends LinearLayout {
     private String skeletonId = "";
     private int lastRevision = 0;
     private ServerActionListener serverActionListener;
+    private WidgetEventListener widgetEventListener;
     private ArtifactListener artifactListener;
     private ChartHostFactory chartHostFactory;
 
@@ -161,6 +172,14 @@ public final class ExactSduiTreeView extends LinearLayout {
         this.bridge = bridge;
         this.arenaId = arenaId;
         setOrientation(VERTICAL);
+        this.errorBanner = new TextView(context);
+        this.errorBanner.setTextColor(0xFFDC2626);
+        this.errorBanner.setTextSize(12f);
+        this.errorBanner.setVisibility(GONE);
+        addView(this.errorBanner);
+        this.contentRoot = new LinearLayout(context);
+        this.contentRoot.setOrientation(VERTICAL);
+        addView(this.contentRoot);
     }
 
     public String getSkeletonId() {
@@ -173,6 +192,10 @@ public final class ExactSduiTreeView extends LinearLayout {
 
     public void setServerActionListener(ServerActionListener listener) {
         this.serverActionListener = listener;
+    }
+
+    public void setWidgetEventListener(WidgetEventListener listener) {
+        this.widgetEventListener = listener;
     }
 
     public void setArtifactListener(ArtifactListener listener) {
@@ -208,8 +231,10 @@ public final class ExactSduiTreeView extends LinearLayout {
             );
             return false;
         }
-        if (decoded.nodes.size() > MAX_NODES) {
-            showFallback("Node budget exceeded (" + decoded.nodes.size() + " > " + MAX_NODES + ").");
+        if (decoded.nodes.size() > profile.maxNodes) {
+            showFallback(
+                "Node budget exceeded (" + decoded.nodes.size() + " > " + profile.maxNodes + ")."
+            );
             return false;
         }
 
@@ -277,6 +302,7 @@ public final class ExactSduiTreeView extends LinearLayout {
                 }
                 viewsByNode.removeAt(i);
                 tagsByNode.remove(id);
+                childOrderByParent.remove(id);
                 buttonHandlers.remove(id);
                 sliderHandlers.remove(id);
                 switchHandlers.remove(id);
@@ -284,19 +310,19 @@ public final class ExactSduiTreeView extends LinearLayout {
             }
         }
 
-        SparseArray<List<Integer>> childrenByParent = new SparseArray<>();
+        SparseArray<List<ProjectedNode>> childrenByParent = new SparseArray<>();
         for (ProjectedNode n : decoded.nodes) {
             View v = obtainView(n);
             updateView(v, n);
-            List<Integer> list = childrenByParent.get(n.parentIdx);
+            List<ProjectedNode> list = childrenByParent.get(n.parentIdx);
             if (list == null) {
                 list = new ArrayList<>();
                 childrenByParent.put(n.parentIdx, list);
             }
-            list.add(n.nodeIdx);
+            list.add(n);
         }
 
-        reconcileChildren(-1, this, childrenByParent.get(-1));
+        reconcileChildren(-1, contentRoot, childrenByParent.get(-1));
         for (ProjectedNode n : decoded.nodes) {
             LinearLayout container = childContainer(n);
             if (container != null) {
@@ -306,38 +332,72 @@ public final class ExactSduiTreeView extends LinearLayout {
         return true;
     }
 
+    private void showErrorBanner(String message) {
+        errorBanner.setText(message);
+        errorBanner.setVisibility(VISIBLE);
+    }
+
+    private void clearErrorBanner() {
+        if (errorBanner.getVisibility() != GONE) {
+            errorBanner.setText("");
+            errorBanner.setVisibility(GONE);
+        }
+    }
+
+    private void handleBridgeError(int rc, String context) {
+        if (rc == ExactSduiBridge.ERR_QUARANTINED) {
+            showFallback("Widget quarantined after repeated faults (rc=" + rc + ").");
+            return;
+        }
+        showErrorBanner(context + " (rc=" + rc + ").");
+        refreshFromBridge();
+    }
+
     private void showFallback(String message) {
         lastRevision = 0;
-        removeAllViews();
+        clearErrorBanner();
+        contentRoot.removeAllViews();
         viewsByNode.clear();
         tagsByNode.clear();
         childOrderByParent.clear();
         TextView tv = new TextView(getContext());
         tv.setTextColor(0xFFDC2626);
         tv.setText(message);
-        addView(tv);
+        contentRoot.addView(tv);
     }
 
+    /** Only explicit wire containers (`column`, `row`, `card`, `grid`) and `component-island` slots accept projected children (`LLP 1222.002` D1). */
     private LinearLayout childContainer(ProjectedNode node) {
         if ("component-island".equals(node.tag) && node.islandComponent != null) {
             IslandHost host = islandInstances.get(node.islandComponent + ":" + node.islandSlot);
             return host != null ? host.slotContainer : null;
         }
-        View v = viewsByNode.get(node.nodeIdx);
-        return (v instanceof LinearLayout) ? (LinearLayout) v : null;
+        if ("column".equals(node.tag)
+            || "row".equals(node.tag)
+            || "card".equals(node.tag)
+            || "grid".equals(node.tag)) {
+            View v = viewsByNode.get(node.nodeIdx);
+            return (v instanceof LinearLayout) ? (LinearLayout) v : null;
+        }
+        return null;
     }
 
-    private void reconcileChildren(int parentKey, LinearLayout container, List<Integer> childIds) {
-        int n = childIds == null ? 0 : childIds.size();
-        int[] next = new int[n];
-        for (int i = 0; i < n; i++) next[i] = childIds.get(i);
-        int[] prev = childOrderByParent.get(parentKey);
-        if (prev != null && Arrays.equals(prev, next)) return;
-        childOrderByParent.put(parentKey, next);
+    private void reconcileChildren(
+        int parentKey, LinearLayout container, List<ProjectedNode> children
+    ) {
+        int n = children == null ? 0 : children.size();
+        String[] nextKeys = new String[n];
+        for (int i = 0; i < n; i++) {
+            ProjectedNode c = children.get(i);
+            nextKeys[i] = c.nodeIdx + ":" + c.tag;
+        }
+        String[] prev = childOrderByParent.get(parentKey);
+        if (prev != null && Arrays.equals(prev, nextKeys)) return;
+        childOrderByParent.put(parentKey, nextKeys);
         container.removeAllViews();
         int marginPx = dp(6);
-        for (int cid : next) {
-            View child = viewsByNode.get(cid);
+        for (int i = 0; i < n; i++) {
+            View child = viewsByNode.get(children.get(i).nodeIdx);
             if (child == null) continue;
             if (child.getParent() instanceof ViewGroup) {
                 ((ViewGroup) child.getParent()).removeView(child);
@@ -355,8 +415,12 @@ public final class ExactSduiTreeView extends LinearLayout {
         String tag = node.tag;
         View existing = viewsByNode.get(idx);
         if (existing != null && tag.equals(tagsByNode.get(idx))) return existing;
-        if (existing != null && existing.getParent() instanceof ViewGroup) {
-            ((ViewGroup) existing.getParent()).removeView(existing);
+        if (existing != null) {
+            if (existing.getParent() instanceof ViewGroup) {
+                ((ViewGroup) existing.getParent()).removeView(existing);
+            }
+            // Replacing a view (including container kind swap) must force child reconciliation (`LLP 1222.002` D1).
+            childOrderByParent.remove(idx);
         }
 
         View v;
@@ -487,15 +551,38 @@ public final class ExactSduiTreeView extends LinearLayout {
             Button btn = (Button) v;
             String label = node.label != null ? node.label : (node.text != null ? node.text : "Action");
             if (!label.equals(btn.getText().toString())) btn.setText(label);
-            if (profile == Profile.FIRST_PARTY && node.isServerAction && node.serverActionName != null) {
-                final String actName = node.serverActionName;
+            if (profile == Profile.FIRST_PARTY && node.isServerAction) {
                 buttonHandlers.put(idx, b -> {
-                    if (serverActionListener != null) serverActionListener.onServerAction(actName, b);
+                    byte[] framed = bridge.invokeServerActionFramed(arenaId, idx);
+                    if (framed == null || framed.length < 4) {
+                        handleBridgeError(ExactSduiBridge.ERR_INVALID_DATA, "Server action refused");
+                        return;
+                    }
+                    ByteBuffer bb = ByteBuffer.wrap(framed).order(ByteOrder.LITTLE_ENDIAN);
+                    int status = bb.getInt();
+                    if (status != ExactSduiBridge.OK || bb.remaining() < 10) {
+                        handleBridgeError(status == 0 ? ExactSduiBridge.ERR_INVALID_DATA : status, "Server action refused");
+                        return;
+                    }
+                    bb.getLong(); // verified envelope_digest
+                    String verifiedName = readStr(bb);
+                    if (verifiedName == null) {
+                        handleBridgeError(ExactSduiBridge.ERR_INVALID_DATA, "Server action refused");
+                        return;
+                    }
+                    clearErrorBanner();
+                    if (serverActionListener != null) serverActionListener.onServerAction(verifiedName, b);
                 });
             } else if (profile == Profile.SANDBOXED) {
                 buttonHandlers.put(idx, b -> {
-                    bridge.pressWidgetNode(arenaId, idx, true);
-                    refreshFromBridge();
+                    int rc = bridge.pressWidgetNode(arenaId, idx, true);
+                    if (rc == ExactSduiBridge.OK) {
+                        clearErrorBanner();
+                        dispatchPendingWidgetEvent();
+                        refreshFromBridge();
+                    } else {
+                        handleBridgeError(rc, "Widget action refused");
+                    }
                 });
             }
         } else if ("slider".equals(tag)) {
@@ -515,8 +602,13 @@ public final class ExactSduiTreeView extends LinearLayout {
             if (profile == Profile.SANDBOXED && node.hasBoundCell) {
                 final int cell = node.boundCell;
                 sliderHandlers.put(idx, prog -> {
-                    bridge.setWidgetNumberCell(arenaId, cell, minV + prog * step);
-                    refreshFromBridge();
+                    int rc = bridge.setWidgetNumberCell(arenaId, cell, minV + prog * step);
+                    if (rc == ExactSduiBridge.OK) {
+                        clearErrorBanner();
+                        refreshFromBridge();
+                    } else {
+                        handleBridgeError(rc, "Slider update refused");
+                    }
                 });
             }
         } else if ("switch".equals(tag)) {
@@ -531,8 +623,13 @@ public final class ExactSduiTreeView extends LinearLayout {
             if (profile == Profile.SANDBOXED && node.hasBoundCell) {
                 final int cell = node.boundCell;
                 switchHandlers.put(idx, checked -> {
-                    bridge.setWidgetBoolCell(arenaId, cell, checked);
-                    refreshFromBridge();
+                    int rc = bridge.setWidgetBoolCell(arenaId, cell, checked);
+                    if (rc == ExactSduiBridge.OK) {
+                        clearErrorBanner();
+                        refreshFromBridge();
+                    } else {
+                        handleBridgeError(rc, "Switch update refused");
+                    }
                 });
             }
         } else if ("input".equals(tag)) {
@@ -549,8 +646,13 @@ public final class ExactSduiTreeView extends LinearLayout {
             if (profile == Profile.SANDBOXED && node.hasBoundCell) {
                 final int cell = node.boundCell;
                 inputHandlers.put(idx, txt -> {
-                    bridge.setWidgetStringCell(arenaId, cell, txt);
-                    refreshFromBridge();
+                    int rc = bridge.setWidgetStringCell(arenaId, cell, txt);
+                    if (rc == ExactSduiBridge.OK) {
+                        clearErrorBanner();
+                        refreshFromBridge();
+                    } else {
+                        handleBridgeError(rc, "Input update refused");
+                    }
                 });
             }
         } else if ("chart".equals(tag)) {
@@ -561,6 +663,24 @@ public final class ExactSduiTreeView extends LinearLayout {
             }
         } else {
             applyStyle(node.style, v, null);
+        }
+    }
+
+    private void dispatchPendingWidgetEvent() {
+        byte[] framed = bridge.takeWidgetEventFramed(arenaId);
+        if (framed == null || framed.length <= 4) return;
+        ByteBuffer bb = ByteBuffer.wrap(framed).order(ByteOrder.LITTLE_ENDIAN);
+        int status = bb.getInt();
+        if (status != ExactSduiBridge.OK || bb.remaining() < 6) return;
+        String action = readStr(bb);
+        if (action == null || bb.remaining() < 4) return;
+        int payloadLen = bb.getInt();
+        if (payloadLen < 0 || bb.remaining() != payloadLen) return;
+        byte[] payloadBuf = new byte[payloadLen];
+        bb.get(payloadBuf);
+        String payloadJson = new String(payloadBuf, StandardCharsets.UTF_8);
+        if (widgetEventListener != null) {
+            widgetEventListener.onWidgetEvent(action, payloadJson);
         }
     }
 
@@ -628,6 +748,7 @@ public final class ExactSduiTreeView extends LinearLayout {
         int prof = bytes[6] & 0xFF;
         String profileStr = prof == 1 ? "first_party" : (prof == 2 ? "sandboxed" : null);
         if (profileStr == null) return null;
+        int decodeMaxNodes = prof == 2 ? MAX_NODES_SANDBOXED : MAX_NODES_FIRST_PARTY;
 
         ByteBuffer bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         bb.position(7);
@@ -635,7 +756,7 @@ public final class ExactSduiTreeView extends LinearLayout {
         long skelId = bb.getLong();
         int revision = bb.getInt();
         int count = bb.getShort() & 0xFFFF;
-        if (count > MAX_NODES) return null;
+        if (count > decodeMaxNodes) return null;
 
         List<ProjectedNode> nodes = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
@@ -748,10 +869,7 @@ public final class ExactSduiTreeView extends LinearLayout {
             case 7: return "slider";
             case 8: return "switch";
             case 9: return "input";
-            case 10: return "select";
-            case 11: return "tabs";
-            case 12: return "table";
-            case 13: return "each";
+            case 10: case 11: case 12: case 13: return null;
             case 14: return "chart";
             case 15: return "math";
             case 16: return "diagram";

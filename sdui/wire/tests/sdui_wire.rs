@@ -537,10 +537,11 @@ fn seeded_stream_decoder_and_slot_delta_bounds_fail_closed() {
         Err(WireError::BudgetExceeded)
     );
 
-    // Seeded 7: PushStreamDecoder accepts 4-byte KEEPALIVE_PING, splits across arbitrary chunk
-    // boundaries, enforces per-frame 1 MiB ceiling, and refuses X3WD frames on persistent push.
+    // Seeded 7: PushStreamDecoder accepts 4-byte KEEPALIVE_PING without per-ping allocation,
+    // splits across arbitrary chunk boundaries, enforces per-frame 1 MiB ceiling, and refuses X3WD frames.
     use exact_sdui_wire::{
-        PushEvent, PushStreamDecoder, KEEPALIVE_PING, MAX_FIRST_PARTY_FRAME_BYTES,
+        decode_length_prefixed_event, encode_length_prefixed_event, encode_widget_event_json,
+        try_encode_frame, PushStreamDecoder, KEEPALIVE_PING, MAX_FIRST_PARTY_FRAME_BYTES,
     };
     let mut pdec = PushStreamDecoder::new();
     let mut push_wire = Vec::new();
@@ -548,28 +549,143 @@ fn seeded_stream_decoder_and_slot_delta_bounds_fail_closed() {
     push_wire.extend_from_slice(&encode_stream_frame(&init));
     push_wire.extend_from_slice(&KEEPALIVE_PING);
     push_wire.extend_from_slice(&encode_stream_frame(&delta));
-    let mut events = Vec::new();
+    let mut frames = Vec::new();
+    let mut keepalives = 0usize;
     for ch in push_wire.chunks(3) {
-        events.extend(pdec.push(ch).unwrap());
+        let out = pdec.push(ch).unwrap();
+        keepalives += out.keepalives;
+        frames.extend(out.frames);
     }
+    assert_eq!(keepalives, 2);
     assert_eq!(pdec.keepalives_received(), 2);
     assert_eq!(pdec.frames_decoded(), 2);
-    assert!(matches!(events[0], PushEvent::Keepalive));
-    assert!(matches!(events[1], PushEvent::Frame(Frame::Init { .. }, _)));
-    assert!(matches!(events[2], PushEvent::Keepalive));
-    assert!(matches!(
-        events[3],
-        PushEvent::Frame(Frame::SlotDelta { seq: 1, .. }, _)
-    ));
+    assert!(matches!(frames[0].0, Frame::Init { .. }));
+    assert!(matches!(frames[1].0, Frame::SlotDelta { seq: 1, .. }));
+
+    // 1 MiB of zero keepalive bytes allocates zero frames and counts all 262,144 pings cleanly.
+    let mut pdec_zeros = PushStreamDecoder::new();
+    let zeros = vec![0u8; 1_048_576];
+    let out_z = pdec_zeros.push(&zeros).unwrap();
+    assert!(out_z.frames.is_empty());
+    assert_eq!(out_z.keepalives, 262_144);
+    assert_eq!(pdec_zeros.keepalives_received(), 262_144);
+
     let mut pdec_oversize = PushStreamDecoder::new();
     assert_eq!(
         pdec_oversize.push(&(MAX_FIRST_PARTY_FRAME_BYTES as u32 + 1).to_le_bytes()),
         Err(WireError::BudgetExceeded)
     );
+    // Latched error stays BudgetExceeded until reset().
+    assert_eq!(
+        pdec_oversize.push(&KEEPALIVE_PING),
+        Err(WireError::BudgetExceeded)
+    );
+    pdec_oversize.reset();
+    assert_eq!(pdec_oversize.push(&KEEPALIVE_PING).unwrap().keepalives, 1);
+
     let x3wd_bad = encode_frame(Profile::Sandboxed, &Frame::Done { skeleton_id: 77 });
     let mut pdec_prof = PushStreamDecoder::new();
     assert_eq!(
         pdec_prof.push(&encode_stream_frame(&x3wd_bad)),
         Err(WireError::ProfileMismatch)
     );
+
+    // Seeded 8: Finite StreamDecoder refuses bytes/frames after Done and preserves latched error.
+    let mut sdec_post_done = StreamDecoder::new(Profile::FirstParty);
+    let post_done_bytes = encode_stream([init.as_slice(), done.as_slice(), delta.as_slice()]);
+    assert_eq!(
+        sdec_post_done.push(&post_done_bytes),
+        Err(WireError::TrailingBytes)
+    );
+    assert_eq!(sdec_post_done.finish(), Err(WireError::TrailingBytes));
+
+    // Seeded 9: try_encode_frame refuses >64 SlotDelta patches and >1,024 B strings instead of truncating.
+    let over_patches = Frame::SlotDelta {
+        skeleton_id: 77,
+        seq: 2,
+        patches: (0..65u16)
+            .map(|i| (i, ScalarValue::Number(i as f64)))
+            .collect(),
+    };
+    assert_eq!(
+        try_encode_frame(Profile::FirstParty, &over_patches),
+        Err(WireError::BudgetExceeded)
+    );
+    let over_str = Frame::SlotDelta {
+        skeleton_id: 77,
+        seq: 2,
+        patches: vec![(0, ScalarValue::Str("x".repeat(1_025)))],
+    };
+    assert_eq!(
+        try_encode_frame(Profile::FirstParty, &over_str),
+        Err(WireError::BudgetExceeded)
+    );
+
+    // Seeded 10: Reserved unrendered tags (10..=13) fail closed at wire decode.
+    for kind in [
+        NodeKind::Select,
+        NodeKind::Tabs,
+        NodeKind::TableView,
+        NodeKind::Each,
+    ] {
+        let skel = Frame::Skeleton {
+            skeleton_id: 99,
+            version: 1,
+            cells: vec![],
+            tables: vec![],
+            calcs: vec![],
+            series: vec![],
+            nodes: vec![WireNode {
+                parent: u16::MAX,
+                kind,
+                template_id: 1,
+                style_rule: 0,
+                attrs: vec![],
+                action: NodeAction::None,
+            }],
+            style_ir: vec![],
+        };
+        let raw = encode_frame(Profile::Sandboxed, &skel);
+        let mut b = DecodeBudget::sandboxed_widget().track();
+        assert_eq!(
+            decode_x3wd(&raw, &mut b),
+            Err(WireError::UnsupportedNodeKind)
+        );
+    }
+
+    // Seeded 11: Series with to = 1e19 clamps cleanly to 120 points in f64 (zero panic),
+    // and set_cell returns Ok(false) on canonical no-op.
+    let mut g = WidgetCellGraph::build(
+        vec![CellDef {
+            name: "n".into(),
+            init: ScalarValue::Number(10.0),
+        }],
+        vec![],
+        vec![],
+        vec![SeriesDef {
+            name: "big".into(),
+            from: FormulaExpr::Lit(ScalarValue::Number(0.0)),
+            to: FormulaExpr::Lit(ScalarValue::Number(1e19)),
+            max_points: 120,
+            x_expr: FormulaExpr::LoopVar,
+            y_expr: FormulaExpr::LoopVar,
+        }],
+    )
+    .unwrap();
+    assert_eq!(g.series_points(0).unwrap().len(), 120);
+    assert_eq!(g.set_cell(0, ScalarValue::Number(10.0)).unwrap(), false);
+    assert_eq!(g.set_cell(0, ScalarValue::Number(11.0)).unwrap(), true);
+
+    // Seeded 12: Canonical WidgetEvent JSON preserves field order, JS integer float spelling,
+    // UTF-8 byte ceiling, and length-prefixed framing round-trips names containing NUL.
+    let v_amt = ScalarValue::Number(250_000.0);
+    let v_ok = ScalarValue::Bool(true);
+    let v_txt = ScalarValue::Str("café".into());
+    let json =
+        encode_widget_event_json(&[("amount", &v_amt), ("ok", &v_ok), ("label", &v_txt)]).unwrap();
+    assert_eq!(json, r#"{"amount":250000,"ok":true,"label":"café"}"#);
+    let framed = encode_length_prefixed_event("act\0name", &json).unwrap();
+    let (dec_act, dec_json) = decode_length_prefixed_event(&framed).unwrap();
+    assert_eq!(dec_act, "act\0name");
+    assert_eq!(dec_json, json);
 }

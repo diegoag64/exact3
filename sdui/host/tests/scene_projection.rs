@@ -376,6 +376,7 @@ fn seeded_per_arena_projection_node_idx_slot_stability_and_register_propagation(
         1,
         1,
         &BTreeMap::new(),
+        None,
         Vec::new(),
     );
     assert_eq!(err, Err(WireError::BudgetExceeded));
@@ -390,6 +391,7 @@ fn seeded_per_arena_projection_node_idx_slot_stability_and_register_propagation(
         1,
         1,
         &BTreeMap::new(),
+        None,
         Vec::new(),
     )
     .unwrap();
@@ -402,6 +404,7 @@ fn seeded_per_arena_projection_node_idx_slot_stability_and_register_propagation(
         1,
         2,
         &BTreeMap::new(),
+        None,
         Vec::new(),
     );
     assert_eq!(cross_profile, Err(WireError::ProfileMismatch));

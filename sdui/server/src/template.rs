@@ -9,9 +9,10 @@
 
 use crate::diagnostics::{format_did_you_mean, suggest_closest};
 use exact_sdui_wire::{
-    compute_skeleton_id, encode_frame, encode_stream, FormulaExpr, Frame, NodeAction, NodeAttr,
+    compute_skeleton_id, encode_stream, try_encode_frame, FormulaExpr, Frame, NodeAction, NodeAttr,
     NodeKind, Profile, ScalarValue, StylePreset, StylePresetTable, WireError, WireNode,
-    ALIGN_NAMES, EMPHASIS_NAMES, SPACING_NAMES, SURFACE_NAMES, TONE_NAMES,
+    ALIGN_NAMES, EMPHASIS_NAMES, MAX_SLOT_DELTA_PATCHES, MAX_STRING_BYTES, SPACING_NAMES,
+    SURFACE_NAMES, TONE_NAMES,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -435,7 +436,14 @@ impl ScreenTemplate {
         }
 
         let style_ir = presets.encode();
-        let provisional = encode_frame(
+        let map_wire_err = |e: WireError| TemplateError {
+            code: "WIRE_LIMIT",
+            message: format!("screen '{}' exceeded wire limits: {e:?}", self.screen_id),
+            fix: Some(
+                "reduce node count, string length, or style presets within wire ceilings".into(),
+            ),
+        };
+        let provisional = try_encode_frame(
             Profile::FirstParty,
             &Frame::Skeleton {
                 skeleton_id: 0,
@@ -447,17 +455,19 @@ impl ScreenTemplate {
                 nodes: nodes.clone(),
                 style_ir: style_ir.clone(),
             },
-        );
+        )
+        .map_err(map_wire_err)?;
         let skeleton_id = compute_skeleton_id(&provisional);
-        let init_bytes = encode_frame(
+        let init_bytes = try_encode_frame(
             Profile::FirstParty,
             &Frame::Init {
                 id: self.screen_id.clone(),
                 title: self.title.clone(),
                 envelope_digest: self.envelope_digest,
             },
-        );
-        let skeleton_bytes = encode_frame(
+        )
+        .map_err(map_wire_err)?;
+        let skeleton_bytes = try_encode_frame(
             Profile::FirstParty,
             &Frame::Skeleton {
                 skeleton_id,
@@ -469,8 +479,10 @@ impl ScreenTemplate {
                 nodes: nodes.clone(),
                 style_ir,
             },
-        );
-        let done_bytes = encode_frame(Profile::FirstParty, &Frame::Done { skeleton_id });
+        )
+        .map_err(map_wire_err)?;
+        let done_bytes = try_encode_frame(Profile::FirstParty, &Frame::Done { skeleton_id })
+            .map_err(map_wire_err)?;
         let stream_bytes = encode_stream([
             init_bytes.as_slice(),
             skeleton_bytes.as_slice(),
@@ -834,6 +846,18 @@ impl CompiledScreen {
         out
     }
 
+    /// Encode a length-prefixed `[u32_le len][frame]` binary stream: `[Init, Skeleton, deltas..., Done]`.
+    pub fn encode_stream_with_deltas(&self, deltas: &[Vec<u8>]) -> Vec<u8> {
+        let mut frames: Vec<&[u8]> = Vec::with_capacity(3 + deltas.len());
+        frames.push(self.init_bytes.as_slice());
+        frames.push(self.skeleton_bytes.as_slice());
+        for d in deltas {
+            frames.push(d.as_slice());
+        }
+        frames.push(self.done_bytes.as_slice());
+        encode_stream(frames)
+    }
+
     /// Encode a length-prefixed `[u32_le len][frame]` binary stream: `[Init, Skeleton, SlotDelta?, Done]`.
     pub fn encode_stream_with_delta(&self, delta_bytes: Option<&[u8]>) -> Vec<u8> {
         match delta_bytes {
@@ -889,15 +913,12 @@ impl ScreenSession {
         self.seq
     }
 
-    /// Diff `updates` against current slot values.
-    /// - Refuses unknown slot names with a 1-edit spelling suggestion.
-    /// - Returns `Ok(None)` when every supplied slot already holds that value (`P1`).
-    /// - Otherwise advances `seq` and returns one encoded `Frame::SlotDelta` containing only changed slots.
+    /// Diff `updates` against current slot values with pre-commit wire validation (`P1`, `P13`).
     pub fn diff(
         &mut self,
         updates: &[(&str, ScalarValue)],
     ) -> Result<Option<Vec<u8>>, TemplateError> {
-        let mut resolved = Vec::with_capacity(updates.len());
+        let mut coalesced: BTreeMap<u16, ScalarValue> = BTreeMap::new();
         for (name, val) in updates {
             let Some(&slot_idx) = self.compiled.slots.get(*name) else {
                 let suggestion =
@@ -911,28 +932,118 @@ impl ScreenSession {
                     fix: format_did_you_mean(suggestion),
                 });
             };
-            resolved.push((slot_idx, val.clone()));
+            if let ScalarValue::Str(s) = val {
+                if s.len() > MAX_STRING_BYTES {
+                    return Err(TemplateError {
+                        code: "STRING_TOO_LONG",
+                        message: format!(
+                            "slot '{name}' value length {} exceeds MAX_STRING_BYTES ({MAX_STRING_BYTES})",
+                            s.len()
+                        ),
+                        fix: Some(format!("truncate UTF-8 value to <= {MAX_STRING_BYTES} bytes")),
+                    });
+                }
+            }
+            coalesced.insert(slot_idx, val.clone());
         }
 
         let mut patches = Vec::new();
-        for (slot_idx, val) in resolved {
+        for (slot_idx, val) in coalesced {
             if self.last_values.get(&slot_idx) != Some(&val) {
-                self.last_values.insert(slot_idx, val.clone());
                 patches.push((slot_idx, val));
             }
         }
         if patches.is_empty() {
             return Ok(None);
         }
-        self.seq = self.seq.saturating_add(1);
-        let bytes = encode_frame(
+        if patches.len() > MAX_SLOT_DELTA_PATCHES {
+            return Err(TemplateError {
+                code: "TOO_MANY_PATCHES",
+                message: format!(
+                    "update touches {} distinct slots, exceeding MAX_SLOT_DELTA_PATCHES ({MAX_SLOT_DELTA_PATCHES})",
+                    patches.len()
+                ),
+                fix: Some(format!(
+                    "split updates into batches of at most {MAX_SLOT_DELTA_PATCHES} distinct slots"
+                )),
+            });
+        }
+        let Some(next_seq) = self.seq.checked_add(1) else {
+            return Err(TemplateError {
+                code: "SEQ_OVERFLOW",
+                message: "screen session sequence reached u64::MAX".into(),
+                fix: Some("mint a fresh ScreenSession / channel epoch".into()),
+            });
+        };
+        let bytes = try_encode_frame(
             Profile::FirstParty,
             &Frame::SlotDelta {
                 skeleton_id: self.compiled.skeleton_id,
-                seq: self.seq,
-                patches,
+                seq: next_seq,
+                patches: patches.clone(),
             },
-        );
+        )
+        .map_err(|e| TemplateError {
+            code: "WIRE_LIMIT",
+            message: format!("SlotDelta failed checked wire encoding: {e:?}"),
+            fix: Some("ensure all slot patches obey wire byte and patch ceilings".into()),
+        })?;
+        for (slot_idx, val) in patches {
+            self.last_values.insert(slot_idx, val);
+        }
+        self.seq = next_seq;
         Ok(Some(bytes))
+    }
+
+    /// Emit deterministic checkpoint `SlotDelta` frames representing every slot whose current
+    /// value differs from the compiled skeleton's initial literal (`LLP 1222.001` D2).
+    pub fn checkpoint_deltas(&self) -> Result<Vec<Vec<u8>>, TemplateError> {
+        let mut diffs: Vec<(u16, ScalarValue)> = Vec::new();
+        for (&slot_idx, val) in &self.last_values {
+            if self.compiled.initial_values.get(&slot_idx) != Some(val) {
+                diffs.push((slot_idx, val.clone()));
+            }
+        }
+        if diffs.is_empty() {
+            if self.seq == 0 {
+                return Ok(Vec::new());
+            }
+            let empty = try_encode_frame(
+                Profile::FirstParty,
+                &Frame::SlotDelta {
+                    skeleton_id: self.compiled.skeleton_id,
+                    seq: self.seq,
+                    patches: Vec::new(),
+                },
+            )
+            .map_err(|e| TemplateError {
+                code: "WIRE_LIMIT",
+                message: format!("checkpoint frame failed encoding: {e:?}"),
+                fix: None,
+            })?;
+            return Ok(vec![empty]);
+        }
+        let chunks: Vec<&[(u16, ScalarValue)]> = diffs.chunks(MAX_SLOT_DELTA_PATCHES).collect();
+        let k = chunks.len() as u64;
+        let base_seq = self.seq.saturating_sub(k).saturating_add(1);
+        let mut out = Vec::with_capacity(chunks.len());
+        for (idx, chunk) in chunks.into_iter().enumerate() {
+            let chunk_seq = base_seq.saturating_add(idx as u64).min(self.seq);
+            let bytes = try_encode_frame(
+                Profile::FirstParty,
+                &Frame::SlotDelta {
+                    skeleton_id: self.compiled.skeleton_id,
+                    seq: chunk_seq,
+                    patches: chunk.to_vec(),
+                },
+            )
+            .map_err(|e| TemplateError {
+                code: "WIRE_LIMIT",
+                message: format!("checkpoint chunk failed encoding: {e:?}"),
+                fix: None,
+            })?;
+            out.push(bytes);
+        }
+        Ok(out)
     }
 }

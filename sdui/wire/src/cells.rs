@@ -298,6 +298,16 @@ pub struct WidgetCellGraph {
     pub last_turn_ops: usize,
 }
 
+/// Compact mutable snapshot of a [`WidgetCellGraph`] (excludes immutable `tables` and
+/// expressions so staging/rollback is O(cells + calcs + series) instead of cloning tables).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WidgetGraphMutableState {
+    values: Vec<ScalarValue>,
+    calc_values: Vec<ScalarValue>,
+    series_values: Vec<Vec<SeriesPoint>>,
+    last_turn_ops: usize,
+}
+
 impl WidgetCellGraph {
     /// Construct and validate a `WidgetCellGraph` against all `LLP 1210.000` D3 ceilings
     /// (acyclicity, depth, table/series caps, count-in-series refusal, op budget).
@@ -423,6 +433,24 @@ impl WidgetCellGraph {
         self.series.get(usize::from(idx)).map(|s| s.name.as_str())
     }
 
+    /// Snapshot only mutable evaluation state for fast atomic rollback (`LLP 1222.000` D2).
+    pub fn snapshot_mutable_state(&self) -> WidgetGraphMutableState {
+        WidgetGraphMutableState {
+            values: self.values.clone(),
+            calc_values: self.calc_values.clone(),
+            series_values: self.series_values.clone(),
+            last_turn_ops: self.last_turn_ops,
+        }
+    }
+
+    /// Restore mutable evaluation state from a snapshot taken before a refused turn.
+    pub fn restore_mutable_state(&mut self, snap: WidgetGraphMutableState) {
+        self.values = snap.values;
+        self.calc_values = snap.calc_values;
+        self.series_values = snap.series_values;
+        self.last_turn_ops = snap.last_turn_ops;
+    }
+
     /// Tiny scalar snapshot (~100 B) for persisting across chat-list eviction and relaunch.
     pub fn snapshot(&self) -> Vec<(String, ScalarValue)> {
         self.cells
@@ -434,6 +462,7 @@ impl WidgetCellGraph {
 
     /// Restore or migrate matching `(name, kind)` State Cells from a prior revision/snapshot.
     pub fn migrate_from(&mut self, saved: &[(String, ScalarValue)]) -> Result<(), WireError> {
+        let prev = self.snapshot_mutable_state();
         for (i, def) in self.cells.iter().enumerate() {
             if let Some((_, val)) = saved
                 .iter()
@@ -441,17 +470,26 @@ impl WidgetCellGraph {
             {
                 if let ScalarValue::Str(s) = val {
                     if s.len() > MAX_STRING_BYTES {
+                        self.restore_mutable_state(prev);
                         return Err(WireError::BudgetExceeded);
                     }
                 }
-                self.values[i] = val.clone();
+                self.values[i] = match val {
+                    ScalarValue::Number(n) => ScalarValue::Number(canonical_f64(*n)),
+                    other => other.clone(),
+                };
             }
         }
-        self.recompute()
+        if let Err(e) = self.recompute() {
+            self.restore_mutable_state(prev);
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Write a single scalar control value directly (e.g. slider/input/switch) and recompute.
-    pub fn set_cell(&mut self, cell_idx: u16, value: ScalarValue) -> Result<(), WireError> {
+    /// Returns `Ok(false)` on a canonical no-op (`P1`), and rolls back state atomically on error (`P13`).
+    pub fn set_cell(&mut self, cell_idx: u16, value: ScalarValue) -> Result<bool, WireError> {
         let i = usize::from(cell_idx);
         let cur = self.values.get(i).ok_or(WireError::InvalidTag)?;
         if cur.kind() != value.kind() {
@@ -468,10 +506,17 @@ impl WidgetCellGraph {
         };
         if self.values[i] == next {
             self.last_turn_ops = 0;
-            return Ok(());
+            return Ok(false);
         }
+        let prev = self.snapshot_mutable_state();
         self.values[i] = next;
-        self.recompute()
+        match self.recompute() {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                self.restore_mutable_state(prev);
+                Err(e)
+            }
+        }
     }
 
     /// Execute <= 4 simultaneous pure assignments against the pre-event snapshot (`P13`).
@@ -531,7 +576,7 @@ impl WidgetCellGraph {
             };
             staged.push((usize::from(op.target_cell), coerced));
         }
-        let prev = self.values.clone();
+        let prev = self.snapshot_mutable_state();
         for (idx, val) in staged {
             self.values[idx] = val;
         }
@@ -541,7 +586,7 @@ impl WidgetCellGraph {
                 Ok(())
             }
             Err(e) => {
-                self.values = prev;
+                self.restore_mutable_state(prev);
                 Err(e)
             }
         }
@@ -597,8 +642,12 @@ impl WidgetCellGraph {
             let mut pts = Vec::new();
             if start.is_finite() && end.is_finite() && end >= start {
                 let cap = usize::from(s.max_points).min(MAX_SERIES_POINTS_PER);
-                let steps = ((libm::floor(end - start) as isize) + 1).max(0) as usize;
-                let count = steps.min(cap);
+                let span = libm::floor(end - start);
+                let count = if !span.is_finite() || span >= (cap as f64) {
+                    cap
+                } else {
+                    (span as usize).saturating_add(1).min(cap)
+                };
                 for k in 0..count {
                     total_points += 1;
                     if total_points > MAX_SERIES_POINTS_TOTAL {

@@ -205,3 +205,148 @@ fn seeded_style_ir_decode_bounded_refuses_oversized_rules_and_bytes() {
         Err(CoreFault::BudgetExceeded)
     );
 }
+
+#[test]
+fn seeded_live_byte_refund_and_rollback_survive_10000_updates() {
+    use exact_core::scene_delta::StringProperty;
+
+    let mut session = CoreSession::new(4);
+    let mut table = SubArenaTable::default();
+    let w = SubArenaId(10);
+    table
+        .register(
+            w,
+            SubArenaProfile::Sandboxed,
+            SubArenaQuota {
+                max_slots: 8,
+                max_bytes: 256,
+            },
+        )
+        .unwrap();
+
+    let slot = table
+        .run_turn(&mut session, w, SubArenaProfile::Sandboxed, |t| {
+            let s = t.create_text("Monthly payment: $1,234")?;
+            t.set_string_property(s, StringProperty::Label, "Payment")?;
+            t.set_string_property(s, StringProperty::Value, "$1,234")?;
+            Ok(s)
+        })
+        .unwrap();
+    let baseline = table.bytes_used(w);
+    assert_eq!(
+        baseline,
+        "Monthly payment: $1,234".len() + "Payment".len() + "$1,234".len()
+    );
+
+    // 10,000 alternating overwrites against a tiny 256-byte cap must never exhaust quota.
+    for i in 0..10_000u32 {
+        let text = if i % 2 == 0 {
+            "Monthly payment: $2,345"
+        } else {
+            "Monthly payment: $1,234"
+        };
+        table
+            .run_turn(&mut session, w, SubArenaProfile::Sandboxed, |t| {
+                t.set_text(slot, text)?;
+                t.set_string_property(slot, StringProperty::Value, "$2,345")?;
+                Ok(())
+            })
+            .unwrap();
+    }
+    assert_eq!(table.bytes_used(w), baseline);
+
+    // Clear property refunds bytes; failing later in the same turn rolls back create->overwrite->clear->remove.
+    let err = table
+        .run_turn(&mut session, w, SubArenaProfile::Sandboxed, |t| {
+            let extra = t.create_text("extra")?;
+            t.set_text(slot, "shorter")?;
+            t.clear_string_property(slot, StringProperty::Value)?;
+            t.remove(extra)?;
+            t.set_string_property(slot, StringProperty::Placeholder, &"x".repeat(300))?;
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(
+        err,
+        CoreVerdict::Refused(RefusalCause::Fault(CoreFault::BudgetExceeded))
+    );
+    assert_eq!(table.bytes_used(w), baseline);
+    assert_eq!(table.live_slots(w), 1);
+
+    // Removal refunds all live bytes for the slot.
+    table
+        .run_turn(&mut session, w, SubArenaProfile::Sandboxed, |t| {
+            t.remove(slot)
+        })
+        .unwrap();
+    assert_eq!(table.bytes_used(w), 0);
+    assert_eq!(table.live_slots(w), 0);
+}
+
+#[test]
+fn seeded_evict_checked_refuses_cross_profile_and_unregister_preserves_quarantine_debit() {
+    let mut session = CoreSession::new(5);
+    let mut table = SubArenaTable::default();
+    let fp = SubArenaId(20);
+    let sb = SubArenaId(21);
+    table
+        .register(
+            fp,
+            SubArenaProfile::FirstParty,
+            SubArenaQuota::FIRST_PARTY_DEFAULT,
+        )
+        .unwrap();
+    table
+        .register(
+            sb,
+            SubArenaProfile::Sandboxed,
+            SubArenaQuota::SANDBOXED_DEFAULT,
+        )
+        .unwrap();
+
+    table
+        .run_turn(&mut session, fp, SubArenaProfile::FirstParty, |t| {
+            t.create_text("first-party-live")
+        })
+        .unwrap();
+    table
+        .run_turn(&mut session, sb, SubArenaProfile::Sandboxed, |t| {
+            t.create_text("sandboxed-live")
+        })
+        .unwrap();
+
+    // Sandboxed eviction against FirstParty arena fails closed leaving it intact.
+    assert_eq!(
+        table.evict_checked(&mut session, fp, SubArenaProfile::Sandboxed),
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::StaleScope
+        )))
+    );
+    assert_eq!(table.live_slots(fp), 1);
+
+    // Publish + ack initial slot so removal creates a quarantine debit.
+    let rev1 = session.take_revision().unwrap();
+    session.acknowledge(rev1.epoch).unwrap();
+    table.advance_ack(rev1.epoch);
+    assert_eq!(table.aggregate_sandboxed_slots(), 1);
+
+    // Evict and immediately unregister BEFORE acking rev2, then reuse the same SubArenaId!
+    table
+        .evict_checked(&mut session, sb, SubArenaProfile::Sandboxed)
+        .unwrap();
+    let rev2 = session.take_revision().unwrap();
+    table.unregister(sb).unwrap();
+    assert_eq!(table.aggregate_sandboxed_slots(), 1);
+
+    // Re-registering `sb` immediately must not lose the pending quarantine debit.
+    table
+        .register(
+            sb,
+            SubArenaProfile::Sandboxed,
+            SubArenaQuota::SANDBOXED_DEFAULT,
+        )
+        .unwrap();
+    session.acknowledge(rev2.epoch).unwrap();
+    table.advance_ack(rev2.epoch);
+    assert_eq!(table.aggregate_sandboxed_slots(), 0);
+}

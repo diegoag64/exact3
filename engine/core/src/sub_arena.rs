@@ -1,5 +1,5 @@
 //! Opt-in quota- and capability-isolated sub-arenas inside a host `CoreSession`
-//! (`LLP 1210.000` D1–D2). Adds zero bytes to `CoreSession` when unused (`P9`).
+//! (`LLP 1210.000` D1–D2, `LLP 1222.000` D1). Adds zero bytes to `CoreSession` when unused (`P9`).
 
 use crate::{CoreFault, CoreSession, CoreVerdict, SlotId, Turn};
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -21,7 +21,7 @@ pub enum SubArenaProfile {
     Sandboxed,
 }
 
-/// Per-sub-arena slot and string/decoded-byte ceilings.
+/// Per-sub-arena slot and live string-byte ceilings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubArenaQuota {
     pub max_slots: u32,
@@ -46,6 +46,10 @@ pub const SANDBOXED_AGGREGATE_MAX_SLOTS: u32 = 8_192;
 /// Number of consecutive unblessed boot/mount attempts before quarantining a widget.
 pub const POISON_PILL_MAX_UNBLESSED: u8 = 2;
 
+/// Number of tracked string byte slots per `SlotId`: index `0` is primary text,
+/// indices `1..=13` correspond to `StringProperty as u8` (`0..13`).
+const LIVE_BYTE_FIELDS: usize = 14;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PoisonState {
     pub unblessed_attempts: u8,
@@ -53,7 +57,20 @@ pub struct PoisonState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct SlotUsage {
+    owner: SubArenaId,
+    lengths: [u32; LIVE_BYTE_FIELDS],
+}
+
+impl SlotUsage {
+    fn total_bytes(&self) -> usize {
+        self.lengths.iter().map(|&n| n as usize).sum()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ArenaEntry {
+    incarnation: u64,
     profile: SubArenaProfile,
     quota: SubArenaQuota,
     live_slots: u32,
@@ -62,30 +79,45 @@ struct ArenaEntry {
     slots: Vec<SlotId>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct QuarantinedBatch {
+    removed_epoch: u64,
+    arena: SubArenaId,
+    incarnation: u64,
+    profile: SubArenaProfile,
+    count: u32,
+}
+
 enum SubArenaUndo {
     SlotAllocated {
         arena: SubArenaId,
         slot: SlotId,
         bytes: usize,
     },
-    BytesCharged {
+    BytesChanged {
         arena: SubArenaId,
-        bytes: usize,
+        slot: SlotId,
+        field_idx: usize,
+        prev_len: u32,
+        new_len: u32,
     },
     SlotRemoved {
         arena: SubArenaId,
+        incarnation: u64,
         slot: SlotId,
+        usage: SlotUsage,
         quarantined_epoch: Option<u64>,
     },
 }
 
-/// Session-side table enforcing `SubArenaId` isolation, quotas, transactional
+/// Session-side table enforcing `SubArenaId` isolation, live-byte quotas, transactional
 /// rollback, ack-quarantine reclamation, and write-ahead poison-pill quarantine.
 #[derive(Default)]
 pub struct SubArenaTable {
+    next_incarnation: u64,
     arenas: BTreeMap<SubArenaId, ArenaEntry>,
-    slot_owner: BTreeMap<u32, SubArenaId>,
-    quarantined: Vec<(u64, SubArenaId, u32)>,
+    slot_usage: BTreeMap<(u32, u32), SlotUsage>,
+    quarantined: Vec<QuarantinedBatch>,
     aggregate_sandboxed_slots: u32,
     poison: BTreeMap<(u64, u64), PoisonState>,
 }
@@ -100,9 +132,11 @@ impl SubArenaTable {
         if id == SubArenaId::HOST || self.arenas.contains_key(&id) {
             return Err(CoreFault::StaleScope);
         }
+        self.next_incarnation = self.next_incarnation.saturating_add(1);
         self.arenas.insert(
             id,
             ArenaEntry {
+                incarnation: self.next_incarnation,
                 profile,
                 quota,
                 live_slots: 0,
@@ -114,12 +148,27 @@ impl SubArenaTable {
         Ok(())
     }
 
+    /// Remove an empty arena entry while preserving any unacknowledged quarantine
+    /// tuples for accurate `aggregate_sandboxed_slots` debit on `advance_ack`.
+    pub fn unregister(&mut self, id: SubArenaId) -> Result<(), CoreFault> {
+        let Some(entry) = self.arenas.get(&id) else {
+            return Ok(());
+        };
+        if entry.live_slots != 0 {
+            return Err(CoreFault::StaleScope);
+        }
+        self.arenas.remove(&id);
+        Ok(())
+    }
+
     pub fn profile(&self, id: SubArenaId) -> Option<SubArenaProfile> {
         self.arenas.get(&id).map(|e| e.profile)
     }
 
-    pub fn owner_of(&self, slot: u32) -> Option<SubArenaId> {
-        self.slot_owner.get(&slot).copied()
+    pub fn owner_of(&self, id: SlotId) -> Option<SubArenaId> {
+        self.slot_usage
+            .get(&(id.slot, id.generation))
+            .map(|u| u.owner)
     }
 
     pub fn live_slots(&self, id: SubArenaId) -> u32 {
@@ -208,23 +257,27 @@ impl SubArenaTable {
         if result.is_err() {
             self.rollback(undo);
         }
+        self.debug_assert_ledger_consistent();
         result
     }
 
     /// Release ack-quarantined slot counts once the host acknowledges `epoch`.
     pub fn advance_ack(&mut self, epoch: u64) {
         let mut remaining = Vec::new();
-        for (removed_epoch, arena, count) in core::mem::take(&mut self.quarantined) {
-            if removed_epoch <= epoch {
-                if let Some(entry) = self.arenas.get_mut(&arena) {
-                    entry.quarantined_slots = entry.quarantined_slots.saturating_sub(count);
-                    if entry.profile == SubArenaProfile::Sandboxed {
-                        self.aggregate_sandboxed_slots =
-                            self.aggregate_sandboxed_slots.saturating_sub(count);
+        for batch in core::mem::take(&mut self.quarantined) {
+            if batch.removed_epoch <= epoch {
+                if let Some(entry) = self.arenas.get_mut(&batch.arena) {
+                    if entry.incarnation == batch.incarnation {
+                        entry.quarantined_slots =
+                            entry.quarantined_slots.saturating_sub(batch.count);
                     }
                 }
+                if batch.profile == SubArenaProfile::Sandboxed {
+                    self.aggregate_sandboxed_slots =
+                        self.aggregate_sandboxed_slots.saturating_sub(batch.count);
+                }
             } else {
-                remaining.push((removed_epoch, arena, count));
+                remaining.push(batch);
             }
         }
         self.quarantined = remaining;
@@ -236,20 +289,39 @@ impl SubArenaTable {
         session: &mut CoreSession,
         arena: SubArenaId,
     ) -> Result<(), CoreVerdict> {
+        let Some(profile) = self.arenas.get(&arena).map(|e| e.profile) else {
+            return Ok(());
+        };
+        self.evict_checked(session, arena, profile)
+    }
+
+    /// Profile-checked eviction: refuses with `CoreFault::StaleScope` if `arena` is owned
+    /// by a different profile (`LLP 1222.000` D1).
+    pub fn evict_checked(
+        &mut self,
+        session: &mut CoreSession,
+        arena: SubArenaId,
+        expected_profile: SubArenaProfile,
+    ) -> Result<(), CoreVerdict> {
         let Some(entry) = self.arenas.get(&arena) else {
             return Ok(());
         };
-        let profile = entry.profile;
+        if entry.profile != expected_profile {
+            return Err(CoreVerdict::Refused(crate::RefusalCause::Fault(
+                CoreFault::StaleScope,
+            )));
+        }
         let ids = entry.slots.clone();
-        self.run_turn(session, arena, profile, |t| {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.run_turn(session, arena, expected_profile, |t| {
             for id in ids {
                 t.remove(id)?;
             }
             Ok(())
         })?;
-        if let Some(entry) = self.arenas.get_mut(&arena) {
-            entry.bytes_used = 0;
-        }
+        debug_assert_eq!(self.bytes_used(arena), 0);
         Ok(())
     }
 
@@ -257,7 +329,7 @@ impl SubArenaTable {
         while let Some(step) = undo.pop() {
             match step {
                 SubArenaUndo::SlotAllocated { arena, slot, bytes } => {
-                    self.slot_owner.remove(&slot.slot);
+                    self.slot_usage.remove(&(slot.slot, slot.generation));
                     if let Some(entry) = self.arenas.get_mut(&arena) {
                         entry.live_slots = entry.live_slots.saturating_sub(1);
                         entry.bytes_used = entry.bytes_used.saturating_sub(bytes);
@@ -270,27 +342,43 @@ impl SubArenaTable {
                         }
                     }
                 }
-                SubArenaUndo::BytesCharged { arena, bytes } => {
+                SubArenaUndo::BytesChanged {
+                    arena,
+                    slot,
+                    field_idx,
+                    prev_len,
+                    new_len,
+                } => {
+                    if let Some(usage) = self.slot_usage.get_mut(&(slot.slot, slot.generation)) {
+                        usage.lengths[field_idx] = prev_len;
+                    }
                     if let Some(entry) = self.arenas.get_mut(&arena) {
-                        entry.bytes_used = entry.bytes_used.saturating_sub(bytes);
+                        entry.bytes_used = entry
+                            .bytes_used
+                            .saturating_sub(new_len as usize)
+                            .saturating_add(prev_len as usize);
                     }
                 }
                 SubArenaUndo::SlotRemoved {
                     arena,
+                    incarnation,
                     slot,
+                    usage,
                     quarantined_epoch,
                 } => {
-                    self.slot_owner.insert(slot.slot, arena);
+                    let restored_bytes = usage.total_bytes();
+                    self.slot_usage.insert((slot.slot, slot.generation), usage);
                     if let Some(entry) = self.arenas.get_mut(&arena) {
                         entry.live_slots = entry.live_slots.saturating_add(1);
+                        entry.bytes_used = entry.bytes_used.saturating_add(restored_bytes);
                         entry.slots.push(slot);
                         if let Some(epoch) = quarantined_epoch {
                             entry.quarantined_slots = entry.quarantined_slots.saturating_sub(1);
-                            if let Some(pos) = self
-                                .quarantined
-                                .iter()
-                                .rposition(|&(e, a, _)| e == epoch && a == arena)
-                            {
+                            if let Some(pos) = self.quarantined.iter().rposition(|b| {
+                                b.removed_epoch == epoch
+                                    && b.arena == arena
+                                    && b.incarnation == incarnation
+                            }) {
                                 self.quarantined.remove(pos);
                             }
                         } else if entry.profile == SubArenaProfile::Sandboxed {
@@ -302,9 +390,25 @@ impl SubArenaTable {
             }
         }
     }
+
+    fn debug_assert_ledger_consistent(&self) {
+        #[cfg(debug_assertions)]
+        {
+            for (&arena, entry) in &self.arenas {
+                let sum: usize = self
+                    .slot_usage
+                    .values()
+                    .filter(|u| u.owner == arena)
+                    .map(SlotUsage::total_bytes)
+                    .sum();
+                debug_assert_eq!(entry.bytes_used, sum);
+                debug_assert_eq!(entry.live_slots as usize, entry.slots.len());
+            }
+        }
+    }
 }
 
-/// Scoped turn handle enforcing `SubArenaId` ownership and quotas on every operation.
+/// Scoped turn handle enforcing `SubArenaId` ownership and live-byte quotas on every operation.
 pub struct SubArenaTurn<'a, 'b> {
     table: &'a mut SubArenaTable,
     turn: &'a mut Turn<'b>,
@@ -318,27 +422,65 @@ impl<'a, 'b> SubArenaTurn<'a, 'b> {
         self.arena
     }
 
-    pub fn charge_bytes(&mut self, bytes: usize) -> Result<(), CoreFault> {
+    fn check_replace_bytes(
+        &mut self,
+        id: SlotId,
+        field_idx: usize,
+        new_len: usize,
+    ) -> Result<(u32, u32, usize), CoreFault> {
+        let usage = self
+            .table
+            .slot_usage
+            .get(&(id.slot, id.generation))
+            .ok_or(CoreFault::StaleScope)?;
+        if usage.owner != self.arena {
+            return Err(CoreFault::StaleScope);
+        }
+        let new_u32 = u32::try_from(new_len).map_err(|_| CoreFault::BudgetExceeded)?;
+        let prev_u32 = usage.lengths[field_idx];
         let entry = self
             .table
             .arenas
-            .get_mut(&self.arena)
+            .get(&self.arena)
             .ok_or(CoreFault::StaleScope)?;
-        let next = entry.bytes_used.saturating_add(bytes);
+        let next = entry
+            .bytes_used
+            .checked_sub(prev_u32 as usize)
+            .and_then(|v| v.checked_add(new_len))
+            .ok_or(CoreFault::BudgetExceeded)?;
         if next > entry.quota.max_bytes {
             return Err(CoreFault::BudgetExceeded);
         }
-        entry.bytes_used = next;
         self.undo.try_reserve(1)?;
-        self.undo.push(SubArenaUndo::BytesCharged {
+        Ok((prev_u32, new_u32, next))
+    }
+
+    fn record_replace_bytes(
+        &mut self,
+        id: SlotId,
+        field_idx: usize,
+        prev_len: u32,
+        new_len: u32,
+        next_total: usize,
+    ) {
+        if let Some(usage) = self.table.slot_usage.get_mut(&(id.slot, id.generation)) {
+            usage.lengths[field_idx] = new_len;
+        }
+        if let Some(entry) = self.table.arenas.get_mut(&self.arena) {
+            entry.bytes_used = next_total;
+        }
+        self.undo.push(SubArenaUndo::BytesChanged {
             arena: self.arena,
-            bytes,
+            slot: id,
+            field_idx,
+            prev_len,
+            new_len,
         });
-        Ok(())
     }
 
     pub fn create_text(&mut self, text: &str) -> Result<SlotId, CoreFault> {
         let bytes = text.len();
+        let bytes_u32 = u32::try_from(bytes).map_err(|_| CoreFault::BudgetExceeded)?;
         let entry = self
             .table
             .arenas
@@ -355,6 +497,7 @@ impl<'a, 'b> SubArenaTurn<'a, 'b> {
         {
             return Err(CoreFault::BudgetExceeded);
         }
+        self.undo.try_reserve(1)?;
         let id = self.turn.create_text(text)?;
         let entry = self
             .table
@@ -367,7 +510,15 @@ impl<'a, 'b> SubArenaTurn<'a, 'b> {
         if entry.profile == SubArenaProfile::Sandboxed {
             self.table.aggregate_sandboxed_slots += 1;
         }
-        self.table.slot_owner.insert(id.slot, self.arena);
+        let mut lengths = [0u32; LIVE_BYTE_FIELDS];
+        lengths[0] = bytes_u32;
+        self.table.slot_usage.insert(
+            (id.slot, id.generation),
+            SlotUsage {
+                owner: self.arena,
+                lengths,
+            },
+        );
         self.undo.push(SubArenaUndo::SlotAllocated {
             arena: self.arena,
             slot: id,
@@ -377,11 +528,10 @@ impl<'a, 'b> SubArenaTurn<'a, 'b> {
     }
 
     pub fn set_text(&mut self, id: SlotId, text: &str) -> Result<(), CoreFault> {
-        if self.table.owner_of(id.slot) != Some(self.arena) {
-            return Err(CoreFault::StaleScope);
-        }
-        self.charge_bytes(text.len())?;
-        self.turn.set_text(id, text)
+        let (prev_len, new_len, next) = self.check_replace_bytes(id, 0, text.len())?;
+        self.turn.set_text(id, text)?;
+        self.record_replace_bytes(id, 0, prev_len, new_len, next);
+        Ok(())
     }
 
     pub fn set_string_property(
@@ -390,11 +540,11 @@ impl<'a, 'b> SubArenaTurn<'a, 'b> {
         kind: crate::scene_delta::StringProperty,
         value: &str,
     ) -> Result<(), CoreFault> {
-        if self.table.owner_of(id.slot) != Some(self.arena) {
-            return Err(CoreFault::StaleScope);
-        }
-        self.charge_bytes(value.len())?;
-        self.turn.set_string_property(id, kind, value)
+        let field_idx = 1 + (kind as usize);
+        let (prev_len, new_len, next) = self.check_replace_bytes(id, field_idx, value.len())?;
+        self.turn.set_string_property(id, kind, value)?;
+        self.record_replace_bytes(id, field_idx, prev_len, new_len, next);
+        Ok(())
     }
 
     pub fn clear_string_property(
@@ -402,39 +552,55 @@ impl<'a, 'b> SubArenaTurn<'a, 'b> {
         id: SlotId,
         kind: crate::scene_delta::StringProperty,
     ) -> Result<(), CoreFault> {
-        if self.table.owner_of(id.slot) != Some(self.arena) {
-            return Err(CoreFault::StaleScope);
-        }
-        self.turn.clear_string_property(id, kind)
+        let field_idx = 1 + (kind as usize);
+        let (prev_len, new_len, next) = self.check_replace_bytes(id, field_idx, 0)?;
+        self.turn.clear_string_property(id, kind)?;
+        self.record_replace_bytes(id, field_idx, prev_len, new_len, next);
+        Ok(())
     }
 
     pub fn set_role(&mut self, id: SlotId, role: Option<u32>) -> Result<(), CoreFault> {
-        if self.table.owner_of(id.slot) != Some(self.arena) {
+        if self.table.owner_of(id) != Some(self.arena) {
             return Err(CoreFault::StaleScope);
         }
         self.turn.set_role(id, role)
     }
 
     pub fn remove(&mut self, id: SlotId) -> Result<(), CoreFault> {
-        if self.table.owner_of(id.slot) != Some(self.arena) {
+        if self.table.owner_of(id) != Some(self.arena) {
             return Err(CoreFault::StaleScope);
         }
+        self.undo.try_reserve(1)?;
         let was_visible = self.turn.read(id).is_some();
         self.turn.remove(id)?;
-        self.table.slot_owner.remove(&id.slot);
+        let usage = self
+            .table
+            .slot_usage
+            .remove(&(id.slot, id.generation))
+            .ok_or(CoreFault::StaleScope)?;
+        let refunded_bytes = usage.total_bytes();
         let quarantined_epoch = if was_visible {
             Some(self.next_epoch)
         } else {
             None
         };
+        let mut incarnation = 0u64;
         if let Some(entry) = self.table.arenas.get_mut(&self.arena) {
+            incarnation = entry.incarnation;
             entry.live_slots = entry.live_slots.saturating_sub(1);
+            entry.bytes_used = entry.bytes_used.saturating_sub(refunded_bytes);
             if let Some(pos) = entry.slots.iter().rposition(|&s| s == id) {
                 entry.slots.swap_remove(pos);
             }
             if let Some(epoch) = quarantined_epoch {
                 entry.quarantined_slots += 1;
-                self.table.quarantined.push((epoch, self.arena, 1));
+                self.table.quarantined.push(QuarantinedBatch {
+                    removed_epoch: epoch,
+                    arena: self.arena,
+                    incarnation,
+                    profile: entry.profile,
+                    count: 1,
+                });
             } else if entry.profile == SubArenaProfile::Sandboxed {
                 self.table.aggregate_sandboxed_slots =
                     self.table.aggregate_sandboxed_slots.saturating_sub(1);
@@ -442,17 +608,11 @@ impl<'a, 'b> SubArenaTurn<'a, 'b> {
         }
         self.undo.push(SubArenaUndo::SlotRemoved {
             arena: self.arena,
+            incarnation,
             slot: id,
+            usage,
             quarantined_epoch,
         });
         Ok(())
-    }
-
-    /// Borrow the underlying turn only after validating `id` belongs to this sub-arena.
-    pub fn raw_checked(&mut self, id: SlotId) -> Result<&mut Turn<'b>, CoreFault> {
-        if self.table.owner_of(id.slot) != Some(self.arena) {
-            return Err(CoreFault::StaleScope);
-        }
-        Ok(self.turn)
     }
 }

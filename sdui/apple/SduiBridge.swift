@@ -43,8 +43,33 @@ private final class ArtifactScriptMessageHandler: NSObject, WKScriptMessageHandl
   }
 }
 
+public struct ExactSduiRemoteCursor: Equatable {
+  public let hasSkeleton: Bool
+  public let epoch: UInt64
+  public let skeletonId: UInt64
+  public let lastSeq: UInt64
+}
+
+public struct ExactSduiWidgetEvent: Equatable {
+  public let action: String
+  public let payloadJson: String
+}
+
+public struct ExactSduiVerifiedAction: Equatable {
+  public let name: String
+  public let envelopeDigest: UInt64
+}
+
 /// Session-owned Swift bridge wrapping `ExactSduiHost` (`P12`: zero global mutable state).
 public final class ExactSduiSessionBridge {
+  public static let ok: Int32 = 0
+  public static let errInvalidArg: Int32 = -1
+  public static let errProfileMismatch: Int32 = -2
+  public static let errBudgetExceeded: Int32 = -3
+  public static let errInvalidData: Int32 = -4
+  public static let errBufferTooSmall: Int32 = -5
+  public static let errQuarantined: Int32 = -6
+
   fileprivate static let artifactBridgeName = "exactArtifactBridge"
   fileprivate static let maxArtifactEventBytes = 4096
   private static let artifactRuleListId = "exact-sdui-artifact-jail"
@@ -104,30 +129,78 @@ public final class ExactSduiSessionBridge {
     }
   }
 
+  public func unmountArena(arenaId: UInt32) -> Int32 {
+    guard let raw else { return Self.errInvalidArg }
+    return exact_sdui_unmount_arena(raw, arenaId)
+  }
+
   public func setWidgetNumberCell(arenaId: UInt32, cellIndex: UInt16, value: Double) -> Int32 {
-    guard let raw else { return -1 }
+    guard let raw else { return Self.errInvalidArg }
     return exact_sdui_widget_set_number_cell(raw, arenaId, cellIndex, value)
   }
 
   public func setWidgetBoolCell(arenaId: UInt32, cellIndex: UInt16, value: Bool) -> Int32 {
-    guard let raw else { return -1 }
+    guard let raw else { return Self.errInvalidArg }
     return exact_sdui_widget_set_bool_cell(raw, arenaId, cellIndex, value)
   }
 
   public func setWidgetStringCell(arenaId: UInt32, cellIndex: UInt16, value: String) -> Int32 {
-    guard let raw else { return -1 }
+    guard let raw else { return Self.errInvalidArg }
     return withUtf8Bytes(value) { ptr, count in
       exact_sdui_widget_set_string_cell(raw, arenaId, cellIndex, ptr, count)
     }
   }
 
   public func pressWidgetNode(arenaId: UInt32, nodeIndex: UInt32, userGesture: Bool) -> Int32 {
-    guard let raw else { return -1 }
+    guard let raw else { return Self.errInvalidArg }
     return exact_sdui_widget_press_node(raw, arenaId, nodeIndex, userGesture)
   }
 
+  /// Drain one pending length-framed `WidgetEvent` emitted by `pressWidgetNode` (`LLP 1222.000` D2).
+  public func takeWidgetEvent(arenaId: UInt32) -> (Int32, ExactSduiWidgetEvent?) {
+    guard let raw else { return (Self.errInvalidArg, nil) }
+    var needed = 0
+    let probe = exact_sdui_widget_take_event(raw, arenaId, nil, 0, &needed)
+    if probe == Self.ok && needed == 0 {
+      return (Self.ok, nil)
+    }
+    guard (probe == Self.ok || probe == Self.errBufferTooSmall) && needed > 0 else {
+      return (probe, nil)
+    }
+    var buf = Data(count: needed)
+    var written = 0
+    let rc = buf.withUnsafeMutableBytes { mb in
+      let ptr = mb.bindMemory(to: UInt8.self).baseAddress
+      return exact_sdui_widget_take_event(raw, arenaId, ptr, needed, &written)
+    }
+    guard rc == Self.ok, written >= 6 else {
+      return (rc == Self.ok ? Self.errInvalidData : rc, nil)
+    }
+    let bytes = [UInt8](buf.prefix(written))
+    let actionLen = Int(UInt16(bytes[0]) | (UInt16(bytes[1]) << 8))
+    guard 2 + actionLen + 4 <= bytes.count else { return (Self.errInvalidData, nil) }
+    guard let action = String(bytes: bytes[2..<(2 + actionLen)], encoding: .utf8) else {
+      return (Self.errInvalidData, nil)
+    }
+    let pOff = 2 + actionLen
+    let payloadLen = Int(
+      UInt32(bytes[pOff])
+        | (UInt32(bytes[pOff + 1]) << 8)
+        | (UInt32(bytes[pOff + 2]) << 16)
+        | (UInt32(bytes[pOff + 3]) << 24)
+    )
+    guard pOff + 4 + payloadLen == bytes.count else { return (Self.errInvalidData, nil) }
+    guard
+      let payload = String(
+        bytes: bytes[(pOff + 4)..<(pOff + 4 + payloadLen)], encoding: .utf8)
+    else {
+      return (Self.errInvalidData, nil)
+    }
+    return (Self.ok, ExactSduiWidgetEvent(action: action, payloadJson: payload))
+  }
+
   public func deliverRemoteFrame(arenaId: UInt32, streamId: UInt64, frame: Data) -> Int32 {
-    guard let raw else { return -1 }
+    guard let raw else { return Self.errInvalidArg }
     return frame.withUnsafeBytes { buf in
       let ptr = buf.bindMemory(to: UInt8.self).baseAddress
       return exact_sdui_deliver_x3rs_frame(raw, arenaId, streamId, ptr, frame.count)
@@ -135,11 +208,79 @@ public final class ExactSduiSessionBridge {
   }
 
   public func deliverRemoteStream(arenaId: UInt32, streamId: UInt64, stream: Data) -> Int32 {
-    guard let raw else { return -1 }
+    guard let raw else { return Self.errInvalidArg }
     return stream.withUnsafeBytes { buf in
       let ptr = buf.bindMemory(to: UInt8.self).baseAddress
       return exact_sdui_deliver_x3rs_stream(raw, arenaId, streamId, ptr, stream.count)
     }
+  }
+
+  public func remotePushBegin(arenaId: UInt32, streamId: UInt64, epoch: UInt64) -> Int32 {
+    guard let raw else { return Self.errInvalidArg }
+    return exact_sdui_remote_push_begin(raw, arenaId, streamId, epoch)
+  }
+
+  public func remotePushFeed(
+    arenaId: UInt32,
+    streamId: UInt64,
+    chunk: Data
+  ) -> (Int32, UInt32, UInt32) {
+    guard let raw else { return (Self.errInvalidArg, 0, 0) }
+    var applied: UInt32 = 0
+    var keepalives: UInt32 = 0
+    let rc = chunk.withUnsafeBytes { buf in
+      let ptr = buf.bindMemory(to: UInt8.self).baseAddress
+      return exact_sdui_remote_push_feed(
+        raw, arenaId, streamId, ptr, chunk.count, &applied, &keepalives
+      )
+    }
+    return (rc, applied, keepalives)
+  }
+
+  public func remoteResumeCursor(arenaId: UInt32) -> (Int32, ExactSduiRemoteCursor) {
+    let empty = ExactSduiRemoteCursor(hasSkeleton: false, epoch: 0, skeletonId: 0, lastSeq: 0)
+    guard let raw else { return (Self.errInvalidArg, empty) }
+    var hasSkel: UInt8 = 0
+    var epoch: UInt64 = 0
+    var skelId: UInt64 = 0
+    var lastSeq: UInt64 = 0
+    let rc = exact_sdui_remote_resume_cursor(
+      raw, arenaId, &hasSkel, &epoch, &skelId, &lastSeq
+    )
+    return (
+      rc,
+      ExactSduiRemoteCursor(
+        hasSkeleton: hasSkel != 0, epoch: epoch, skeletonId: skelId, lastSeq: lastSeq
+      )
+    )
+  }
+
+  /// Verify a FirstParty Server Action against Rust `envelope_digest` and allow-list (`LLP 1222.000` D2).
+  public func invokeServerAction(
+    arenaId: UInt32,
+    nodeIndex: UInt32
+  ) -> (Int32, ExactSduiVerifiedAction?) {
+    guard let raw else { return (Self.errInvalidArg, nil) }
+    var nameLen = 0
+    var digest: UInt64 = 0
+    let probe = exact_sdui_remote_invoke_server_action(
+      raw, arenaId, nodeIndex, nil, 0, &nameLen, &digest
+    )
+    guard probe == Self.ok || probe == Self.errBufferTooSmall else {
+      return (probe, nil)
+    }
+    var buf = Data(count: max(nameLen, 1))
+    var written = 0
+    let rc = buf.withUnsafeMutableBytes { mb in
+      let ptr = mb.bindMemory(to: UInt8.self).baseAddress
+      return exact_sdui_remote_invoke_server_action(
+        raw, arenaId, nodeIndex, ptr, mb.count, &written, &digest
+      )
+    }
+    guard rc == Self.ok, let name = String(data: buf.prefix(written), encoding: .utf8) else {
+      return (rc == Self.ok ? Self.errInvalidData : rc, nil)
+    }
+    return (Self.ok, ExactSduiVerifiedAction(name: name, envelopeDigest: digest))
   }
 
   public func setRemoteIslandNumber(

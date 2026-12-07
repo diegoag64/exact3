@@ -41,19 +41,14 @@ impl NumFmt {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "plain" | "" => Some(Self::Plain),
-            "fixed0" | "int" => Some(Self::Fixed0),
-            "fixed1" => Some(Self::Fixed1),
-            "fixed2" => Some(Self::Fixed2),
-            "USD" | "usd" => Some(Self::Usd),
-            "USD0" | "usd0" | "usd_whole" => Some(Self::UsdWhole),
-            "pct0" | "percent0" => Some(Self::Percent0),
-            "pct1" | "percent1" => Some(Self::Percent1),
-            "pct2" | "percent2" | "pct" | "percent" => Some(Self::Percent2),
-            "compact" => Some(Self::Compact),
-            _ => None,
-        }
+        crate::vocab::CANONICAL_NUM_FMTS
+            .iter()
+            .find_map(|&(fmt, n)| (n == name).then_some(fmt))
+            .or_else(|| {
+                crate::vocab::NUM_FMT_ALIASES
+                    .iter()
+                    .find_map(|&(alias, fmt)| (alias == name).then_some(fmt))
+            })
     }
 }
 

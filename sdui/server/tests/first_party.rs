@@ -139,7 +139,7 @@ fn first_party_x3rs_islands_preserve_state_degrade_unknowns_and_cache_offline_ke
 }
 
 #[test]
-fn seeded_reorder_drop_cancel_credit_transport_and_profile_isolation_hold() {
+fn seeded_reorder_drop_cancel_transport_and_profile_isolation_hold() {
     // Transport security (LLP 1193 D2): refuse plaintext remote HTTP in production.
     assert!(validate_first_party_url("https://app.example/screens/feed", false).is_ok());
     assert!(validate_first_party_url("wss://app.example/stream", false).is_ok());
@@ -157,7 +157,6 @@ fn seeded_reorder_drop_cancel_credit_transport_and_profile_isolation_hold() {
     let mut session = CoreSession::new(403);
     let mut arenas = SubArenaTable::default();
     let mut region = RemoteRegion::new(SubArenaId(12), digest, [], ["save_note".to_string()]);
-    region.credit = 1;
     region
         .deliver_frame(&mut session, &mut arenas, 1, &skel_bytes)
         .unwrap();
@@ -176,15 +175,9 @@ fn seeded_reorder_drop_cancel_credit_transport_and_profile_isolation_hold() {
         .unwrap();
     assert!(t3.contains(&"v5".to_string()));
 
-    // Credit exhausted (started with credit=1, consumed by d5): seq=6 must fail until credit granted!
+    // Cancel stream 1 -> late frame on stream 1 is dropped cleanly without updating state.
     let d6 =
         ScreenBuilder::encode_slot_delta(skel_id, 6, vec![(slot, ScalarValue::Str("v6".into()))]);
-    assert_eq!(
-        region.deliver_frame(&mut session, &mut arenas, 1, &d6),
-        Err(WireError::BudgetExceeded)
-    );
-    region.grant_credit(2);
-    // Cancel stream 1 -> late frame on stream 1 is dropped cleanly without updating state.
     region.cancel_stream(1);
     let after_cancel = region
         .deliver_frame(&mut session, &mut arenas, 1, &d6)
@@ -258,22 +251,24 @@ fn seeded_push_hub_resumable_catchup_keepalives_and_slow_subscriber_eviction_hol
     hub.publish_delta("feed", skel_id, 1, &d1);
     hub.publish_delta("feed", skel_id, 2, &d2);
 
-    // 1. Cold subscriber (no skeleton_id) gets full Init + Skeleton + 2 deltas.
-    let sub_cold = hub.subscribe("feed", None, 0);
+    // 1. Cold subscriber (no skeleton_id) gets Init + Skeleton + 1 compacted checkpoint delta + Done.
+    let sub_cold = hub.subscribe("feed", None, None, 0);
     assert_eq!(sub_cold.catchup_frames.len(), 4);
+    assert_ne!(sub_cold.epoch, 0);
 
     let mut host = WidgetHost::new(901);
     let mut remote = RemoteRegion::new(SubArenaId(1), digest, [], []);
+    remote.begin_push_connection(1, sub_cold.epoch).unwrap();
     for chunk in &sub_cold.catchup_frames {
         remote
             .feed_push_chunk(&mut host.session, &mut host.arenas, 1, chunk)
             .unwrap();
     }
-    assert_eq!(remote.resume_cursor(), (Some(skel_id), 2));
+    assert_eq!(remote.resume_cursor(), (true, sub_cold.epoch, skel_id, 2));
     assert!(remote.visible_texts().contains(&"Rev 2".to_string()));
 
-    // 2. Resuming subscriber at (skel_id, seq=1) gets ONLY delta seq=2 (1 frame, no Skeleton re-send!).
-    let sub_resume = hub.subscribe("feed", Some(skel_id), 1);
+    // 2. Resuming subscriber at (epoch, skel_id, seq=1) gets ONLY delta seq=2 (1 frame, no Skeleton re-send!).
+    let sub_resume = hub.subscribe("feed", Some(sub_cold.epoch), Some(skel_id), 1);
     assert_eq!(sub_resume.catchup_frames.len(), 1);
 
     // 3. Live broadcast + keepalive ping reaches live subscribers immediately.
@@ -298,15 +293,15 @@ fn seeded_push_hub_resumable_catchup_keepalives_and_slow_subscriber_eviction_hol
     assert_eq!((applied, keepalives), (1, 1));
     assert!(remote.visible_texts().contains(&"Rev 3 Live".to_string()));
 
-    // 4. Duplicate replayed seq=3 is idempotently ignored without failing the stream.
+    // 4. Duplicate replayed seq=3 is idempotently ignored without reporting state advancement.
     let (dup_applied, _) = remote
         .feed_push_chunk(&mut host.session, &mut host.arenas, 1, &live_msg)
         .unwrap();
-    assert_eq!(dup_applied, 1);
-    assert_eq!(remote.resume_cursor(), (Some(skel_id), 3));
+    assert_eq!(dup_applied, 0);
+    assert_eq!(remote.resume_cursor(), (true, sub_cold.epoch, skel_id, 3));
 
     // 5. Seeded backpressure: unread subscriber saturating MAX_SUBSCRIBER_QUEUE is evicted cleanly.
-    let _slow = hub.subscribe("feed", Some(skel_id), 3);
+    let _slow = hub.subscribe("feed", Some(sub_cold.epoch), Some(skel_id), 3);
     let before = hub.subscriber_count("feed");
     for i in 4..=(4 + MAX_SUBSCRIBER_QUEUE as u64 + 5) {
         let di = ScreenBuilder::encode_slot_delta(
@@ -320,4 +315,169 @@ fn seeded_push_hub_resumable_catchup_keepalives_and_slow_subscriber_eviction_hol
         hub.subscriber_count("feed") < before,
         "saturated slow subscriber must be evicted cleanly"
     );
+}
+
+#[test]
+fn seeded_push_hub_ring_rollover_interruption_epoch_restart_and_seq_max_hold() {
+    use exact_sdui_server::{PushHub, ScreenNode, ScreenSession, ScreenTemplate, StyleSpec};
+
+    let digest = sample_manifest().envelope_digest();
+    let children: Vec<ScreenNode> = (0..80)
+        .map(|i| ScreenNode::Text {
+            slot: Some(format!("s{i}")),
+            style: StyleSpec::default(),
+            text: format!("init-{i}"),
+        })
+        .collect();
+    let root = ScreenNode::Column {
+        style: StyleSpec::default(),
+        children,
+    };
+    let compiled = ScreenTemplate::from_root("rollover", "Rollover", digest, root)
+        .compile(1)
+        .unwrap();
+    let skel_id = compiled.skeleton_id;
+
+    let hub = PushHub::with_epoch(0xABCD_0001);
+    let epoch = hub.attach_session("feed", ScreenSession::new(compiled.clone()));
+    assert_eq!(epoch, 0xABCD_0001);
+
+    // Subscriber A follows live from delta 0 through all 200 sparse updates.
+    let sub_a = hub.subscribe("feed", None, None, 0);
+    let mut host_a = WidgetHost::new(910);
+    let mut remote_a = RemoteRegion::new(SubArenaId(1), digest, [], []);
+    remote_a.begin_push_connection(1, sub_a.epoch).unwrap();
+    for f in &sub_a.catchup_frames {
+        remote_a
+            .feed_push_chunk(&mut host_a.session, &mut host_a.arenas, 1, f)
+            .unwrap();
+    }
+
+    // Delta 1 touches slot 0 (never touched again!) and mutates slot 1.
+    hub.update_session(
+        "feed",
+        &[
+            ("s0", ScalarValue::Str("slot0-from-delta-1".into())),
+            ("s1", ScalarValue::Str("slot1-temp".into())),
+        ],
+    )
+    .unwrap();
+    // Delta 2 reverts slot 1 back to its initial skeleton default ("init-1").
+    hub.update_session("feed", &[("s1", ScalarValue::Str("init-1".into()))])
+        .unwrap();
+
+    // Feed deltas 1..=2 to Subscriber B, then let B disconnect while 198 more deltas roll the ring!
+    let mut host_b = WidgetHost::new(911);
+    let mut remote_b = RemoteRegion::new(SubArenaId(2), digest, [], []);
+    let sub_b_init = hub.subscribe("feed", None, None, 0);
+    remote_b.begin_push_connection(1, sub_b_init.epoch).unwrap();
+    for f in &sub_b_init.catchup_frames {
+        remote_b
+            .feed_push_chunk(&mut host_b.session, &mut host_b.arenas, 1, f)
+            .unwrap();
+    }
+    drop(sub_b_init);
+    assert_eq!(remote_b.resume_cursor(), (true, epoch, skel_id, 2));
+
+    // Drain deltas 1..=2 on A, then drive deltas 3..=200 across slots 2..80 (overflowing 64-entry ring).
+    while let Ok(msg) = sub_a.rx.try_recv() {
+        remote_a
+            .feed_push_chunk(&mut host_a.session, &mut host_a.arenas, 1, &msg)
+            .unwrap();
+    }
+    for step in 3..=200u64 {
+        let slot_idx = 2 + (step as usize % 78);
+        let slot_name = format!("s{slot_idx}");
+        hub.update_session(
+            "feed",
+            &[(&slot_name, ScalarValue::Str(format!("v{step}-s{slot_idx}")))],
+        )
+        .unwrap();
+        while let Ok(msg) = sub_a.rx.try_recv() {
+            remote_a
+                .feed_push_chunk(&mut host_a.session, &mut host_a.arenas, 1, &msg)
+                .unwrap();
+        }
+    }
+    assert_eq!(remote_a.resume_cursor(), (true, epoch, skel_id, 200));
+
+    // Subscriber B reconnects with stale cursor (epoch, skel_id, seq=2) behind the 64-entry ring!
+    // Must receive cold checkpoint (> 64 non-default slots split into multi-chunk SlotDeltas + Done)
+    // and converge to the exact 80-slot visible state of live Subscriber A!
+    let sub_b_resync = hub.subscribe("feed", Some(epoch), Some(skel_id), 2);
+    assert!(
+        sub_b_resync.catchup_frames.len() >= 5,
+        "expected Init + Skeleton + >=2 checkpoint SlotDeltas + Done, got {}",
+        sub_b_resync.catchup_frames.len()
+    );
+
+    // Seeded interruption: feed only Init + Skeleton + first checkpoint delta (WITHOUT Done) to B;
+    // B's committed cursor & visible texts MUST stay at rev 2 until Done arrives!
+    remote_b
+        .begin_push_connection(2, sub_b_resync.epoch)
+        .unwrap();
+    for partial in &sub_b_resync.catchup_frames[..3] {
+        let (applied, _) = remote_b
+            .feed_push_chunk(&mut host_b.session, &mut host_b.arenas, 2, partial)
+            .unwrap();
+        assert_eq!(
+            applied, 0,
+            "staged cold checkpoint must not commit before Done"
+        );
+    }
+    assert_eq!(
+        remote_b.resume_cursor(),
+        (true, epoch, skel_id, 2),
+        "interrupted cold checkpoint must not advance committed cursor"
+    );
+
+    // Now reconnect B cleanly on stream 3 and deliver all cold checkpoint frames through Done.
+    let sub_b_full = hub.subscribe("feed", Some(epoch), Some(skel_id), 2);
+    remote_b.begin_push_connection(3, sub_b_full.epoch).unwrap();
+    let mut total_applied = 0usize;
+    for chunk in &sub_b_full.catchup_frames {
+        let (applied, _) = remote_b
+            .feed_push_chunk(&mut host_b.session, &mut host_b.arenas, 3, chunk)
+            .unwrap();
+        total_applied += applied;
+    }
+    assert!(total_applied >= 1);
+    assert_eq!(remote_b.resume_cursor(), (true, epoch, skel_id, 200));
+    assert_eq!(
+        remote_b.visible_texts(),
+        remote_a.visible_texts(),
+        "ring-rollover cold resync must match live subscriber across all 80 slots (including delta 1 & reverted slot 1)"
+    );
+    assert!(remote_b
+        .visible_texts()
+        .contains(&"slot0-from-delta-1".to_string()));
+    assert!(remote_b.visible_texts().contains(&"init-1".to_string()));
+
+    // Seeded u64::MAX cursor overflow probe: must not panic or wrap; returns full cold checkpoint.
+    let sub_max = hub.subscribe("feed", Some(epoch), Some(skel_id), u64::MAX);
+    assert!(sub_max.catchup_frames.len() >= 5);
+
+    // Seeded server restart (fresh PushHub with new epoch, same skeleton_id & lower seq=1):
+    // client's old (epoch1, skel_id, seq=200) MUST NOT suppress updates from restarted server!
+    let hub2 = PushHub::with_epoch(0xABCD_9999);
+    let mut fresh_session = ScreenSession::new(compiled);
+    fresh_session
+        .diff(&[("s0", ScalarValue::Str("after-restart-v1".into()))])
+        .unwrap();
+    let epoch2 = hub2.attach_session("feed", fresh_session);
+    assert_ne!(epoch2, epoch);
+    let sub_restart = hub2.subscribe("feed", Some(epoch), Some(skel_id), 200);
+    assert!(sub_restart.catchup_frames.len() >= 4);
+    remote_b
+        .begin_push_connection(4, sub_restart.epoch)
+        .unwrap();
+    for chunk in &sub_restart.catchup_frames {
+        remote_b
+            .feed_push_chunk(&mut host_b.session, &mut host_b.arenas, 4, chunk)
+            .unwrap();
+    }
+    assert_eq!(remote_b.resume_cursor(), (true, epoch2, skel_id, 1));
+    assert!(remote_b
+        .visible_texts()
+        .contains(&"after-restart-v1".to_string()));
 }

@@ -9,11 +9,11 @@
 
 use exact_sdui_server::demo::{
     build_math_diagram_payload, build_mortgage_x3wd, build_pendulum_artifact_html, build_quiz_x3wd,
-    build_screen_x3rs, build_screen_x3rs_push_frames, build_screen_x3rs_stream,
-    demo_envelope_digest, ARTIFACT_CSP,
+    build_screen_x3rs, compile_demo_screen_session, demo_envelope_digest, demo_screen_slot_updates,
+    ARTIFACT_CSP,
 };
 use exact_sdui_server::PushHub;
-use exact_sdui_wire::KEEPALIVE_PING;
+use exact_sdui_wire::{ScalarValue, KEEPALIVE_PING};
 use exact_static_web::sdui::stream::sha256_b64;
 use exact_static_web::Build;
 use std::collections::BTreeMap;
@@ -233,43 +233,37 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
     }
 
     if path == "/api/screen" {
-        let section = query
-            .get("section")
-            .map(String::as_str)
-            .unwrap_or("overview");
+        let section = match query.get("section").map(String::as_str) {
+            Some("finance") => "finance",
+            Some("study") => "study",
+            _ => "overview",
+        };
         let wants_stream = headers
             .get("accept")
             .is_some_and(|a| a.contains("application/vnd.exact.x3rs+stream"));
-        let client_skel = headers.get("x-exact-skeleton-id").and_then(|s| {
-            s.parse::<u64>()
-                .ok()
-                .or_else(|| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
-        });
-        let st = ctx.state.lock().unwrap();
         if wants_stream {
-            let bytes = build_screen_x3rs_stream(
-                section,
-                st.revision,
-                st.server_clicks,
-                st.include_unknown,
-                client_skel,
-                u64::from(st.revision),
-            );
+            let (epoch, bytes) = ctx
+                .push_hub
+                .snapshot_stream_for_channel(section, None, None, None)
+                .expect("demo screen channel initialized");
+            let epoch_str = epoch.to_string();
             write_response(
                 &mut stream,
                 "200 OK",
                 "application/vnd.exact.x3rs+stream",
-                &[],
+                &[("X-Exact-Push-Epoch", epoch_str.as_str())],
                 &bytes,
             );
         } else {
+            let st = ctx.state.lock().unwrap();
             let bytes =
                 build_screen_x3rs(section, st.revision, st.server_clicks, st.include_unknown);
+            let epoch_str = ctx.push_hub.channel_epoch(section).to_string();
             write_response(
                 &mut stream,
                 "200 OK",
                 "application/vnd.exact.x3rs+bin",
-                &[],
+                &[("X-Exact-Push-Epoch", epoch_str.as_str())],
                 &bytes,
             );
         }
@@ -282,6 +276,10 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
             Some("study") => "study",
             _ => "overview",
         };
+        let client_epoch = headers
+            .get("x-exact-push-epoch")
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&e| e != 0);
         let client_skel = headers.get("x-exact-skeleton-id").and_then(|s| {
             s.parse::<u64>()
                 .ok()
@@ -293,13 +291,15 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
             .unwrap_or(0);
         let sub = ctx
             .push_hub
-            .subscribe(section, client_skel, client_last_seq);
-        let head = concat!(
-            "HTTP/1.1 200 OK\r\n",
-            "Content-Type: application/vnd.exact.x3rs+stream\r\n",
-            "Cache-Control: no-cache\r\n",
-            "Transfer-Encoding: chunked\r\n",
-            "Connection: keep-alive\r\n\r\n",
+            .subscribe(section, client_epoch, client_skel, client_last_seq);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\n\
+             Content-Type: application/vnd.exact.x3rs+stream\r\n\
+             X-Exact-Push-Epoch: {}\r\n\
+             Cache-Control: no-cache\r\n\
+             Transfer-Encoding: chunked\r\n\
+             Connection: keep-alive\r\n\r\n",
+            sub.epoch
         );
         if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
             return;
@@ -321,17 +321,22 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
                         break;
                     }
                 }
-                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    let _ = stream.write_all(b"0\r\n\r\n");
+                    let _ = stream.flush();
+                    break;
+                }
             }
         }
         return;
     }
 
     if path == "/api/action" && method == "POST" {
-        let section = query
-            .get("section")
-            .map(String::as_str)
-            .unwrap_or("overview");
+        let clean_sec = match query.get("section").map(String::as_str) {
+            Some("finance") => "finance",
+            Some("study") => "study",
+            _ => "overview",
+        };
         let name = query
             .get("name")
             .map(String::as_str)
@@ -339,12 +344,17 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
         let wants_stream = headers
             .get("accept")
             .is_some_and(|a| a.contains("application/vnd.exact.x3rs+stream"));
+        let client_epoch = headers
+            .get("x-exact-push-epoch")
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&e| e != 0);
         let client_skel = headers.get("x-exact-skeleton-id").and_then(|s| {
             s.parse::<u64>()
                 .ok()
                 .or_else(|| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
         });
-        let (rev, clicks, unk) = {
+        // Hold DemoState lock across channel session update so sequence order is strictly linear.
+        let (epoch, stream_bytes, rev, clicks, unk) = {
             let mut st = ctx.state.lock().unwrap();
             st.revision += 1;
             match name {
@@ -352,41 +362,57 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
                 "toggle_unknown" => st.include_unknown = !st.include_unknown,
                 _ => {}
             }
-            (st.revision, st.server_clicks, st.include_unknown)
+            let (summary_text, island_note) =
+                demo_screen_slot_updates(clean_sec, st.revision, st.server_clicks);
+            let updates = [
+                ("summary", ScalarValue::Str(summary_text)),
+                ("island_status", ScalarValue::Str(island_note)),
+            ];
+            let latest_delta = if name == "toggle_unknown" {
+                let mut sess = compile_demo_screen_session(clean_sec, st.include_unknown);
+                let _ = sess.diff(&updates);
+                ctx.push_hub.attach_session(clean_sec, sess);
+                None
+            } else {
+                ctx.push_hub
+                    .update_session(clean_sec, &updates)
+                    .expect("demo session diff")
+                    .1
+                    .map(|(_, d)| d)
+            };
+            let (epoch, bytes) = ctx
+                .push_hub
+                .snapshot_stream_for_channel(
+                    clean_sec,
+                    client_epoch,
+                    client_skel,
+                    latest_delta.as_deref(),
+                )
+                .expect("demo screen channel snapshot");
+            (
+                epoch,
+                bytes,
+                st.revision,
+                st.server_clicks,
+                st.include_unknown,
+            )
         };
-        let clean_sec = match section {
-            "finance" => "finance",
-            "study" => "study",
-            _ => "overview",
-        };
-        let (skel_id, init_f, skel_f, delta_f) =
-            build_screen_x3rs_push_frames(clean_sec, rev, clicks, unk, u64::from(rev));
-        if name == "toggle_unknown" {
-            ctx.push_hub
-                .publish_skeleton(clean_sec, skel_id, u64::from(rev), &init_f, &skel_f);
-            ctx.push_hub
-                .publish_delta(clean_sec, skel_id, u64::from(rev), &delta_f);
-        } else {
-            ctx.push_hub
-                .publish_delta(clean_sec, skel_id, u64::from(rev), &delta_f);
-        }
+        let epoch_str = epoch.to_string();
         if wants_stream {
-            let bytes =
-                build_screen_x3rs_stream(section, rev, clicks, unk, client_skel, u64::from(rev));
             write_response(
                 &mut stream,
                 "200 OK",
                 "application/vnd.exact.x3rs+stream",
-                &[],
-                &bytes,
+                &[("X-Exact-Push-Epoch", epoch_str.as_str())],
+                &stream_bytes,
             );
         } else {
-            let bytes = build_screen_x3rs(section, rev, clicks, unk);
+            let bytes = build_screen_x3rs(clean_sec, rev, clicks, unk);
             write_response(
                 &mut stream,
                 "200 OK",
                 "application/vnd.exact.x3rs+bin",
-                &[],
+                &[("X-Exact-Push-Epoch", epoch_str.as_str())],
                 &bytes,
             );
         }
@@ -602,8 +628,7 @@ fn main() {
     let artifact_html = Arc::new(build_pendulum_artifact_html().into_bytes());
     let push_hub = PushHub::new();
     for sec in ["overview", "finance", "study"] {
-        let (skel_id, init_f, skel_f, _) = build_screen_x3rs_push_frames(sec, 1, 0, false, 1);
-        push_hub.publish_skeleton(sec, skel_id, 1, &init_f, &skel_f);
+        push_hub.attach_session(sec, compile_demo_screen_session(sec, false));
     }
     let ctx = Arc::new(AppContext {
         site_files,

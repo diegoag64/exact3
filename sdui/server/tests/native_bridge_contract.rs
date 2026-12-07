@@ -125,11 +125,13 @@ fn c_header_rust_ffi_and_swift_bridge_are_in_1_to_1_symbol_parity() {
 
     assert_eq!(
         header_syms.len(),
-        20,
-        "expected 20 exact_sdui_* C-ABI entry points"
+        26,
+        "expected 26 exact_sdui_* C-ABI entry points"
     );
     check_symbol_parity(&header_syms, &ffi_syms).expect("exact_sdui.h <-> ffi.rs");
     check_symbol_parity(&header_syms, &swift_syms).expect("exact_sdui.h <-> SduiBridge.swift");
+    assert!(header.contains("EXACT_SDUI_ERR_QUARANTINED = -6"));
+    assert!(swift.contains("errQuarantined: Int32 = -6"));
 }
 
 #[test]
@@ -155,12 +157,14 @@ fn kotlin_bridge_and_rust_jni_are_in_1_to_1_symbol_parity() {
 
     assert_eq!(
         kotlin_natives.len(),
-        20,
-        "expected 20 ExactSduiBridge JNI methods"
+        26,
+        "expected 26 ExactSduiBridge JNI methods"
     );
     check_symbol_parity(&kotlin_natives, &jni_exports).expect("ExactSduiBridge.kt <-> jni.rs");
     check_symbol_parity(&kotlin_natives, &java_natives)
         .expect("ExactSduiBridge.kt <-> ExactSduiBridge.java");
+    assert!(kt.contains("ERR_QUARANTINED: Int = -6"));
+    assert!(java.contains("ERR_QUARANTINED = -6"));
     assert!(example.contains("exact_sdui_host::android_sdui_jni!()"));
     assert!(cargo_toml.contains("name = \"sdui_android\""));
     assert!(cargo_toml.contains("crate-type = [\"cdylib\"]"));
@@ -280,23 +284,45 @@ fn native_tree_views_enforce_profile_split_ceilings_and_drive_sdui_demo() {
             "first_party",
             "sandboxed",
             "512",
+            "4096",
             "16",
             "component-island",
             "Profile mismatch refused",
             "copyArenaProjectedSceneBin",
             "decodePrj1",
+            "invokeServerAction",
+            "takeWidgetEvent",
+            "handleBridgeError",
+            "errorBanner",
         ] {
             assert!(
                 src.contains(required),
-                "{name} missing profile-split/ceiling/PRJ1 guard {required:?}"
+                "{name} missing profile-split/ceiling/PRJ1/action/error guard {required:?}"
+            );
+        }
+        // Reserved unrendered tags 10..=13 must NOT map to active tag names in PRJ1 decoders.
+        for forbidden in ["\"select\"", "\"tabs\"", "\"table\"", "\"each\""] {
+            assert!(
+                !src.contains(forbidden),
+                "{name} must refuse reserved unrendered tag {forbidden}"
             );
         }
     }
     assert!(swift_tree.contains("slider.isTracking"));
     assert!(swift_tree.contains("markedTextRange"));
     assert!(swift_tree.contains(".update(record:"));
+    assert!(swift_tree.contains("case \"column\", \"row\", \"card\", \"grid\":"));
+    assert!(swift_tree.contains("struct ChildKey"));
     assert!(android_tree.contains("trackingSliders"));
     assert!(android_tree.contains("et.hasFocus()"));
+    assert!(android_tree.contains("c.nodeIdx + \":\" + c.tag"));
+
+    // Verify single-source vocabulary alignment against exact_sdui_wire::vocab (`LLP 1222.000` D3).
+    assert_eq!(exact_sdui_wire::vocab::SANDBOXED_RENDERED_KINDS.len(), 14);
+    assert_eq!(exact_sdui_wire::vocab::CANONICAL_NUM_FMTS.len(), 10);
+    assert!(exact_sdui_wire::vocab::CANONICAL_NUM_FMTS
+        .iter()
+        .all(|(_, name)| *name != "EUR" && *name != "GBP"));
 
     let vec_swift = fs::read_to_string(root.join("apple/vectors/swift/VectorView.swift")).unwrap();
     assert!(vec_swift.contains("private var record: VectorRecord"));
@@ -306,15 +332,24 @@ fn native_tree_views_enforce_profile_split_ceilings_and_drive_sdui_demo() {
         fs::read_to_string(root.join("apps/sdui-demo/android/VectorChartView.java")).unwrap();
     assert!(vec_java.contains("cachedGradient"));
 
-    // Both native demos must mount ExactSduiTreeView with zero hardcoded Mortgage sliders or Quiz buttons.
+    // Both native demos must mount ExactSduiTreeView with live binary `/api/stream` push and zero hardcoded widgets.
     let ios_demo =
         fs::read_to_string(root.join("apps/sdui-demo/ios/SduiDemoViewController.swift")).unwrap();
     let android_demo =
         fs::read_to_string(root.join("apps/sdui-demo/android/SduiDemoMainActivity.java")).unwrap();
     assert!(ios_demo.contains("ExactSduiTreeView("));
+    assert!(ios_demo.contains("remotePushBegin"));
+    assert!(ios_demo.contains("remotePushFeed"));
+    assert!(ios_demo.contains("remoteResumeCursor"));
+    assert!(ios_demo.contains("X-Exact-Push-Epoch"));
     assert!(!ios_demo.contains("makeSlider("));
     assert!(!ios_demo.contains("Choose A"));
     assert!(android_demo.contains("new ExactSduiTreeView("));
+    assert!(android_demo.contains("remotePushBegin"));
+    assert!(android_demo.contains("remotePushFeed"));
+    assert!(android_demo.contains("remoteResumeCursor"));
+    assert!(android_demo.contains("X-Exact-Push-Epoch"));
+    assert!(android_demo.contains("Long.toUnsignedString"));
     assert!(!android_demo.contains("new SeekBar("));
     assert!(!android_demo.contains("Choose A"));
 }

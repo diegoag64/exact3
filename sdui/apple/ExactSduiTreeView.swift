@@ -160,22 +160,32 @@ private final class KpiCardView: UIStackView {
 
 /// Reusable, profile-split, keyed UIKit renderer for Exact SDUI `ProjectedScene` trees.
 public final class ExactSduiTreeView: UIView {
+  public static let maxNodesSandboxed = 512
+  public static let maxNodesFirstParty = 4096
   public static let maxNodes = 512
   public static let maxDepthSandboxed = 16
   public static let maxDepthFirstParty = 32
+
+  private struct ChildKey: Equatable {
+    let id: UInt16
+    let tag: String
+  }
 
   public let profile: ExactSduiProfile
   public let arenaId: UInt32
   private weak var bridge: ExactSduiSessionBridge?
 
   public var onServerAction: ((String, UIButton) -> Void)?
+  public var onWidgetEvent: ((String, String) -> Void)?
   public var onOpenArtifact: ((UInt16) -> Void)?
   public var onSceneUpdated: ((ExactSduiProjectedScene) -> Void)?
 
+  private let outerStack = UIStackView()
+  private let errorBanner = UILabel()
   private let rootStack = UIStackView()
   private var viewsByNode: [UInt16: UIView] = [:]
   private var tagsByNode: [UInt16: String] = [:]
-  private var childOrderByParent: [Int: [UInt16]] = [:]
+  private var childOrderByParent: [Int: [ChildKey]] = [:]
   private var islandBuilders: [String: () -> ExactSduiIslandHost] = [:]
   private var islandInstances: [String: ExactSduiIslandHost] = [:]
   private var buttonHandlers: [UInt16: (UIButton) -> Void] = [:]
@@ -185,20 +195,35 @@ public final class ExactSduiTreeView: UIView {
   private var currentSkeletonId: String = ""
   private var lastRevision: UInt32 = 0
 
+  private var profileMaxNodes: Int {
+    profile == .sandboxed ? Self.maxNodesSandboxed : Self.maxNodesFirstParty
+  }
+
   public init(profile: ExactSduiProfile, bridge: ExactSduiSessionBridge, arenaId: UInt32) {
     self.profile = profile
     self.bridge = bridge
     self.arenaId = arenaId
     super.init(frame: .zero)
+    outerStack.axis = .vertical
+    outerStack.spacing = 8
+    outerStack.translatesAutoresizingMaskIntoConstraints = false
+
+    errorBanner.numberOfLines = 0
+    errorBanner.font = .preferredFont(forTextStyle: .footnote)
+    errorBanner.textColor = .systemRed
+    errorBanner.isHidden = true
+
     rootStack.axis = .vertical
     rootStack.spacing = 10
-    rootStack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(rootStack)
+
+    outerStack.addArrangedSubview(errorBanner)
+    outerStack.addArrangedSubview(rootStack)
+    addSubview(outerStack)
     NSLayoutConstraint.activate([
-      rootStack.topAnchor.constraint(equalTo: topAnchor),
-      rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
-      rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
-      rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+      outerStack.topAnchor.constraint(equalTo: topAnchor),
+      outerStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+      outerStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+      outerStack.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
   }
 
@@ -259,8 +284,8 @@ public final class ExactSduiTreeView: UIView {
       showFallback("Profile mismatch refused: expected \(profile.rawValue), got \(scene.profile).")
       return false
     }
-    guard scene.nodes.count <= Self.maxNodes else {
-      showFallback("Node budget exceeded (\(scene.nodes.count) > \(Self.maxNodes)).")
+    guard scene.nodes.count <= profileMaxNodes else {
+      showFallback("Node budget exceeded (\(scene.nodes.count) > \(profileMaxNodes)).")
       return false
     }
     guard !currentSkeletonId.isEmpty, scene.skeletonId == currentSkeletonId else {
@@ -310,25 +335,26 @@ public final class ExactSduiTreeView: UIView {
         v.removeFromSuperview()
       }
       tagsByNode.removeValue(forKey: oldId)
+      childOrderByParent.removeValue(forKey: Int(oldId))
       buttonHandlers.removeValue(forKey: oldId)
       sliderHandlers.removeValue(forKey: oldId)
       switchHandlers.removeValue(forKey: oldId)
       inputHandlers.removeValue(forKey: oldId)
     }
 
-    var childrenByParent: [Int: [UInt16]] = [:]
+    var childrenByParent: [Int: [ChildKey]] = [:]
     for node in scene.nodes {
       let view = obtainView(for: node)
       updateView(view, with: node)
       let pKey = node.parentIdx.map { Int($0) } ?? -1
-      childrenByParent[pKey, default: []].append(node.nodeIdx)
+      childrenByParent[pKey, default: []].append(ChildKey(id: node.nodeIdx, tag: node.tag))
     }
 
-    reconcileChildren(parentKey: -1, container: rootStack, childIds: childrenByParent[-1] ?? [])
+    reconcileChildren(parentKey: -1, container: rootStack, children: childrenByParent[-1] ?? [])
     for node in scene.nodes {
       let kids = childrenByParent[Int(node.nodeIdx)] ?? []
       if let container = childContainer(for: node) {
-        reconcileChildren(parentKey: Int(node.nodeIdx), container: container, childIds: kids)
+        reconcileChildren(parentKey: Int(node.nodeIdx), container: container, children: kids)
       }
     }
     onSceneUpdated?(scene)
@@ -339,8 +365,8 @@ public final class ExactSduiTreeView: UIView {
     guard scene.profile == profile.rawValue else {
       return "Profile mismatch refused: expected \(profile.rawValue), got \(scene.profile)."
     }
-    guard scene.nodes.count <= Self.maxNodes else {
-      return "Node budget exceeded (\(scene.nodes.count) > \(Self.maxNodes))."
+    guard scene.nodes.count <= profileMaxNodes else {
+      return "Node budget exceeded (\(scene.nodes.count) > \(profileMaxNodes))."
     }
     let maxDepth = profile == .sandboxed ? Self.maxDepthSandboxed : Self.maxDepthFirstParty
     var byIdx: [UInt16: ExactSduiProjectedNode] = [:]
@@ -367,8 +393,30 @@ public final class ExactSduiTreeView: UIView {
     return nil
   }
 
+  private func showErrorBanner(_ message: String) {
+    errorBanner.text = message
+    errorBanner.isHidden = false
+  }
+
+  private func clearErrorBanner() {
+    if !errorBanner.isHidden {
+      errorBanner.text = nil
+      errorBanner.isHidden = true
+    }
+  }
+
+  private func handleBridgeError(_ rc: Int32, context: String) {
+    if rc == ExactSduiSessionBridge.errQuarantined {
+      showFallback("Widget quarantined after repeated faults (rc=\(rc)).")
+      return
+    }
+    showErrorBanner("\(context) (rc=\(rc)).")
+    refreshFromBridge()
+  }
+
   private func showFallback(_ message: String) {
     lastRevision = 0
+    clearErrorBanner()
     for sub in rootStack.arrangedSubviews {
       rootStack.removeArrangedSubview(sub)
       sub.removeFromSuperview()
@@ -384,24 +432,32 @@ public final class ExactSduiTreeView: UIView {
     rootStack.addArrangedSubview(lbl)
   }
 
+  /// Only explicit wire containers (`column`, `row`, `card`, `grid`) and `component-island`
+  /// slots accept projected children; compound leaf `UIStackView` subclasses (`SwitchRowView`,
+  /// `KpiCardView`) must never be stripped by child reconciliation (`LLP 1222.002` D1).
   private func childContainer(for node: ExactSduiProjectedNode) -> UIStackView? {
     if node.tag == "component-island", let isl = node.island {
       return islandInstances["\(isl.component):\(isl.slot)"]?.slotContainer
     }
-    return viewsByNode[node.nodeIdx] as? UIStackView
+    switch node.tag {
+    case "column", "row", "card", "grid":
+      return viewsByNode[node.nodeIdx] as? UIStackView
+    default:
+      return nil
+    }
   }
 
-  private func reconcileChildren(parentKey: Int, container: UIStackView, childIds: [UInt16]) {
-    if childOrderByParent[parentKey] == childIds {
+  private func reconcileChildren(parentKey: Int, container: UIStackView, children: [ChildKey]) {
+    if childOrderByParent[parentKey] == children {
       return
     }
-    childOrderByParent[parentKey] = childIds
+    childOrderByParent[parentKey] = children
     for sub in container.arrangedSubviews {
       container.removeArrangedSubview(sub)
       sub.removeFromSuperview()
     }
-    for cid in childIds {
-      if let v = viewsByNode[cid] {
+    for child in children {
+      if let v = viewsByNode[child.id] {
         container.addArrangedSubview(v)
       }
     }
@@ -413,6 +469,8 @@ public final class ExactSduiTreeView: UIView {
     }
     if let old = viewsByNode.removeValue(forKey: node.nodeIdx) {
       old.removeFromSuperview()
+      // Replacing a view (including container kind swap) must force child reconciliation (`LLP 1222.002` D1).
+      childOrderByParent.removeValue(forKey: Int(node.nodeIdx))
     }
     let idx = node.nodeIdx
     let view: UIView
@@ -552,16 +610,35 @@ public final class ExactSduiTreeView: UIView {
         }
         applyButtonStyle(styleWord, to: btn)
         let idx = node.nodeIdx
-        if profile == .firstParty, node.action?.kind == "server", let actName = node.action?.name {
+        if profile == .firstParty, node.action?.kind == "server" {
           buttonHandlers[idx] = { [weak self] sender in
-            self?.onServerAction?(actName, sender)
+            guard let self, let bridge = self.bridge else { return }
+            let (rc, verified) = bridge.invokeServerAction(
+              arenaId: self.arenaId, nodeIndex: UInt32(idx)
+            )
+            if rc == ExactSduiSessionBridge.ok, let verified {
+              self.clearErrorBanner()
+              self.onServerAction?(verified.name, sender)
+            } else {
+              self.handleBridgeError(rc, context: "Server action refused")
+            }
           }
         } else if profile == .sandboxed {
           buttonHandlers[idx] = { [weak self] _ in
             guard let self, let bridge = self.bridge else { return }
-            _ = bridge.pressWidgetNode(
-              arenaId: self.arenaId, nodeIndex: UInt32(idx), userGesture: true)
-            self.refreshFromBridge()
+            let rc = bridge.pressWidgetNode(
+              arenaId: self.arenaId, nodeIndex: UInt32(idx), userGesture: true
+            )
+            if rc == ExactSduiSessionBridge.ok {
+              self.clearErrorBanner()
+              let (evRc, ev) = bridge.takeWidgetEvent(arenaId: self.arenaId)
+              if evRc == ExactSduiSessionBridge.ok, let ev {
+                self.onWidgetEvent?(ev.action, ev.payloadJson)
+              }
+              self.refreshFromBridge()
+            } else {
+              self.handleBridgeError(rc, context: "Widget action refused")
+            }
           }
         }
       }
@@ -581,8 +658,13 @@ public final class ExactSduiTreeView: UIView {
             guard let self, let bridge = self.bridge else { return }
             var v = Double(raw)
             if step > 0 { v = (v / step).rounded() * step }
-            _ = bridge.setWidgetNumberCell(arenaId: self.arenaId, cellIndex: cell, value: v)
-            self.refreshFromBridge()
+            let rc = bridge.setWidgetNumberCell(arenaId: self.arenaId, cellIndex: cell, value: v)
+            if rc == ExactSduiSessionBridge.ok {
+              self.clearErrorBanner()
+              self.refreshFromBridge()
+            } else {
+              self.handleBridgeError(rc, context: "Slider update refused")
+            }
           }
         }
       }
@@ -595,8 +677,13 @@ public final class ExactSduiTreeView: UIView {
         if let cell = node.boundCell, profile == .sandboxed {
           switchHandlers[node.nodeIdx] = { [weak self] on in
             guard let self, let bridge = self.bridge else { return }
-            _ = bridge.setWidgetBoolCell(arenaId: self.arenaId, cellIndex: cell, value: on)
-            self.refreshFromBridge()
+            let rc = bridge.setWidgetBoolCell(arenaId: self.arenaId, cellIndex: cell, value: on)
+            if rc == ExactSduiSessionBridge.ok {
+              self.clearErrorBanner()
+              self.refreshFromBridge()
+            } else {
+              self.handleBridgeError(rc, context: "Switch update refused")
+            }
           }
         }
       }
@@ -610,8 +697,13 @@ public final class ExactSduiTreeView: UIView {
         if let cell = node.boundCell, profile == .sandboxed {
           inputHandlers[node.nodeIdx] = { [weak self] txt in
             guard let self, let bridge = self.bridge else { return }
-            _ = bridge.setWidgetStringCell(arenaId: self.arenaId, cellIndex: cell, value: txt)
-            self.refreshFromBridge()
+            let rc = bridge.setWidgetStringCell(arenaId: self.arenaId, cellIndex: cell, value: txt)
+            if rc == ExactSduiSessionBridge.ok {
+              self.clearErrorBanner()
+              self.refreshFromBridge()
+            } else {
+              self.handleBridgeError(rc, context: "Input update refused")
+            }
           }
         }
       }
@@ -807,10 +899,7 @@ public final class ExactSduiTreeView: UIView {
       case 7: return "slider"
       case 8: return "switch"
       case 9: return "input"
-      case 10: return "select"
-      case 11: return "tabs"
-      case 12: return "table"
-      case 13: return "each"
+      case 10, 11, 12, 13: return nil
       case 14: return "chart"
       case 15: return "math"
       case 16: return "diagram"
@@ -821,11 +910,13 @@ public final class ExactSduiTreeView: UIView {
       }
     }
 
+    let decodeMaxNodes =
+      profileStr == "sandboxed" ? Self.maxNodesSandboxed : Self.maxNodesFirstParty
     guard let arenaId = u32(),
       let skelId = u64(),
       let revision = u32(),
       let count = u16(),
-      Int(count) <= Self.maxNodes
+      Int(count) <= decodeMaxNodes
     else { return nil }
 
     var nodes: [ExactSduiProjectedNode] = []

@@ -212,6 +212,36 @@ pub fn build_screen_x3rs_stream(
     base.encode_stream_with_delta(delta.as_deref())
 }
 
+/// Build a fresh [`ScreenSession`] for `section` suitable for single-owner channel management
+/// inside [`crate::PushHub`] (`LLP 1222.001` D2, D4).
+pub fn compile_demo_screen_session(section: &str, include_unknown: bool) -> ScreenSession {
+    let clean_section = match section {
+        "finance" => "finance",
+        "study" => "study",
+        _ => "overview",
+    };
+    ScreenSession::new(compile_demo_screen(clean_section, 1, 0, include_unknown))
+}
+
+/// Build the exact `(summary, island_status)` slot update values for a demo feed revision.
+pub fn demo_screen_slot_updates(
+    section: &str,
+    revision: u32,
+    server_clicks: u32,
+) -> (String, String) {
+    let clean_section = match section {
+        "finance" => "finance",
+        "study" => "study",
+        _ => "overview",
+    };
+    let summary_text = format!(
+        "Section: {clean_section} | Server revision: v{revision} | Server action clicks: {server_clicks}"
+    );
+    let island_note =
+        format!("Server slot updated -> rev v{revision} ({clean_section}, clicks={server_clicks})");
+    (summary_text, island_note)
+}
+
 /// Build the raw `(skeleton_id, init_frame, skeleton_frame, delta_frame)` components for
 /// persistent binary `X3RS` push distribution via [`crate::PushHub`] (`LLP 1220.000` D2).
 pub fn build_screen_x3rs_push_frames(

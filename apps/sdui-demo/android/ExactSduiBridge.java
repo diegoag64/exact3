@@ -17,6 +17,14 @@ import java.util.Collections;
 import java.util.UUID;
 
 public final class ExactSduiBridge implements AutoCloseable {
+    public static final int OK = 0;
+    public static final int ERR_INVALID_ARG = -1;
+    public static final int ERR_PROFILE_MISMATCH = -2;
+    public static final int ERR_BUDGET_EXCEEDED = -3;
+    public static final int ERR_INVALID_DATA = -4;
+    public static final int ERR_BUFFER_TOO_SMALL = -5;
+    public static final int ERR_QUARANTINED = -6;
+
     private static final String ARTIFACT_CSP =
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
             + "img-src 'none'; font-src data:; connect-src 'none'; frame-src 'none'; "
@@ -47,6 +55,10 @@ public final class ExactSduiBridge implements AutoCloseable {
         return nativeMountX3wdWidget(handle, arenaId, messageId, widgetHash, frame, fallback);
     }
 
+    public int unmountArena(int arenaId) {
+        return nativeUnmountArena(handle, arenaId);
+    }
+
     public int setWidgetNumberCell(int arenaId, int cellIdx, double value) {
         return nativeSetNumberCell(handle, arenaId, cellIdx, value);
     }
@@ -63,12 +75,32 @@ public final class ExactSduiBridge implements AutoCloseable {
         return nativePressNode(handle, arenaId, nodeIdx, userGesture);
     }
 
+    public byte[] takeWidgetEventFramed(int arenaId) {
+        return nativeTakeWidgetEvent(handle, arenaId);
+    }
+
     public int deliverRemoteFrame(int arenaId, long streamId, byte[] frame) {
         return nativeDeliverX3rsFrame(handle, arenaId, streamId, frame);
     }
 
     public int deliverRemoteStream(int arenaId, long streamId, byte[] stream) {
         return nativeDeliverX3rsStream(handle, arenaId, streamId, stream);
+    }
+
+    public int remotePushBegin(int arenaId, long streamId, long epoch) {
+        return nativeRemotePushBegin(handle, arenaId, streamId, epoch);
+    }
+
+    public int remotePushFeed(int arenaId, long streamId, byte[] chunk, int[] outCounts) {
+        return nativeRemotePushFeed(handle, arenaId, streamId, chunk, outCounts);
+    }
+
+    public int remoteResumeCursor(int arenaId, long[] outCursor) {
+        return nativeRemoteResumeCursor(handle, arenaId, outCursor);
+    }
+
+    public byte[] invokeServerActionFramed(int arenaId, int nodeIdx) {
+        return nativeInvokeServerAction(handle, arenaId, nodeIdx);
     }
 
     public int setRemoteIslandNumber(
@@ -195,6 +227,7 @@ public final class ExactSduiBridge implements AutoCloseable {
     public static native int nativeMountX3wdWidget(
         long handle, int arenaId, long messageId, long widgetHash, byte[] frame, String fallback
     );
+    public static native int nativeUnmountArena(long handle, int arenaId);
     public static native int nativeSetNumberCell(
         long handle, int arenaId, int cellIdx, double value
     );
@@ -207,12 +240,23 @@ public final class ExactSduiBridge implements AutoCloseable {
     public static native int nativePressNode(
         long handle, int arenaId, int nodeIdx, boolean userGesture
     );
+    public static native byte[] nativeTakeWidgetEvent(long handle, int arenaId);
     public static native int nativeDeliverX3rsFrame(
         long handle, int arenaId, long streamId, byte[] frame
     );
     public static native int nativeDeliverX3rsStream(
         long handle, int arenaId, long streamId, byte[] stream
     );
+    public static native int nativeRemotePushBegin(
+        long handle, int arenaId, long streamId, long epoch
+    );
+    public static native int nativeRemotePushFeed(
+        long handle, int arenaId, long streamId, byte[] chunk, int[] outCounts
+    );
+    public static native int nativeRemoteResumeCursor(
+        long handle, int arenaId, long[] outCursor
+    );
+    public static native byte[] nativeInvokeServerAction(long handle, int arenaId, int nodeIdx);
     public static native int nativeSetRemoteIslandNumber(
         long handle, int arenaId, String component, String slot, String key, double value
     );

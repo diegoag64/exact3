@@ -25,7 +25,8 @@ use crate::expr_parser::{parse_formula, parse_interp, ParseCtx};
 use crate::math::compile_tex_to_wire;
 use exact_engine_wire::DecodeBudget;
 use exact_sdui_wire::{
-    compute_skeleton_id, decode_x3wd, encode_frame, AssignOp, CalcDef, CellDef, FormulaExpr, Frame,
+    compute_skeleton_id, decode_x3wd, is_reserved_unrendered_kind_name,
+    node_kind_from_rendered_name, try_encode_frame, AssignOp, CalcDef, CellDef, FormulaExpr, Frame,
     NodeAction, NodeAttr, NodeKind, Profile, ScalarValue, SeriesDef, StaticTable, StylePresetTable,
     WidgetCellGraph, WireError, WireNode,
 };
@@ -178,14 +179,24 @@ impl JsonlCompiler {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
-                let bytes = encode_frame(
+                let bytes = try_encode_frame(
                     Profile::Sandboxed,
                     &Frame::Init {
                         id: self.id.clone(),
                         title: self.title.clone(),
                         envelope_digest: 0,
                     },
-                );
+                )
+                .map_err(|e| {
+                    JsonlDiagnostic::new(
+                        line_no,
+                        op,
+                        "title",
+                        "BUDGET_EXCEEDED",
+                        format!("init frame exceeded wire limits: {e:?}"),
+                        Some("keep id <= 64 B and title <= 256 B UTF-8".into()),
+                    )
+                })?;
                 Ok(vec![StreamFrame {
                     bytes,
                     degraded_calcs: self.degraded_calcs,
@@ -291,14 +302,24 @@ impl JsonlCompiler {
                     )
                 })?;
                 let row: Vec<ScalarValue> = vals.iter().map(json_to_scalar).collect();
-                self.tables[usize::from(tbl_idx)].rows.push(row.clone());
-                let bytes = encode_frame(
+                let bytes = try_encode_frame(
                     Profile::Sandboxed,
                     &Frame::AppendRow {
                         table_idx: tbl_idx,
-                        values: row,
+                        values: row.clone(),
                     },
-                );
+                )
+                .map_err(|e| {
+                    JsonlDiagnostic::new(
+                        line_no,
+                        op,
+                        "vals",
+                        "BUDGET_EXCEEDED",
+                        format!("row exceeded wire limits: {e:?}"),
+                        Some("keep <= 16 values and each string <= 1,024 B UTF-8".into()),
+                    )
+                })?;
+                self.tables[usize::from(tbl_idx)].rows.push(row);
                 Ok(vec![StreamFrame {
                     bytes,
                     degraded_calcs: self.degraded_calcs,
@@ -358,13 +379,23 @@ impl JsonlCompiler {
             }
             "node" => {
                 let node = self.compile_node(line_no, obj)?;
+                let bytes = try_encode_frame(Profile::Sandboxed, &Frame::AppendNode(node.clone()))
+                    .map_err(|e| {
+                        JsonlDiagnostic::new(
+                            line_no,
+                            op,
+                            "",
+                            "BUDGET_EXCEEDED",
+                            format!("node exceeded wire limits: {e:?}"),
+                            None,
+                        )
+                    })?;
                 let node_id = obj.get("id").and_then(Value::as_str).unwrap_or("");
                 let idx = self.nodes.len() as u16;
                 if !node_id.is_empty() {
                     self.node_index.insert(node_id.to_owned(), idx);
                 }
-                self.nodes.push(node.clone());
-                let bytes = encode_frame(Profile::Sandboxed, &Frame::AppendNode(node));
+                self.nodes.push(node);
                 Ok(vec![StreamFrame {
                     bytes,
                     degraded_calcs: self.degraded_calcs,
@@ -372,8 +403,19 @@ impl JsonlCompiler {
             }
             "patch" => self.apply_patch(line_no, obj),
             "done" => {
+                if self.id.is_empty() {
+                    return Err(JsonlDiagnostic::new(
+                        line_no,
+                        op,
+                        "op",
+                        "MISSING_INIT",
+                        "cannot finalize widget before an 'init' op",
+                        Some("emit {\"op\":\"init\",\"id\":\"...\",\"title\":\"...\"} before \"done\"".into()),
+                    ));
+                }
+                let (skel_bytes, done_bytes) = self.seal_and_validate_skeleton(line_no, "done")?;
+                // Latch `self.done = true` ONLY after decode_x3wd + WidgetCellGraph::build succeed (`P13`).
                 self.done = true;
-                let (skel_bytes, done_bytes) = self.seal_current_skeleton();
                 Ok(vec![
                     StreamFrame {
                         bytes: skel_bytes,
@@ -399,7 +441,44 @@ impl JsonlCompiler {
         Ok((frames, compiler.degraded_calcs()))
     }
 
-    fn seal_current_skeleton(&self) -> (Vec<u8>, Vec<u8>) {
+    fn seal_and_validate_skeleton(
+        &self,
+        line_no: usize,
+        op: &'static str,
+    ) -> Result<(Vec<u8>, Vec<u8>), JsonlDiagnostic> {
+        WidgetCellGraph::build(
+            self.cells.clone(),
+            self.tables.clone(),
+            self.calcs.clone(),
+            self.series.clone(),
+        )
+        .map_err(|e| match e {
+            WireError::CyclicFormula => JsonlDiagnostic::new(
+                line_no,
+                op,
+                "calcs",
+                "CYCLE_DETECTED",
+                format!("{op} introduced a cyclic or forward calc dependency"),
+                Some("ensure each calc only references earlier calcs or cells".into()),
+            ),
+            WireError::BudgetExceeded | WireError::NestedTableScan => JsonlDiagnostic::new(
+                line_no,
+                op,
+                "",
+                "BUDGET_EXCEEDED",
+                format!("{op} exceeded widget cell graph budget: {e:?}"),
+                None,
+            ),
+            other => JsonlDiagnostic::new(
+                line_no,
+                op,
+                "",
+                "GRAPH_INVALID",
+                format!("{op} failed WidgetCellGraph validation: {other:?}"),
+                None,
+            ),
+        })?;
+
         let style_ir = self.style_presets.encode();
         let provisional = Frame::Skeleton {
             skeleton_id: 0,
@@ -411,7 +490,22 @@ impl JsonlCompiler {
             nodes: self.nodes.clone(),
             style_ir: style_ir.clone(),
         };
-        let raw = encode_frame(Profile::Sandboxed, &provisional);
+        let map_enc = |e: WireError| {
+            let code = match e {
+                WireError::BudgetExceeded => "BUDGET_EXCEEDED",
+                WireError::NonTextStringSink => "NON_TEXT_SINK",
+                _ => "WIRE_ENCODE",
+            };
+            JsonlDiagnostic::new(
+                line_no,
+                op,
+                "",
+                code,
+                format!("failed checked X3WD encoding: {e:?}"),
+                None,
+            )
+        };
+        let raw = try_encode_frame(Profile::Sandboxed, &provisional).map_err(map_enc)?;
         let skeleton_id = compute_skeleton_id(&raw);
         let sealed = Frame::Skeleton {
             skeleton_id,
@@ -421,11 +515,38 @@ impl JsonlCompiler {
             calcs: self.calcs.clone(),
             series: self.series.clone(),
             nodes: self.nodes.clone(),
-            style_ir,
+            style_ir: style_ir.clone(),
         };
-        let skel_bytes = encode_frame(Profile::Sandboxed, &sealed);
-        let done_bytes = encode_frame(Profile::Sandboxed, &Frame::Done { skeleton_id });
-        (skel_bytes, done_bytes)
+        let skel_bytes = try_encode_frame(Profile::Sandboxed, &sealed).map_err(map_enc)?;
+        let done_bytes =
+            try_encode_frame(Profile::Sandboxed, &Frame::Done { skeleton_id }).map_err(map_enc)?;
+        let mut budget = DecodeBudget::sandboxed_widget().track();
+        decode_x3wd(&skel_bytes, &mut budget).map_err(|e| {
+            let code = match e {
+                WireError::BudgetExceeded => "BUDGET_EXCEEDED",
+                WireError::NonTextStringSink => "NON_TEXT_SINK",
+                _ => "WIRE_DECODE",
+            };
+            JsonlDiagnostic::new(
+                line_no,
+                op,
+                "",
+                code,
+                format!("sealed skeleton failed decode_x3wd: {e:?}"),
+                None,
+            )
+        })?;
+        StylePresetTable::decode(&style_ir).map_err(|e| {
+            JsonlDiagnostic::new(
+                line_no,
+                op,
+                "style",
+                "UNKNOWN_STYLE",
+                format!("sealed SPT1 style table invalid: {e:?}"),
+                None,
+            )
+        })?;
+        Ok((skel_bytes, done_bytes))
     }
 
     /// Copy-on-write compiler-only `"patch"` op (`LLP 1219.000` D4): stages all edits on a clone,
@@ -678,59 +799,9 @@ impl JsonlCompiler {
             }
         }
 
-        // Re-validate graph acyclicity & bounds BEFORE mutating `self`.
-        WidgetCellGraph::build(
-            staged.cells.clone(),
-            staged.tables.clone(),
-            staged.calcs.clone(),
-            staged.series.clone(),
-        )
-        .map_err(|e| match e {
-            WireError::CyclicFormula => JsonlDiagnostic::new(
-                line_no,
-                "patch",
-                "calcs",
-                "CYCLE_DETECTED",
-                "patch introduced a cyclic or forward calc dependency",
-                Some("ensure each calc only references earlier calcs or cells".into()),
-            ),
-            WireError::BudgetExceeded | WireError::NestedTableScan => JsonlDiagnostic::new(
-                line_no,
-                "patch",
-                "",
-                "BUDGET_EXCEEDED",
-                format!("patch exceeded widget cell graph budget: {e:?}"),
-                None,
-            ),
-            other => JsonlDiagnostic::new(
-                line_no,
-                "patch",
-                "",
-                "GRAPH_INVALID",
-                format!("patch failed WidgetCellGraph validation: {other:?}"),
-                None,
-            ),
-        })?;
-
         staged.version = staged.version.saturating_add(1);
         staged.done = true;
-        let (skel_bytes, done_bytes) = staged.seal_current_skeleton();
-        let mut budget = DecodeBudget::sandboxed_widget().track();
-        decode_x3wd(&skel_bytes, &mut budget).map_err(|e| {
-            let code = match e {
-                WireError::BudgetExceeded => "BUDGET_EXCEEDED",
-                WireError::NonTextStringSink => "NON_TEXT_SINK",
-                _ => "WIRE_DECODE",
-            };
-            JsonlDiagnostic::new(
-                line_no,
-                "patch",
-                "",
-                code,
-                format!("patched skeleton failed decode_x3wd: {e:?}"),
-                None,
-            )
-        })?;
+        let (skel_bytes, done_bytes) = staged.seal_and_validate_skeleton(line_no, "patch")?;
 
         *self = staged;
         Ok(vec![
@@ -781,38 +852,32 @@ impl JsonlCompiler {
                 Some("e.g. \"kind\": \"text\"".into()),
             )
         })?;
-        let kind = match kind_str {
-            "column" => NodeKind::Column,
-            "row" => NodeKind::Row,
-            "card" => NodeKind::Card,
-            "grid" => NodeKind::Grid,
-            "text" => NodeKind::Text,
-            "kpi" => NodeKind::Kpi,
-            "button" => NodeKind::Button,
-            "slider" => NodeKind::Slider,
-            "switch" => NodeKind::Switch,
-            "input" => NodeKind::Input,
-            "select" => NodeKind::Select,
-            "tabs" => NodeKind::Tabs,
-            "table" | "data-table" => NodeKind::TableView,
-            "each" => NodeKind::Each,
-            "chart" => NodeKind::Chart,
-            "math" => NodeKind::Math,
-            "diagram" => NodeKind::Diagram,
-            "preview-card" => NodeKind::PreviewCard,
-            other => {
-                return Err(JsonlDiagnostic::new(
-                    line_no,
-                    op,
-                    "kind",
-                    "UNKNOWN_KIND",
-                    format!("unsupported node kind '{other}'"),
-                    format_did_you_mean(suggest_closest(
-                        other,
-                        CANONICAL_NODE_KINDS.iter().copied(),
-                    )),
-                ));
-            }
+        let kind = if let Some(k) = node_kind_from_rendered_name(kind_str) {
+            k
+        } else if is_reserved_unrendered_kind_name(kind_str) {
+            return Err(JsonlDiagnostic::new(
+                line_no,
+                op,
+                "kind",
+                "UNSUPPORTED_NODE_KIND",
+                format!("node kind '{kind_str}' is reserved and not rendered across all hosts"),
+                Some(
+                    "use rendered kinds: column|row|card|grid|text|kpi|button|slider|switch|input|chart|math|diagram|preview-card"
+                        .into(),
+                ),
+            ));
+        } else {
+            return Err(JsonlDiagnostic::new(
+                line_no,
+                op,
+                "kind",
+                "UNKNOWN_KIND",
+                format!("unsupported node kind '{kind_str}'"),
+                format_did_you_mean(suggest_closest(
+                    kind_str,
+                    CANONICAL_NODE_KINDS.iter().copied(),
+                )),
+            ));
         };
 
         let style_rule = if let Some(style_val) = obj.get("style") {

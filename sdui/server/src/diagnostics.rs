@@ -7,8 +7,10 @@ use crate::jsonl::JsonlCompiler;
 use exact_engine_wire::DecodeBudget;
 use exact_sdui_wire::{
     decode_x3wd, FormulaExpr, Frame, NodeAttr, NumFmt, ScalarValue, StylePreset, StylePresetTable,
-    WidgetCellGraph, WireError, ALIGN_NAMES, EMPHASIS_NAMES, MAX_CALCS, MAX_CELLS, MAX_SERIES,
-    MAX_STYLE_PRESETS, MAX_TABLES, SPACING_NAMES, STYLE_FIELD_NAMES, SURFACE_NAMES, TONE_NAMES,
+    WidgetCellGraph, WireError, ALIGN_NAMES, CANONICAL_CHART_MARKS as WIRE_CHART_MARKS,
+    CANONICAL_NUM_FMT_NAMES, CANONICAL_WIDGET_NODE_KIND_NAMES, EMPHASIS_NAMES, MAX_CALCS,
+    MAX_CELLS, MAX_SERIES, MAX_STYLE_PRESETS, MAX_TABLES, SPACING_NAMES, STYLE_FIELD_NAMES,
+    SURFACE_NAMES, TONE_NAMES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -18,34 +20,14 @@ pub const CANONICAL_OPS: &[&str] = &[
     "init", "cell", "table", "row", "calc", "series", "node", "patch", "done",
 ];
 
-pub const CANONICAL_NODE_KINDS: &[&str] = &[
-    "column",
-    "row",
-    "card",
-    "grid",
-    "text",
-    "kpi",
-    "button",
-    "slider",
-    "switch",
-    "input",
-    "select",
-    "tabs",
-    "table",
-    "data-table",
-    "each",
-    "chart",
-    "math",
-    "diagram",
-    "preview-card",
-];
+/// Derived directly from `exact_sdui_wire::vocab` (`P15`, `LLP 1222.002` D1).
+pub const CANONICAL_NODE_KINDS: &[&str] = CANONICAL_WIDGET_NODE_KIND_NAMES;
 
-pub const CANONICAL_NUM_FMTS: &[&str] = &[
-    "plain", "int", "fixed1", "fixed2", "USD", "EUR", "GBP", "percent0", "percent1", "percent2",
-    "compact",
-];
+/// Derived directly from `exact_sdui_wire::vocab` (all 10 `NumFmt::from_name` variants; `EUR`/`GBP` removed).
+pub const CANONICAL_NUM_FMTS: &[&str] = CANONICAL_NUM_FMT_NAMES;
 
-pub const CANONICAL_CHART_MARKS: &[&str] = &["line", "bar", "area", "scatter", "pie", "sparkline"];
+/// Derived directly from `exact_sdui_wire::vocab`.
+pub const CANONICAL_CHART_MARKS: &[&str] = WIRE_CHART_MARKS;
 
 pub const CANONICAL_CELL_KINDS: &[&str] = &["number", "bool", "boolean", "string"];
 
@@ -420,25 +402,80 @@ pub fn dry_run_widget(jsonl: &str) -> DryRunReport {
     };
 
     let mut preview_texts = Vec::new();
-    for node in &nodes {
-        let mut visible = true;
-        for attr in &node.attrs {
-            if let NodeAttr::Visibility(expr) = attr {
-                if let Ok(v) = graph.eval(expr) {
-                    visible = v.as_bool();
+    let mut visible_flags = Vec::with_capacity(nodes.len());
+    for (idx, node) in nodes.iter().enumerate() {
+        let parent_visible = if node.parent == u16::MAX {
+            true
+        } else {
+            visible_flags
+                .get(usize::from(node.parent))
+                .copied()
+                .unwrap_or(false)
+        };
+        let mut own_visible = true;
+        if parent_visible {
+            for attr in &node.attrs {
+                if let NodeAttr::Visibility(expr) = attr {
+                    match graph.eval(expr) {
+                        Ok(v) => own_visible = v.as_bool(),
+                        Err(e) => {
+                            diagnostics.push(JsonlDiagnostic::new(
+                                compiler.line_no(),
+                                "done",
+                                "when",
+                                "EVAL_ERROR",
+                                format!("node #{idx} visibility expression failed: {e:?}"),
+                                None,
+                            ));
+                            return DryRunReport {
+                                ok: false,
+                                skeleton_id: Some(skeleton_id),
+                                wire_bytes: wire.len(),
+                                degraded_calcs: compiler.degraded_calcs(),
+                                node_count,
+                                cell_count,
+                                preview_texts,
+                                diagnostics,
+                            };
+                        }
+                    }
                 }
             }
         }
+        let visible = parent_visible && own_visible;
+        visible_flags.push(visible);
         if !visible {
             continue;
         }
         for attr in &node.attrs {
             if let NodeAttr::TextSink { sink, expr } = attr {
                 if *sink <= 2 {
-                    if let Ok(v) = graph.eval(expr) {
-                        let s = v.to_display();
-                        if !s.is_empty() {
-                            preview_texts.push(s);
+                    match graph.eval(expr) {
+                        Ok(v) => {
+                            let s = v.to_display();
+                            if !s.is_empty() {
+                                preview_texts.push(s);
+                            }
+                        }
+                        Err(e) => {
+                            diagnostics.push(JsonlDiagnostic::new(
+                                compiler.line_no(),
+                                "done",
+                                "text",
+                                "EVAL_ERROR",
+                                format!("node #{idx} text expression failed: {e:?}"),
+                                None,
+                            ));
+                            return DryRunReport {
+                                ok: false,
+                                skeleton_id: Some(skeleton_id),
+                                wire_bytes: wire.len(),
+                                degraded_calcs: compiler.degraded_calcs(),
+                                node_count,
+                                cell_count,
+                                preview_texts,
+                                diagnostics,
+                            };
                         }
                     }
                 }
