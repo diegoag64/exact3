@@ -1404,7 +1404,6 @@ impl Session {
             }
         }
 
-        #[cfg(not(exact_core_product))]
         crate::gestures::encode_gesture_tail(
             &mut buf,
             whole,
@@ -1413,17 +1412,7 @@ impl Session {
             removed_gestures,
             &mut self.gesture_nodes,
             &mut self.prev_gesture_styles,
-            kernel,
-        );
-        #[cfg(exact_core_product)]
-        crate::gestures::encode_gesture_tail(
-            &mut buf,
-            whole,
-            removed,
-            gesture_updates,
-            removed_gestures,
-            &mut self.gesture_nodes,
-            &mut self.prev_gesture_styles,
+            &self.snapshot,
         );
 
         self.delta_buf = buf;

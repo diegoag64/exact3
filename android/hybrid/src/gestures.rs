@@ -329,7 +329,7 @@ pub(crate) fn encode_gesture_tail(
     removed_gestures: &[u32],
     gesture_nodes: &mut std::collections::BTreeSet<u32>,
     prev_gesture_styles: &mut std::collections::HashMap<u32, (u8, [u32; 5])>,
-    #[cfg(not(exact_core_product))] kernel: Option<&exact_kernel::Kernel>,
+    snapshot: &crate::Snapshot,
 ) {
     let push_u32 = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
     let push_f32 = |b: &mut Vec<u8>, v: f32| b.extend_from_slice(&v.to_le_bytes());
@@ -366,37 +366,26 @@ pub(crate) fn encode_gesture_tail(
             prev_gesture_styles.remove(&id);
         }
     }
+    #[allow(unused_mut)]
     let mut style_updates: Vec<(u32, u8, [f32; 5])> = Vec::new();
-    #[cfg(not(exact_core_product))]
-    if let Some(k) = kernel {
-        use exact_kernel::generated::StyleId;
-        for &gid in gesture_nodes.iter() {
-            let Some(kn) = k.node(gid) else { continue };
-            let s = kn.style;
-            let mut smask = 0u8;
-            if s.mask.has(StyleId::Translate) {
-                smask |= 1 << 0;
-            }
-            if s.mask.has(StyleId::Scale) {
-                smask |= 1 << 1;
-            }
-            if s.mask.has(StyleId::Rotate) {
-                smask |= 1 << 2;
-            }
-            if s.mask.has(StyleId::Opacity) {
-                smask |= 1 << 3;
-            }
-            if smask == 0 {
-                continue;
-            }
-            let vals = [s.translate.x, s.translate.y, s.scale, s.rotate, s.opacity];
-            let key = (smask, vals.map(f32::to_bits));
-            if whole || prev_gesture_styles.get(&gid) != Some(&key) {
-                prev_gesture_styles.insert(gid, key);
-                style_updates.push((gid, smask, vals));
-            }
+    #[cfg(exact_native)]
+    for &gid in gesture_nodes.iter() {
+        let Some((g, _)) = snapshot.row::<crate::Gesture>(gid) else {
+            continue;
+        };
+        let smask = (g.style_mask & 0x0F) as u8;
+        if smask == 0 {
+            continue;
+        }
+        let vals = [g.tx, g.ty, g.scale, g.rotate, g.opacity];
+        let key = (smask, vals.map(f32::to_bits));
+        if whole || prev_gesture_styles.get(&gid) != Some(&key) {
+            prev_gesture_styles.insert(gid, key);
+            style_updates.push((gid, smask, vals));
         }
     }
+    #[cfg(not(exact_native))]
+    let _ = snapshot;
     push_u32(buf, style_updates.len() as u32);
     for (gid, smask, vals) in style_updates {
         push_u32(buf, gid);

@@ -121,6 +121,7 @@ grow = [
   [146, "Add no_std + alloc support for core Hello product (LLP 1190 C8)."],
   [70, "Add Entry.modal_group, FullScreen/ModalOnCompact presentations, and O(V) PresentedIndex (LLP 1212 D1/D3)."],
   [10, "Add Entry.column field and (outlet, column, selected) EntryIndex partitioning (LLP 1212.000 D2)."],
+  [27, "Project authored transform and opacity fields through Table::Gesture for native two-way sync (LLP 1215.003)."],
 ]
 
 [[piece]]
@@ -187,6 +188,7 @@ grow = [
   [18, "Take the activation clock as a callback in both Apple delivery bridges, so a test can move it while the recovery is verified, per LLP 1172.014."],
   [684, "Add atomic DismissModal FFI, ExactApp/NavSnapshot/WindowIntent C ABI, and NON_APPLIER WindowHost/SplitHost wired via Links.swift (LLP 1212.000 D1-D4)."],
   [161, "Add Apple gesture commit dispatch, observeStyle two-way sync, CapturedInputs gesture receiver selection, and non-identity bounds/center framing hooks (LLP 1215.003)."],
+  [72, "Feed Table::Gesture authored transforms into ExactGestureBridge observeStyle and admit gesture-carried transform styles in UIKit selection (LLP 1215.003)."],
 ]
 
 [[piece]]
@@ -994,6 +996,7 @@ grow = [
   [574, "Project Table::Gesture into hybrid deltas and add session-scoped HybridGestureSession with Choreographer spring sampling, scroll=handoff, and haptics (LLP 1215.002)."],
   [219, "Add opt-in exact_core_product session backend on CoreEngine with direct scene table encoding and zero interim/kernel dependencies."],
   [263, "Wire Android hybrid Session::native_event gesture commit dispatch, trailing authored transform delta projection, and two-way GestureController style observation (LLP 1215.003)."],
+  [-22, "Read authored transform fields directly from Table::Gesture in Android hybrid across both Interim and exact_core_product (LLP 1215.003)."],
 ]
 
 [[piece]]

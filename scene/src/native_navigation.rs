@@ -34,7 +34,34 @@ pub(crate) fn record<S: Sink>(
             .ok()
             .and_then(|v| v.get("exact-gesture")?.as_str().map(str::to_owned))
         {
-            row(sink, Gesture::new(n.id), || spec)?;
+            use exact_kernel::StyleId;
+            let s = n.style;
+            let mut mask = 0u32;
+            if s.mask.has(StyleId::Translate) {
+                mask |= 1 << 0;
+            }
+            if s.mask.has(StyleId::Scale) {
+                mask |= 1 << 1;
+            }
+            if s.mask.has(StyleId::Rotate) {
+                mask |= 1 << 2;
+            }
+            if s.mask.has(StyleId::Opacity) {
+                mask |= 1 << 3;
+            }
+            row(
+                sink,
+                Gesture::new(
+                    n.id,
+                    mask,
+                    s.translate.x,
+                    s.translate.y,
+                    s.scale,
+                    s.rotate,
+                    s.opacity,
+                ),
+                || spec,
+            )?;
         }
     }
     if let Some(value) = n.props.str(PropId::ViewportFit) {

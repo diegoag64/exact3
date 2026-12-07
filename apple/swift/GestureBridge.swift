@@ -230,7 +230,9 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
 
   static func sync(
     _ view: UIView, in host: AnyObject? = nil, nodeId: UInt64, dsl: String?,
-    paintLayer: CALayer? = nil, onCommit: ((UInt64, UInt32, [Double]) -> Void)? = nil
+    paintLayer: CALayer? = nil, onCommit: ((UInt64, UInt32, [Double]) -> Void)? = nil,
+    styleMask: UInt32 = 0, tx: Double = 0, ty: Double = 0, scale: Double = 1,
+    rotate: Double = 0, opacity: Double = 1
   ) {
     if let host, let onCommit {
       GestureSessionHost.forHost(host).onCommit = onCommit
@@ -238,6 +240,9 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     let existing = (view.gestureRecognizers ?? []).compactMap { $0 as? ExactGestureBridge }
     if let dsl, existing.count == 1, existing[0].nodeId == nodeId, existing[0].dsl == dsl {
       existing[0].paintLayer = paintLayer
+      existing[0].applyAuthoredStyle(
+        mask: styleMask, tx: tx, ty: ty, scale: scale, rotate: rotate, opacity: opacity,
+        immediate: false)
       return
     }
     detach(view)
@@ -248,7 +253,27 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
       let bridge = ExactGestureBridge(nodeId: nodeId, dsl: dsl, sessionHost: sessionHost)
       bridge.paintLayer = paintLayer
       view.addGestureRecognizer(bridge)
+      bridge.applyAuthoredStyle(
+        mask: styleMask, tx: tx, ty: ty, scale: scale, rotate: rotate, opacity: opacity,
+        immediate: true)
     }
+  }
+
+  private func applyAuthoredStyle(
+    mask: UInt32, tx: Double, ty: Double, scale: Double, rotate: Double, opacity: Double,
+    immediate: Bool
+  ) {
+    guard mask != 0 else { return }
+    let now = max(lastTime, CACurrentMediaTime())
+    if mask & 1 != 0 { hostSession.observeStyle(nodeId: nodeId, prop: 0, x: tx, y: ty, now: now) }
+    if mask & 2 != 0 { hostSession.observeStyle(nodeId: nodeId, prop: 1, x: scale, y: 0, now: now) }
+    if mask & 4 != 0 {
+      hostSession.observeStyle(nodeId: nodeId, prop: 2, x: rotate, y: 0, now: now)
+    }
+    if mask & 8 != 0 {
+      hostSession.observeStyle(nodeId: nodeId, prop: 3, x: opacity, y: 0, now: now)
+    }
+    if immediate { sampleAndApply(now: now) }
   }
 
   static func detach(_ view: UIView) {
