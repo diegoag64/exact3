@@ -55,7 +55,7 @@ pub fn catalogue_archive(simulator: bool, directory: &str, piece: &str) -> Resul
 
 include!("build/archive_recipes.rs");
 
-mod account_origin;
+pub mod account_origin;
 mod auth;
 mod canvas;
 mod delivery;
@@ -1331,7 +1331,7 @@ fn build_at(
                 piece,
                 (probe.is_some(), origin, clock),
             )?;
-            origin_product::link(&mut args, &bundle, origin)?;
+            origin_product::link(&mut args, (&bundle, &identifier, simulator), origin)?;
             archive
         } else {
             own.archive(&out, options, &archive_root, (&catalogue, target, piece))?

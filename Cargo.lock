@@ -1063,6 +1063,7 @@ dependencies = [
  "exact-apple-images",
  "exact-apple-images-shown",
  "exact-apple-session",
+ "exact-auth-test-idp",
  "exact-canvas",
  "exact-collection-api",
  "exact-collection-door",
