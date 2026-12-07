@@ -188,6 +188,22 @@ where
                 let Some(id) = self.numbers.resolve(&session.reader(), *node) else {
                     return Verdict::CommitRefused;
                 };
+                if matches!(event, Event::Press { .. }) && session.handler(id, Press).is_none() {
+                    let href_and_target = session.reader().get(id).and_then(|row| {
+                        let target = carried::target_prop(&row.properties)?;
+                        let href = row
+                            .properties
+                            .owned(exact_core::scene_delta::StringProperty::Href)
+                            .ok()
+                            .flatten()?;
+                        Some((href, target))
+                    });
+                    if let Some((href, link_target)) = href_and_target {
+                        if let Some(verdict) = self.open_link_target(&href, &link_target) {
+                            return verdict;
+                        }
+                    }
+                }
                 let (kind, payload) = if let Event::Text { text, .. } = event {
                     let kind = Input;
                     #[cfg(exact_native)]
@@ -241,11 +257,19 @@ where
                 };
                 let session = self.session.as_ref().expect("displayed document");
                 let reader = session.reader();
+                let link_target = reader
+                    .get(id)
+                    .and_then(|row| carried::target_prop(&row.properties));
                 let kind = exact_plan::EventKind::Navigate;
                 let verdict =
                     if let Some(id) = reader.ancestor(id, |i| session.handler(i, kind).is_some()) {
                         let payload = Some(Value::str(value));
                         self.deliver_action(id, kind, payload, writes)
+                    } else if let Some(verdict) = link_target
+                        .as_deref()
+                        .and_then(|t| self.open_link_target(value, t))
+                    {
+                        verdict
                     } else {
                         self.go(value, writes)
                     };
@@ -497,6 +521,48 @@ where
         self.publication.changed(false);
         self.apply_window_commit(did_route_change, did_reset, opened_windows);
         Verdict::Accepted
+    }
+
+    /// Handle a link carrying `PropId::Target` (`_blank` or `_exact_*`) by emitting
+    /// a typed `WindowIntent::Open` directly from `CoreEngine` (`LLP 1212.002` D3).
+    fn open_link_target(&mut self, url: &str, link_target: &str) -> Option<Verdict> {
+        if !link_target.eq_ignore_ascii_case("_blank") && !link_target.starts_with("_exact_") {
+            return None;
+        }
+        let session = self.session.as_ref()?;
+        let reuse_override = match link_target {
+            "_exact_reuse" => Some(true),
+            "_exact_auto" => None,
+            _ => Some(false),
+        };
+        let resolved = if link_target.starts_with("_exact_") {
+            session.route().and_then(|(routes, _)| {
+                routes
+                    .entity_key(url, reuse_override, self.webpage_origin.as_deref())
+                    .ok()
+                    .map(|key| {
+                        let reuse = reuse_override.unwrap_or_else(|| key.is_some());
+                        (key, reuse)
+                    })
+            })
+        } else {
+            Some((None, false))
+        };
+        if let Some((target_id, reuse)) = resolved {
+            #[cfg(not(exact_core_no_std))]
+            let issued_epoch = self.seen_auth_epoch;
+            #[cfg(exact_core_no_std)]
+            let issued_epoch = 0u64;
+            self.window_intents.push(WindowIntent::Open {
+                url: url.to_owned(),
+                target_id,
+                reuse,
+                issued_epoch,
+            });
+            Some(Verdict::Accepted)
+        } else {
+            Some(Verdict::AppRefused)
+        }
     }
 
     pub(super) fn collect_window_commit(

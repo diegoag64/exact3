@@ -156,7 +156,7 @@ pub(crate) fn view(
     scope.flat = plan.facts.flat_view.get();
     scope.instances = scope.flat && instances;
     scope.qualified_keys = repeat_keys_qualified(plan, instances);
-    let split = census.fragment.is_none() && crate::routes::split::selected(plan);
+    let split = crate::routes::split::active(plan, census);
     nested(plan, parent, arm, census, &scope, split)
 }
 // A container made solely of visit rows shares their collective inertness.

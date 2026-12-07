@@ -98,6 +98,7 @@ grow = [
   [400, "LLP 1210.000 auto-emitting SDUI web publisher, strict CSP style hoisting/CSSOM, and live chart/remote DOM projection"],
   [100, "LLP 1210.000 opt-in exact-sdui/surface-host auto-hydrating Web runtime"],
   [60, "Reconcile web ceiling after merging main and extracting surface attribute helper from resource.rs (LLP 1210.000)."],
+  [882, "Add @container + ResizeObserver Web splits with zero-CLS cold SSR and opt-in minPane/maxPane resizing, link target/window rel=noopener parity, and first-class --embed ES-module builder (LLP 1212.002 D2-D4)."],
 ]
 
 [[piece]]
@@ -110,6 +111,7 @@ grow = [
   [14, "Add exact fmt and exact check CLI verbs for Beta table-generated editor basics (LLP 1209.009 D3)."],
   [226, "Add exact setup, build, push, symbolicate, and migrate verbs for LLP 1209.002/004/008."],
   [14, "Wire opt-in --agent-manifest flag into exact --static-web build (LLP 1216.002 D1)."],
+  [128, "Add --embed, --history, and --element flags with mutual-exclusion validation to exact --static-web build (LLP 1212.002 D4)."],
 ]
 
 [[piece]]
@@ -311,6 +313,7 @@ grow = [
   [1095, "Admit NativeProps, CSS math/env(), inset-grouped list metrics, password inputs, top-layer popovers, overflow-wrap/hyphens, covered native route headers, and duo-lab/app with Core-vs-Interim tests."],
   [300, "LLP 1210.000 S0-S2 cumulative decode budget, streaming chat list, and multi-region anchoring"],
   [30, "Reconcile engine ceiling after merging main and extracting streaming list row invalidation into invalidation.rs (LLP 1210.000)."],
+  [54, "Emit WindowIntent::Open directly from CoreEngine on link Target (_blank / _exact_*) navigation and hash split pane bounds in NavSnapshot digest (LLP 1212.002 D2-D3)."],
 ]
 
 [[piece]]

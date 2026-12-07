@@ -1183,11 +1183,13 @@
     },
     {
       "name": "route_splits", "format_extension": true, "component_extension": true,
-      "_comment": "Adaptive split columns declared on parent routes (LLP 1212.000 D2; omitted when empty).",
+      "_comment": "Adaptive split columns declared on parent routes (LLP 1212.000 D2, LLP 1212.002 D2; omitted when empty).",
       "fields": [
         {"name": "route", "codec": "idx:routes"},
         {"name": "width", "codec": "u32"},
-        {"name": "min_width", "codec": "u32"}
+        {"name": "min_width", "codec": "u32"},
+        {"name": "min_pane", "codec": "u32"},
+        {"name": "max_pane", "codec": "u32"}
       ]
     },
     {

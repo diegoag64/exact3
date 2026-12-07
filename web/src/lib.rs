@@ -7,6 +7,9 @@ mod address_check;
 pub(crate) mod admission;
 mod agent_manifest;
 pub use agent_manifest::{build_recorded_with_agent_manifest, build_with_agent_manifest};
+mod embed_build;
+pub use embed_build::{build_embed, build_recorded_embed};
+pub use route_embed::EmbedBuild;
 mod app_data;
 mod baked_arms;
 #[doc(hidden)]
@@ -845,7 +848,13 @@ fn prepare_inner(
     if routed {
         regions::admit_stack_entry(&plan)?;
     }
-    let (mut routes, mut route_table, shells) = if routed {
+    let (mut routes, mut route_table, shells) = if census.embed.is_some() {
+        (
+            vec![("/".into(), "index.js".into())],
+            None,
+            Default::default(),
+        )
+    } else if routed {
         let (routes, table, shells) = routes::documents(&plan, exact_paths)?;
         (routes, Some(table), shells)
     } else {
@@ -932,6 +941,7 @@ fn prepare_inner(
     let mut tabs_by_document = BTreeMap::new();
     let mut document_files = std::collections::BTreeSet::new();
     let supports_regions = options.fragment.is_none()
+        && census.embed.is_none()
         && snapshot.is_none()
         && !routes::split::selected(&plan)
         && !plan.facts.drawings.enabled();
@@ -961,7 +971,8 @@ fn prepare_inner(
     };
     census.literal_regions = literal_regions;
     let baked_stack = census.split_regions && !regions::stack_views(&plan).is_empty();
-    census.route_launch = options.fragment.is_none() && snapshot.is_none();
+    census.route_launch =
+        options.fragment.is_none() && census.embed.is_none() && snapshot.is_none();
     let mut control_needs = BTreeMap::new();
     let mut route_records = Vec::new();
     let mut long_list_hints = BTreeMap::new();
@@ -1013,6 +1024,7 @@ fn prepare_inner(
                 let route_draws = plan.facts.drawings.on_route(&plan, &runner);
                 let proof = (routed
                     && options.fragment.is_none()
+                    && census.embed.is_none()
                     && (!options.development || all_tabs.enabled)
                     && snapshot.is_none()
                     && !window_mode::enabled(&plan)
@@ -1063,6 +1075,12 @@ fn prepare_inner(
                 }
                 let mut projection_plan = plan::Plan::new(runner.plan());
                 projection_plan.locations = plan.locations;
+                projection_plan.facts.embed_non_doc.set(
+                    census
+                        .embed
+                        .as_ref()
+                        .is_some_and(|e| e.history != route_embed::HistoryMode::Document),
+                );
                 // A later document of a shared publication that the split replaces needs
                 // only its own route's guards; the first, which the continuation is built
                 // from, and each document the split keeps whole need every route's.
@@ -1235,26 +1253,19 @@ fn prepare_inner(
         if !viewport.is_empty() {
             page.html.insert_str(0, &viewport);
         }
-        let html = match &options.fragment {
-            None => output::open_document(
+        let html = if let Some(embed) = &census.embed {
+            embed_build::bundle_module(&plan, &page, &root_css, embed, census.app_id.as_deref())
+        } else if let Some(root) = &options.fragment {
+            embed_build::fragment_document(root, scheme, &mode_css, &layout_css, &page.html)
+        } else {
+            output::open_document(
                 title,
                 lang,
                 &page,
                 (census.ink_order, &root_css),
                 viewport_meta,
                 editable_sheet,
-            ),
-            Some(root) => {
-                let scheme = scheme
-                    .map(|scheme| format!(";color-scheme:{scheme}"))
-                    .unwrap_or_default();
-                const SHEET: &str = " data-exact-mode-sheet";
-                let sheet = if mode_css.is_empty() { "" } else { SHEET };
-                let style_body = crate::sanitize::escape_inline_style(&format!(
-                    "@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif{scheme}}}{layout_css}}}"
-                ));
-                format!("<style{sheet}>{style_body}</style>{}", page.html)
-            }
+            )
         };
 
         if !options.development && options.fragment.is_none() && snapshot.is_none() {
@@ -1395,7 +1406,7 @@ fn prepare_inner(
     );
     regions::record_policies(&plan, census, &split, &files, &import_map)
         .map_err(|why| refusal(diagnostic::STATIC, why, "Restore the region boot"))?;
-    if !census.edit_only {
+    if !census.edit_only && census.embed.is_none() {
         files.entry("404.html".into()).or_insert_with(|| {
             let mut page = projection::Page::default();
             page.html.push_str("<h1>Not found</h1>");
