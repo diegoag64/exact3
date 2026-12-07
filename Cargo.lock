@@ -885,6 +885,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-apple-auth"
+version = "0.1.0"
+dependencies = [
+ "exact-auth-oauth",
+ "exact-auth-test-idp",
+ "exact-secrets",
+ "libc",
+ "tempfile",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "exact-apple-delivery"
 version = "0.1.0"
 dependencies = [
@@ -3406,7 +3419,6 @@ dependencies = [
 name = "exact-secrets"
 version = "0.1.0"
 dependencies = [
- "cc",
  "exact-data",
  "exact-grants",
  "exact-runner",

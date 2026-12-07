@@ -295,6 +295,8 @@ pub(super) struct SwiftHooks {
     pub native_callback_acceptance: bool,
     pub ibex_carrier: bool,
     pub delivery: DeliveryHooks,
+    /// The sign-in hooks of an app whose manifest signs in, for its callback (`auth.rs`).
+    pub auth: Option<String>,
     pub gestures: bool,
     pub gesture_commits: bool,
     pub window_host: bool,
@@ -861,6 +863,9 @@ impl SwiftHooks {
         }
         if self.delivery == DeliveryHooks::Origin {
             out.push_str(ORIGIN_DELIVERY_HOOKS);
+        }
+        if let Some(hooks) = &self.auth {
+            out.push_str(hooks);
         }
         window_hooks::emit_app_hooks(out, self.window_host, self.in_app_abi);
         out.push_str("extension ScreenController {\n");

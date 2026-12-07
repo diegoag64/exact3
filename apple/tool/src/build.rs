@@ -55,6 +55,7 @@ pub fn catalogue_archive(simulator: bool, directory: &str, piece: &str) -> Resul
 
 include!("build/archive_recipes.rs");
 
+mod auth;
 mod canvas;
 mod delivery;
 mod sdui;
@@ -364,7 +365,7 @@ fn build_at(
         false, false, false, false, false, false, false, false, false, false, false,
     );
     let (mut test_identifiers, mut accessibility_hidden, mut prompt_fields) = (false, false, false);
-    let (mut vectors, mut delivery_json, mut sdui) = (false, None, false);
+    let (mut vectors, mut delivery_json, mut sdui, mut auth) = (false, None, false, None);
     let (mut field_policy, mut field_input, mut field_keys, mut hover) =
         (false, false, false, false);
     let mut field_change = false;
@@ -829,6 +830,7 @@ fn build_at(
             &mut sources,
         );
         delivery_json = delivery::prepare(app_dir, &mut header, &mut sources)?;
+        auth = auth::prepare(&manifest, &mut header, &mut sources)?;
         if test_identifiers {
             sources.push(root().join("apple/swift/TestIdentifiers.swift"));
         }
@@ -897,6 +899,7 @@ fn build_at(
             gestures,
             gesture_commits,
             delivery: delivery::hooks(&delivery_json, &origin, probe),
+            auth: auth.as_deref().map(auth::hooks),
             ..Default::default()
         };
         hooks.configure_window_hosts(
@@ -1341,6 +1344,7 @@ fn build_at(
     }
     args.extend(strings(SWIFT_FRAMEWORKS));
     delivery::link(&mut args, delivery_json.is_some(), simulator)?;
+    auth::link(&mut args, auth.is_some(), simulator)?;
     if !app_worlds.is_empty() {
         let rust_target = if simulator {
             "aarch64-apple-ios-sim"

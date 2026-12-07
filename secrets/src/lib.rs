@@ -4,22 +4,19 @@
 //! - Single trait: implements `exact_data::secrets::Backend` (no duplicate secret trait, P11),
 //!   with typed `SecretError` distinguishing `UnavailableBeforeFirstUnlock` from `NotFound`
 //!   (`Ok(None)`) and generic `Io`.
-//! - Apple: Keychain `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (`darwin.rs`).
+//! - Apple: the Keychain store is its own link unit, `exact-apple-auth` (`apple/auth`), linked
+//!   only by an app that signs in (P9).
 //! - Windows: Windows Credential Manager (`CredReadW`/`CredWriteW`/`CredDeleteW`).
 //! - Android: Keystore-wrapped backend hook + backup exclusion rule verifier.
 //! - Linux: Secret Service hook + explicitly logged `0600` file fallback.
 //! - Session-scoped `SessionSecretBroker` replacing `data/src/secrets.rs:432–585` `BROKER`.
 
 pub mod broker;
-#[cfg(target_vendor = "apple")]
-pub mod darwin;
 mod file;
 #[cfg(windows)]
 pub mod windows;
 
 pub use broker::{SessionSecretBroker, MAX_LEASES_PER_SESSION};
-#[cfg(target_vendor = "apple")]
-pub use darwin::KeychainBackend;
 pub use file::{LoggedFileBackend, OAuthFileStore};
 
 use exact_data::secrets::Backend;
@@ -160,7 +157,7 @@ macro_rules! impl_exact_backend {
         }
     };
 }
-#[cfg(any(target_vendor = "apple", windows))]
+#[cfg(windows)]
 pub(crate) use impl_exact_backend;
 
 impl_exact_backend!(MemoryBackend);
@@ -188,9 +185,11 @@ pub fn check_app_name(name: &str) -> Result<(), SecretError> {
     Ok(())
 }
 
-const LEASE_WAIT: Duration = Duration::from_secs(2);
+/// How long a waiting lease waits for another holder before it answers `Busy`.
+pub const LEASE_WAIT: Duration = Duration::from_secs(2);
 
-fn wait_for_lease<T>(
+/// Retry `attempt` until it holds a guard or `deadline` passes (`Busy`).
+pub fn wait_for_lease<T>(
     deadline: Instant,
     mut attempt: impl FnMut() -> Result<Option<T>, SecretError>,
 ) -> Result<T, SecretError> {
