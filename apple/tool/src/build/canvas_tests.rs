@@ -49,7 +49,7 @@ fn canvas_input_only_registry_matches_the_product_capture_entries() {
         &mut product_header,
         &mut product_swift,
         FieldEntries {
-            origin: false,
+            origin: None,
             canvas: true,
             selected: None,
             companion: false,

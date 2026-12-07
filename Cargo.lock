@@ -865,6 +865,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-apple-account-origin"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-apple-auth",
+ "exact-apple-session",
+ "exact-auth-door",
+ "exact-auth-oauth",
+ "exact-auth-test-idp",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-plan",
+ "exact-scene",
+ "exact-secrets",
+ "exact-store-api",
+ "exact-store-file-host",
+ "getrandom 0.3.4",
+ "tempfile",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "exact-apple-auth"
 version = "0.1.0"
 dependencies = [

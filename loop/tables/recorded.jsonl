@@ -1305,6 +1305,9 @@
 {"command":"cargo test -p exact-auth-door --test refresh","seconds":2.843,"build_seconds":0.0,"evidence":"measured"}
 {"command":"cargo test -p exact-auth-oauth","seconds":1.28,"build_seconds":0.0,"evidence":"measured"}
 {"command":"cargo test -p exact-auth-test-idp","seconds":0.482,"build_seconds":0.0,"evidence":"measured"}
+{"command":"cargo test -p exact-apple-account-origin --test host -- --ignored","seconds":30.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-apple-tool --test account_origin -- --ignored --nocapture","seconds":120.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-apple-account-origin","seconds":3.081,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_ledger -- --ignored --exact","seconds":16.092448,"build_seconds":0.116975}
 {"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_bakes -- --ignored --exact","seconds":81.746699,"build_seconds":0.088329}
 {"command":"cargo test --manifest-path game/Cargo.toml -p exact-gpu-census --test census game_shader_bundles -- --ignored --exact","seconds":20.0522,"build_seconds":0.089287}

@@ -471,7 +471,7 @@ fn secure_field_text_links_follow_the_compiled_type() {
                 &mut header,
                 &mut swift,
                 FieldEntries {
-                    origin: false,
+                    origin: None,
                     canvas: false,
                     selected: CapturedInputs::for_plan(&plan, false, false, false, false),
                     companion: crate::selection::native(&plan, "Image"),
@@ -502,7 +502,7 @@ fn canvas_capture_requires_the_secure_field_and_shown_text() {
             &mut header,
             &mut swift,
             FieldEntries {
-                origin: false,
+                origin: None,
                 canvas: true,
                 selected: None,
                 companion: false,
@@ -526,7 +526,8 @@ fn canvas_capture_requires_the_secure_field_and_shown_text() {
 }
 
 pub(super) struct FieldEntries {
-    pub origin: bool,
+    /// The view entries' prefix of an origin product, whose session is its origin's view.
+    pub origin: Option<&'static str>,
     pub canvas: bool,
     pub selected: Option<CapturedInputs>,
     pub companion: bool,
@@ -558,8 +559,8 @@ pub(super) fn emit_field_entries(
     if submit {
         sources.push(root.join("apple/swift/FieldSubmit.swift"));
     }
-    let prefix = if origin {
-        "exact_origin_view_"
+    let prefix = if let Some(origin) = origin {
+        origin
     } else if canvas {
         "exact_canvas_"
     } else {
@@ -989,7 +990,7 @@ mod field_observation_selection {
                         &mut header,
                         &mut swift,
                         FieldEntries {
-                            origin: false,
+                            origin: None,
                             canvas: false,
                             selected: Some(selected),
                             companion,

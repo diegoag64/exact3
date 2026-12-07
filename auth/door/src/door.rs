@@ -349,6 +349,13 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         }
     }
 
+    /// Whether the shown partition's writer has answered everything posted to it, its first
+    /// read included, whatever a refresh or a held lease waits on: a host shows a partition's
+    /// engine from then, so its first presented revision holds the account's rows.
+    pub fn read_landed(&self) -> bool {
+        matches!(&self.stage, Stage::Inside(started, _) if started.outstanding == 0)
+    }
+
     /// When the host pumps again with no wake: a start's bound for a silent writer, the
     /// retry of a start refused for this door's own held lease, or the next read of a record
     /// whose lease was held.

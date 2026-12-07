@@ -21,6 +21,8 @@ pub(super) struct Origin {
     range: Option<Range>,
     /// The collection entries the product's archive compiles.
     pub(super) collection: OriginCollection,
+    /// The sign-in record of an account product (`account_origin.rs`).
+    pub(super) account: Option<String>,
 }
 
 pub(super) fn compile(
@@ -47,8 +49,18 @@ pub(super) fn compile_for_build(
     match compiled {
         PortCompiled::Ordinary(plan, map) => Ok(((plan, map), None)),
         PortCompiled::Collection(compiled) => {
-            let (plan, origin) = Origin::select(source, target, compiled, declaration_range)?;
-            if qualify {
+            // An account product qualifies by its manifest; an account partition without a
+            // sign-in is refused at its declaration.
+            let app = source.parent().unwrap_or(Path::new("."));
+            let (manifest, kept) = (
+                contract::Manifest::read(app),
+                contract::kept_secret_names(app),
+            );
+            let account = super::account_origin::select(manifest, &kept, &compiled.plan)
+                .map_err(|why| refusal(source, declaration_range(source, &compiled.map), why))?;
+            let (plan, mut origin) = Origin::select(source, target, compiled, declaration_range)?;
+            origin.account = account;
+            if qualify || origin.account.is_some() {
                 Ok((plan, Some(origin)))
             } else {
                 Err(origin.window_refusal(source))
@@ -58,6 +70,14 @@ pub(super) fn compile_for_build(
 }
 
 impl Origin {
+    /// The prefix of the view entries the product's session view, fields included, calls.
+    pub(super) fn view_prefix(&self) -> &'static str {
+        match self.account {
+            Some(_) => "exact_account_view_",
+            None => "exact_origin_view_",
+        }
+    }
+
     pub(super) fn select(
         source: &Path,
         target: Target<'_>,
@@ -98,6 +118,7 @@ impl Origin {
                             envelope: compiled.envelope,
                             range,
                             collection,
+                            account: None,
                         },
                     ));
                 }

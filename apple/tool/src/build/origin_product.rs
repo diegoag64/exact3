@@ -57,6 +57,27 @@ fn link_notebook(options: Options, action: BuildAction<'_>) -> Result<Product> {
     )
 }
 
+/// The archive an origin product links: an account product's own unit in place of the
+/// origin archive, so one origin archive carries the session's entries.
+pub(super) fn product_archive(
+    out: &Path,
+    target: &str,
+    catalogue: &str,
+    piece: &str,
+    (probe, origin, timer): (bool, &origin::Origin, bool),
+) -> Result<PathBuf> {
+    match origin.account {
+        Some(_) => super::account_origin::archive(target),
+        None => archive(
+            out,
+            target,
+            catalogue,
+            piece,
+            (probe, origin.collection, timer),
+        ),
+    }
+}
+
 pub(super) fn archive(
     out: &Path,
     target: &str,
@@ -163,7 +184,11 @@ fn origin_archives_have_distinct_directories_under_a_shared_target() {
 }
 
 pub(super) fn link(args: &mut Vec<String>, bundle: &Path, origin: &origin::Origin) -> Result<()> {
-    args.extend(strings(&["-Xlinker", "-u", "-Xlinker", START]));
+    let start = match origin.account {
+        Some(_) => super::account_origin::START,
+        None => START,
+    };
+    args.extend(strings(&["-Xlinker", "-u", "-Xlinker", start]));
     fs::write(bundle.join(RESOURCE), &origin.envelope).map_err(|error| error.to_string().into())
 }
 
@@ -179,7 +204,11 @@ pub(super) fn startup(
     simulator: bool,
     clock: bool,
     probe: Option<Probe<'_>>,
+    account: Option<&str>,
 ) {
+    if let Some(record) = account {
+        return super::account_origin::startup(header, swift, sources, record);
+    }
     *header += "#include \"Origin.h\"\n";
     if clock {
         *header += "bool exact_origin_view_live_clock(void *, double (*)(void));\n";

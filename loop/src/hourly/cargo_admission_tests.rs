@@ -1282,6 +1282,26 @@ fn catalogue_release_config_follows_an_isolated_checkout_with_its_own_target() {
 // reservation is what lets the row read the device recipe; without it the guard refuses.
 #[test]
 fn the_sign_in_row_builds_its_archive_with_the_device_recipe() {
+    builds_its_archive_with_the_device_recipe(
+        "apple-tool-sign-in-ignored",
+        "cache:apple-auth",
+        "auth",
+    );
+}
+
+// The account-origin row builds its unit's archive the same way, under its own reservation.
+#[test]
+fn the_account_origin_row_builds_its_archive_with_the_device_recipe() {
+    builds_its_archive_with_the_device_recipe(
+        "apple-tool-account-origin-ignored",
+        "cache:apple-account-origin",
+        "account-origin",
+    );
+}
+
+/// Whether `row`, reserving `cache`, builds the opt-in unit `exact-apple-<name>` with the device
+/// recipe in the compiler directory it owns, and is refused it without the reservation.
+fn builds_its_archive_with_the_device_recipe(row: &str, cache: &str, name: &str) {
     use super::super::{artifacts, unit_for};
     use sha2::{Digest, Sha256};
 
@@ -1289,10 +1309,9 @@ fn the_sign_in_row_builds_its_archive_with_the_device_recipe() {
     let units = Units::load(workspace, None).unwrap();
     let commands = commands_for(&units, Platform::Macos);
     let layout = Dispatch::new(workspace, &units, &commands);
-    let row = "apple-tool-sign-in-ignored";
     let i = commands.iter().position(|c| c.units.iter().any(|id| id == row)).expect(row);
     let declared_unit = unit_for(&units, &commands[i]).unwrap();
-    assert!(declared_unit.exclusive.iter().any(|r| r == "cache:apple-auth"), "{row}");
+    assert!(declared_unit.exclusive.iter().any(|r| r == cache), "{row}");
     // The row owns a compiler directory, where `build_archive` builds the archive.
     assert!(layout.targets[i].is_some(), "{row} owns no target");
 
@@ -1304,7 +1323,7 @@ fn the_sign_in_row_builds_its_archive_with_the_device_recipe() {
     std::fs::write(&published, &wrapper).unwrap();
     let key = format!("{:x}", Sha256::digest(&wrapper));
     let invocation = format!(
-        r#"directory="${{EXACT_HOURLY_PRIVATE_TARGET:-${{EXACT_HOURLY_PRODUCTS%/*}}}}/rust-auth"; snapshot="$directory/remap-rustc-{key}"; mkdir -p "$directory" && rm -f "$snapshot" && cp '{published}' "$snapshot" && chmod 555 "$snapshot" && RUSTC_WRAPPER="$snapshot" RUSTC_WORKSPACE_WRAPPER= cargo rustc --help --locked -p exact-apple-auth --release --lib --target aarch64-apple-ios-sim --crate-type staticlib --target-dir "$directory" --config toolchain/device/release.toml --message-format=json --config "build.build-dir=\"$directory/inputs-{key}\"" --config "build.rustc-wrapper=\"$snapshot\"""#,
+        r#"directory="${{EXACT_HOURLY_PRIVATE_TARGET:-${{EXACT_HOURLY_PRODUCTS%/*}}}}/rust-{name}"; snapshot="$directory/remap-rustc-{key}"; mkdir -p "$directory" && rm -f "$snapshot" && cp '{published}' "$snapshot" && chmod 555 "$snapshot" && RUSTC_WRAPPER="$snapshot" RUSTC_WORKSPACE_WRAPPER= cargo rustc --help --locked -p exact-apple-{name} --release --lib --target aarch64-apple-ios-sim --crate-type staticlib --target-dir "$directory" --config toolchain/device/release.toml --message-format=json --config "build.build-dir=\"$directory/inputs-{key}\"" --config "build.rustc-wrapper=\"$snapshot\"""#,
         published = published.display(),
     );
     let mut failures = Vec::new();
@@ -1312,8 +1331,8 @@ fn the_sign_in_row_builds_its_archive_with_the_device_recipe() {
         let mut unit = declared_unit.clone();
         let mut resources = layout.jobs[i].exclusive.clone();
         if !reserved {
-            unit.exclusive.retain(|r| r != "cache:apple-auth");
-            resources.retain(|r| r != "cache:apple-auth");
+            unit.exclusive.retain(|r| r != cache);
+            resources.retain(|r| r != cache);
         }
         let declared = unit.builds.is_some() && !artifacts::undeclared(&unit);
         let mut guard = Guard::new(root, repo.cache.path(), declared, 1).unwrap();

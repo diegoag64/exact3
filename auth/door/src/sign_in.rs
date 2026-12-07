@@ -320,6 +320,12 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
         self.attempt.take()
     }
 
+    /// The open attempt's ticket, while one is open: a host stops a token exchange of any
+    /// other.
+    pub fn attempt(&self) -> Option<&SignInTicket> {
+        self.attempt.as_ref().map(|attempt| &attempt.ticket)
+    }
+
     /// Drop the open attempt: its engine retired. The controller releases it if it still
     /// awaits its callback.
     pub(crate) fn drop_sign_in(&mut self) {

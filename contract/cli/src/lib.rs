@@ -35,6 +35,7 @@ pub mod faces;
 pub mod functions;
 pub mod gallery;
 mod grants;
+pub use grants::kept_names as kept_secret_names;
 /// The Lean backend: a program as a term of `semantics/` (LLP-free; see
 /// `semantics/README.md`).
 pub mod lean;

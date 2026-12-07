@@ -27,6 +27,11 @@ func transferOriginDelivery(_ startup: OriginStartup, to view: SessionView) { De
 func closeOriginDelivery(_ startup: OriginStartup) { DeliveryHost.detach(from: startup) }
 ";
 
+/// The delivery hooks of an account product's scene (`account_origin.rs`).
+pub(super) fn account_delivery_hooks() -> String {
+    super::account_origin::DELIVERY_HOOKS.to_owned()
+}
+
 /// C header declarations for the opt-in hybrid gesture bridge (`exact-apple-session --features gestures`).
 pub const GESTURE_BRIDGE_C_HEADER: &str = "\
 typedef void (*ExactGestureCommitEmit)(void *, uint64_t, uint32_t, const uint8_t *, size_t);\n\
@@ -233,6 +238,8 @@ pub(super) enum DeliveryHooks {
     None,
     View,
     Origin,
+    /// An account product's start, whose scene is the account origin's.
+    Account,
 }
 
 /// Optional Swift host hooks emitted into generated `Links.swift`.
@@ -861,8 +868,10 @@ impl SwiftHooks {
         if self.delivery != DeliveryHooks::None {
             out.push_str(DELIVERY_HOOKS);
         }
-        if self.delivery == DeliveryHooks::Origin {
-            out.push_str(ORIGIN_DELIVERY_HOOKS);
+        match self.delivery {
+            DeliveryHooks::Origin => out.push_str(ORIGIN_DELIVERY_HOOKS),
+            DeliveryHooks::Account => out.push_str(&account_delivery_hooks()),
+            DeliveryHooks::None | DeliveryHooks::View => {}
         }
         if let Some(hooks) = &self.auth {
             out.push_str(hooks);

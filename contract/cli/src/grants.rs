@@ -149,7 +149,7 @@ fn read_literals(path: &Path) -> Option<Vec<literals::Lit>> {
 }
 
 /// Kept secret names declared as literal data-module grants.
-pub(crate) fn kept_names(root: &Path) -> Vec<String> {
+pub fn kept_names(root: &Path) -> Vec<String> {
     let entry = root.join("app.ts");
     let (entry, typescript) = if entry.is_file() {
         (entry, true)

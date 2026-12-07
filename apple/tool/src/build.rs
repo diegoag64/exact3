@@ -55,6 +55,7 @@ pub fn catalogue_archive(simulator: bool, directory: &str, piece: &str) -> Resul
 
 include!("build/archive_recipes.rs");
 
+mod account_origin;
 mod auth;
 mod canvas;
 mod delivery;
@@ -721,6 +722,7 @@ fn build_at(
                     simulator,
                     clock,
                     probe,
+                    origin.as_ref().and_then(|origin| origin.account.as_deref()),
                 );
             }
             None => {
@@ -750,7 +752,7 @@ fn build_at(
                 &mut header,
                 &mut registry,
                 captured_inputs::FieldEntries {
-                    origin: origin.is_some(),
+                    origin: origin.as_ref().map(origin::Origin::view_prefix),
                     canvas,
                     selected: selected_inputs,
                     companion,
@@ -917,13 +919,14 @@ fn build_at(
         );
         has_acceptance = hooks.has_acceptance();
         hooks.emit(&mut registry);
+        let transport = account_origin::transport(transport, origin.as_ref());
         let launch_transport = transport && resident.is_none() && !plan.fetches.is_empty();
         launch_marks = development && launch_transport;
         registry += &swift_hooks::launch_hooks(
             launch_marks,
             audit_launch.is_some(),
             launch_transport,
-            origin.is_some() && simulator,
+            origin.as_ref().is_some_and(|o| o.account.is_none()) && simulator,
             simulator,
         );
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
@@ -1313,12 +1316,12 @@ fn build_at(
         let archive = if gestures {
             swift_hooks::gesture_session_archive(target, &catalogue, piece)?
         } else if let Some(origin) = &origin {
-            let archive = origin_product::archive(
+            let archive = origin_product::product_archive(
                 &out,
                 target,
                 &catalogue,
                 piece,
-                (probe.is_some(), origin.collection, clock),
+                (probe.is_some(), origin, clock),
             )?;
             origin_product::link(&mut args, &bundle, origin)?;
             archive
@@ -1350,7 +1353,7 @@ fn build_at(
     }
     args.extend(strings(SWIFT_FRAMEWORKS));
     delivery::link(&mut args, delivery_json.is_some(), simulator)?;
-    auth::link(&mut args, auth.is_some(), simulator)?;
+    account_origin::link(&mut args, auth.is_some(), origin.as_ref(), simulator)?;
     if !app_worlds.is_empty() {
         let rust_target = if simulator {
             "aarch64-apple-ios-sim"

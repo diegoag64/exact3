@@ -5,6 +5,7 @@ use exact_apple_auth::{Item, SecOps, DUPLICATE_ITEM, INTERACTION_NOT_ALLOWED, IT
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
 
 /// A Keychain in memory. `fail` answers the next call of the named operation with a status.
 /// While `locked`, before first unlock, a record that exists cannot be read and nothing can be
@@ -15,6 +16,8 @@ pub struct Double {
     pub items: Arc<Mutex<BTreeMap<(String, String), Vec<u8>>>>,
     pub fail: Arc<Mutex<Vec<(&'static str, i32)>>>,
     pub calls: Arc<Mutex<Vec<&'static str>>>,
+    /// Each call's operation and the thread it ran on, in order.
+    pub threads: Arc<Mutex<Vec<(&'static str, ThreadId)>>>,
     pub locked: Arc<AtomicBool>,
 }
 
@@ -25,6 +28,8 @@ impl Double {
 
     fn call(&self, op: &'static str) -> Result<(), i32> {
         self.calls.lock().unwrap().push(op);
+        let thread = std::thread::current().id();
+        self.threads.lock().unwrap().push((op, thread));
         if op != "copy" && self.locked.load(Ordering::SeqCst) {
             return Err(INTERACTION_NOT_ALLOWED);
         }
@@ -33,6 +38,15 @@ impl Double {
             Some(at) => Err(fail.remove(at).1),
             None => Ok(()),
         }
+    }
+
+    /// How many calls of `op` ran on `thread`.
+    pub fn on(&self, op: &str, thread: ThreadId) -> usize {
+        let threads = self.threads.lock().unwrap();
+        threads
+            .iter()
+            .filter(|(o, t)| *o == op && *t == thread)
+            .count()
     }
 
     fn key(item: Item) -> (String, String) {

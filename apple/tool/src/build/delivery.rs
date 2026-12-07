@@ -36,7 +36,8 @@ pub(super) fn prepare(
 }
 
 /// The delivery hooks a build's `Links.swift` carries: none without `delivery.json`, the
-/// session view's, or with them an origin product's start (not its probes).
+/// session view's, or with them an origin product's start (not its probes), whose scene is
+/// the account origin's for an account product.
 pub(super) fn hooks(
     json: &Option<Vec<u8>>,
     origin: &Option<origin::Origin>,
@@ -44,6 +45,9 @@ pub(super) fn hooks(
 ) -> swift_hooks::DeliveryHooks {
     match (json, origin, probe) {
         (None, _, _) => swift_hooks::DeliveryHooks::None,
+        (Some(_), Some(origin), None) if origin.account.is_some() => {
+            swift_hooks::DeliveryHooks::Account
+        }
         (Some(_), Some(_), None) => swift_hooks::DeliveryHooks::Origin,
         (Some(_), _, _) => swift_hooks::DeliveryHooks::View,
     }
@@ -93,11 +97,12 @@ pub(super) fn link(args: &mut Vec<String>, delivery: bool, simulator: bool) -> R
     Ok(())
 }
 
-/// Builds the opt-in link unit `exact-apple-<unit>` (`delivery` or `auth`) as a static archive
-/// for `target` with the device recipe, through its wrapper snapshot like every device archive.
-/// An hourly row builds it in the compiler directory it owns.
+/// Builds the opt-in link unit `exact-apple-<unit>` (`delivery`, `auth` or `account-origin`)
+/// as a static archive for `target` with the device recipe, through its wrapper snapshot like
+/// every device archive. An hourly row builds it in the compiler directory it owns.
 pub(super) fn build_archive(root: &Path, target: &str, unit: &str) -> Result<PathBuf> {
-    let (package, library) = (format!("exact-apple-{unit}"), format!("exact_apple_{unit}"));
+    let library = format!("exact_apple_{}", unit.replace('-', "_"));
+    let package = format!("exact-apple-{unit}");
     let name = format!("rust-{unit}");
     let target_dir = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
         .map(|target| PathBuf::from(target).join(&name))
