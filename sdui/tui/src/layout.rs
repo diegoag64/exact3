@@ -3,7 +3,9 @@
 //! Lays out `column`, `row`, `card`, `grid`, Client Islands, and all SDUI leaf controls into
 //! content-space `CellRect`s using `exact_terminal::measure::wrap_text`.
 
-use crate::leaves::{chart_preferred_height, diagram_preferred_height, math_preferred_height};
+use crate::leaves::{
+    chart_preferred_height, diagram_preferred_height, display_cols, math_preferred_height,
+};
 use crate::session::TuiSduiSession;
 use crate::surface::TerminalIsland;
 use crate::theme::TuiSduiTheme;
@@ -159,6 +161,62 @@ pub(crate) fn layout_subtree(
                 };
             }
             let n = kids.len() as i32;
+            let gap = 2i32;
+            // Size leaf buttons by their intrinsic display width so long button labels never clip
+            // when sibling buttons are shorter and the row still fits horizontally.
+            let all_buttons = kids
+                .iter()
+                .all(|k| by_idx.get(k).is_some_and(|nd| nd.kind == NodeKind::Button));
+            if all_buttons {
+                let intrinsic: Vec<i32> = kids
+                    .iter()
+                    .map(|k| {
+                        let nd = by_idx[k];
+                        let lbl = nd
+                            .label
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| {
+                                if !nd.text.is_empty() {
+                                    nd.text.as_str()
+                                } else {
+                                    "Action"
+                                }
+                            });
+                        (display_cols(lbl) as i32 + 6).max(8)
+                    })
+                    .collect();
+                let sum_w: i32 = intrinsic.iter().sum::<i32>() + (n - 1) * gap;
+                if sum_w <= inner_w {
+                    let mut cx = x + border;
+                    let mut child_nodes = Vec::with_capacity(kids.len());
+                    for (&cidx, w_here) in kids.iter().zip(intrinsic) {
+                        let ch = layout_subtree(
+                            arena_id,
+                            session,
+                            mounted_islands,
+                            by_idx,
+                            children_map,
+                            cidx,
+                            cx,
+                            y + border,
+                            w_here,
+                        );
+                        cx += w_here + gap;
+                        child_nodes.push(ch);
+                    }
+                    return LayoutNode {
+                        node_idx,
+                        rect: CellRect {
+                            x,
+                            y,
+                            w: avail_w,
+                            h: 1 + 2 * border,
+                        },
+                        children: child_nodes,
+                    };
+                }
+            }
             let gap = 1i32;
             if inner_w < n * 10 + (n - 1) * gap {
                 let mut cy = y + border;
@@ -286,6 +344,20 @@ pub(crate) fn layout_subtree(
                         children: Vec::new(),
                     };
                 }
+            }
+            // When an unregistered island degraded cleanly to an explicit server fallback sibling,
+            // its own shell has `island == None`, no children, and empty text: collapse to 0 rows.
+            if node.island.is_none() && kids.is_empty() && node.text.is_empty() {
+                return LayoutNode {
+                    node_idx,
+                    rect: CellRect {
+                        x,
+                        y,
+                        w: avail_w,
+                        h: 0,
+                    },
+                    children: Vec::new(),
+                };
             }
             let inner_w = (avail_w - 4).max(4);
             let mut cy = y + 2;

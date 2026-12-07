@@ -195,6 +195,7 @@ struct DemoTuiApp {
     next_stream_id: u64,
     push_sub: Option<PushStreamSubscription>,
     push_status: String,
+    reconnect_at: Option<std::time::Instant>,
     toast: String,
 }
 
@@ -238,6 +239,7 @@ impl DemoTuiApp {
             next_stream_id: 1,
             push_sub: None,
             push_status: "connecting...".into(),
+            reconnect_at: None,
             toast: format!("Connected to {base_url}"),
         };
         app.load_section("overview");
@@ -288,6 +290,7 @@ impl DemoTuiApp {
             },
         );
         self.push_sub = Some(sub);
+        self.reconnect_at = None;
         self.push_status = format!("subscribing ({})...", self.section);
     }
 
@@ -363,6 +366,7 @@ impl DemoTuiApp {
                     .session
                     .deliver_remote_stream(ARENA_REMOTE, sid, &resp.body);
                 self.toast = format!("Server Action '{action_name}' committed");
+                self.resubscribe_push();
             }
             Ok(resp) => self.toast = format!("Action '{action_name}' HTTP {}", resp.status),
             Err(e) => self.toast = format!("Action error: {e}"),
@@ -403,7 +407,7 @@ impl TuiApp for DemoTuiApp {
                     let _ = self
                         .session
                         .begin_push_connection(ARENA_REMOTE, stream_id, epoch);
-                    self.push_status = format!("LIVE epoch={epoch}");
+                    self.push_status = format!("LIVE #{:06x}", epoch & 0xFF_FFFF);
                     changed = true;
                 }
                 PushEvent::Chunk { stream_id, bytes } => {
@@ -413,15 +417,23 @@ impl TuiApp for DemoTuiApp {
                     {
                         if applied > 0 {
                             let (_, epoch, _, seq) = self.session.resume_cursor(ARENA_REMOTE);
-                            self.push_status = format!("LIVE epoch={epoch} seq={seq}");
+                            self.push_status = format!("LIVE #{:06x} seq={seq}", epoch & 0xFF_FFFF);
                             changed = true;
                         }
                     }
                 }
                 PushEvent::Disconnected { reason, .. } => {
-                    self.push_status = format!("offline ({reason})");
+                    self.push_status = format!("reconnecting ({reason})...");
+                    self.reconnect_at =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(120));
                     changed = true;
                 }
+            }
+        }
+        if let Some(when) = self.reconnect_at {
+            if std::time::Instant::now() >= when {
+                self.resubscribe_push();
+                changed = true;
             }
         }
         self.remote_surface.tick();
@@ -677,37 +689,187 @@ impl TuiApp for DemoTuiApp {
     }
 }
 
+/// Decode JSON `MathBox` AST emitted by `/api/widget/math-diagram` back into binary `MathAst`.
+fn parse_math_box_json(v: &serde_json::Value) -> Option<exact_sdui_wire::math_layout::MathBox> {
+    use exact_sdui_wire::math_layout::MathBox;
+    match v["t"].as_str()? {
+        "row" => {
+            let items = v["items"]
+                .as_array()?
+                .iter()
+                .filter_map(parse_math_box_json)
+                .collect();
+            Some(MathBox::Row(items))
+        }
+        "mi" => Some(MathBox::Ident(v["v"].as_str()?.to_owned())),
+        "mn" => Some(MathBox::Number(v["v"].as_str()?.to_owned())),
+        "mo" => Some(MathBox::Op(v["v"].as_str()?.to_owned())),
+        "mtext" => Some(MathBox::Text(v["v"].as_str()?.to_owned())),
+        "frac" => Some(MathBox::Frac {
+            num: Box::new(parse_math_box_json(&v["num"])?),
+            den: Box::new(parse_math_box_json(&v["den"])?),
+        }),
+        "sqrt" => Some(MathBox::Sqrt {
+            body: Box::new(parse_math_box_json(&v["body"])?),
+            index: v.get("index").and_then(parse_math_box_json).map(Box::new),
+        }),
+        "sup" => Some(MathBox::Sup {
+            base: Box::new(parse_math_box_json(&v["base"])?),
+            sup: Box::new(parse_math_box_json(&v["sup"])?),
+        }),
+        "sub" => Some(MathBox::Sub {
+            base: Box::new(parse_math_box_json(&v["base"])?),
+            sub: Box::new(parse_math_box_json(&v["sub"])?),
+        }),
+        "subsup" => Some(MathBox::SubSup {
+            base: Box::new(parse_math_box_json(&v["base"])?),
+            sub: Box::new(parse_math_box_json(&v["sub"])?),
+            sup: Box::new(parse_math_box_json(&v["sup"])?),
+        }),
+        "delim" => Some(MathBox::Delimited {
+            open: v["open"].as_str()?.to_owned(),
+            body: Box::new(parse_math_box_json(&v["body"])?),
+            close: v["close"].as_str()?.to_owned(),
+        }),
+        "matrix" => {
+            let rows = v["rows"]
+                .as_array()?
+                .iter()
+                .map(|row| {
+                    row.as_array()
+                        .map(|r| r.iter().filter_map(parse_math_box_json).collect())
+                        .unwrap_or_default()
+                })
+                .collect();
+            Some(MathBox::Matrix { rows })
+        }
+        _ => None,
+    }
+}
+
 /// Package the `/api/widget/math-diagram` JSON payload + Tier 2b preview card into a valid
 /// `Sandboxed` (`X3WD`) skeleton so `TerminalSduiSurface` renders `<math>`, `<diagram>`, and
 /// `<preview-card>` through the exact same binary wire pipeline.
 fn build_stem_preview_x3wd(val: &serde_json::Value, base_url: &str) -> Option<Vec<u8>> {
+    use exact_sdui_wire::math_layout::{encode_diagram_labels, encode_math_ast, DiagramLabelRun};
     use exact_sdui_wire::{encode_frame, FormulaExpr, NodeAction, ScalarValue};
-    let math_bytes: Vec<u8> = val["math"]["wireBytes"]
-        .as_array()?
-        .iter()
-        .filter_map(|v| v.as_u64().map(|n| n as u8))
-        .collect();
-    let diag_wire: Vec<u8> = val["diagram"]["vectorWire"]
-        .as_array()?
-        .iter()
-        .filter_map(|v| v.as_u64().map(|n| n as u8))
-        .collect();
-    let diag_w = val["diagram"]["width"].as_f64().unwrap_or(520.0) as f32;
-    let diag_h = val["diagram"]["height"].as_f64().unwrap_or(200.0) as f32;
-    let mut runs = Vec::new();
-    if let Some(nodes) = val["diagram"]["nodes"].as_array() {
-        for n in nodes {
-            runs.push(exact_sdui_wire::math_layout::DiagramLabelRun {
-                x: n["x"].as_f64().unwrap_or(0.0) as f32,
-                y: n["y"].as_f64().unwrap_or(0.0) as f32,
-                width: n["w"].as_f64().unwrap_or(80.0) as f32,
-                height: n["h"].as_f64().unwrap_or(32.0) as f32,
-                text: n["label"].as_str().unwrap_or("").to_owned(),
+    use exact_vector::record::{
+        try_encode, Align, Cap, Geometry, Join, Node, Paint, Record, Seg, Shape,
+    };
+
+    let ast = parse_math_box_json(&val["mathAst"])?;
+    let math_bytes = encode_math_ast(&ast).ok()?;
+
+    let diag = &val["diagram"];
+    let diag_w = diag["width"].as_f64().unwrap_or(624.0) as f32;
+    let diag_h = diag["height"].as_f64().unwrap_or(178.0) as f32;
+    let labels: Vec<&str> = diag["labels"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|l| l["text"].as_str()).collect())
+        .unwrap_or_default();
+
+    let mut vec_nodes: Vec<Node> = Vec::new();
+    let mut runs: Vec<DiagramLabelRun> = Vec::new();
+    let box_fill = Paint::Color {
+        light: 0xEFF6_FFFF,
+        dark: 0x1E29_3BFF,
+    };
+    let box_stroke = Paint::Color {
+        light: 0x2563_EBFF,
+        dark: 0x60A5_FAFF,
+    };
+    let edge_stroke = Paint::Color {
+        light: 0x6474_8BFF,
+        dark: 0x94A3_B8FF,
+    };
+
+    if let Some(edges) = diag["edges"].as_array() {
+        for e in edges {
+            if let Some(d) = e["d"].as_str() {
+                let nums: Vec<f32> = d
+                    .split_whitespace()
+                    .filter_map(|tok| tok.parse::<f32>().ok())
+                    .collect();
+                if nums.len() >= 4 {
+                    vec_nodes.push(Node {
+                        parent: None,
+                        transform: None,
+                        opacity: 1.0,
+                        shape: Some(Shape {
+                            geometry: Geometry::Path(vec![
+                                Seg::Move(nums[0], nums[1]),
+                                Seg::Line(nums[2], nums[3]),
+                            ]),
+                            fill: Paint::None,
+                            fill_opacity: 1.0,
+                            even_odd: false,
+                            stroke: edge_stroke,
+                            stroke_opacity: 1.0,
+                            width: 1.5,
+                            cap: Cap::Round,
+                            join: Join::Round,
+                            miter: 4.0,
+                            dashes: Vec::new(),
+                            dash_offset: 0.0,
+                        }),
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(dnodes) = diag["nodes"].as_array() {
+        for (i, n) in dnodes.iter().enumerate() {
+            let x = n["x"].as_f64().unwrap_or(0.0) as f32;
+            let y = n["y"].as_f64().unwrap_or(0.0) as f32;
+            let w = n["w"].as_f64().unwrap_or(160.0) as f32;
+            let h = n["h"].as_f64().unwrap_or(42.0) as f32;
+            vec_nodes.push(Node {
+                parent: None,
+                transform: None,
+                opacity: 1.0,
+                shape: Some(Shape {
+                    geometry: Geometry::Path(vec![
+                        Seg::Move(x, y),
+                        Seg::Line(x + w, y),
+                        Seg::Line(x + w, y + h),
+                        Seg::Line(x, y + h),
+                        Seg::Close,
+                    ]),
+                    fill: box_fill,
+                    fill_opacity: 1.0,
+                    even_odd: false,
+                    stroke: box_stroke,
+                    stroke_opacity: 1.0,
+                    width: 1.5,
+                    cap: Cap::Round,
+                    join: Join::Round,
+                    miter: 4.0,
+                    dashes: Vec::new(),
+                    dash_offset: 0.0,
+                }),
+            });
+            let text = labels.get(i).copied().unwrap_or("Node").to_owned();
+            runs.push(DiagramLabelRun {
+                x,
+                y,
+                width: w,
+                height: h,
+                text,
             });
         }
     }
-    let diag_spec =
-        exact_sdui_wire::math_layout::encode_diagram_labels(diag_w, diag_h, &runs).ok()?;
+
+    let record = Record {
+        view_box: Some([0.0, 0.0, diag_w, diag_h]),
+        align: Align::Fit(1, 1),
+        slice: false,
+        label: Some("SDUI Architecture Pipeline".into()),
+        nodes: vec_nodes,
+        rows: Vec::new(),
+    };
+    let diag_wire = try_encode(&record).ok()?;
+    let diag_spec = encode_diagram_labels(diag_w, diag_h, &runs).ok()?;
 
     let nodes = vec![
         WireNode {

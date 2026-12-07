@@ -131,6 +131,9 @@ pub(crate) fn paint_node(
                     return;
                 }
             }
+            if node.island.is_none() && ln.children.is_empty() && node.text.is_empty() {
+                return;
+            }
             let bstyle = Style {
                 fg: Some(theme.fg_warning),
                 bg: Some(theme.bg_subtle),

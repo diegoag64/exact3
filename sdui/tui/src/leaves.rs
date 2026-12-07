@@ -190,10 +190,11 @@ pub fn paint_chart_leaf(
     let scrub_target = scrub_idx
         .and_then(|i| chart.hit_targets.get(i))
         .or_else(|| focused.then(|| chart.hit_targets.last()).flatten());
+    let prefix = if focused { "▸ ◆ " } else { "  ◆ " };
     let header_text = if let Some(t) = scrub_target {
-        format!(" ◆ {legend}  [{}] ", t.label)
+        format!("{prefix}{legend}  [{}] ", t.label)
     } else {
-        format!(" ◆ {legend}  ({} pts) ", chart.hit_targets.len())
+        format!("{prefix}{legend}  ({} pts) ", chart.hit_targets.len())
     };
     put_str(grid, r.x, r.y, &header_text, header_style, r);
 
@@ -455,22 +456,6 @@ pub fn paint_chart_leaf(
         }
     }
 
-    if focused {
-        grid.put(
-            r.x,
-            r.y,
-            "▸",
-            1,
-            Style {
-                fg: Some(theme.border_focus),
-                bg: Some(theme.bg_subtle),
-                bold: true,
-                ..Style::default()
-            },
-            r,
-        );
-    }
-
     plot_rect
 }
 
@@ -647,7 +632,19 @@ pub fn render_math_box_2d(node: &MathBox) -> MathGrid2D {
             MathGrid2D::single(spaced)
         }
         MathBox::Row(items) => {
-            let parts = items.iter().map(render_math_box_2d).collect();
+            let mut parts = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                if i > 0
+                    && matches!(item, MathBox::Frac { .. })
+                    && matches!(
+                        items[i - 1],
+                        MathBox::Ident(_) | MathBox::Number(_) | MathBox::Delimited { .. }
+                    )
+                {
+                    parts.push(MathGrid2D::single(" ".into()));
+                }
+                parts.push(render_math_box_2d(item));
+            }
             MathGrid2D::hcat(parts)
         }
         MathBox::Frac { num, den } => {
