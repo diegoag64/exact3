@@ -23,10 +23,10 @@ pub use darwin::KeychainBackend;
 pub use file::{LoggedFileBackend, OAuthFileStore};
 
 use exact_data::secrets::Backend;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 /// Typed secret backend errors preserving the distinction between absent keys (`Ok(None)`),
@@ -106,6 +106,28 @@ pub trait LeasedBackend: TypedBackend {
     /// [`Self::lease`] without waiting: a lease another holder has answers `Busy` at once.
     /// Every store answers it itself, so none falls back to the waiting lease.
     fn try_lease(&self) -> Result<impl CredentialLease + '_, SecretError>;
+
+    /// Take the flight `name` without waiting: a flight another holder has, through any
+    /// handle over the same store and in any process, answers `Busy` at once. A flight is
+    /// independent of the lease: neither waits for the other. It is let go when the
+    /// [`Flight`] drops, and by the platform when its process ends.
+    fn try_flight(&self, name: &str) -> Result<Flight, SecretError>;
+}
+
+/// A flight a store granted, held until it drops.
+pub struct Flight(#[allow(dead_code)] Box<dyn Send + Sync>);
+
+impl Flight {
+    /// A flight held for as long as `hold` lives: a store's lock on it.
+    pub fn new(hold: impl Send + Sync + 'static) -> Self {
+        Self(Box::new(hold))
+    }
+}
+
+impl fmt::Debug for Flight {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Flight")
+    }
 }
 
 /// Use one guard for the entire credential operation, including cleanup.
@@ -295,6 +317,20 @@ pub struct OAuthMemoryStore {
     backend: MemoryBackend,
     lease: Mutex<()>,
     credentials: Records,
+    flights: Arc<Mutex<BTreeSet<String>>>,
+}
+
+/// A flight over an [`OAuthMemoryStore`]: its name, held in the store's set until it drops.
+struct MemoryFlight {
+    flights: Arc<Mutex<BTreeSet<String>>>,
+    name: String,
+}
+
+impl Drop for MemoryFlight {
+    fn drop(&mut self) {
+        let mut flights = self.flights.lock().unwrap_or_else(|e| e.into_inner());
+        flights.remove(&self.name);
+    }
 }
 
 impl fmt::Debug for OAuthMemoryStore {
@@ -349,6 +385,17 @@ impl LeasedBackend for OAuthMemoryStore {
             store: self,
             _guard: guard,
         })
+    }
+
+    fn try_flight(&self, name: &str) -> Result<Flight, SecretError> {
+        check_name(name)?;
+        let mut flights = self.flights.lock().unwrap_or_else(|e| e.into_inner());
+        if !flights.insert(name.to_owned()) {
+            return Err(SecretError::Busy);
+        }
+        let flights = self.flights.clone();
+        let name = name.to_owned();
+        Ok(Flight::new(MemoryFlight { flights, name }))
     }
 }
 
