@@ -183,6 +183,7 @@ public final class ExactSduiTreeView: UIView {
   private var switchHandlers: [UInt16: (Bool) -> Void] = [:]
   private var inputHandlers: [UInt16: (String) -> Void] = [:]
   private var currentSkeletonId: String = ""
+  private var lastRevision: UInt32 = 0
 
   public init(profile: ExactSduiProfile, bridge: ExactSduiSessionBridge, arenaId: UInt32) {
     self.profile = profile
@@ -216,13 +217,31 @@ public final class ExactSduiTreeView: UIView {
     islandBuilders["\(component):\(slot)"] = builder
   }
 
-  /// Pull the latest `ProjectedScene` JSON for `arenaId` from `ExactSduiSessionBridge` and reconcile.
+  /// Pull the latest compact binary `PRJ1` full/delta projection for `arenaId` (`LLP 1220.000` D1).
   @discardableResult
   public func refreshFromBridge() -> Bool {
-    guard let bridge, let data = bridge.copyArenaProjectedSceneJson(arenaId: arenaId) else {
+    guard let bridge else { return false }
+    let since = currentSkeletonId.isEmpty ? 0 : lastRevision
+    if let bin = bridge.copyArenaProjectedSceneBin(arenaId: arenaId, sinceRevision: since) {
+      return render(projectedSceneBin: bin)
+    }
+    guard let data = bridge.copyArenaProjectedSceneJson(arenaId: arenaId) else {
       return false
     }
     return render(projectedSceneJson: data)
+  }
+
+  /// Decode and reconcile a compact binary `PRJ1` payload (`Full` or `Delta`, zero JSON parsing).
+  @discardableResult
+  public func render(projectedSceneBin data: Data) -> Bool {
+    guard let (isDelta, scene) = Self.decodePrj1(data) else {
+      showFallback("Malformed PRJ1 binary scene payload refused.")
+      return false
+    }
+    if isDelta {
+      return applyDelta(scene: scene)
+    }
+    return render(scene: scene)
   }
 
   /// Decode, validate against profile & structural ceilings, and reconcile `projectedSceneJson` in place.
@@ -235,6 +254,47 @@ public final class ExactSduiTreeView: UIView {
     return render(scene: scene)
   }
 
+  private func applyDelta(scene: ExactSduiProjectedScene) -> Bool {
+    guard scene.profile == profile.rawValue else {
+      showFallback("Profile mismatch refused: expected \(profile.rawValue), got \(scene.profile).")
+      return false
+    }
+    guard scene.nodes.count <= Self.maxNodes else {
+      showFallback("Node budget exceeded (\(scene.nodes.count) > \(Self.maxNodes)).")
+      return false
+    }
+    guard !currentSkeletonId.isEmpty, scene.skeletonId == currentSkeletonId else {
+      lastRevision = 0
+      if let bridge,
+        let full = bridge.copyArenaProjectedSceneBin(arenaId: arenaId, sinceRevision: 0)
+      {
+        return render(projectedSceneBin: full)
+      }
+      return false
+    }
+    for node in scene.nodes {
+      if profile == .sandboxed {
+        if node.action?.kind == "server" || node.island != nil || node.tag == "component-island" {
+          showFallback("Sandboxed widget attempted privileged FirstParty construct (\(node.tag)).")
+          return false
+        }
+      }
+      guard let view = viewsByNode[node.nodeIdx], tagsByNode[node.nodeIdx] == node.tag else {
+        lastRevision = 0
+        if let bridge,
+          let full = bridge.copyArenaProjectedSceneBin(arenaId: arenaId, sinceRevision: 0)
+        {
+          return render(projectedSceneBin: full)
+        }
+        return false
+      }
+      updateView(view, with: node)
+    }
+    lastRevision = scene.revision
+    onSceneUpdated?(scene)
+    return true
+  }
+
   @discardableResult
   public func render(scene: ExactSduiProjectedScene) -> Bool {
     if let reason = validate(scene: scene) {
@@ -242,6 +302,7 @@ public final class ExactSduiTreeView: UIView {
       return false
     }
     currentSkeletonId = scene.skeletonId
+    lastRevision = scene.revision
 
     let liveIds = Set(scene.nodes.map(\.nodeIdx))
     for oldId in Array(viewsByNode.keys) where !liveIds.contains(oldId) {
@@ -307,6 +368,7 @@ public final class ExactSduiTreeView: UIView {
   }
 
   private func showFallback(_ message: String) {
+    lastRevision = 0
     for sub in rootStack.arrangedSubviews {
       rootStack.removeArrangedSubview(sub)
       sub.removeFromSuperview()
@@ -674,5 +736,247 @@ public final class ExactSduiTreeView: UIView {
       default: lbl.font = .preferredFont(forTextStyle: .body)
       }
     }
+  }
+
+  /// Zero-JSON little-endian `PRJ1` binary projection decoder (`LLP 1220.000` D1).
+  public static func decodePrj1(_ data: Data) -> (Bool, ExactSduiProjectedScene)? {
+    let bytes = [UInt8](data)
+    guard bytes.count >= 25,
+      bytes[0] == 0x50, bytes[1] == 0x52, bytes[2] == 0x4A, bytes[3] == 0x31,
+      bytes[4] == 1
+    else { return nil }
+    let isDelta: Bool
+    switch bytes[5] {
+    case 1: isDelta = false
+    case 2: isDelta = true
+    default: return nil
+    }
+    let profileStr: String
+    switch bytes[6] {
+    case 1: profileStr = "first_party"
+    case 2: profileStr = "sandboxed"
+    default: return nil
+    }
+    var cur = 7
+    func u8() -> UInt8? {
+      guard cur < bytes.count else { return nil }
+      defer { cur += 1 }
+      return bytes[cur]
+    }
+    func u16() -> UInt16? {
+      guard cur + 2 <= bytes.count else { return nil }
+      let v = UInt16(bytes[cur]) | (UInt16(bytes[cur + 1]) << 8)
+      cur += 2
+      return v
+    }
+    func u32() -> UInt32? {
+      guard cur + 4 <= bytes.count else { return nil }
+      let v =
+        UInt32(bytes[cur])
+        | (UInt32(bytes[cur + 1]) << 8)
+        | (UInt32(bytes[cur + 2]) << 16)
+        | (UInt32(bytes[cur + 3]) << 24)
+      cur += 4
+      return v
+    }
+    func u64() -> UInt64? {
+      guard let lo = u32(), let hi = u32() else { return nil }
+      return UInt64(lo) | (UInt64(hi) << 32)
+    }
+    func f64() -> Double? {
+      guard let bits = u64() else { return nil }
+      return Double(bitPattern: bits)
+    }
+    func str() -> String? {
+      guard let len = u16() else { return nil }
+      let n = Int(len)
+      guard cur + n <= bytes.count else { return nil }
+      let s = String(bytes: bytes[cur..<(cur + n)], encoding: .utf8)
+      cur += n
+      return s
+    }
+    func tagName(_ kind: UInt8) -> String? {
+      switch kind {
+      case 0: return "column"
+      case 1: return "row"
+      case 2: return "card"
+      case 3: return "grid"
+      case 4: return "text"
+      case 5: return "kpi"
+      case 6: return "button"
+      case 7: return "slider"
+      case 8: return "switch"
+      case 9: return "input"
+      case 10: return "select"
+      case 11: return "tabs"
+      case 12: return "table"
+      case 13: return "each"
+      case 14: return "chart"
+      case 15: return "math"
+      case 16: return "diagram"
+      case 17: return "preview-card"
+      case 128: return "component-island"
+      case 129: return "deferred-slot"
+      default: return nil
+      }
+    }
+
+    guard let arenaId = u32(),
+      let skelId = u64(),
+      let revision = u32(),
+      let count = u16(),
+      Int(count) <= Self.maxNodes
+    else { return nil }
+
+    var nodes: [ExactSduiProjectedNode] = []
+    nodes.reserveCapacity(Int(count))
+    for _ in 0..<Int(count) {
+      guard let nodeIdx = u16(),
+        let rawParent = u16(),
+        let slot = u32(),
+        let kindTag = u8(),
+        let tag = tagName(kindTag),
+        let styleWord = u32(),
+        let flags = u32()
+      else { return nil }
+      guard (flags & ~UInt32((1 << 13) - 1)) == 0 else { return nil }
+      let parentIdx: UInt16? = rawParent == UInt16.max ? nil : rawParent
+      let text: String?
+      if (flags & (1 << 0)) != 0 {
+        guard let v = str() else { return nil }
+        text = v
+      } else {
+        text = nil
+      }
+      let label: String?
+      if (flags & (1 << 1)) != 0 {
+        guard let v = str() else { return nil }
+        label = v
+      } else {
+        label = nil
+      }
+      let value: String?
+      if (flags & (1 << 2)) != 0 {
+        guard let v = str() else { return nil }
+        value = v
+      } else {
+        value = nil
+      }
+      let numberValue: Double?
+      if (flags & (1 << 3)) != 0 {
+        guard let v = f64() else { return nil }
+        numberValue = v
+      } else {
+        numberValue = nil
+      }
+      let boolValue: Bool?
+      if (flags & (1 << 4)) != 0 {
+        guard let v = u8() else { return nil }
+        boolValue = v != 0
+      } else {
+        boolValue = nil
+      }
+      let placeholder: String?
+      if (flags & (1 << 5)) != 0 {
+        guard let v = str() else { return nil }
+        placeholder = v
+      } else {
+        placeholder = nil
+      }
+      let ariaLabel: String?
+      if (flags & (1 << 6)) != 0 {
+        guard let v = str() else { return nil }
+        ariaLabel = v
+      } else {
+        ariaLabel = nil
+      }
+      let boundCell: UInt16?
+      if (flags & (1 << 7)) != 0 {
+        guard let v = u16() else { return nil }
+        boundCell = v
+      } else {
+        boundCell = nil
+      }
+      let minV: Double?
+      let maxV: Double?
+      let stepV: Double?
+      if (flags & (1 << 8)) != 0 {
+        guard let a = f64(), let b = f64(), let c = f64() else { return nil }
+        minV = a
+        maxV = b
+        stepV = c
+      } else {
+        minV = nil
+        maxV = nil
+        stepV = nil
+      }
+      let island: ExactSduiProjectedIsland?
+      if (flags & (1 << 9)) != 0 {
+        guard let comp = str(), let islSlot = str() else { return nil }
+        island = ExactSduiProjectedIsland(component: comp, slot: islSlot)
+      } else {
+        island = nil
+      }
+      let chart: ExactSduiProjectedChart?
+      let chartIndex: UInt32?
+      if (flags & (1 << 10)) != 0 {
+        guard let mark = u8(), let seriesIdx = u16(), let cidx = u32() else { return nil }
+        chart = ExactSduiProjectedChart(mark: mark, seriesIdx: seriesIdx)
+        chartIndex = cidx
+      } else {
+        chart = nil
+        chartIndex = nil
+      }
+      let action: ExactSduiProjectedAction?
+      if (flags & (1 << 11)) != 0 {
+        guard let assigns = u16(), let emitStr = str() else { return nil }
+        action = ExactSduiProjectedAction(
+          kind: "local",
+          name: nil,
+          assignments: Int(assigns),
+          emit: emitStr.isEmpty ? nil : emitStr
+        )
+      } else if (flags & (1 << 12)) != 0 {
+        guard let name = str() else { return nil }
+        action = ExactSduiProjectedAction(kind: "server", name: name, assignments: nil, emit: nil)
+      } else {
+        action = nil
+      }
+      nodes.append(
+        ExactSduiProjectedNode(
+          nodeIdx: nodeIdx,
+          parentIdx: parentIdx,
+          slot: slot,
+          tag: tag,
+          style: styleWord == 0 ? nil : styleWord,
+          text: text,
+          label: label,
+          value: value,
+          numberValue: numberValue,
+          boolValue: boolValue,
+          placeholder: placeholder,
+          ariaLabel: ariaLabel,
+          boundCell: boundCell,
+          min: minV,
+          max: maxV,
+          step: stepV,
+          island: island,
+          chart: chart,
+          chartIndex: chartIndex,
+          action: action
+        )
+      )
+    }
+    guard cur == bytes.count else { return nil }
+    return (
+      isDelta,
+      ExactSduiProjectedScene(
+        arenaId: arenaId,
+        profile: profileStr,
+        skeletonId: String(skelId),
+        revision: revision,
+        nodes: nodes
+      )
+    )
   }
 }

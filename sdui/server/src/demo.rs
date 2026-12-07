@@ -212,6 +212,42 @@ pub fn build_screen_x3rs_stream(
     base.encode_stream_with_delta(delta.as_deref())
 }
 
+/// Build the raw `(skeleton_id, init_frame, skeleton_frame, delta_frame)` components for
+/// persistent binary `X3RS` push distribution via [`crate::PushHub`] (`LLP 1220.000` D2).
+pub fn build_screen_x3rs_push_frames(
+    section: &str,
+    revision: u32,
+    server_clicks: u32,
+    include_unknown: bool,
+    seq: u64,
+) -> (u64, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let clean_section = match section {
+        "finance" => "finance",
+        "study" => "study",
+        _ => "overview",
+    };
+    let base = compile_demo_screen(clean_section, 1, 0, include_unknown);
+    let summary_text = format!(
+        "Section: {clean_section} | Server revision: v{revision} | Server action clicks: {server_clicks}"
+    );
+    let island_note =
+        format!("Server slot updated -> rev v{revision} ({clean_section}, clicks={server_clicks})");
+    let patches: Vec<(u16, ScalarValue)> = [
+        ("summary", ScalarValue::Str(summary_text)),
+        ("island_status", ScalarValue::Str(island_note)),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| base.slots.get(k).map(|&idx| (idx, v)))
+    .collect();
+    let delta = crate::ScreenBuilder::encode_slot_delta(base.skeleton_id, seq.max(1), patches);
+    (
+        base.skeleton_id,
+        base.init_bytes,
+        base.skeleton_bytes,
+        delta,
+    )
+}
+
 /// Encode a Sandboxed `X3WD` interactive mortgage calculator + 30-year amortization `<chart>`
 /// styled with closed `SPT1` Forma presets (`LLP 1219.000` D1).
 pub fn build_mortgage_x3wd() -> Vec<u8> {

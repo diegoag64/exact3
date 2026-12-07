@@ -10,8 +10,9 @@ use exact_core::sub_arena::{SubArenaId, SubArenaProfile, SubArenaQuota, SubArena
 use exact_core::{CoreSession, SlotId};
 use exact_engine_wire::DecodeBudget;
 use exact_sdui_wire::{
-    decode_x3rs, Frame, NodeAction, NodeAttr, NodeKind, Profile, ScalarValue, StreamDecoder,
-    StylePresetTable, WireError, WireNode, MAX_SLOT_DELTA_PATCHES, SPT1_MAGIC,
+    decode_x3rs, Frame, NodeAction, NodeAttr, NodeKind, Profile, PushEvent, PushStreamDecoder,
+    ScalarValue, StreamDecoder, StylePresetTable, WireError, WireNode, MAX_SLOT_DELTA_PATCHES,
+    SPT1_MAGIC,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,6 +67,7 @@ pub struct RemoteRegion {
     pub active_stream_id: u64,
     pub active_stream_gen: u64,
     rejected_stream_gen: Option<u64>,
+    push_decoder: PushStreamDecoder,
 }
 
 impl RemoteRegion {
@@ -104,7 +106,19 @@ impl RemoteRegion {
             active_stream_id: 1,
             active_stream_gen: 0,
             rejected_stream_gen: None,
+            push_decoder: PushStreamDecoder::new(),
         }
+    }
+
+    /// Resumable `(skeleton_id, last_seq)` cursor for persistent push reconnect headers
+    /// (`X-Exact-Skeleton-Id`, `X-Exact-Last-Seq`, `LLP 1220.000` D2).
+    pub fn resume_cursor(&self) -> (Option<u64>, u64) {
+        (self.has_skeleton.then_some(self.skeleton_id), self.last_seq)
+    }
+
+    /// Reset the persistent push byte-framing decoder (e.g., on HTTP reconnect).
+    pub fn reset_push_stream(&mut self) {
+        self.push_decoder.reset();
     }
 
     pub fn with_canonical_url(mut self, url: impl Into<String>) -> Self {
@@ -176,6 +190,31 @@ impl RemoteRegion {
             last = self.apply_decoded_frame(session, arenas, stream_id, frame, &raw)?;
         }
         Ok(last)
+    }
+
+    /// Feed an arbitrary chunk from a persistent binary `X3RS` push stream (`LLP 1220.000` D2).
+    /// Handles 4-byte `0x0000_0000` keepalives without waking `CoreSession` and deduplicates
+    /// replayed `SlotDelta` sequences (`seq <= last_seq`) idempotently. Returns `(frames_applied, keepalives)`.
+    pub fn feed_push_chunk(
+        &mut self,
+        session: &mut CoreSession,
+        arenas: &mut SubArenaTable,
+        stream_id: u64,
+        chunk: &[u8],
+    ) -> Result<(usize, usize), WireError> {
+        let events = self.push_decoder.push(chunk)?;
+        let mut applied = 0usize;
+        let mut keepalives = 0usize;
+        for ev in events {
+            match ev {
+                PushEvent::Keepalive => keepalives += 1,
+                PushEvent::Frame(frame, raw) => {
+                    self.apply_decoded_frame(session, arenas, stream_id, frame, &raw)?;
+                    applied += 1;
+                }
+            }
+        }
+        Ok((applied, keepalives))
     }
 
     fn apply_decoded_frame(

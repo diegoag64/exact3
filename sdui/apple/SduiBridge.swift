@@ -228,6 +228,13 @@ public final class ExactSduiSessionBridge {
     }
   }
 
+  public func copyArenaProjectedSceneBin(arenaId: UInt32, sinceRevision: UInt32 = 0) -> Data? {
+    guard let raw else { return nil }
+    return copyJsonBuffer { ptr, cap, outLen in
+      exact_sdui_copy_arena_projected_scene_bin(raw, arenaId, sinceRevision, ptr, cap, outLen)
+    }
+  }
+
   /// Present one ephemeral jailed `WKWebView` inside a `.medium()` / `.large()` detent sheet
   /// (`LLP 1020` §1–§2, `LLP 1210.000` D7). Never mounts live WebViews inside recycled chat rows.
   public func presentArtifactSheet(

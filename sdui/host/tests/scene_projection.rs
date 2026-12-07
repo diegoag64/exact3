@@ -915,3 +915,240 @@ fn seeded_remote_region_digest_version_slot_bounds_and_atomic_keep_restore() {
         .unwrap();
     assert_eq!(s2_live, vec!["Screen 2 Live".to_string()]);
 }
+
+#[test]
+fn seeded_prj1_binary_projection_delta_and_refusals_hold() {
+    use exact_sdui_host::ffi::{
+        exact_sdui_copy_arena_projected_scene_bin, exact_sdui_copy_arena_projected_scene_json,
+        exact_sdui_host_create, exact_sdui_host_destroy, exact_sdui_mount_x3wd_widget,
+        exact_sdui_widget_set_number_cell, SDUI_OK,
+    };
+    use exact_sdui_host::scene_project::{
+        ProjectedScene, PRJ1_KIND_DELTA, PRJ1_KIND_FULL, PRJ1_MAGIC,
+    };
+
+    // Build a 12-node sandboxed widget where dragging cell 0 updates only 2 nodes.
+    let mut nodes = vec![WireNode {
+        parent: u16::MAX,
+        kind: NodeKind::Column,
+        template_id: 0,
+        style_rule: 0,
+        attrs: vec![],
+        action: NodeAction::None,
+    }];
+    nodes.push(WireNode {
+        parent: 0,
+        kind: NodeKind::Slider,
+        template_id: 0,
+        style_rule: 0,
+        attrs: vec![
+            NodeAttr::BindingCell(0),
+            NodeAttr::NumericProp {
+                prop: 0,
+                value: 0.0,
+            },
+            NodeAttr::NumericProp {
+                prop: 1,
+                value: 100.0,
+            },
+            NodeAttr::NumericProp {
+                prop: 2,
+                value: 1.0,
+            },
+            NodeAttr::TextSink {
+                sink: 1,
+                expr: FormulaExpr::Lit(ScalarValue::Str("Amount".into())),
+            },
+        ],
+        action: NodeAction::None,
+    });
+    nodes.push(WireNode {
+        parent: 0,
+        kind: NodeKind::Kpi,
+        template_id: 0,
+        style_rule: 0,
+        attrs: vec![
+            NodeAttr::TextSink {
+                sink: 1,
+                expr: FormulaExpr::Lit(ScalarValue::Str("Doubled".into())),
+            },
+            NodeAttr::TextSink {
+                sink: 2,
+                expr: FormulaExpr::Calc(0),
+            },
+        ],
+        action: NodeAction::None,
+    });
+    for i in 0..9 {
+        nodes.push(WireNode {
+            parent: 0,
+            kind: NodeKind::Text,
+            template_id: 0,
+            style_rule: 0,
+            attrs: vec![NodeAttr::TextSink {
+                sink: 0,
+                expr: FormulaExpr::Lit(ScalarValue::Str(format!("Static row #{i} description"))),
+            }],
+            action: NodeAction::None,
+        });
+    }
+    let skel_id = compute_skeleton_id(b"prj1-delta-test-v1");
+    let frame = encode_frame(
+        Profile::Sandboxed,
+        &Frame::Skeleton {
+            skeleton_id: skel_id,
+            version: 1,
+            cells: vec![CellDef {
+                name: "amount".into(),
+                init: ScalarValue::Number(25.0),
+            }],
+            tables: vec![],
+            calcs: vec![CalcDef {
+                name: "doubled".into(),
+                expr: FormulaExpr::Binary(
+                    BinaryOp::Mul,
+                    Box::new(FormulaExpr::Cell(0)),
+                    Box::new(FormulaExpr::Lit(ScalarValue::Number(2.0))),
+                ),
+            }],
+            series: vec![],
+            nodes,
+            style_ir: vec![],
+        },
+    );
+
+    unsafe {
+        let host = exact_sdui_host_create(9001, 0, 800.0);
+        let fb = b"fallback";
+        assert_eq!(
+            exact_sdui_mount_x3wd_widget(
+                host,
+                7,
+                1,
+                0xABCD,
+                frame.as_ptr(),
+                frame.len(),
+                fb.as_ptr(),
+                fb.len()
+            ),
+            SDUI_OK
+        );
+
+        let mut json_buf = vec![0u8; 32_768];
+        let mut json_len = 0usize;
+        assert_eq!(
+            exact_sdui_copy_arena_projected_scene_json(
+                host,
+                7,
+                json_buf.as_mut_ptr(),
+                json_buf.len(),
+                &mut json_len
+            ),
+            SDUI_OK
+        );
+
+        // Initial PRJ1 Full fetch (since_revision = 0).
+        let mut bin_buf = vec![0u8; 32_768];
+        let mut bin_len = 0usize;
+        assert_eq!(
+            exact_sdui_copy_arena_projected_scene_bin(
+                host,
+                7,
+                0,
+                bin_buf.as_mut_ptr(),
+                bin_buf.len(),
+                &mut bin_len
+            ),
+            SDUI_OK
+        );
+        let full_bytes = &bin_buf[..bin_len];
+        assert_eq!(&full_bytes[0..4], &PRJ1_MAGIC);
+        assert_eq!(full_bytes[5], PRJ1_KIND_FULL);
+        assert!(
+            full_bytes.len() < json_len,
+            "PRJ1 Full ({}) should be smaller than JSON ({json_len})",
+            full_bytes.len()
+        );
+        let (is_delta, full_scene) = ProjectedScene::from_prj1_bytes(full_bytes).unwrap();
+        assert!(!is_delta);
+        assert_eq!(full_scene.arena_id, SubArenaId(7));
+        assert_eq!(full_scene.profile, "sandboxed");
+        assert_eq!(full_scene.nodes.len(), 12);
+        let rev1 = full_scene.revision;
+
+        // Same revision returns empty 0-node PRJ1 Delta (25-byte header only).
+        let mut noop_len = 0usize;
+        assert_eq!(
+            exact_sdui_copy_arena_projected_scene_bin(
+                host,
+                7,
+                rev1,
+                bin_buf.as_mut_ptr(),
+                bin_buf.len(),
+                &mut noop_len
+            ),
+            SDUI_OK
+        );
+        assert_eq!(noop_len, 25);
+        let (is_noop_delta, noop_scene) =
+            ProjectedScene::from_prj1_bytes(&bin_buf[..noop_len]).unwrap();
+        assert!(is_noop_delta);
+        assert!(noop_scene.nodes.is_empty());
+
+        // Mutate cell 0 -> PRJ1 Delta contains ONLY the 2 changed nodes (slider + KPI), not the 9 static rows!
+        assert_eq!(exact_sdui_widget_set_number_cell(host, 7, 0, 42.0), SDUI_OK);
+        let mut delta_len = 0usize;
+        assert_eq!(
+            exact_sdui_copy_arena_projected_scene_bin(
+                host,
+                7,
+                rev1,
+                bin_buf.as_mut_ptr(),
+                bin_buf.len(),
+                &mut delta_len
+            ),
+            SDUI_OK
+        );
+        let delta_bytes = &bin_buf[..delta_len];
+        assert_eq!(delta_bytes[5], PRJ1_KIND_DELTA);
+        assert!(
+            delta_bytes.len() * 4 < json_len,
+            "PRJ1 Delta ({}) should be <25% of JSON ({json_len})",
+            delta_bytes.len()
+        );
+        let (is_delta2, delta_scene) = ProjectedScene::from_prj1_bytes(delta_bytes).unwrap();
+        assert!(is_delta2);
+        assert_eq!(delta_scene.nodes.len(), 2);
+        assert_eq!(delta_scene.nodes[0].node_idx, 1);
+        assert_eq!(delta_scene.nodes[0].number_value, Some(42.0));
+        assert_eq!(delta_scene.nodes[1].node_idx, 2);
+        assert_eq!(delta_scene.nodes[1].value.as_deref(), Some("84"));
+
+        // Seeded refusals: bad magic, truncated buffer, node budget overflow, sandboxed privileged construct.
+        let mut bad_magic = delta_bytes.to_vec();
+        bad_magic[0] = b'X';
+        assert_eq!(
+            ProjectedScene::from_prj1_bytes(&bad_magic),
+            Err(WireError::InvalidTag)
+        );
+        assert_eq!(
+            ProjectedScene::from_prj1_bytes(&delta_bytes[..12]),
+            Err(WireError::Truncated)
+        );
+        let mut too_many = delta_bytes.to_vec();
+        too_many[23..25].copy_from_slice(&513u16.to_le_bytes());
+        assert_eq!(
+            ProjectedScene::from_prj1_bytes(&too_many),
+            Err(WireError::BudgetExceeded)
+        );
+        // Seeded profile mismatch: sandboxed PRJ1 carrying ComponentIsland tag (128).
+        let mut priv_node = delta_bytes.to_vec();
+        priv_node[25 + 8] = NodeKind::ComponentIsland as u8;
+        assert_eq!(
+            ProjectedScene::from_prj1_bytes(&priv_node),
+            Err(WireError::ProfileMismatch)
+        );
+
+        exact_sdui_host_destroy(host);
+    }
+}

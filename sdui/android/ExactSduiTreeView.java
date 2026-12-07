@@ -1,6 +1,10 @@
-// Zero-dependency Java mirror of `ExactSduiTreeView.kt` for standalone Android APK builds
-// (`LLP 1219.002` D2): profile-split, keyed by `nodeIdx`, SPT1 Forma styled, 120 Hz zero-teardown.
-package dev.exact.sduidemo;
+// Single canonical profile-split, keyed, 120 Hz Android View renderer for Exact SDUI
+// (`LLP 1219.002` D2, `LLP 1220.000` D1 & D5).
+//
+// Consumes compact binary `PRJ1` full and changed-node delta payloads directly from
+// `ExactSduiBridge.copyArenaProjectedSceneBin` with zero JSON parsing on the hot path.
+// Callable natively from both Kotlin and Java Android hosts with zero Kotlin stdlib dependency.
+package dev.exact.sdui;
 
 import android.content.Context;
 import android.graphics.Color;
@@ -18,7 +22,8 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
-import dev.exact.sdui.ExactSduiBridge;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -27,21 +32,21 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 public final class ExactSduiTreeView extends LinearLayout {
     public static final int MAX_NODES = 512;
 
     public enum Profile {
-        FIRST_PARTY("first_party", 32),
-        SANDBOXED("sandboxed", 16);
+        FIRST_PARTY("first_party", 1, 32),
+        SANDBOXED("sandboxed", 2, 16);
 
         public final String wireName;
+        public final int prj1Code;
         public final int maxDepth;
 
-        Profile(String wireName, int maxDepth) {
+        Profile(String wireName, int prj1Code, int maxDepth) {
             this.wireName = wireName;
+            this.prj1Code = prj1Code;
             this.maxDepth = maxDepth;
         }
     }
@@ -58,6 +63,16 @@ public final class ExactSduiTreeView extends LinearLayout {
 
     public interface IslandBuilder {
         IslandHost build();
+    }
+
+    public interface ChartHost {
+        View getView();
+
+        void setVectorWire(byte[] wire);
+    }
+
+    public interface ChartHostFactory {
+        ChartHost create(Context context);
     }
 
     public interface ServerActionListener {
@@ -84,6 +99,41 @@ public final class ExactSduiTreeView extends LinearLayout {
         void accept(String value);
     }
 
+    private static final class ProjectedNode {
+        int nodeIdx;
+        int parentIdx; // -1 = root
+        String tag;
+        int style;
+        String text;
+        String label;
+        String value;
+        boolean hasNumberValue;
+        double numberValue;
+        boolean hasBoolValue;
+        boolean boolValue;
+        String placeholder;
+        boolean hasBoundCell;
+        int boundCell;
+        boolean hasRange;
+        double min;
+        double max;
+        double step;
+        String islandComponent;
+        String islandSlot;
+        boolean hasChart;
+        int chartIndex;
+        boolean isServerAction;
+        String serverActionName;
+    }
+
+    private static final class DecodedPrj1 {
+        boolean isDelta;
+        String profile;
+        String skeletonId;
+        int revision;
+        List<ProjectedNode> nodes;
+    }
+
     private final Profile profile;
     private final ExactSduiBridge bridge;
     private final int arenaId;
@@ -100,8 +150,10 @@ public final class ExactSduiTreeView extends LinearLayout {
     private final SparseArray<StringConsumer> inputHandlers = new SparseArray<>();
     private boolean updatingControl = false;
     private String skeletonId = "";
+    private int lastRevision = 0;
     private ServerActionListener serverActionListener;
     private ArtifactListener artifactListener;
+    private ChartHostFactory chartHostFactory;
 
     public ExactSduiTreeView(Context context, Profile profile, ExactSduiBridge bridge, int arenaId) {
         super(context);
@@ -115,6 +167,10 @@ public final class ExactSduiTreeView extends LinearLayout {
         return skeletonId;
     }
 
+    public int getLastRevision() {
+        return lastRevision;
+    }
+
     public void setServerActionListener(ServerActionListener listener) {
         this.serverActionListener = listener;
     }
@@ -123,74 +179,95 @@ public final class ExactSduiTreeView extends LinearLayout {
         this.artifactListener = listener;
     }
 
+    public void setChartHostFactory(ChartHostFactory factory) {
+        this.chartHostFactory = factory;
+    }
+
     public void registerIsland(String component, String slot, IslandBuilder builder) {
         if (profile != Profile.FIRST_PARTY) return;
         islandBuilders.put(component + ":" + slot, builder);
     }
 
+    /** Pull the latest compact binary PRJ1 full/delta projection for `arenaId` (0 JSON parsing). */
     public boolean refreshFromBridge() {
-        byte[] raw = bridge.copyArenaProjectedSceneJson(arenaId);
-        return raw != null && renderProjectedSceneJson(raw);
+        int since = skeletonId.isEmpty() ? 0 : lastRevision;
+        byte[] bin = bridge.copyArenaProjectedSceneBin(arenaId, since);
+        return bin != null && renderProjectedSceneBin(bin);
     }
 
-    public boolean renderProjectedSceneJson(byte[] jsonBytes) {
-        JSONObject rootObj;
-        try {
-            rootObj = new JSONObject(new String(jsonBytes, StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            showFallback("Malformed SDUI scene JSON refused.");
+    /** Decode and reconcile a compact binary PRJ1 payload (`Full` or `Delta`). */
+    public boolean renderProjectedSceneBin(byte[] bytes) {
+        DecodedPrj1 decoded = decodePrj1(bytes);
+        if (decoded == null) {
+            showFallback("Malformed PRJ1 binary scene payload refused.");
             return false;
         }
-        String wireProfile = rootObj.optString("profile", "");
-        if (!profile.wireName.equals(wireProfile)) {
-            showFallback("Profile mismatch refused: expected " + profile.wireName + ", got " + wireProfile);
+        if (!profile.wireName.equals(decoded.profile)) {
+            showFallback(
+                "Profile mismatch refused: expected " + profile.wireName + ", got " + decoded.profile
+            );
             return false;
         }
-        JSONArray nodesArr = rootObj.optJSONArray("nodes");
-        if (nodesArr == null) nodesArr = new JSONArray();
-        if (nodesArr.length() > MAX_NODES) {
-            showFallback("Node budget exceeded (" + nodesArr.length() + " > " + MAX_NODES + ").");
+        if (decoded.nodes.size() > MAX_NODES) {
+            showFallback("Node budget exceeded (" + decoded.nodes.size() + " > " + MAX_NODES + ").");
             return false;
         }
 
-        SparseArray<JSONObject> byIdx = new SparseArray<>(nodesArr.length());
-        List<JSONObject> nodes = new ArrayList<>(nodesArr.length());
-        for (int i = 0; i < nodesArr.length(); i++) {
-            JSONObject n = nodesArr.optJSONObject(i);
-            if (n == null) continue;
-            String tag = n.optString("tag", "");
-            JSONObject act = n.optJSONObject("action");
-            if (profile == Profile.SANDBOXED) {
-                if ((act != null && "server".equals(act.optString("kind")))
-                    || n.has("island")
-                    || "component-island".equals(tag)) {
-                    showFallback("Sandboxed widget attempted privileged FirstParty construct (" + tag + ").");
+        if (decoded.isDelta) {
+            if (skeletonId.isEmpty() || !skeletonId.equals(decoded.skeletonId)) {
+                lastRevision = 0;
+                byte[] full = bridge.copyArenaProjectedSceneBin(arenaId, 0);
+                return full != null && renderProjectedSceneBin(full);
+            }
+            for (ProjectedNode n : decoded.nodes) {
+                if (profile == Profile.SANDBOXED
+                    && (n.isServerAction || n.islandComponent != null || "component-island".equals(n.tag))) {
+                    showFallback("Sandboxed widget attempted privileged FirstParty construct (" + n.tag + ").");
                     return false;
                 }
+                View existing = viewsByNode.get(n.nodeIdx);
+                if (existing == null || !n.tag.equals(tagsByNode.get(n.nodeIdx))) {
+                    lastRevision = 0;
+                    byte[] full = bridge.copyArenaProjectedSceneBin(arenaId, 0);
+                    return full != null && renderProjectedSceneBin(full);
+                }
+                updateView(existing, n);
             }
-            byIdx.put(n.optInt("nodeIdx", i), n);
-            nodes.add(n);
+            lastRevision = decoded.revision;
+            return true;
         }
-        for (JSONObject n : nodes) {
+
+        SparseArray<ProjectedNode> byIdx = new SparseArray<>(decoded.nodes.size());
+        for (ProjectedNode n : decoded.nodes) {
+            if (profile == Profile.SANDBOXED
+                && (n.isServerAction || n.islandComponent != null || "component-island".equals(n.tag))) {
+                showFallback("Sandboxed widget attempted privileged FirstParty construct (" + n.tag + ").");
+                return false;
+            }
+            byIdx.put(n.nodeIdx, n);
+        }
+        for (ProjectedNode n : decoded.nodes) {
             int depth = 0;
             Set<Integer> visited = new HashSet<>();
-            visited.add(n.optInt("nodeIdx", -1));
-            int cur = n.isNull("parentIdx") ? -1 : n.optInt("parentIdx", -1);
+            visited.add(n.nodeIdx);
+            int cur = n.parentIdx;
             while (cur >= 0) {
                 depth += 1;
                 if (depth > profile.maxDepth || !visited.add(cur)) {
                     showFallback("Tree depth/cycle limit exceeded (max " + profile.maxDepth + ").");
                     return false;
                 }
-                JSONObject p = byIdx.get(cur);
+                ProjectedNode p = byIdx.get(cur);
                 if (p == null) break;
-                cur = p.isNull("parentIdx") ? -1 : p.optInt("parentIdx", -1);
+                cur = p.parentIdx;
             }
         }
 
-        skeletonId = rootObj.optString("skeletonId", "");
-        Set<Integer> live = new HashSet<>(nodes.size());
-        for (JSONObject n : nodes) live.add(n.optInt("nodeIdx", -1));
+        skeletonId = decoded.skeletonId;
+        lastRevision = decoded.revision;
+
+        Set<Integer> live = new HashSet<>(decoded.nodes.size());
+        for (ProjectedNode n : decoded.nodes) live.add(n.nodeIdx);
         for (int i = viewsByNode.size() - 1; i >= 0; i--) {
             int id = viewsByNode.keyAt(i);
             if (!live.contains(id)) {
@@ -208,31 +285,29 @@ public final class ExactSduiTreeView extends LinearLayout {
         }
 
         SparseArray<List<Integer>> childrenByParent = new SparseArray<>();
-        for (JSONObject n : nodes) {
-            int idx = n.optInt("nodeIdx", 0);
-            View v = obtainView(n, idx);
-            updateView(v, n, idx);
-            int pKey = n.isNull("parentIdx") ? -1 : n.optInt("parentIdx", -1);
-            List<Integer> list = childrenByParent.get(pKey);
+        for (ProjectedNode n : decoded.nodes) {
+            View v = obtainView(n);
+            updateView(v, n);
+            List<Integer> list = childrenByParent.get(n.parentIdx);
             if (list == null) {
                 list = new ArrayList<>();
-                childrenByParent.put(pKey, list);
+                childrenByParent.put(n.parentIdx, list);
             }
-            list.add(idx);
+            list.add(n.nodeIdx);
         }
 
         reconcileChildren(-1, this, childrenByParent.get(-1));
-        for (JSONObject n : nodes) {
-            int idx = n.optInt("nodeIdx", 0);
-            LinearLayout container = childContainer(n, idx);
+        for (ProjectedNode n : decoded.nodes) {
+            LinearLayout container = childContainer(n);
             if (container != null) {
-                reconcileChildren(idx, container, childrenByParent.get(idx));
+                reconcileChildren(n.nodeIdx, container, childrenByParent.get(n.nodeIdx));
             }
         }
         return true;
     }
 
     private void showFallback(String message) {
+        lastRevision = 0;
         removeAllViews();
         viewsByNode.clear();
         tagsByNode.clear();
@@ -243,15 +318,12 @@ public final class ExactSduiTreeView extends LinearLayout {
         addView(tv);
     }
 
-    private LinearLayout childContainer(JSONObject node, int idx) {
-        if ("component-island".equals(node.optString("tag"))) {
-            JSONObject isl = node.optJSONObject("island");
-            if (isl == null) return null;
-            String key = isl.optString("component") + ":" + isl.optString("slot");
-            IslandHost host = islandInstances.get(key);
+    private LinearLayout childContainer(ProjectedNode node) {
+        if ("component-island".equals(node.tag) && node.islandComponent != null) {
+            IslandHost host = islandInstances.get(node.islandComponent + ":" + node.islandSlot);
             return host != null ? host.slotContainer : null;
         }
-        View v = viewsByNode.get(idx);
+        View v = viewsByNode.get(node.nodeIdx);
         return (v instanceof LinearLayout) ? (LinearLayout) v : null;
     }
 
@@ -278,8 +350,9 @@ public final class ExactSduiTreeView extends LinearLayout {
         }
     }
 
-    private View obtainView(JSONObject node, final int idx) {
-        String tag = node.optString("tag", "text");
+    private View obtainView(ProjectedNode node) {
+        final int idx = node.nodeIdx;
+        String tag = node.tag;
         View existing = viewsByNode.get(idx);
         if (existing != null && tag.equals(tagsByNode.get(idx))) return existing;
         if (existing != null && existing.getParent() instanceof ViewGroup) {
@@ -349,21 +422,16 @@ public final class ExactSduiTreeView extends LinearLayout {
             });
             v = et;
         } else if ("chart".equals(tag)) {
-            LinearLayout box = new LinearLayout(getContext());
-            box.setOrientation(VERTICAL);
-            final TextView scrub = new TextView(getContext());
-            scrub.setTextSize(11f);
-            scrub.setTextColor(0xFF64748B);
-            scrub.setText("Touch & drag chart for 120 Hz scrub reticle (0 engine wakes)");
-            VectorChartView chart = new VectorChartView(getContext());
-            chart.setScrubListener(nx -> {
-                int step = Math.max(1, Math.min(30, Math.round(nx * 29f) + 1));
-                scrub.setText("Scrubbing point " + step + " (0 engine wakes)");
-            });
-            box.addView(chart, new LayoutParams(LayoutParams.MATCH_PARENT, dp(200)));
-            box.addView(scrub);
-            box.setTag(chart);
-            v = box;
+            if (chartHostFactory != null) {
+                ChartHost chartHost = chartHostFactory.create(getContext());
+                View chartView = chartHost.getView();
+                chartView.setTag(chartHost);
+                v = chartView;
+            } else {
+                TextView fallback = new TextView(getContext());
+                fallback.setText("Chart");
+                v = fallback;
+            }
         } else if ("preview-card".equals(tag)) {
             Button btn = new Button(getContext());
             btn.setOnClickListener(view -> {
@@ -371,9 +439,8 @@ public final class ExactSduiTreeView extends LinearLayout {
             });
             v = btn;
         } else if ("component-island".equals(tag)) {
-            JSONObject isl = node.optJSONObject("island");
-            if (profile == Profile.FIRST_PARTY && isl != null) {
-                String key = isl.optString("component") + ":" + isl.optString("slot");
+            if (profile == Profile.FIRST_PARTY && node.islandComponent != null) {
+                String key = node.islandComponent + ":" + node.islandSlot;
                 IslandHost inst = islandInstances.get(key);
                 if (inst == null) {
                     IslandBuilder builder = islandBuilders.get(key);
@@ -402,27 +469,26 @@ public final class ExactSduiTreeView extends LinearLayout {
         return v;
     }
 
-    private void updateView(View v, JSONObject node, final int idx) {
-        String tag = node.optString("tag", "text");
-        int styleWord = node.optInt("style", 0);
+    private void updateView(View v, ProjectedNode node) {
+        final int idx = node.nodeIdx;
+        String tag = node.tag;
         if ("text".equals(tag) || "kpi".equals(tag) || "deferred-slot".equals(tag)) {
             if (!(v instanceof TextView)) return;
             TextView tv = (TextView) v;
-            String lbl = node.optString("label", "");
-            String body = node.has("text") ? node.optString("text", "") : node.optString("value", "");
+            String lbl = node.label != null ? node.label : "";
+            String body = node.text != null ? node.text : (node.value != null ? node.value : "");
             String full = ("kpi".equals(tag) && !lbl.isEmpty() && !body.isEmpty())
                 ? (lbl + ": " + body)
                 : (!body.isEmpty() ? body : lbl);
             if (!full.equals(tv.getText().toString())) tv.setText(full);
-            applyStyle(styleWord, tv, tv);
+            applyStyle(node.style, tv, tv);
         } else if ("button".equals(tag)) {
             if (!(v instanceof Button)) return;
             Button btn = (Button) v;
-            String label = node.has("label") ? node.optString("label", "") : node.optString("text", "Action");
+            String label = node.label != null ? node.label : (node.text != null ? node.text : "Action");
             if (!label.equals(btn.getText().toString())) btn.setText(label);
-            JSONObject act = node.optJSONObject("action");
-            if (profile == Profile.FIRST_PARTY && act != null && "server".equals(act.optString("kind"))) {
-                final String actName = act.optString("name", "");
+            if (profile == Profile.FIRST_PARTY && node.isServerAction && node.serverActionName != null) {
+                final String actName = node.serverActionName;
                 buttonHandlers.put(idx, b -> {
                     if (serverActionListener != null) serverActionListener.onServerAction(actName, b);
                 });
@@ -435,20 +501,19 @@ public final class ExactSduiTreeView extends LinearLayout {
         } else if ("slider".equals(tag)) {
             if (!(v instanceof SeekBar)) return;
             SeekBar sb = (SeekBar) v;
-            final double minV = node.optDouble("min", 0.0);
-            final double maxV = node.optDouble("max", 100.0);
-            double rawStep = node.optDouble("step", 1.0);
-            final double step = rawStep > 0.0 ? rawStep : 1.0;
+            final double minV = node.hasRange ? node.min : 0.0;
+            final double maxV = node.hasRange ? node.max : 100.0;
+            final double step = (node.hasRange && node.step > 0.0) ? node.step : 1.0;
             int steps = Math.max(1, (int) Math.round((maxV - minV) / step));
             updatingControl = true;
             if (sb.getMax() != steps) sb.setMax(steps);
-            if (!trackingSliders.get(idx, false) && node.has("numberValue")) {
-                int prog = (int) Math.round((node.optDouble("numberValue", minV) - minV) / step);
+            if (!trackingSliders.get(idx, false) && node.hasNumberValue) {
+                int prog = (int) Math.round((node.numberValue - minV) / step);
                 sb.setProgress(Math.max(0, Math.min(steps, prog)));
             }
             updatingControl = false;
-            if (profile == Profile.SANDBOXED && node.has("boundCell")) {
-                final int cell = node.optInt("boundCell");
+            if (profile == Profile.SANDBOXED && node.hasBoundCell) {
+                final int cell = node.boundCell;
                 sliderHandlers.put(idx, prog -> {
                     bridge.setWidgetNumberCell(arenaId, cell, minV + prog * step);
                     refreshFromBridge();
@@ -457,14 +522,14 @@ public final class ExactSduiTreeView extends LinearLayout {
         } else if ("switch".equals(tag)) {
             if (!(v instanceof Switch)) return;
             Switch sw = (Switch) v;
-            sw.setText(node.optString("label", node.optString("text", "")));
-            if (node.has("boolValue")) {
+            sw.setText(node.label != null ? node.label : (node.text != null ? node.text : ""));
+            if (node.hasBoolValue) {
                 updatingControl = true;
-                sw.setChecked(node.optBoolean("boolValue"));
+                sw.setChecked(node.boolValue);
                 updatingControl = false;
             }
-            if (profile == Profile.SANDBOXED && node.has("boundCell")) {
-                final int cell = node.optInt("boundCell");
+            if (profile == Profile.SANDBOXED && node.hasBoundCell) {
+                final int cell = node.boundCell;
                 switchHandlers.put(idx, checked -> {
                     bridge.setWidgetBoolCell(arenaId, cell, checked);
                     refreshFromBridge();
@@ -473,31 +538,29 @@ public final class ExactSduiTreeView extends LinearLayout {
         } else if ("input".equals(tag)) {
             if (!(v instanceof EditText)) return;
             EditText et = (EditText) v;
-            et.setHint(node.optString("placeholder", node.optString("label", "")));
-            if (!et.hasFocus() && node.has("value")) {
-                String nextTxt = node.optString("value", "");
-                if (!nextTxt.equals(et.getText().toString())) {
+            et.setHint(node.placeholder != null ? node.placeholder : (node.label != null ? node.label : ""));
+            if (!et.hasFocus() && node.value != null) {
+                if (!node.value.equals(et.getText().toString())) {
                     updatingControl = true;
-                    et.setText(nextTxt);
+                    et.setText(node.value);
                     updatingControl = false;
                 }
             }
-            if (profile == Profile.SANDBOXED && node.has("boundCell")) {
-                final int cell = node.optInt("boundCell");
+            if (profile == Profile.SANDBOXED && node.hasBoundCell) {
+                final int cell = node.boundCell;
                 inputHandlers.put(idx, txt -> {
                     bridge.setWidgetStringCell(arenaId, cell, txt);
                     refreshFromBridge();
                 });
             }
         } else if ("chart".equals(tag)) {
-            if (v.getTag() instanceof VectorChartView) {
-                VectorChartView chart = (VectorChartView) v.getTag();
-                int ci = node.optInt("chartIndex", 0);
-                byte[] wire = bridge.lowerChartVectorWire(arenaId, ci, 360f, 200f);
+            if (v.getTag() instanceof ChartHost) {
+                ChartHost chart = (ChartHost) v.getTag();
+                byte[] wire = bridge.lowerChartVectorWire(arenaId, node.hasChart ? node.chartIndex : 0, 360f, 200f);
                 chart.setVectorWire(wire);
             }
         } else {
-            applyStyle(styleWord, v, null);
+            applyStyle(node.style, v, null);
         }
     }
 
@@ -554,5 +617,148 @@ public final class ExactSduiTreeView extends LinearLayout {
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private static DecodedPrj1 decodePrj1(byte[] bytes) {
+        if (bytes == null || bytes.length < 25) return null;
+        if (bytes[0] != 'P' || bytes[1] != 'R' || bytes[2] != 'J' || bytes[3] != '1') return null;
+        if ((bytes[4] & 0xFF) != 1) return null;
+        int kind = bytes[5] & 0xFF;
+        if (kind != 1 && kind != 2) return null;
+        int prof = bytes[6] & 0xFF;
+        String profileStr = prof == 1 ? "first_party" : (prof == 2 ? "sandboxed" : null);
+        if (profileStr == null) return null;
+
+        ByteBuffer bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        bb.position(7);
+        bb.getInt(); // arena_id
+        long skelId = bb.getLong();
+        int revision = bb.getInt();
+        int count = bb.getShort() & 0xFFFF;
+        if (count > MAX_NODES) return null;
+
+        List<ProjectedNode> nodes = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            if (bb.remaining() < 17) return null;
+            ProjectedNode n = new ProjectedNode();
+            n.nodeIdx = bb.getShort() & 0xFFFF;
+            int rawParent = bb.getShort() & 0xFFFF;
+            n.parentIdx = rawParent == 0xFFFF ? -1 : rawParent;
+            bb.getInt(); // slot_id
+            int kindTag = bb.get() & 0xFF;
+            n.tag = tagForKind(kindTag);
+            if (n.tag == null) return null;
+            n.style = bb.getInt();
+            int flags = bb.getInt();
+            if ((flags & ~((1 << 13) - 1)) != 0) return null;
+
+            if ((flags & (1 << 0)) != 0) {
+                n.text = readStr(bb);
+                if (n.text == null) return null;
+            }
+            if ((flags & (1 << 1)) != 0) {
+                n.label = readStr(bb);
+                if (n.label == null) return null;
+            }
+            if ((flags & (1 << 2)) != 0) {
+                n.value = readStr(bb);
+                if (n.value == null) return null;
+            }
+            if ((flags & (1 << 3)) != 0) {
+                if (bb.remaining() < 8) return null;
+                n.hasNumberValue = true;
+                n.numberValue = bb.getDouble();
+            }
+            if ((flags & (1 << 4)) != 0) {
+                if (bb.remaining() < 1) return null;
+                n.hasBoolValue = true;
+                n.boolValue = (bb.get() & 0xFF) != 0;
+            }
+            if ((flags & (1 << 5)) != 0) {
+                n.placeholder = readStr(bb);
+                if (n.placeholder == null) return null;
+            }
+            if ((flags & (1 << 6)) != 0) {
+                if (readStr(bb) == null) return null; // ariaLabel
+            }
+            if ((flags & (1 << 7)) != 0) {
+                if (bb.remaining() < 2) return null;
+                n.hasBoundCell = true;
+                n.boundCell = bb.getShort() & 0xFFFF;
+            }
+            if ((flags & (1 << 8)) != 0) {
+                if (bb.remaining() < 24) return null;
+                n.hasRange = true;
+                n.min = bb.getDouble();
+                n.max = bb.getDouble();
+                n.step = bb.getDouble();
+            }
+            if ((flags & (1 << 9)) != 0) {
+                n.islandComponent = readStr(bb);
+                n.islandSlot = readStr(bb);
+                if (n.islandComponent == null || n.islandSlot == null) return null;
+            }
+            if ((flags & (1 << 10)) != 0) {
+                if (bb.remaining() < 7) return null;
+                bb.get(); // mark
+                bb.getShort(); // series_idx
+                n.hasChart = true;
+                n.chartIndex = bb.getInt();
+            }
+            if ((flags & (1 << 11)) != 0) {
+                if (bb.remaining() < 2) return null;
+                bb.getShort(); // assignments
+                if (readStr(bb) == null) return null; // emit
+            } else if ((flags & (1 << 12)) != 0) {
+                n.isServerAction = true;
+                n.serverActionName = readStr(bb);
+                if (n.serverActionName == null) return null;
+            }
+            nodes.add(n);
+        }
+        if (bb.hasRemaining()) return null;
+
+        DecodedPrj1 out = new DecodedPrj1();
+        out.isDelta = kind == 2;
+        out.profile = profileStr;
+        out.skeletonId = Long.toUnsignedString(skelId);
+        out.revision = revision;
+        out.nodes = nodes;
+        return out;
+    }
+
+    private static String readStr(ByteBuffer bb) {
+        if (bb.remaining() < 2) return null;
+        int len = bb.getShort() & 0xFFFF;
+        if (bb.remaining() < len) return null;
+        byte[] buf = new byte[len];
+        bb.get(buf);
+        return new String(buf, StandardCharsets.UTF_8);
+    }
+
+    private static String tagForKind(int kind) {
+        switch (kind) {
+            case 0: return "column";
+            case 1: return "row";
+            case 2: return "card";
+            case 3: return "grid";
+            case 4: return "text";
+            case 5: return "kpi";
+            case 6: return "button";
+            case 7: return "slider";
+            case 8: return "switch";
+            case 9: return "input";
+            case 10: return "select";
+            case 11: return "tabs";
+            case 12: return "table";
+            case 13: return "each";
+            case 14: return "chart";
+            case 15: return "math";
+            case 16: return "diagram";
+            case 17: return "preview-card";
+            case 128: return "component-island";
+            case 129: return "deferred-slot";
+            default: return null;
+        }
     }
 }

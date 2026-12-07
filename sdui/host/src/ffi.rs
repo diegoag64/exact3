@@ -31,7 +31,7 @@ pub struct ExactSduiHost {
     remotes: BTreeMap<u32, RemoteRegion>,
     artifact_ctl: ArtifactSessionController,
     last_texts_json: Vec<u8>,
-    projected_scenes_json: BTreeMap<u32, Vec<u8>>,
+    projected_scenes: BTreeMap<u32, (ProjectedScene, Option<ProjectedScene>)>,
     last_arena_id: Option<u32>,
 }
 
@@ -46,15 +46,16 @@ impl ExactSduiHost {
             remotes: BTreeMap::new(),
             artifact_ctl: ArtifactSessionController::new(viewport_height_px, []),
             last_texts_json: b"[]".to_vec(),
-            projected_scenes_json: BTreeMap::new(),
+            projected_scenes: BTreeMap::new(),
             last_arena_id: None,
         }
     }
 
     fn record_projection(&mut self, arena_id: u32, texts: &[String], scene: &ProjectedScene) {
         self.last_texts_json = serde_json::to_vec(texts).unwrap_or_else(|_| b"[]".to_vec());
-        self.projected_scenes_json
-            .insert(arena_id, scene.to_json_bytes());
+        let prev = self.projected_scenes.remove(&arena_id).map(|(cur, _)| cur);
+        self.projected_scenes
+            .insert(arena_id, (scene.clone(), prev));
         self.last_arena_id = Some(arena_id);
     }
 }
@@ -583,8 +584,12 @@ pub unsafe extern "C" fn exact_sdui_copy_projected_scene_json(
     };
     let bytes = h
         .last_arena_id
-        .and_then(|id| h.projected_scenes_json.get(&id).map(Vec::as_slice))
-        .unwrap_or(b"{}");
+        .and_then(|id| {
+            h.projected_scenes
+                .get(&id)
+                .map(|(cur, _)| cur.to_json_bytes())
+        })
+        .unwrap_or_else(|| b"{}".to_vec());
     *len_ref = bytes.len();
     if bytes.len() > out_cap {
         return SDUI_ERR_BUFFER_TOO_SMALL;
@@ -616,9 +621,47 @@ pub unsafe extern "C" fn exact_sdui_copy_arena_projected_scene_json(
     let (Some(h), Some(len_ref)) = (unsafe { host.as_ref() }, unsafe { out_len.as_mut() }) else {
         return SDUI_ERR_INVALID_ARG;
     };
-    let Some(bytes) = h.projected_scenes_json.get(&arena_id) else {
+    let Some((cur, _)) = h.projected_scenes.get(&arena_id) else {
         return SDUI_ERR_INVALID_ARG;
     };
+    let bytes = cur.to_json_bytes();
+    *len_ref = bytes.len();
+    if bytes.len() > out_cap {
+        return SDUI_ERR_BUFFER_TOO_SMALL;
+    }
+    if !bytes.is_empty() {
+        if out_ptr.is_null() {
+            return SDUI_ERR_INVALID_ARG;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, bytes.len());
+        }
+    }
+    SDUI_OK
+}
+
+/// Copy compact binary `PRJ1` projection bytes for `arena_id` (`LLP 1220.000` D1).
+/// When `since_revision` matches the arena's previous revision with identical topology, emits a
+/// compact `Delta` (`frame_kind = 2`) carrying only changed nodes; otherwise emits `Full` (`1`).
+///
+/// # Safety
+/// `host` and `out_len` must be valid; `out_ptr..out_ptr+out_cap` must be writable when `out_cap > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_sdui_copy_arena_projected_scene_bin(
+    host: *const ExactSduiHost,
+    arena_id: u32,
+    since_revision: u32,
+    out_ptr: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    let (Some(h), Some(len_ref)) = (unsafe { host.as_ref() }, unsafe { out_len.as_mut() }) else {
+        return SDUI_ERR_INVALID_ARG;
+    };
+    let Some((cur, prev)) = h.projected_scenes.get(&arena_id) else {
+        return SDUI_ERR_INVALID_ARG;
+    };
+    let bytes = cur.to_prj1_bytes(prev.as_ref(), since_revision);
     *len_ref = bytes.len();
     if bytes.len() > out_cap {
         return SDUI_ERR_BUFFER_TOO_SMALL;

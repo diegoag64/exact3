@@ -125,8 +125,8 @@ fn c_header_rust_ffi_and_swift_bridge_are_in_1_to_1_symbol_parity() {
 
     assert_eq!(
         header_syms.len(),
-        19,
-        "expected 19 exact_sdui_* C-ABI entry points"
+        20,
+        "expected 20 exact_sdui_* C-ABI entry points"
     );
     check_symbol_parity(&header_syms, &ffi_syms).expect("exact_sdui.h <-> ffi.rs");
     check_symbol_parity(&header_syms, &swift_syms).expect("exact_sdui.h <-> SduiBridge.swift");
@@ -155,8 +155,8 @@ fn kotlin_bridge_and_rust_jni_are_in_1_to_1_symbol_parity() {
 
     assert_eq!(
         kotlin_natives.len(),
-        19,
-        "expected 19 ExactSduiBridge JNI methods"
+        20,
+        "expected 20 ExactSduiBridge JNI methods"
     );
     check_symbol_parity(&kotlin_natives, &jni_exports).expect("ExactSduiBridge.kt <-> jni.rs");
     check_symbol_parity(&kotlin_natives, &java_natives)
@@ -258,14 +258,23 @@ fn seeded_native_bridge_contract_refuses_symbol_drift_and_javascript_interface()
 fn native_tree_views_enforce_profile_split_ceilings_and_drive_sdui_demo() {
     let root = repo_root();
     let swift_tree = fs::read_to_string(root.join("sdui/apple/ExactSduiTreeView.swift")).unwrap();
-    let kt_tree = fs::read_to_string(root.join("sdui/android/ExactSduiTreeView.kt")).unwrap();
-    let java_tree =
-        fs::read_to_string(root.join("apps/sdui-demo/android/ExactSduiTreeView.java")).unwrap();
+    let android_tree =
+        fs::read_to_string(root.join("sdui/android/ExactSduiTreeView.java")).unwrap();
+    // Single canonical Android tree renderer (zero duplicate Kotlin/demo copies, LLP 1220.000 D5).
+    assert!(
+        !root.join("sdui/android/ExactSduiTreeView.kt").exists(),
+        "duplicate ExactSduiTreeView.kt must remain deleted"
+    );
+    assert!(
+        !root
+            .join("apps/sdui-demo/android/ExactSduiTreeView.java")
+            .exists(),
+        "duplicate demo ExactSduiTreeView.java must remain deleted"
+    );
 
     for (name, src) in [
         ("ExactSduiTreeView.swift", &swift_tree),
-        ("ExactSduiTreeView.kt", &kt_tree),
-        ("ExactSduiTreeView.java", &java_tree),
+        ("ExactSduiTreeView.java", &android_tree),
     ] {
         for required in [
             "first_party",
@@ -274,21 +283,20 @@ fn native_tree_views_enforce_profile_split_ceilings_and_drive_sdui_demo() {
             "16",
             "component-island",
             "Profile mismatch refused",
-            "copyArenaProjectedSceneJson",
+            "copyArenaProjectedSceneBin",
+            "decodePrj1",
         ] {
             assert!(
                 src.contains(required),
-                "{name} missing profile-split/ceiling guard {required:?}"
+                "{name} missing profile-split/ceiling/PRJ1 guard {required:?}"
             );
         }
     }
     assert!(swift_tree.contains("slider.isTracking"));
     assert!(swift_tree.contains("markedTextRange"));
     assert!(swift_tree.contains(".update(record:"));
-    assert!(kt_tree.contains("trackingSliders"));
-    assert!(kt_tree.contains("et.hasFocus()"));
-    assert!(java_tree.contains("trackingSliders"));
-    assert!(java_tree.contains("et.hasFocus()"));
+    assert!(android_tree.contains("trackingSliders"));
+    assert!(android_tree.contains("et.hasFocus()"));
 
     let vec_swift = fs::read_to_string(root.join("apple/vectors/swift/VectorView.swift")).unwrap();
     assert!(vec_swift.contains("private var record: VectorRecord"));

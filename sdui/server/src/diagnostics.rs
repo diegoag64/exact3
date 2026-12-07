@@ -233,16 +233,15 @@ pub fn suggest_field(op: &str, unknown_key: &str) -> Option<String> {
 pub fn widget_schema_card() -> String {
     format!(
         concat!(
-            "X3WD JSONL (one JSON object/line; end with {{\"op\":\"done\"}}):\n",
+            "X3WD JSONL (1 obj/line; end {{\"op\":\"done\"}}):\n",
             "ops: {ops}\n",
-            "init: {{op,id,title}}\n",
-            "cell: {{op,id,kind:number|bool|string,value}}\n",
+            "init: {{op,id,title}} | cell: {{op,id,kind:number|bool|string,value}}\n",
             "table: {{op,id,cols:[str]}} | row: {{op,table,vals:[scalar]}}\n",
-            "calc: {{op,id,expr}} (acyclic; ops +,-,*,/,==,!=,<,<=,>,>=,&&,||,?:,pow,min,max,abs,round,sqrt,tbl[i].col,count(tbl,col,op,val))\n",
+            "calc: {{op,id,expr}} (+,-,*,/,==,!=,<,<=,>,>=,&&,||,?:,pow,min,max,abs,round,sqrt,<tbl>[i].<col>,count(<tbl>,col,op,val))\n",
             "series: {{op,id,var,from,to,max,x,y}}\n",
-            "node: {{op,id,parent:\"root\"|nodeId,kind,text?,label?,ref?,fmt?,placeholder?,cell?,min?,max?,step?,columns?,gap?,series?,mark?,tex?,diagramKind?,nodes?,edges?,table?,when?,onPress?:{{set?:{{cell:expr}},emit?:{{action,payload?}}}},style?:{{surface?,tone?,emphasis?,padding?,gap?,align?}}}}\n",
-            "patch: {{op,cells?:{{id:val}},calcs?:{{id:expr}},nodes?:{{id:{{...}}}}}} (post-done refinement)\n",
-            "kinds: {kinds}\n",
+            "node: {{op,id,parent:\"root\"|nodeId,kind,text?,label?,ref?,fmt?,placeholder?,cell?,min?,max?,step?,columns?,gap?,series?,mark?,tex?,diagramKind?:flowchart|sequence|state,nodes?:[id|{{id,label?}}],edges?:[[from,to]|{{from,to,label?}}],table?,when?,onPress?:{{set?:{{<cell>:expr}},emit?:{{action,payload?}}}},style?:{{surface?,tone?,emphasis?,padding?,gap?,align?}}}}\n",
+            "patch: {{op,cells?,calcs?,nodes?}} (post-done)\n",
+            "kinds: {kinds} (chart uses series+mark)\n",
             "fmts: {fmts}\n",
             "marks: {marks}\n",
             "style.surface: {surface}\n",
@@ -741,13 +740,14 @@ pub(crate) fn json_to_expr(
         Ok(FormulaExpr::Lit(ScalarValue::Bool(b)))
     } else if let Some(s) = v.as_str() {
         parse_formula(s, ctx).map_err(|e| {
+            let fix = suggest_formula_fix(&e.0, ctx);
             JsonlDiagnostic::new(
                 line_no,
                 op,
                 field,
                 "UNKNOWN_REF",
                 format!("invalid formula in '{field}': {e:?}"),
-                None,
+                fix,
             )
         })
     } else {
@@ -760,4 +760,18 @@ pub(crate) fn json_to_expr(
             None,
         ))
     }
+}
+
+fn suggest_formula_fix(err_msg: &str, ctx: &ParseCtx<'_>) -> Option<String> {
+    let ident = err_msg
+        .strip_prefix("unknown identifier `")
+        .and_then(|rest| rest.strip_suffix('`'))?;
+    for tbl in ctx.tables {
+        if tbl.cols.iter().any(|c| c == ident) {
+            let idx = ctx.loop_var.unwrap_or("0");
+            return Some(format!("did you mean '{}[{}].{}'?", tbl.name, idx, ident));
+        }
+    }
+    let all = ctx.cells.keys().chain(ctx.calcs.keys()).map(String::as_str);
+    format_did_you_mean(suggest_closest(ident, all))
 }

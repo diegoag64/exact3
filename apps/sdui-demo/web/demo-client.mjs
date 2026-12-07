@@ -79,6 +79,7 @@ async function setupRemoteFeed(host, entry) {
     islands,
     envelopeDigest,
     allowedActions: ["bump_counter", "refresh_feed", "toggle_unknown"],
+    pushUrl: `/api/stream?section=${encodeURIComponent(section)}`,
     onFrame: (frame, bytes) => {
       if (frame.tag === 2) {
         badge.textContent = `X3RS binary frame: ${bytes} bytes | section=${section} | version=v${frame.version}`;
@@ -94,11 +95,13 @@ async function setupRemoteFeed(host, entry) {
       }),
   });
 
+  entry.cleanup = () => ctrl.cancel();
   entry.onRoute = () => {
     const next = activeSectionFromPath(window.location.pathname);
     if (next !== section) {
       section = next;
       ctrl.reload(`/api/screen?section=${encodeURIComponent(section)}`);
+      ctrl.subscribePush(`/api/stream?section=${encodeURIComponent(section)}`);
     }
   };
 }

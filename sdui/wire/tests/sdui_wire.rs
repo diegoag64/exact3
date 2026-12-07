@@ -536,4 +536,40 @@ fn seeded_stream_decoder_and_slot_delta_bounds_fail_closed() {
         decode_x3rs(&bad_delta, &mut b),
         Err(WireError::BudgetExceeded)
     );
+
+    // Seeded 7: PushStreamDecoder accepts 4-byte KEEPALIVE_PING, splits across arbitrary chunk
+    // boundaries, enforces per-frame 1 MiB ceiling, and refuses X3WD frames on persistent push.
+    use exact_sdui_wire::{
+        PushEvent, PushStreamDecoder, KEEPALIVE_PING, MAX_FIRST_PARTY_FRAME_BYTES,
+    };
+    let mut pdec = PushStreamDecoder::new();
+    let mut push_wire = Vec::new();
+    push_wire.extend_from_slice(&KEEPALIVE_PING);
+    push_wire.extend_from_slice(&encode_stream_frame(&init));
+    push_wire.extend_from_slice(&KEEPALIVE_PING);
+    push_wire.extend_from_slice(&encode_stream_frame(&delta));
+    let mut events = Vec::new();
+    for ch in push_wire.chunks(3) {
+        events.extend(pdec.push(ch).unwrap());
+    }
+    assert_eq!(pdec.keepalives_received(), 2);
+    assert_eq!(pdec.frames_decoded(), 2);
+    assert!(matches!(events[0], PushEvent::Keepalive));
+    assert!(matches!(events[1], PushEvent::Frame(Frame::Init { .. }, _)));
+    assert!(matches!(events[2], PushEvent::Keepalive));
+    assert!(matches!(
+        events[3],
+        PushEvent::Frame(Frame::SlotDelta { seq: 1, .. }, _)
+    ));
+    let mut pdec_oversize = PushStreamDecoder::new();
+    assert_eq!(
+        pdec_oversize.push(&(MAX_FIRST_PARTY_FRAME_BYTES as u32 + 1).to_le_bytes()),
+        Err(WireError::BudgetExceeded)
+    );
+    let x3wd_bad = encode_frame(Profile::Sandboxed, &Frame::Done { skeleton_id: 77 });
+    let mut pdec_prof = PushStreamDecoder::new();
+    assert_eq!(
+        pdec_prof.push(&encode_stream_frame(&x3wd_bad)),
+        Err(WireError::ProfileMismatch)
+    );
 }

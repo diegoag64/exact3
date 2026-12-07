@@ -27,9 +27,9 @@ pub use codec::{
 };
 pub use format::{format_number, NumFmt};
 pub use stream::{
-    encode_stream, encode_stream_frame, StreamDecoder, MAX_FIRST_PARTY_FRAME_BYTES,
-    MAX_FIRST_PARTY_STREAM_BYTES, MAX_SANDBOXED_FRAME_BYTES, MAX_SANDBOXED_STREAM_BYTES,
-    MAX_STREAM_FRAMES,
+    encode_stream, encode_stream_frame, PushEvent, PushStreamDecoder, StreamDecoder,
+    KEEPALIVE_PING, MAX_FIRST_PARTY_FRAME_BYTES, MAX_FIRST_PARTY_STREAM_BYTES,
+    MAX_SANDBOXED_FRAME_BYTES, MAX_SANDBOXED_STREAM_BYTES, MAX_STREAM_FRAMES,
 };
 pub use style_preset::{
     StylePreset, StylePresetTable, ALIGN_NAMES, EMPHASIS_NAMES, MAX_STYLE_PRESETS, SPACING_NAMES,

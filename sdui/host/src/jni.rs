@@ -5,11 +5,12 @@
 //! `hello_android.so` links zero bytes of this module (`P9`).
 
 use crate::ffi::{
-    exact_sdui_copy_arena_projected_scene_json, exact_sdui_copy_last_texts_json,
-    exact_sdui_copy_projected_scene_json, exact_sdui_deliver_x3rs_frame,
-    exact_sdui_deliver_x3rs_stream, exact_sdui_dismiss_artifact_sheet, exact_sdui_host_create,
-    exact_sdui_host_destroy, exact_sdui_mount_x3wd_widget, exact_sdui_open_artifact_sheet,
-    exact_sdui_register_action, exact_sdui_register_component, exact_sdui_remote_get_island_number,
+    exact_sdui_copy_arena_projected_scene_bin, exact_sdui_copy_arena_projected_scene_json,
+    exact_sdui_copy_last_texts_json, exact_sdui_copy_projected_scene_json,
+    exact_sdui_deliver_x3rs_frame, exact_sdui_deliver_x3rs_stream,
+    exact_sdui_dismiss_artifact_sheet, exact_sdui_host_create, exact_sdui_host_destroy,
+    exact_sdui_mount_x3wd_widget, exact_sdui_open_artifact_sheet, exact_sdui_register_action,
+    exact_sdui_register_component, exact_sdui_remote_get_island_number,
     exact_sdui_remote_set_island_number, exact_sdui_widget_lower_chart,
     exact_sdui_widget_press_node, exact_sdui_widget_set_bool_cell,
     exact_sdui_widget_set_number_cell, exact_sdui_widget_set_string_cell, ExactSduiHost,
@@ -342,6 +343,29 @@ pub unsafe fn copy_arena_projected_scene_bytes(raw: jlong, arena_id: jint) -> Op
     })
 }
 
+/// # Safety
+/// `raw` must be an active handle returned by [`create_host`].
+pub unsafe fn copy_arena_projected_scene_bin_bytes(
+    raw: jlong,
+    arena_id: jint,
+    since_revision: jint,
+) -> Option<Vec<u8>> {
+    let (Some(ptr), Ok(arena)) = (handle_from_jlong(raw), u32::try_from(arena_id)) else {
+        return None;
+    };
+    let since_rev = u32::try_from(since_revision).unwrap_or(0);
+    copy_sized(|out_ptr, out_cap, out_len| unsafe {
+        exact_sdui_copy_arena_projected_scene_bin(
+            ptr.cast_const(),
+            arena,
+            since_rev,
+            out_ptr,
+            out_cap,
+            out_len,
+        )
+    })
+}
+
 pub fn optional_byte_array(env: &mut Env<'_>, bytes: Option<Vec<u8>>) -> Result<jbyteArray> {
     match bytes {
         Some(buf) => Ok(env.byte_array_from_slice(&buf)?.into_raw()),
@@ -513,6 +537,13 @@ macro_rules! android_sdui_jni {
                 env, handle: jlong, arena_id: jint
             ) -> jbyteArray {
                 let bytes = unsafe { copy_arena_projected_scene_bytes(handle, arena_id) };
+                optional_byte_array(env, bytes)
+            });
+
+            $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeCopyArenaProjectedSceneBin(
+                env, handle: jlong, arena_id: jint, since_revision: jint
+            ) -> jbyteArray {
+                let bytes = unsafe { copy_arena_projected_scene_bin_bytes(handle, arena_id, since_revision) };
                 optional_byte_array(env, bytes)
             });
         }

@@ -79,6 +79,9 @@ class ExactSduiBridge(
     fun copyArenaProjectedSceneJson(arenaId: Int): ByteArray? =
         nativeCopyArenaProjectedSceneJson(handle, arenaId)
 
+    fun copyArenaProjectedSceneBin(arenaId: Int, sinceRevision: Int = 0): ByteArray? =
+        nativeCopyArenaProjectedSceneBin(handle, arenaId, sinceRevision)
+
     /**
      * Present one ephemeral jailed Android WebView in a Material BottomSheetDialog (`LLP 1020` §1-§2).
      * Zero live WebViews are ever mounted inside recycled chat list rows.
@@ -236,5 +239,10 @@ class ExactSduiBridge(
         @JvmStatic external fun nativeCopyLastTextsJson(handle: Long): ByteArray?
         @JvmStatic external fun nativeCopyProjectedSceneJson(handle: Long): ByteArray?
         @JvmStatic external fun nativeCopyArenaProjectedSceneJson(handle: Long, arenaId: Int): ByteArray?
+        @JvmStatic external fun nativeCopyArenaProjectedSceneBin(
+            handle: Long,
+            arenaId: Int,
+            sinceRevision: Int,
+        ): ByteArray?
     }
 }

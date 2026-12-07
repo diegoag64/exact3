@@ -183,10 +183,16 @@ export async function mountRemoteSurface(host, url, opts = {}) {
     if (frame.tag === 2) {
       opts.onFrame?.(frame, bytes);
       patchRemoteDom(host, frame, opts.islands || {}, handleAction, actionOpts);
+      if (host._x3state) host._x3state.lastSeq = 0;
       return;
     }
     if (frame.tag === 3) {
+      const seq = Number(frame.seq ?? 0);
+      if (host._x3state?.hasSkeleton && host._x3state.skeletonId === frame.skeletonId) {
+        if (seq > 0 && seq <= (host._x3state.lastSeq || 0)) return;
+      }
       applyRemoteSlotDelta(host, frame);
+      if (host._x3state && seq > 0) host._x3state.lastSeq = seq;
       opts.onFrame?.(frame, bytes);
       return;
     }
@@ -247,10 +253,158 @@ export async function mountRemoteSurface(host, url, opts = {}) {
   };
 
   await load(url);
+  let pushHandle = null;
+  if (opts.pushUrl) {
+    pushHandle = subscribeRemotePush(host, opts.pushUrl, {
+      ...opts,
+      onFrame: opts.onFrame,
+      onAction: opts.onAction,
+      handleAction,
+      applyFrame,
+    });
+  }
   return {
     reload: (nextUrl) => load(nextUrl),
+    subscribePush: (nextPushUrl) => {
+      pushHandle?.cancel();
+      pushHandle = subscribeRemotePush(host, nextPushUrl, {
+        ...opts,
+        handleAction,
+        applyFrame,
+      });
+      return pushHandle;
+    },
     cancel: () => {
       streamGen += 1;
+      if (activeAbort) activeAbort.abort();
+      activeAbort = null;
+      pushHandle?.cancel();
+      pushHandle = null;
+    },
+  };
+}
+
+/// Persistent binary `[u32_le len][frame]` `X3RS` push subscriber with 4-byte `0x0000_0000`
+/// keepalives, `X-Exact-Skeleton-Id` + `X-Exact-Last-Seq` resume headers, and bounded
+/// exponential reconnect backoff (`LLP 1220.000` D2).
+export function subscribeRemotePush(host, pushUrl, opts = {}) {
+  let closed = false;
+  let activeAbort = null;
+  let reconnectTimer = null;
+  let backoffMs = 250;
+  const maxBackoffMs = opts.maxBackoffMs ?? 8000;
+  const actionOpts = {
+    envelopeDigest: opts.envelopeDigest ?? null,
+    allowedActions: opts.allowedActions ?? null,
+  };
+
+  const applyPushFrame =
+    opts.applyFrame ||
+    ((frame, bytes) => {
+      if (frame.tag === 1) {
+        if (opts.envelopeDigest != null && frame.digest !== BigInt(opts.envelopeDigest)) {
+          throw new Error("ProfileMismatch");
+        }
+        opts.onFrame?.(frame, bytes);
+      } else if (frame.tag === 2) {
+        opts.onFrame?.(frame, bytes);
+        patchRemoteDom(host, frame, opts.islands || {}, opts.handleAction || null, actionOpts);
+        if (host._x3state) host._x3state.lastSeq = 0;
+      } else if (frame.tag === 3) {
+        const seq = Number(frame.seq ?? 0);
+        if (host._x3state?.hasSkeleton && host._x3state.skeletonId === frame.skeletonId) {
+          if (seq > 0 && seq <= (host._x3state.lastSeq || 0)) return;
+        }
+        applyRemoteSlotDelta(host, frame);
+        if (host._x3state && seq > 0) host._x3state.lastSeq = seq;
+        opts.onFrame?.(frame, bytes);
+      }
+    });
+
+  const connect = async () => {
+    if (closed) return;
+    const abort = new AbortController();
+    activeAbort = abort;
+    const headers = { Accept: "application/vnd.exact.x3rs+stream" };
+    if (opts.envelopeDigest != null) headers["Accept-Exact-Envelope"] = String(opts.envelopeDigest);
+    if (host._x3state?.hasSkeleton) {
+      headers["X-Exact-Skeleton-Id"] = String(host._x3state.skeletonId);
+      if (host._x3state.lastSeq) headers["X-Exact-Last-Seq"] = String(host._x3state.lastSeq);
+    }
+    try {
+      const res = await fetch(pushUrl, { headers, signal: abort.signal });
+      if (!res.ok || !res.body || typeof res.body.getReader !== "function") {
+        throw new Error(`PushStatus:${res.status}`);
+      }
+      backoffMs = 250;
+      opts.onPushConnect?.();
+      const reader = res.body.getReader();
+      let hdr = new Uint8Array(4);
+      let hdrLen = 0;
+      let expected = -1;
+      let payload = null;
+      let payloadLen = 0;
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (closed || done) break;
+          if (!value) continue;
+          let off = 0;
+          while (off < value.byteLength) {
+            if (expected < 0) {
+              const take = Math.min(4 - hdrLen, value.byteLength - off);
+              hdr.set(value.subarray(off, off + take), hdrLen);
+              hdrLen += take;
+              off += take;
+              if (hdrLen < 4) break;
+              const len = (hdr[0] | (hdr[1] << 8) | (hdr[2] << 16) | (hdr[3] << 24)) >>> 0;
+              hdrLen = 0;
+              if (len === 0) {
+                opts.onKeepalive?.();
+                continue;
+              }
+              if (len > MAX_FIRST_PARTY_FRAME_BYTES) throw new Error("BudgetExceeded");
+              expected = len;
+              payload = new Uint8Array(len);
+              payloadLen = 0;
+            }
+            if (expected >= 0) {
+              const take = Math.min(expected - payloadLen, value.byteLength - off);
+              payload.set(value.subarray(off, off + take), payloadLen);
+              payloadLen += take;
+              off += take;
+              if (payloadLen === expected) {
+                const raw = payload;
+                expected = -1;
+                payload = null;
+                payloadLen = 0;
+                const frame = decodeFrame(raw, MAGIC_X3RS);
+                applyPushFrame(frame, raw.byteLength);
+              }
+            }
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    } catch (e) {
+      if (!closed) opts.onPushError?.(e);
+    } finally {
+      if (activeAbort === abort) activeAbort = null;
+    }
+    if (!closed) {
+      const wait = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, maxBackoffMs);
+      reconnectTimer = setTimeout(connect, wait);
+    }
+  };
+
+  void connect();
+  return {
+    cancel: () => {
+      closed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
       if (activeAbort) activeAbort.abort();
       activeAbort = null;
     },

@@ -191,3 +191,132 @@ impl StreamDecoder {
         Ok(())
     }
 }
+
+/// 4-byte zero-length keepalive ping emitted on persistent binary `X3RS` push streams (`LLP 1220.000` D2).
+pub const KEEPALIVE_PING: [u8; 4] = [0, 0, 0, 0];
+
+/// Event emitted by [`PushStreamDecoder`] while demuxing a persistent `X3RS` push stream.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PushEvent {
+    Frame(Frame, Vec<u8>),
+    Keepalive,
+}
+
+/// Persistent `FirstParty` (`X3RS`) binary push demuxer (`LLP 1220.000` D2).
+///
+/// Reuses the exact `[u32_le len][frame]` framing and `1 MiB` per-frame ceiling as
+/// [`StreamDecoder`], while interpreting `len == 0` as a zero-allocation keepalive ping
+/// and validating each pushed frame with a fresh per-frame `DecodeBudget`.
+pub struct PushStreamDecoder {
+    max_frame_bytes: usize,
+    header_buf: [u8; 4],
+    header_len: usize,
+    expected_len: Option<usize>,
+    payload_buf: Vec<u8>,
+    frames_decoded: u64,
+    keepalives_received: u64,
+    failed: bool,
+}
+
+impl Default for PushStreamDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PushStreamDecoder {
+    pub fn new() -> Self {
+        Self {
+            max_frame_bytes: MAX_FIRST_PARTY_FRAME_BYTES,
+            header_buf: [0; 4],
+            header_len: 0,
+            expected_len: None,
+            payload_buf: Vec::new(),
+            frames_decoded: 0,
+            keepalives_received: 0,
+            failed: false,
+        }
+    }
+
+    pub fn with_max_frame_bytes(mut self, max_frame_bytes: usize) -> Self {
+        self.max_frame_bytes = max_frame_bytes.min(MAX_FIRST_PARTY_FRAME_BYTES);
+        self
+    }
+
+    pub fn frames_decoded(&self) -> u64 {
+        self.frames_decoded
+    }
+
+    pub fn keepalives_received(&self) -> u64 {
+        self.keepalives_received
+    }
+
+    pub fn reset(&mut self) {
+        self.header_len = 0;
+        self.expected_len = None;
+        self.payload_buf.clear();
+        self.failed = false;
+    }
+
+    /// Feed arbitrary chunked bytes from a persistent HTTP `X3RS` push stream.
+    pub fn push(&mut self, mut chunk: &[u8]) -> Result<Vec<PushEvent>, WireError> {
+        if self.failed {
+            return Err(WireError::ProfileMismatch);
+        }
+        let mut out = Vec::new();
+        while !chunk.is_empty() {
+            if self.expected_len.is_none() {
+                let need = 4 - self.header_len;
+                let take = need.min(chunk.len());
+                self.header_buf[self.header_len..self.header_len + take]
+                    .copy_from_slice(&chunk[..take]);
+                self.header_len += take;
+                chunk = &chunk[take..];
+                if self.header_len < 4 {
+                    break;
+                }
+                let raw_len = u32::from_le_bytes(self.header_buf) as usize;
+                self.header_len = 0;
+                if raw_len == 0 {
+                    self.keepalives_received = self.keepalives_received.saturating_add(1);
+                    out.push(PushEvent::Keepalive);
+                    continue;
+                }
+                if raw_len > self.max_frame_bytes {
+                    self.failed = true;
+                    return Err(WireError::BudgetExceeded);
+                }
+                self.expected_len = Some(raw_len);
+                self.payload_buf.clear();
+                self.payload_buf.reserve(raw_len);
+            }
+
+            if let Some(expected) = self.expected_len {
+                let need = expected - self.payload_buf.len();
+                let take = need.min(chunk.len());
+                self.payload_buf.extend_from_slice(&chunk[..take]);
+                chunk = &chunk[take..];
+                if self.payload_buf.len() == expected {
+                    self.expected_len = None;
+                    let raw = core::mem::take(&mut self.payload_buf);
+                    let mut budget = DecodeBudget {
+                        max_bytes: self.max_frame_bytes,
+                        ..DecodeBudget::first_party_remote()
+                    }
+                    .track();
+                    match decode_x3rs(&raw, &mut budget) {
+                        Ok(f) => {
+                            self.frames_decoded = self.frames_decoded.saturating_add(1);
+                            out.push(PushEvent::Frame(f, raw));
+                        }
+                        Err(e) => {
+                            self.failed = true;
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}

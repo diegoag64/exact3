@@ -752,8 +752,10 @@ impl JsonlCompiler {
     ) -> Result<WireNode, JsonlDiagnostic> {
         let op = "node";
         let parent_str = obj.get("parent").and_then(Value::as_str).unwrap_or("root");
-        let parent = if parent_str == "root" || parent_str.is_empty() {
+        let parent = if parent_str.is_empty() {
             u16::MAX
+        } else if parent_str == "root" {
+            self.node_index.get("root").copied().unwrap_or(u16::MAX)
         } else {
             *self.node_index.get(parent_str).ok_or_else(|| {
                 JsonlDiagnostic::new(
@@ -920,6 +922,18 @@ impl JsonlCompiler {
                     prop: prop_tag,
                     value: val,
                 });
+            } else if key == "gap" {
+                if let Some(tok) = obj.get(key).and_then(Value::as_str) {
+                    if let Some(ord) = exact_sdui_wire::StylePreset::spacing_from_name(tok) {
+                        const GAP_PX: [f64; 6] = [0.0, 4.0, 8.0, 12.0, 16.0, 24.0];
+                        if let Some(&px) = GAP_PX.get(usize::from(ord)) {
+                            attrs.push(NodeAttr::NumericProp {
+                                prop: prop_tag,
+                                value: px,
+                            });
+                        }
+                    }
+                }
             }
         }
         if let Some(series_name) = obj.get("series").and_then(Value::as_str) {
@@ -1002,6 +1016,12 @@ impl JsonlCompiler {
                     })?
                     .iter()
                     .map(|item| {
+                        if let Some(s) = item.as_str() {
+                            return Ok(DiagramNode {
+                                id: s.to_owned(),
+                                label: s.to_owned(),
+                            });
+                        }
                         let id = item
                             .get("id")
                             .and_then(Value::as_str)
@@ -1011,7 +1031,7 @@ impl JsonlCompiler {
                                     op,
                                     "nodes.id",
                                     "MISSING_FIELD",
-                                    "diagram node missing string 'id'",
+                                    "diagram node must be string id or {\"id\",\"label\"?}",
                                     None,
                                 )
                             })?
@@ -1030,6 +1050,39 @@ impl JsonlCompiler {
                     .map(|arr| {
                         arr.iter()
                             .map(|item| {
+                                if let Some(pair) = item.as_array() {
+                                    let from = pair
+                                        .first()
+                                        .and_then(Value::as_str)
+                                        .ok_or_else(|| {
+                                            JsonlDiagnostic::new(
+                                                line_no,
+                                                op,
+                                                "edges.from",
+                                                "MISSING_FIELD",
+                                                "diagram edge tuple requires [from, to, label?]",
+                                                None,
+                                            )
+                                        })?
+                                        .to_owned();
+                                    let to = pair
+                                        .get(1)
+                                        .and_then(Value::as_str)
+                                        .ok_or_else(|| {
+                                            JsonlDiagnostic::new(
+                                                line_no,
+                                                op,
+                                                "edges.to",
+                                                "MISSING_FIELD",
+                                                "diagram edge tuple requires [from, to, label?]",
+                                                None,
+                                            )
+                                        })?
+                                        .to_owned();
+                                    let label =
+                                        pair.get(2).and_then(Value::as_str).map(ToOwned::to_owned);
+                                    return Ok(DiagramEdge { from, to, label });
+                                }
                                 let from = item
                                     .get("from")
                                     .and_then(Value::as_str)

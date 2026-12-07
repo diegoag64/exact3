@@ -13,6 +13,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import dev.exact.sdui.ExactSduiBridge;
+import dev.exact.sdui.ExactSduiTreeView;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -117,6 +118,33 @@ public final class SduiDemoMainActivity extends Activity {
             remoteTreeView.setServerActionListener(this::triggerServerAction);
 
             mortgageTreeView = new ExactSduiTreeView(this, ExactSduiTreeView.Profile.SANDBOXED, bridge, 2);
+            mortgageTreeView.setChartHostFactory(ctx -> {
+                LinearLayout box = new LinearLayout(ctx);
+                box.setOrientation(LinearLayout.VERTICAL);
+                final TextView scrub = new TextView(ctx);
+                scrub.setTextSize(11f);
+                scrub.setTextColor(0xFF64748B);
+                scrub.setText("Touch & drag chart for 120 Hz scrub reticle (0 engine wakes)");
+                final VectorChartView chart = new VectorChartView(ctx);
+                chart.setScrubListener(nx -> {
+                    int step = Math.max(1, Math.min(30, Math.round(nx * 29f) + 1));
+                    scrub.setText("Scrubbing point " + step + " (0 engine wakes)");
+                });
+                int chartHeight = Math.round(200f * ctx.getResources().getDisplayMetrics().density);
+                box.addView(chart, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, chartHeight));
+                box.addView(scrub);
+                return new ExactSduiTreeView.ChartHost() {
+                    @Override
+                    public android.view.View getView() {
+                        return box;
+                    }
+
+                    @Override
+                    public void setVectorWire(byte[] wire) {
+                        chart.setVectorWire(wire);
+                    }
+                };
+            });
             quizTreeView = new ExactSduiTreeView(this, ExactSduiTreeView.Profile.SANDBOXED, bridge, 3);
 
             mountRemoteTab();

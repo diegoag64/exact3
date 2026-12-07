@@ -73,13 +73,13 @@ XML
 
 echo "[3/5] Compiling Java bridge + VectorChartView + ExactSduiTreeView + Activity and dexing with d8..."
 cp "$ROOT/apps/sdui-demo/android/ExactSduiBridge.java" "$STAGE/src/dev/exact/sdui/ExactSduiBridge.java"
+cp "$ROOT/sdui/android/ExactSduiTreeView.java" "$STAGE/src/dev/exact/sdui/ExactSduiTreeView.java"
 cp "$ROOT/apps/sdui-demo/android/VectorChartView.java" "$STAGE/src/dev/exact/sduidemo/VectorChartView.java"
-cp "$ROOT/apps/sdui-demo/android/ExactSduiTreeView.java" "$STAGE/src/dev/exact/sduidemo/ExactSduiTreeView.java"
 cp "$ROOT/apps/sdui-demo/android/SduiDemoMainActivity.java" "$STAGE/src/dev/exact/sduidemo/SduiDemoMainActivity.java"
 javac --release 11 -classpath "$PLATFORM_JAR" -d "$STAGE/classes" \
   "$STAGE/src/dev/exact/sdui/ExactSduiBridge.java" \
+  "$STAGE/src/dev/exact/sdui/ExactSduiTreeView.java" \
   "$STAGE/src/dev/exact/sduidemo/VectorChartView.java" \
-  "$STAGE/src/dev/exact/sduidemo/ExactSduiTreeView.java" \
   "$STAGE/src/dev/exact/sduidemo/SduiDemoMainActivity.java"
 "$BUILD_TOOLS/d8" --release --min-api 26 --lib "$PLATFORM_JAR" --output "$STAGE/apk" \
   $(find "$STAGE/classes" -name '*.class')

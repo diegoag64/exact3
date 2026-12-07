@@ -379,3 +379,175 @@ component NoteCard
     assert!(ts.contains("export type SlotName ="));
     assert!(ts.contains("export function islandNoteCard("));
 }
+
+#[test]
+fn contract_plan_lowers_directly_to_screen_template_slots_and_manifest() {
+    use exact_sdui_host::WidgetHost;
+    use exact_sdui_server::compile_plan_to_screen;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let contract_path = tmp.path().join("dashboard.contract");
+    std::fs::write(
+        &contract_path,
+        r##"theme
+  surface = "#ffffff"
+  accent = "#2563eb"
+
+component LiveDashboard
+  state summary: string = "Initial summary"
+  state clicks: number = 0
+  action refreshFeed
+    clicks = clicks + 1
+  view
+    column gap=12 padding=16
+      text "Server-Driven Dashboard" font-size=24
+      text summary
+      NoteBadge(title="Alpha")
+      NoteBadge(title="Beta")
+      button "Refresh" press=refreshFeed
+
+component NoteBadge
+  props
+    title: string
+  view
+    column background-color="surface"
+      text title color="accent"
+"##,
+    )
+    .unwrap();
+
+    let plan = contract::compile_path(&contract_path).unwrap();
+    let bundle = compile_plan_to_screen(&plan, "live-dashboard", "Dashboard", 1).unwrap();
+
+    // 1. Named slots extracted automatically from `.contract` `test-id` / dynamic bindings.
+    assert!(
+        bundle.screen.slots.contains_key("summary"),
+        "expected 'summary' slot in {:?}",
+        bundle.screen.slots
+    );
+    assert!(bundle
+        .manifest
+        .server_actions
+        .contains(&"refreshFeed".to_string()));
+    assert!(bundle
+        .manifest
+        .components
+        .iter()
+        .any(|c| c.name == "NoteBadge"));
+
+    // 2. Generated Rust slot constants + TypeScript SDK stay single-source from the .contract Plan.
+    let rust_consts = bundle.rust_slot_constants();
+    assert!(rust_consts.contains("SLOT_SUMMARY"));
+    let ts_sdk = bundle.typescript_sdk();
+    assert!(ts_sdk.contains("export type SlotName ="));
+    assert!(ts_sdk.contains("\"summary\""));
+    assert!(ts_sdk.contains("export type ServerActionName = \"refreshFeed\";"));
+    assert!(ts_sdk.contains("export function islandNoteBadge("));
+
+    // 3. Deliver compiled stream to a real `RemoteRegion` and verify sparse `ScreenSession::diff`!
+    let mut host = WidgetHost::new(4200);
+    let mut remote = RemoteRegion::new(
+        SubArenaId(1),
+        bundle.manifest.envelope_digest(),
+        ["NoteBadge".to_string()],
+        ["refreshFeed".to_string()],
+    );
+    let mounted = remote
+        .feed_stream_bytes(
+            &mut host.session,
+            &mut host.arenas,
+            1,
+            &bundle.screen.stream_bytes,
+        )
+        .unwrap();
+    assert!(mounted.contains(&"Server-Driven Dashboard".to_string()));
+    assert!(mounted.contains(&"Refresh".to_string()));
+
+    let mut session = bundle.session();
+    let delta = session
+        .diff(&[("summary", ScalarValue::Str("Live revision v2".into()))])
+        .unwrap()
+        .expect("changed slot produces sparse SlotDelta");
+    let updated = remote
+        .feed_stream_bytes(
+            &mut host.session,
+            &mut host.arenas,
+            2,
+            &bundle.screen.encode_delta_stream(&delta),
+        )
+        .unwrap();
+    assert!(updated.contains(&"Live revision v2".to_string()));
+}
+
+#[test]
+fn empirical_llm_regression_patterns_compile_and_repair_in_one_turn() {
+    // Regression suite distilled from real LLM generations against widget_schema_card():
+    // 1. Top-level container with id="root", parent="root" attaches children inside node 0 (not siblings).
+    // 2. Top-level node `gap: "md"` shorthand maps cleanly alongside `style.gap`.
+    // 3. Diagram compact string nodes + [from, to] tuple edges lower cleanly.
+    // 4. Typed onPress.set with numeric JSON literals and expressions compiles cleanly.
+    let empirical_widget = concat!(
+        "{\"op\":\"init\",\"id\":\"order_status\",\"title\":\"Order Status\"}\n",
+        "{\"op\":\"cell\",\"id\":\"stage\",\"kind\":\"number\",\"value\":0}\n",
+        "{\"op\":\"cell\",\"id\":\"expedited\",\"kind\":\"bool\",\"value\":false}\n",
+        "{\"op\":\"calc\",\"id\":\"cost\",\"expr\":\"expedited ? 25 : 10\"}\n",
+        "{\"op\":\"node\",\"id\":\"root\",\"parent\":\"root\",\"kind\":\"column\",\"gap\":\"md\",\"style\":{\"surface\":\"card\",\"padding\":\"lg\"}}\n",
+        "{\"op\":\"node\",\"id\":\"title\",\"parent\":\"root\",\"kind\":\"text\",\"text\":\"Order Fulfillment\",\"style\":{\"emphasis\":\"title\"}}\n",
+        "{\"op\":\"node\",\"id\":\"flow\",\"parent\":\"root\",\"kind\":\"diagram\",\"diagramKind\":\"state\",\"nodes\":[\"Pending\",\"Paid\",\"Shipped\",\"Delivered\"],\"edges\":[[\"Pending\",\"Paid\"],[\"Paid\",\"Shipped\"],[\"Shipped\",\"Delivered\"]]}\n",
+        "{\"op\":\"node\",\"id\":\"exp_sw\",\"parent\":\"root\",\"kind\":\"switch\",\"label\":\"Expedited\",\"cell\":\"expedited\"}\n",
+        "{\"op\":\"node\",\"id\":\"adv_btn\",\"parent\":\"root\",\"kind\":\"button\",\"text\":\"Advance\",\"onPress\":{\"set\":{\"stage\":\"min(stage + 1, 3)\"}}}\n",
+        "{\"op\":\"node\",\"id\":\"reset_btn\",\"parent\":\"root\",\"kind\":\"button\",\"text\":\"Reset\",\"onPress\":{\"set\":{\"stage\":0}}}\n",
+        "{\"op\":\"node\",\"id\":\"cost_kpi\",\"parent\":\"root\",\"kind\":\"kpi\",\"label\":\"Shipping\",\"ref\":\"cost\",\"fmt\":\"USD\",\"style\":{\"emphasis\":\"metric\"}}\n",
+        "{\"op\":\"done\"}\n"
+    );
+    let rep = dry_run_widget(empirical_widget);
+    assert!(
+        rep.ok,
+        "empirical real-LLM patterns must pass dry_run_widget: {:?}",
+        rep.diagnostics
+    );
+    assert_eq!(rep.node_count, 7);
+    assert_eq!(rep.degraded_calcs, 0);
+    assert!(rep.preview_texts.iter().any(|t| t.contains("$10.00")));
+
+    // Verify children with parent="root" nested under node 0 (not u16::MAX siblings).
+    let mut comp = JsonlCompiler::new();
+    let mut frames = Vec::new();
+    for line in empirical_widget.lines() {
+        frames.extend(comp.feed_line_checked(line).unwrap());
+    }
+    let skel_bytes = &frames[frames.len() - 2].bytes;
+    let mut budget = exact_engine_wire::DecodeBudget::sandboxed_widget().track();
+    let exact_sdui_wire::Frame::Skeleton { nodes, .. } =
+        exact_sdui_wire::decode_x3wd(skel_bytes, &mut budget).unwrap()
+    else {
+        panic!("expected Skeleton");
+    };
+    assert_eq!(nodes[0].parent, u16::MAX);
+    assert_eq!(nodes[1].parent, 0);
+    assert_eq!(nodes[6].parent, 0);
+
+    // 5. Empirical table-column lookup in series formula produces exact 1-turn repair hint.
+    let bad_series = concat!(
+        "{\"op\":\"init\",\"id\":\"budget\",\"title\":\"Budget\"}\n",
+        "{\"op\":\"table\",\"id\":\"budget_tbl\",\"cols\":[\"category\",\"amount\"]}\n",
+        "{\"op\":\"row\",\"table\":\"budget_tbl\",\"vals\":[\"Rent\",1500]}\n",
+        "{\"op\":\"row\",\"table\":\"budget_tbl\",\"vals\":[\"Food\",600]}\n",
+        "{\"op\":\"series\",\"id\":\"exp\",\"var\":\"i\",\"from\":0,\"to\":1,\"max\":2,\"x\":\"i\",\"y\":\"amount\"}\n",
+        "{\"op\":\"node\",\"id\":\"c\",\"parent\":\"root\",\"kind\":\"chart\",\"series\":\"exp\",\"mark\":\"bar\"}\n",
+        "{\"op\":\"done\"}\n"
+    );
+    let rep_bad = dry_run_widget(bad_series);
+    assert!(!rep_bad.ok);
+    assert_eq!(
+        rep_bad.diagnostics[0].fix.as_deref(),
+        Some("did you mean 'budget_tbl[i].amount'?")
+    );
+    let repaired_series = bad_series.replace("\"y\":\"amount\"", "\"y\":\"budget_tbl[i].amount\"");
+    let rep_fixed = dry_run_widget(&repaired_series);
+    assert!(
+        rep_fixed.ok,
+        "repaired series widget must pass dry_run_widget: {:?}",
+        rep_fixed.diagnostics
+    );
+}

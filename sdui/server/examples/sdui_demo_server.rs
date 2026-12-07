@@ -9,16 +9,21 @@
 
 use exact_sdui_server::demo::{
     build_math_diagram_payload, build_mortgage_x3wd, build_pendulum_artifact_html, build_quiz_x3wd,
-    build_screen_x3rs, build_screen_x3rs_stream, demo_envelope_digest, ARTIFACT_CSP,
+    build_screen_x3rs, build_screen_x3rs_push_frames, build_screen_x3rs_stream,
+    demo_envelope_digest, ARTIFACT_CSP,
 };
+use exact_sdui_server::PushHub;
+use exact_sdui_wire::KEEPALIVE_PING;
 use exact_static_web::sdui::stream::sha256_b64;
 use exact_static_web::Build;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 struct DemoState {
     revision: u32,
@@ -36,6 +41,17 @@ struct AppContext {
     sandbox_port: u16,
     default_host: String,
     state: Mutex<DemoState>,
+    push_hub: PushHub,
+}
+
+fn write_http_chunk(stream: &mut TcpStream, data: &[u8]) -> std::io::Result<()> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    write!(stream, "{:x}\r\n", data.len())?;
+    stream.write_all(data)?;
+    stream.write_all(b"\r\n")?;
+    stream.flush()
 }
 
 fn repo_root() -> PathBuf {
@@ -260,6 +276,57 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
         return;
     }
 
+    if path == "/api/stream" {
+        let section = match query.get("section").map(String::as_str) {
+            Some("finance") => "finance",
+            Some("study") => "study",
+            _ => "overview",
+        };
+        let client_skel = headers.get("x-exact-skeleton-id").and_then(|s| {
+            s.parse::<u64>()
+                .ok()
+                .or_else(|| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+        });
+        let client_last_seq = headers
+            .get("x-exact-last-seq")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let sub = ctx
+            .push_hub
+            .subscribe(section, client_skel, client_last_seq);
+        let head = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Content-Type: application/vnd.exact.x3rs+stream\r\n",
+            "Cache-Control: no-cache\r\n",
+            "Transfer-Encoding: chunked\r\n",
+            "Connection: keep-alive\r\n\r\n",
+        );
+        if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
+            return;
+        }
+        for frame in &sub.catchup_frames {
+            if write_http_chunk(&mut stream, frame).is_err() {
+                return;
+            }
+        }
+        loop {
+            match sub.rx.recv_timeout(Duration::from_secs(15)) {
+                Ok(frame) => {
+                    if write_http_chunk(&mut stream, &frame).is_err() {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if write_http_chunk(&mut stream, &KEEPALIVE_PING).is_err() {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        return;
+    }
+
     if path == "/api/action" && method == "POST" {
         let section = query
             .get("section")
@@ -277,22 +344,35 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
                 .ok()
                 .or_else(|| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
         });
-        let mut st = ctx.state.lock().unwrap();
-        st.revision += 1;
-        match name {
-            "bump_counter" => st.server_clicks += 1,
-            "toggle_unknown" => st.include_unknown = !st.include_unknown,
-            _ => {}
+        let (rev, clicks, unk) = {
+            let mut st = ctx.state.lock().unwrap();
+            st.revision += 1;
+            match name {
+                "bump_counter" => st.server_clicks += 1,
+                "toggle_unknown" => st.include_unknown = !st.include_unknown,
+                _ => {}
+            }
+            (st.revision, st.server_clicks, st.include_unknown)
+        };
+        let clean_sec = match section {
+            "finance" => "finance",
+            "study" => "study",
+            _ => "overview",
+        };
+        let (skel_id, init_f, skel_f, delta_f) =
+            build_screen_x3rs_push_frames(clean_sec, rev, clicks, unk, u64::from(rev));
+        if name == "toggle_unknown" {
+            ctx.push_hub
+                .publish_skeleton(clean_sec, skel_id, u64::from(rev), &init_f, &skel_f);
+            ctx.push_hub
+                .publish_delta(clean_sec, skel_id, u64::from(rev), &delta_f);
+        } else {
+            ctx.push_hub
+                .publish_delta(clean_sec, skel_id, u64::from(rev), &delta_f);
         }
         if wants_stream {
-            let bytes = build_screen_x3rs_stream(
-                section,
-                st.revision,
-                st.server_clicks,
-                st.include_unknown,
-                client_skel,
-                u64::from(st.revision),
-            );
+            let bytes =
+                build_screen_x3rs_stream(section, rev, clicks, unk, client_skel, u64::from(rev));
             write_response(
                 &mut stream,
                 "200 OK",
@@ -301,8 +381,7 @@ fn handle_app_client(mut stream: TcpStream, ctx: Arc<AppContext>) {
                 &bytes,
             );
         } else {
-            let bytes =
-                build_screen_x3rs(section, st.revision, st.server_clicks, st.include_unknown);
+            let bytes = build_screen_x3rs(section, rev, clicks, unk);
             write_response(
                 &mut stream,
                 "200 OK",
@@ -521,6 +600,11 @@ fn main() {
     }
 
     let artifact_html = Arc::new(build_pendulum_artifact_html().into_bytes());
+    let push_hub = PushHub::new();
+    for sec in ["overview", "finance", "study"] {
+        let (skel_id, init_f, skel_f, _) = build_screen_x3rs_push_frames(sec, 1, 0, false, 1);
+        push_hub.publish_skeleton(sec, skel_id, 1, &init_f, &skel_f);
+    }
     let ctx = Arc::new(AppContext {
         site_files,
         csp_policies,
@@ -535,6 +619,7 @@ fn main() {
             server_clicks: 0,
             include_unknown: false,
         }),
+        push_hub,
     });
 
     let sandbox_html = Arc::clone(&artifact_html);
