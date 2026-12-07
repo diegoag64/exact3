@@ -1029,11 +1029,12 @@ fn seeded_snapshots_keep_the_host_records() {
     let read = read.unwrap_or_else(|e| panic!("read after restore: {e:?}"));
     assert_eq!(restored.format_value(read), "a=1&b=2&c=3 3 vw 2 hi 4 5 6");
 
-    // Header, then the lockdown flag, the RNG state and the 64-entry intrinsics table.
-    let at = 16 + 1 + 8 + 4 + 64 * 4;
+    // Header, lockdown flag, RNG state, intrinsics count, and the intrinsics table.
+    let intr_len = u32::from_le_bytes(bytes[25..29].try_into().unwrap()) as usize;
+    let at = 16 + 1 + 8 + 4 + intr_len * 4;
     let mut forged = bytes.clone();
     forged[at..at + 4].copy_from_slice(&global.raw().to_le_bytes());
-    let checksum = ibex_vm::aot_rt::fnv1a64(&forged[16..]);
+    let checksum = ibex_vm::snapshot::snapshot_checksum(&forged[16..]);
     forged[8..16].copy_from_slice(&checksum.to_le_bytes());
     match ibex_vm::snapshot::restore_snapshot(&forged, VmConfig::default()) {
         Err(VmError::Verify(detail)) => assert!(detail.contains("host_slots"), "{detail}"),

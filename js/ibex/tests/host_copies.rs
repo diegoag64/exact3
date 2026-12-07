@@ -101,9 +101,10 @@ fn repeated_string_calls(wrong: &mut Vec<String>) {
 }
 
 /// 64 references to a 3 MiB string, on a 4 MiB heap, passed to `print`, `console.log` and
-/// `print` through `Reflect.apply`: the sink receives one line per call, each no longer than
-/// the diagnostic cap (the heap limit here), and the host's peak grows by at most three caps:
-/// one argument's text, the line, and the line's buffer as it doubles.
+/// `print` through `Reflect.apply`: the sink receives one line per call, each bounded at its
+/// diagnostic cap (`max_heap_bytes` for `print`, 32 KiB for `console.log`), and the host's
+/// peak grows by at most three caps: one argument's text, the line, and the line's buffer as
+/// it doubles.
 fn printed_lines(wrong: &mut Vec<String>) {
     let source = r#"
         const s = "x".repeat(3 << 20);
@@ -137,7 +138,7 @@ fn printed_lines(wrong: &mut Vec<String>) {
     vm.set_fuel_budget(10_000_000);
     let (res, grew) = counted("printed", || vm.call_value(f, JsValue::UNDEFINED, &[]));
     let lines = lines.borrow().clone();
-    if res != Ok(JsValue::TRUE) || lines != [3 << 20; 3] || grew > 3 * cap {
+    if res != Ok(JsValue::TRUE) || lines != [3 << 20, 32 << 10, 3 << 20] || grew > 3 * cap {
         wrong.push(format!(
             "printed: {res:?}, lines {lines:?}, host peak grew {grew} bytes"
         ));

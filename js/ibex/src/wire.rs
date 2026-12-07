@@ -696,10 +696,10 @@ fn write_reply_string(
     out: &mut ReplyWriter,
 ) -> Result<(), ReplyDecodeErr> {
     let ptr = val.as_ptr().unwrap();
-    let (_, _, units, _) = unsafe { ibex_vm::string::string_parts(vm.heap.cage_base(), ptr) };
+    let (_, _, units, _) = unsafe { ibex_vm::string::string_parts(&vm.heap, ptr) };
     out.charge(vm, u64::from(units))?;
     out.check_additional(5usize.saturating_add(units as usize))?;
-    let s = unsafe { heap_string_to_rust(vm.heap.cage_base(), ptr) };
+    let s = unsafe { heap_string_to_rust(&vm.heap, ptr) };
     if s.len() > MAX_COUNT {
         return Err(ReplyDecodeErr::Fault(RuntimeFault::MemoryLimitExceeded {
             limit_bytes: out.limit_bytes,

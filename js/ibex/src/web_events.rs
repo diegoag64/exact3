@@ -525,7 +525,7 @@ fn find_listener(
 
 fn listener_type_matches(vm: &Vm, entry: HeapPtr32, ty: &str) -> bool {
     let key = array_get(vm, entry, LISTENER_TYPE).as_ptr().unwrap();
-    unsafe { ibex_vm::string::heap_string_to_rust(vm.heap.cage_base(), key) == ty }
+    unsafe { ibex_vm::string::heap_string_to_rust(&vm.heap, key) == ty }
 }
 
 fn remove_listener(vm: &mut Vm, list: HeapPtr32, index: usize) -> Result<(), Value> {
@@ -539,7 +539,7 @@ fn remove_listener(vm: &mut Vm, list: HeapPtr32, index: usize) -> Result<(), Val
         let next = array_get(vm, list, i);
         array_set(vm, list, i - 1, next).map_err(|_| oom(vm))?;
     }
-    array_set_length(vm, list, (len - 1) as u32);
+    array_set_length(vm, list, (len - 1) as u32).map_err(|_| oom(vm))?;
     Ok(())
 }
 

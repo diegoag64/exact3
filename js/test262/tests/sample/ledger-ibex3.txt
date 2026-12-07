@@ -30,7 +30,7 @@ built-ins/String 0 9 0 0 0 0 1 e3b0c44298fc1c14 571749be5881a19c
 built-ins/Symbol 0 0 1 0 0 0 0 e3b0c44298fc1c14 e3b0c44298fc1c14
 built-ins/Temporal 0 0 0 0 0 0 36 e3b0c44298fc1c14 e3b0c44298fc1c14
 built-ins/TypedArray 0 8 3 0 0 0 0 e3b0c44298fc1c14 00c1a917078f6516
-built-ins/TypedArrayConstructors 0 2 3 0 0 0 1 e3b0c44298fc1c14 23e5eccf818942c4
+built-ins/TypedArrayConstructors 0 3 2 0 0 0 1 e3b0c44298fc1c14 3b4cdc786ccc1746
 built-ins/Uint8Array 0 0 1 0 0 0 0 e3b0c44298fc1c14 e3b0c44298fc1c14
 built-ins/WeakMap 0 0 1 0 0 0 0 e3b0c44298fc1c14 e3b0c44298fc1c14
 built-ins/WeakSet 0 1 0 0 0 0 0 e3b0c44298fc1c14 af135c0307dd6ced

@@ -301,12 +301,12 @@ license = "MIT"
 #   ibex-value = { path = "../ibex3/crates/ibex-value" }
 #   ibex-vm = { path = "../ibex3/crates/ibex-vm" }
 [workspace.dependencies]
-ibex-bc = { git = "https://github.com/expo/ibex3", rev = "774428f878997eefb188f7b833e72cf6647da39b" }
-ibex-compile = { git = "https://github.com/expo/ibex3", rev = "774428f878997eefb188f7b833e72cf6647da39b" }
-ibex-heap = { git = "https://github.com/expo/ibex3", rev = "774428f878997eefb188f7b833e72cf6647da39b" }
-ibex-seam = { git = "https://github.com/expo/ibex3", rev = "774428f878997eefb188f7b833e72cf6647da39b" }
-ibex-value = { git = "https://github.com/expo/ibex3", rev = "774428f878997eefb188f7b833e72cf6647da39b" }
-ibex-vm = { git = "https://github.com/expo/ibex3", rev = "774428f878997eefb188f7b833e72cf6647da39b" }
+ibex-bc = { git = "https://github.com/expo/ibex3", rev = "96ed968f6573650e3ff382fa9d416bf5152a6cdf" }
+ibex-compile = { git = "https://github.com/expo/ibex3", rev = "96ed968f6573650e3ff382fa9d416bf5152a6cdf" }
+ibex-heap = { git = "https://github.com/expo/ibex3", rev = "96ed968f6573650e3ff382fa9d416bf5152a6cdf" }
+ibex-seam = { git = "https://github.com/expo/ibex3", rev = "96ed968f6573650e3ff382fa9d416bf5152a6cdf" }
+ibex-value = { git = "https://github.com/expo/ibex3", rev = "96ed968f6573650e3ff382fa9d416bf5152a6cdf" }
+ibex-vm = { git = "https://github.com/expo/ibex3", rev = "96ed968f6573650e3ff382fa9d416bf5152a6cdf" }
 
 # Taffy 0.14.0 with this repository's patches, listed in
 # vendor/taffy/EXACT-PATCHES.md.

@@ -109,7 +109,7 @@ fn read_str(vm: &Vm, val: JsValue) -> Option<String> {
     if val.is_string() {
         return val
             .as_ptr()
-            .map(|p| unsafe { heap_string_to_rust(vm.heap.cage_base(), p) });
+            .map(|p| unsafe { heap_string_to_rust(&vm.heap, p) });
     }
     None
 }

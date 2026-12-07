@@ -223,7 +223,7 @@ pub(crate) const PRELUDE_CAP_COUNT: usize = 7;
 fn format_console_arg(vm: &mut Vm, val: JsValue) -> String {
     if val.is_string() {
         if let Some(p) = val.as_ptr() {
-            return unsafe { heap_string_to_rust(vm.heap.cage_base(), p) };
+            return unsafe { heap_string_to_rust(&vm.heap, p) };
         }
     }
     if val.is_null() {
@@ -240,7 +240,7 @@ fn format_console_arg(vm: &mut Vm, val: JsValue) -> String {
         if let Ok(s) = res {
             if let Some(p) = s.as_ptr() {
                 if s.is_string() {
-                    return unsafe { heap_string_to_rust(vm.heap.cage_base(), p) };
+                    return unsafe { heap_string_to_rust(&vm.heap, p) };
                 }
             }
         }
@@ -269,7 +269,7 @@ fn make_console_cb(state: Rc<RefCell<CallHostState>>, level: &'static str) -> Ca
             }
             let v = vm.root_at(saved + i);
             let units = v.as_ptr().filter(|_| v.is_string()).map_or(0, |p| unsafe {
-                ibex_vm::string::string_parts(vm.heap.cage_base(), p).2 as usize
+                ibex_vm::string::string_parts(&vm.heap, p).2 as usize
             });
             overflow = msg.len().saturating_add(units) > left;
             if !overflow {
@@ -316,11 +316,15 @@ fn make_get_random_values_cb(state: Rc<RefCell<CallHostState>>) -> CapCallback {
         if ab_ptr.is_null() {
             return Err(vm.make_type_error("crypto.getRandomValues buffer is detached"));
         }
-        let (data_ptr, ab_len) = unsafe {
+        let (ept_handle, ab_len) = unsafe {
             let ab = &*(vm.heap.ptr_to_raw(ab_ptr) as *const ArrayBufferCell);
-            (ab.data_ptr, ab.header.extra as usize)
+            (ab.ept_handle, ab.header.extra as usize)
         };
-        if data_ptr.is_null() || byte_offset.saturating_add(byte_len) > ab_len {
+        let Some((data_ptr, ept_len)) = vm.heap.ept.resolve_buffer_rw(ept_handle) else {
+            return Err(vm.make_type_error("crypto.getRandomValues buffer is detached"));
+        };
+        let avail = ab_len.min(ept_len);
+        if data_ptr.is_null() || byte_offset.saturating_add(byte_len) > avail {
             return Err(vm.make_type_error("crypto.getRandomValues buffer is detached"));
         }
         let slice = if byte_len == 0 {
@@ -371,12 +375,12 @@ fn make_subtle_digest_cb() -> CapCallback {
         let saved = vm.push_root(alg_val);
         vm.push_root(data_val);
         let alg_str = if alg_val.is_string() {
-            unsafe { heap_string_to_rust(vm.heap.cage_base(), alg_val.as_ptr().unwrap()) }
+            unsafe { heap_string_to_rust(&vm.heap, alg_val.as_ptr().unwrap()) }
         } else if alg_val.is_object() {
             let name_atom = vm.roots.atoms.intern("name");
             let v = get_prop_by_atom(vm, vm.root_at(saved), name_atom);
             if v.is_string() {
-                unsafe { heap_string_to_rust(vm.heap.cage_base(), v.as_ptr().unwrap()) }
+                unsafe { heap_string_to_rust(&vm.heap, v.as_ptr().unwrap()) }
             } else {
                 String::new()
             }

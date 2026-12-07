@@ -18,9 +18,9 @@ const SAMPLED: usize = 482;
 const LEDGER: &str = include_str!("sample/ledger-ibex3.txt");
 /// The sample's passing files on the ledger (`passed` plus `passed-strict`);
 /// a run that passes fewer is refused before the ledger is read.
-const PASSING: usize = 328;
+const PASSING: usize = 329;
 /// The sample's failed files on the ledger.
-const FAILED: usize = 59;
+const FAILED: usize = 58;
 
 fn runs_of<E: Engine>(engine: &E) -> Vec<(String, Runs)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sample");
