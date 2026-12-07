@@ -1104,6 +1104,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-auth-door"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-auth-oauth",
+ "exact-auth-test-idp",
+ "exact-collection-api",
+ "exact-collection-door",
+ "exact-engine-api",
+ "exact-engine-calls",
+ "exact-engine-interim",
+ "exact-engine-origin",
+ "exact-origin-start",
+ "exact-partition-writer",
+ "exact-plan",
+ "exact-runner",
+ "exact-secrets",
+ "exact-store-api",
+ "exact-store-file-host",
+ "getrandom 0.3.4",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "exact-auth-oauth"
 version = "0.1.0"
 dependencies = [

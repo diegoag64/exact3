@@ -812,3 +812,8 @@ impl<E: Collection, D: Door<E::Capability>> Started<E, D> {
         }
     }
 }
+
+// Declared last, so that nothing above moves: a product with no account partition links
+// the same start, byte for byte, as before the account entry existed.
+mod account;
+pub use account::{start_account, AccountDirectory};

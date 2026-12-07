@@ -32,6 +32,7 @@ members = [
     "apps/tui-log",
     "apps/tui-monitor",
     "apps/vim",
+    "auth/door",
     "auth/oauth",
     "auth/test-idp",
     "canvas",

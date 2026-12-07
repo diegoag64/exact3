@@ -1326,3 +1326,15 @@ impl<A: Application> Collections for Collecting<A> {
 
 // A module of its own: an impl here would renumber the derived ones above.
 mod styled;
+
+// A module of its own, for the same reason.
+mod composed {
+    use super::{Application, OriginSource};
+
+    impl<A: Application> OriginSource<A> {
+        /// The application source this origin composes with its collection's hooks.
+        pub fn application(&self) -> &A {
+            &self.application
+        }
+    }
+}
