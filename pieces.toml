@@ -89,6 +89,7 @@ grow = [
   [5, "Read the Web activation clock after the recovery is verified, persist the manifest text verified, and bound a cross-origin body by its decoded bytes, per LLP 1172.014."],
   [261, "Add closure-local navApi, cross-tab auth-fence, declarative Target/Rel, imperative openWindow, plan.route_splits foldable CSS/runtime, and embedded memory/hash history adapters (LLP 1212.000 D2-D5)."],
   [1, "Add EventKind::Detentrelease disposition arm in web/src/events.rs (LLP 1215.003)."],
+  [243, "Add post-slot multi-guard DAG fixpoint, settled guard latch, gated row.anc/row.idQ, split sibling projection, equal-depth split push/Back, RFC 3986 entity keys, BroadcastChannel reuse, hardened auth-fence, and boot router validation (LLP 1212.001 D1-D3)."],
 ]
 
 [[piece]]
@@ -294,6 +295,7 @@ grow = [
   [285, "Admit SVG viewports/shapes, vector fill/stroke paint, CSS aspect-ratio, and currentColor border sides in Core with Core-vs-Interim tests."],
   [394, "Add plan-selected gesture commit native event intake, pre-queue byte caps, finite domain validation, and CoreEngine multi-arg commit dispatch (LLP 1215.003)."],
   [1253, "Admit HTML table layout (table, caption, thead, tbody, tfoot, tr, th, td, colspan, rowspan) in Core with Core-vs-Interim tests."],
+  [582, "Add state/guards.rs two-phase boot/turn guard settlement, settled guard latch and @route_hold, whole-tab-set validation, fail-closed coercion, and land_reply/drive_due auth-fence parity (LLP 1212.001 D1-D2)."],
 ]
 
 [[piece]]
