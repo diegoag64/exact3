@@ -4,7 +4,10 @@
 
 use exact_js_api::{BytecodeFormat, CompiledModule, RuntimeFault};
 use exact_js_prelude::check_forbidden_globals;
-use ibex_compile::{compile_module_with_exports, CompileOptions};
+use ibex_compile::{
+    compile_module_with_exports, compile_with_resolver, CompileLimits, CompileOptions,
+    ModuleFormat, ModuleResolver, ResolveError, ResolveRequest, ResolvedModule,
+};
 use std::ops::Range;
 
 fn invalid_bytecode(detail: impl Into<String>) -> RuntimeFault {
@@ -84,6 +87,57 @@ pub fn compile_bundle(
         .map_err(|e| invalid_bytecode(format!("ibex-compile failed for {module_name}: {e}")))?;
     Ok(CompiledModule {
         name: module_name.to_string(),
+        format: BytecodeFormat::Ibex,
+        bytes,
+    })
+}
+
+/// The most function units a package graph may compile to: the `.ibc` function index's
+/// 16-bit range. A pinned SDK bundle (the effect fixture has 19,084) passes the default
+/// 8,192 that bounds an app's own module.
+pub const PACKAGE_MAX_FUNCTIONS: usize = 1 << 16;
+
+/// Compile an in-memory ES module graph into verified `ibex3` `.ibc` bytecode whose entry
+/// returns `entry`'s exports namespace. Each import specifier names a module of `modules`
+/// exactly, as `(specifier, source)`; any other import is refused. Package bundles are
+/// compiled as written: it skips app admission (`check_forbidden_globals`, which
+/// `compile_module` applies), so it serves conformance runs and tooling over pinned
+/// packages, never an app's own code.
+pub fn compile_module_graph(
+    entry: &str,
+    modules: &[(&str, &str)],
+) -> Result<CompiledModule, RuntimeFault> {
+    struct Graph<'a>(&'a [(&'a str, &'a str)]);
+    impl ModuleResolver for Graph<'_> {
+        fn resolve(&mut self, req: ResolveRequest<'_>) -> Result<ResolvedModule, ResolveError> {
+            let (id, source) = self
+                .0
+                .iter()
+                .find(|(id, _)| *id == req.specifier)
+                .ok_or_else(|| ResolveError::new(format!("no module {:?}", req.specifier)))?;
+            Ok(ResolvedModule {
+                id: (*id).to_string(),
+                source: (*source).to_string(),
+                format: ModuleFormat::Esm,
+                package_id: "app".into(),
+                side_effects: true,
+                inject_globals: Vec::new(),
+            })
+        }
+    }
+    let opts = CompileOptions {
+        filename: entry.to_string(),
+        return_module_namespace: true,
+        limits: CompileLimits {
+            max_functions: PACKAGE_MAX_FUNCTIONS,
+            ..CompileLimits::default()
+        },
+        ..CompileOptions::default()
+    };
+    let bytes = compile_with_resolver(entry, &mut Graph(modules), &opts)
+        .map_err(|e| invalid_bytecode(format!("ibex-compile failed for {entry}: {e}")))?;
+    Ok(CompiledModule {
+        name: entry.to_string(),
         format: BytecodeFormat::Ibex,
         bytes,
     })

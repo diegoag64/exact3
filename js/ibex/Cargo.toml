@@ -30,3 +30,7 @@ getrandom = "0.3"
 ibex-compile.workspace = true
 exact-js-ibex-compile = { path = "../ibex-compile" }
 exact-js-intl-pack = { path = "../intl-pack" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "1"

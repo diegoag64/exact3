@@ -25,6 +25,8 @@ pub mod carrier;
 pub use actor::{ActorState, IbexActorRuntime, ScheduledTimer};
 pub use carrier::{IbexAppCarrier, IbexCarrierWorker};
 mod host;
+mod turn_host;
+pub use turn_host::{TurnCall, TurnHost, PUMP_FUEL, TURN_HOST_GLOBAL};
 #[cfg(feature = "intl")]
 pub mod intl;
 mod web_events;
@@ -34,6 +36,7 @@ use crate::host::{
     build_prelude_callbacks, install_prelude_globals, CallHostState, PreludeMode, SessionCrypto,
     PRELUDE_CAP_COUNT,
 };
+use crate::turn_host::PumpStop;
 use crate::wire::{
     decode_plan_bytes_args_to_vm, encode_js_reply_to_plan_bytes, encode_plan_args_to_vm,
     ReplyDecodeErr,
@@ -75,6 +78,7 @@ enum CachedModule {
     Template {
         template: RealmTemplate,
         prelude_slots: Vec<CapSlot>,
+        turn_slot: Option<CapSlot>,
     },
     FreshEval,
 }
@@ -119,6 +123,8 @@ pub struct IbexEngine {
     last_charged_bytes: usize,
     fixed_now_ms: Option<i64>,
     runtime_profile: RuntimeProfile,
+    turn_host: Option<turn_host::HostBinding>,
+    last_pumps: u64,
     #[cfg(feature = "intl")]
     intl_provider: Option<crate::intl::IntlProvider>,
     #[cfg(debug_assertions)]
@@ -145,6 +151,8 @@ impl IbexEngine {
             last_charged_bytes: 0,
             fixed_now_ms: None,
             runtime_profile: RuntimeProfile::CORE,
+            turn_host: None,
+            last_pumps: 0,
             #[cfg(feature = "intl")]
             intl_provider: None,
             #[cfg(debug_assertions)]
@@ -167,6 +175,21 @@ impl IbexEngine {
             self.cached = None;
             self.pooled_vm = None;
         }
+    }
+
+    /// Install the `__exact_turn_host` capability in every realm this engine makes, for calls
+    /// made with [`IbexEngine::call_with_turn_host`] (`turn_host` module).
+    pub fn with_turn_host(mut self) -> Self {
+        // A template kept before has no turn-host slot.
+        self.turn_host = Some(turn_host::HostBinding::default());
+        self.cached = None;
+        self.pooled_vm = None;
+        self
+    }
+
+    /// Pump exports the most recent turn-host call made.
+    pub fn last_pumps(&self) -> u64 {
+        self.last_pumps
     }
 
     /// Configure the native `.ibc` runtime profile enforced at module load time
@@ -371,6 +394,14 @@ impl IbexEngine {
             .map_err(|e| self.map_vm_error(e, Some(&init_vm)))?;
             prelude_slots.extend(intl_slots);
         }
+        let turn_slot = if self.turn_host.is_some() {
+            let slot =
+                turn_host::install(&mut init_vm, crate::host::probe_cap(init_cap_calls.clone()))
+                    .map_err(|e| self.map_vm_error(e, Some(&init_vm)))?;
+            Some(slot)
+        } else {
+            None
+        };
         if self.config.freeze_intrinsics {
             init_vm.lockdown_intrinsics();
         }
@@ -409,14 +440,23 @@ impl IbexEngine {
                     Some(ms) => HostClock::Fixed(ms),
                     None => HostClock::System,
                 };
-                let cached_mod = match init_vm
-                    .capture_realm_template_with_prelude_caps(exports_val, &prelude_slots)
-                {
+                // Only a turn-host engine copies its slots to add the turn host's.
+                let captured = match turn_slot {
+                    Some(slot) => {
+                        let all_slots: Vec<CapSlot> =
+                            prelude_slots.iter().copied().chain([slot]).collect();
+                        init_vm.capture_realm_template_with_prelude_caps(exports_val, &all_slots)
+                    }
+                    None => init_vm
+                        .capture_realm_template_with_prelude_caps(exports_val, &prelude_slots),
+                };
+                let cached_mod = match captured {
                     Ok(template) => {
                         self.template_captures += 1;
                         CachedModule::Template {
                             template,
                             prelude_slots,
+                            turn_slot,
                         }
                     }
                     Err(_) => CachedModule::FreshEval,
@@ -475,15 +515,16 @@ impl IbexEngine {
             let turn_fuel = self.turn_fuel_budget();
             #[cfg(test)]
             let turn_fuel = self.turn_fuel_override.unwrap_or(turn_fuel);
-            let (template, prelude_slots) = match &self.cached {
+            let (template, prelude_slots, turn_slot) = match &self.cached {
                 Some(CachedEntry {
                     module:
                         CachedModule::Template {
                             template,
                             prelude_slots,
+                            turn_slot,
                         },
                     ..
-                }) => (template, prelude_slots),
+                }) => (template, prelude_slots, turn_slot),
                 _ => unreachable!(),
             };
             let turn_rng = host_state.borrow().host_rng();
@@ -497,6 +538,9 @@ impl IbexEngine {
                         &prelude_slots[PRELUDE_CAP_COUNT..],
                     ));
                 }
+            }
+            if let (Some(slot), Some(binding)) = (*turn_slot, &self.turn_host) {
+                caps.push((slot, binding.cap()));
             }
             let reset_res = self
                 .pooled_vm
@@ -536,6 +580,10 @@ impl IbexEngine {
         #[cfg(feature = "intl")]
         if let Some(ref provider) = self.intl_provider {
             crate::intl::install_intl_globals(&mut vm, crate::intl::IntlMode::Live(provider))
+                .map_err(|e| self.map_vm_error(e, Some(&vm)))?;
+        }
+        if let Some(binding) = &self.turn_host {
+            turn_host::install(&mut vm, binding.cap())
                 .map_err(|e| self.map_vm_error(e, Some(&vm)))?;
         }
         if self.config.freeze_intrinsics {
@@ -579,6 +627,7 @@ impl IbexEngine {
             ArgsInput::Values(args),
             signature,
             refuse_shape,
+            None,
         )
     }
 
@@ -598,6 +647,35 @@ impl IbexEngine {
             ArgsInput::Bytes(args_bytes),
             signature,
             refuse_shape,
+            None,
+        )
+    }
+
+    /// Execute one stateless call whose guest reaches `turn.host` through
+    /// `__exact_turn_host`, calling `turn.pump` after each microtask drain while the
+    /// returned promise is pending. The engine must be opened [`IbexEngine::with_turn_host`].
+    pub fn call_with_turn_host(
+        &mut self,
+        module: &CompiledModule,
+        export: &str,
+        args: &[PlanValue],
+        signature: Option<&CallSignature>,
+        turn: &TurnCall,
+    ) -> Result<CallOutcome, RuntimeFault> {
+        let Some(binding) = &self.turn_host else {
+            return Err(RuntimeFault::BadArguments {
+                detail: "open the engine with_turn_host before calling with a turn host".into(),
+            });
+        };
+        // Held until this function returns, by any path: an idle engine holds no host.
+        let _bound = binding.bind(turn.host.clone());
+        self.exec_rooted(
+            module,
+            export,
+            ArgsInput::Values(args),
+            signature,
+            |detail| Err(reply_fault(detail)),
+            Some(turn),
         )
     }
 
@@ -608,12 +686,18 @@ impl IbexEngine {
         args_source: ArgsInput<'_>,
         signature: Option<&CallSignature>,
         refuse_shape: impl FnOnce(String) -> Result<Vec<u8>, RuntimeFault>,
+        turn: Option<&TurnCall>,
     ) -> Result<CallOutcome, RuntimeFault> {
         self.ensure_ready(module)?;
         if let ArgsInput::Bytes(bytes) = args_source {
             wire::validate_plan_list_bytes(bytes)?;
         }
-        let host_state = Rc::new(RefCell::new(CallHostState::new(self.crypto.clone())));
+        self.last_pumps = 0;
+        let crypto = match turn.and_then(|turn| turn.entropy_seed) {
+            Some(seed) => Arc::new(Mutex::new(SessionCrypto::call_stream(seed))),
+            None => self.crypto.clone(),
+        };
+        let host_state = Rc::new(RefCell::new(CallHostState::new(crypto)));
         let (exports_initial, used_template) = self.prepare_turn_vm(module, host_state.clone())?;
 
         let arg_shapes = signature.map(|s| s.args.as_slice());
@@ -675,18 +759,41 @@ impl IbexEngine {
                 (0..arg_count).map(|i| vm.root_at(arg_base + i)).collect();
             let callee_live = vm.root_at(r_callee);
             let res = vm.call_value(callee_live, JsValue::UNDEFINED, &live_args_post);
+            let res = match (res, turn) {
+                (Ok(value), Some(turn)) => {
+                    let r_ret = vm.push_root(value);
+                    let (pumped, pumps) = turn_host::pump_turns(vm, r_exp, r_ret, &turn.pump);
+                    self.last_pumps = pumps;
+                    pumped
+                }
+                (res, _) => res.map_err(PumpStop::Thrown),
+            };
             vm.pop_roots(r_exp);
             res
         };
 
+        let call_outcome = match call_outcome {
+            // A queued job's throw leaves its exception pending: classify the thrown value.
+            Err(PumpStop::Vm(VmError::Thrown(_))) => Err(PumpStop::Thrown(
+                self.pooled_vm.as_ref().unwrap().roots.pending_exception,
+            )),
+            other => other,
+        };
         let ret_val = match call_outcome {
             Ok(v) => v,
-            Err(exc) => {
+            Err(PumpStop::Thrown(exc)) => {
                 let (msg, timed, oom) = exc_facts(self.pooled_vm.as_mut().unwrap(), exc);
                 if !used_template {
                     self.pooled_vm = None;
                 }
                 return Err(self.classify_exc(msg, timed, oom));
+            }
+            Err(PumpStop::Vm(err)) => {
+                let fault = self.map_vm_error(err, self.pooled_vm.as_ref());
+                if !used_template {
+                    self.pooled_vm = None;
+                }
+                return Err(self.finalize_fault(fault));
             }
         };
 
@@ -702,6 +809,11 @@ impl IbexEngine {
             match drain_res {
                 _ if timed || oom => Err(exc_fault(&self.config, String::new(), timed, oom)),
                 Ok(()) => unwrap_promise(vm, ret_live, export, &self.config),
+                Err(VmError::Thrown(_)) => {
+                    let exc = vm.roots.pending_exception;
+                    let (msg, timed, oom) = exc_facts(vm, exc);
+                    Err(exc_fault(&self.config, msg, timed, oom))
+                }
                 Err(err) => Err(self.map_vm_error(err, None)),
             }
         };
@@ -956,7 +1068,7 @@ enum ArgsInput<'a> {
     Bytes(&'a [u8]),
 }
 
-fn is_callable(vm: &Vm, val: JsValue) -> bool {
+pub(crate) fn is_callable(vm: &Vm, val: JsValue) -> bool {
     let Some(ptr) = val.as_ptr() else {
         return false;
     };

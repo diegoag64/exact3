@@ -38,6 +38,14 @@ impl SessionCrypto {
         }
     }
 
+    /// A call's own stream, `AgentStream::new(seed, "")` from its start (a turn host's call).
+    pub(crate) fn call_stream(seed: u64) -> Self {
+        Self {
+            agent: Some(AgentStream::new(seed, "")),
+            os: None,
+        }
+    }
+
     pub(crate) fn fill(&mut self, out: &mut [u8]) -> Result<(), String> {
         if out.len() > crypto::MAX_RANDOM_BYTES {
             return Err(format!(
