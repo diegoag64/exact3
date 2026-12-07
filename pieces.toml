@@ -103,6 +103,7 @@ grow = [
   [1146, "Split routed apps that send data, or read data their route addresses, into content-addressed route modules behind an inline boot and import-map integrity: the runtime module publishes the code every route repeats once, each route's module carries every branch of the view only it selects by name, a deferred visit yields to a later one, and held presses keep their order with edits (LLP 1191 D2.3)."],
   [527, "Add SPT1 closed style preset decoding, StreamDecoder, in-place SlotDelta patching, ServerAction digest/allowlist guards, and CSSOM sanitization (LLP 1219.000/1219.001)."],
   [154, "Add persistent binary X3RS push subscriber with 4-byte keepalives, resumable X-Exact-Last-Seq headers, and bounded reconnect backoff in surface-host.mjs (LLP 1220.000 D2)."],
+  [425, "Answer exactAccount, exactSignIn and exactSignOut on the web from auth.web's same-origin cookie session, with an account runtime in every page that declares it: one session-owned account state that fences a change of login across tabs before the session is asked, holds peers and the signing-out tab fenced through a sign-out in flight, refuses account-scoped sends while fenced, and keeps a per-account origin private file system partition keyed by the configured issuer with staged writes that restore prior content on a fenced overwrite (LLP 1172.009 E5, E11, E15)."],
 ]
 
 [[piece]]
