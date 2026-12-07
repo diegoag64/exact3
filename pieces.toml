@@ -1209,8 +1209,8 @@ grow = [
 
 [[piece]]
 path = "sdui"
-check = "cargo test -p exact-sdui-wire -p exact-sdui-host -p exact-sdui-server"
-seeded = "cargo test -p exact-sdui-wire -p exact-sdui-host -p exact-sdui-server seeded_"
+check = "cargo test -p exact-sdui-wire -p exact-sdui-host -p exact-sdui-server -p exact-sdui-tui"
+seeded = "cargo test -p exact-sdui-wire -p exact-sdui-host -p exact-sdui-server -p exact-sdui-tui seeded_"
 interface = "sdui/wire/src/lib.rs"
 ceiling = 8950
 grow = [
@@ -1219,4 +1219,5 @@ grow = [
   [2831, "Add live-byte SubArena integration, atomic stage-then-commit WidgetRegion/RemoteRegion, series_hash PRJ1 deltas with profile-matched 512/4096 ceilings, 26/26 C-ABI/JNI/Swift/Kotlin/Java lifecycle+push parity, epoch-fenced checkpointed PushHub, wire vocab single source, checked try_encode_frame, honest contract lowering, and native wire-container/kind-swap reconciliation (LLP 1222.000-1222.002)."],
   [322, "Fix identical-remount blessing, atomic finite-stream full-skeleton replacement, event-only/empty-delta no-op revisions, C-ABI panic guards, missed-delta action checkpoints, legacy republish epoch rotation, JSONL/SDK/template/contract validation, native island view keying, and cross-host differential replay tests (LLP 1222.000-1222.002)."],
   [1476, "Prune settled CoreSession outcomes, lower native math and diagram leaves via SDV1 vector+label overlays across C-ABI/JNI/Swift/Kotlin/Java (27/27 parity), and add live behavioral UIKit and Android ExactSduiTreeView reconciliation test suites (LLP 1222.000-1222.002)."],
+  [5693, "Add exact-sdui-tui pure-Rust Terminal UI SDUI host, Braille/2D-math/diagram leaves, inline scrollback transcript, HTTP/push client, and runnable showcase client (LLP 1210.000, LLP 1211)."],
 ]

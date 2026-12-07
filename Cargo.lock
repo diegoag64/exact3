@@ -3433,6 +3433,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-sdui-tui"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-sdui-host",
+ "exact-sdui-server",
+ "exact-sdui-tui",
+ "exact-sdui-wire",
+ "exact-terminal",
+ "exact-vector",
+ "rustix",
+ "serde_json",
+ "signal-hook",
+ "unicode-segmentation",
+ "unicode-width 0.2.3",
+ "vt100",
+]
+
+[[package]]
 name = "exact-sdui-wire"
 version = "0.1.0"
 dependencies = [
