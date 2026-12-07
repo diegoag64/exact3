@@ -4069,6 +4069,7 @@ dependencies = [
  "flate2",
  "ring",
  "rustix",
+ "rustls",
  "rustls-pemfile",
  "serde",
  "serde_json",
