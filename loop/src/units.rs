@@ -463,14 +463,20 @@ impl Units {
                 unit.paths.extend(extra);
             }
         }
+        let dead: Vec<_> = units
+            .iter()
+            .flat_map(|unit| {
+                let dead = unit.paths.iter().filter(|p| *p != "." && !root.join(p).exists());
+                dead.map(|path| {
+                    format!("{}: path {path:?} does not exist; correct or remove it", unit.id)
+                })
+            })
+            .collect();
+        if !dead.is_empty() {
+            return Err(dead.join("\n"));
+        }
         let mut inputs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for unit in &units {
-            if let Some(path) = unit.paths.iter().find(|p| *p != "." && !root.join(p).exists()) {
-                return Err(format!(
-                    "{}: path {path:?} does not exist; correct or remove it",
-                    unit.id
-                ));
-            }
             if let Some(package) = &unit.package {
                 if !packages.contains_key(package) {
                     return Err(format!("{}: {package:?} is not a local Cargo package", unit.id));

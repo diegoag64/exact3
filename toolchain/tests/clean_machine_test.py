@@ -43,7 +43,7 @@ from https_test import hosted
 from prebuilt_test import (
     CHECKOUT, HAS_STRACE, PACK, SignedOrigin, assert_execs, clean_build, clean_env, timed,
 )
-from publish_test import FIXTURE_CRYPTO, command, passed, sha, write
+from publish_test import BINS, FIXTURE_CRYPTO, command, passed, sha, write
 
 APPS = ("notes", "shop")
 # Each app's update changes, in `app.contract`, text its first page's scripts render: the anchor,
@@ -205,7 +205,7 @@ class CleanMachine(unittest.TestCase):
         assert os.environ.get("EXACT_TOOLCHAIN_TEST_SIGNING_KEY"), "use the fixture signing key pinned by the pack"
         assert BUN, "put Bun on PATH"
         print(f"bun {passed(command(BUN, '--version')).strip()} at {BUN}")
-        reference_cli = CHECKOUT / "target/debug/exact"
+        reference_cli = BINS / "exact"
         assert reference_cli.is_file(), "build the reference CLI: cargo build --locked -p exact-cli --bins"
         with tempfile.TemporaryDirectory(prefix="exact-clean-machine-") as folder:
             root = Path(folder).resolve()

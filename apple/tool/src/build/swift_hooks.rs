@@ -202,6 +202,7 @@ pub(super) fn gesture_session_archive(
         &dir,
         "--config",
         super::catalogue::RELEASE_CONFIG,
+        "--message-format=json-render-diagnostics",
     ]);
     let mut cfgs = Vec::new();
     if catalogue.contains("vectors") {
@@ -223,11 +224,11 @@ pub(super) fn gesture_session_archive(
         args.push("--config".into());
         args.push(format!("build.rustflags=[{}]", cfgs.join(",")));
     }
-    super::run("cargo", &args)?;
-    Ok(super::root()
-        .join(dir)
-        .join(target)
-        .join(format!("release/libexact_apple_{piece}.a")))
+    let messages = super::run("cargo", &args)?;
+    let library = format!("exact_apple_{piece}");
+    super::core_product::artifact_archive(&messages, &library).ok_or_else(|| {
+        crate::Failure::Internal(format!("Cargo did not report the {package} archive"))
+    })
 }
 
 /// The delivery hooks of an app with `delivery.json` (LLP 1172.014): the session view's, and

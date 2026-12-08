@@ -236,6 +236,7 @@ grow = [
   [99, "Upgrade ChronoBounce generated world-table test to compile, link, mount, and dispatch fire/rewind (LLP 1225.001 D3)."],
   [502, "Add Apple HID key table, pressure/safe-area exports, scoped FFI UTF-8, ended-handle mount diagnostics, non-lossy record reads, and WorldView primary-touch parity (LLP 1225.004 D2-D4)."],
   [537, "Add generalized two-phase Apple world shader baking, pre-ld-r demangled archive audit, WGSL/dev byte scan, and header-derived export verification in world_audit.rs (LLP 1225.002)."],
+  [1, "Take the gestures session archive from the file Cargo reports for its build instead of a fixed release layout."],
 ]
 
 [[piece]]
@@ -394,6 +395,7 @@ grow = [
   [9, "Verify canonical manifest resolution in Scope::cargo before granting the game/GPU blocking exemption (LLP 1172.025)."],
   [325, "Hold early Cargo rows to a pool of four private targets in dispatch and replay, pool browser rows by settings.browser_limit beside simulator_limit, add the daily tier behind scripts/hourly --tier, keep the tiers apart in caches, pruning, timings and Apple traces, and fail a panicking worker or compilation instead of hanging dispatch."],
   [89, "Keep the hourly host macOS while projecting both macOS and Linux budgets and Linux row ordering, run daily readers' hourly publishers and advertise their Apple traces, require recorded.jsonl base lines as an exact prefix and refuse duplicate same-kind appends across both single changes and concurrent queue merges, let zero-second measurements yield to apportioned readings, and pass EXACT_DEFECTS_PLATFORM so defects runners execute once per platform."],
+  [6, "Name every unit path that does not exist in one load refusal instead of the first."],
 ]
 
 [[piece]]
