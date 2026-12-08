@@ -364,6 +364,7 @@ grow = [
   [8, "Guard iOS/no_std-unused bindings and helpers in core-plan and core-engine for zero -D warnings (LLP 1224.000 D1)."],
   [43, "Add opt-in CoreEngine portable_symbols publication seam, CoreEngine<false> surface no-ops, and exact-core-link plan_uses_images CLI (LLP 1224.000 D2)."],
   [571, "Move engine/origin onto CoreEngine via ActionHook and add CurrentResource, reachstart, measure/frame geometry, and direct port-fact overlay to core (Wave 5E-1c, LLP 1190 C10)."],
+  [1, "Admit style.overflow_wrap as terminal metadata in engine/core-plan (LLP 1211)."],
 ]
 
 [[piece]]
@@ -769,6 +770,7 @@ grow = [
     [182, "Support block-compressed (ASTC 4x4, ASTC 8x8, BC7) mip arrays and model picture pools across render-core, game/asset, and game/3d."],
     [271, "Add opt-in EnvironmentMap/Solids::ibl image-based lighting, Solids::mip_lod_bias texture sharpening, and Solids::translucency/ModelLook::translucency backlit foliage shading."],
     [58, "Add single-source Contract HUD projector, plant-life-contract-web sibling WASM crate, and ordered-map-free lamps index (LLP 1225.003)."],
+    [244, "Sync game ceiling in pieces.toml (+244) for game/fixtures/plant-life-contract-web source lines landed in a5af14fa5 (LLP 1225.003)."],
 ]
 
 [[piece]]
@@ -1216,6 +1218,7 @@ interface = "host/terminal/src/lib.rs"
 ceiling = 4050
 grow = [
   [220, "Add deadline-paced frame loop, live RGBA image refresh, product-scoped Host::boot_product const generics, P9 optional feature gates, and shared IbexModule helper (LLP 1211)."],
+  [261, "Add runtime plan hot-reload (Host::reload_plan, CallHandler::take_hot_reload) and multiline textarea editing/painting with Shift+Enter/Alt+Enter chords in host/terminal (LLP 1211)."],
 ]
 
 [[piece]]

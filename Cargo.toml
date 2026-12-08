@@ -32,6 +32,7 @@ members = [
     "apps/tui-kanban",
     "apps/tui-log",
     "apps/tui-monitor",
+    "apps/unbridled",
     "apps/vim",
     "auth/door",
     "auth/oauth",
