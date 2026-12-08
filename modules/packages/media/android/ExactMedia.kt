@@ -82,7 +82,9 @@ class ExactMediaSession(
             runCatching { recorder.release() }
             val elapsed = (SystemClock.elapsedRealtime() - startedAtMs)
                 .coerceIn(0L, MAX_RECORDING_DURATION_MS.toLong())
-            return RecordingOutput(durationMs = elapsed, fragmentedMp4 = true)
+            // `OutputFormat.MPEG_4` writes one `moov` box when the recording stops, not
+            // fragments, so a recording cut short is unplayable.
+            return RecordingOutput(durationMs = elapsed, fragmentedMp4 = false)
         }
     }
 

@@ -17,11 +17,13 @@ use exact_module_schema::ModuleSchema;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// One slice's Android build: its package directory, generated interface and sources.
+/// One slice's Android build: its package directory, generated interface and sources. A
+/// package with one slice per adapter file names the slice's file in `kotlin`.
 struct Slice {
     dir: &'static str,
     slice: &'static str,
     schema: fn() -> ModuleSchema,
+    kotlin: &'static [&'static str],
 }
 
 const SLICES: &[Slice] = &[
@@ -29,26 +31,67 @@ const SLICES: &[Slice] = &[
         dir: "background",
         slice: "sync",
         schema: exact_pkg_background::schema,
+        kotlin: &[],
     },
     Slice {
         dir: "notifications",
         slice: "local",
         schema: exact_pkg_notifications::schema,
+        kotlin: &[],
     },
     Slice {
         dir: "photos",
         slice: "picker",
         schema: exact_pkg_photos::schema,
+        kotlin: &[],
     },
     Slice {
         dir: "webview",
         slice: "embed",
         schema: exact_pkg_webview::schema,
+        kotlin: &[],
     },
     Slice {
         dir: "webview",
         slice: "partitioned",
         schema: exact_pkg_webview::schema,
+        kotlin: &[],
+    },
+    Slice {
+        dir: "auth-session",
+        slice: "core",
+        schema: exact_pkg_auth_session::schema,
+        kotlin: &["android/ExactAuthSession.kt"],
+    },
+    Slice {
+        dir: "oauth",
+        slice: "protocol",
+        schema: exact_pkg_oauth::schema,
+        kotlin: &["android/ExactOAuth.kt"],
+    },
+    Slice {
+        dir: "sign-in",
+        slice: "google",
+        schema: exact_pkg_sign_in::schema,
+        kotlin: &["android/ExactSignIn.kt"],
+    },
+    Slice {
+        dir: "local-auth",
+        slice: "core",
+        schema: exact_pkg_local_auth::schema,
+        kotlin: &["android/ExactLocalAuth.kt"],
+    },
+    Slice {
+        dir: "media",
+        slice: "audio",
+        schema: exact_pkg_media::schema,
+        kotlin: &["android/ExactMedia.kt"],
+    },
+    Slice {
+        dir: "media",
+        slice: "camera",
+        schema: exact_pkg_media::schema,
+        kotlin: &["android/ExactMediaCamera.kt"],
     },
 ];
 
@@ -69,6 +112,43 @@ const KOTLIN_TESTS: &[(&str, &str, &str)] = &[
         "android/test/ExactPhotosDestroyDuringDeliveryTest.kt",
         "exact.modules.exact_photos.ExactPhotosDestroyDuringDeliveryTest",
     ),
+    (
+        "photos",
+        "android/test/ExactPhotosDestroyOffMainTest.kt",
+        "exact.modules.exact_photos.ExactPhotosDestroyOffMainTest",
+    ),
+    (
+        "webview",
+        "android/test/ExactWebViewProfileSweepTest.kt",
+        "exact.modules.exact_webview.ExactWebViewProfileSweepTest",
+    ),
+    (
+        "auth-session",
+        "android/test/ExactAuthSessionLaunchCancelTest.kt",
+        "exact.modules.exact_auth_session.ExactAuthSessionLaunchCancelTest",
+    ),
+    (
+        "auth-session",
+        "android/test/ExactAuthSessionUserinfoTest.kt",
+        "exact.modules.exact_auth_session.ExactAuthSessionUserinfoTest",
+    ),
+    (
+        "auth-session",
+        "android/test/ExactAuthSessionAppContextLaunchTest.kt",
+        "exact.modules.exact_auth_session.ExactAuthSessionAppContextLaunchTest",
+    ),
+    (
+        "sign-in",
+        "android/test/ExactSignInDestroyTest.kt",
+        "exact.modules.exact_sign_in.ExactSignInDestroyTest",
+    ),
+    // One slice of a package per compilation: two slices' generated files both declare the
+    // package's shared types.
+    (
+        "media",
+        "android/test/ExactMediaAudioOutputTest.kt",
+        "exact.modules.exact_media.ExactMediaAudioOutputTest",
+    ),
 ];
 
 /// AndroidX and Kotlin libraries the adapters compile against, from the Gradle cache. The
@@ -81,9 +161,19 @@ const ADAPTER_LIBRARIES: &[(&str, &str)] = &[
     ("androidx.lifecycle", "lifecycle-livedata-core"),
     ("androidx.lifecycle", "lifecycle-common-jvm"),
     ("androidx.arch.core", "core-common"),
+    ("androidx.arch.core", "core-runtime"),
     ("androidx.annotation", "annotation-jvm"),
     ("com.google.guava", "listenablefuture:1.0"),
     ("org.jspecify", "jspecify"),
+    ("androidx.browser", "browser"),
+    ("androidx.biometric", "biometric"),
+    ("androidx.fragment", "fragment"),
+    ("androidx.lifecycle", "lifecycle-viewmodel-android"),
+    ("androidx.lifecycle", "lifecycle-runtime-android"),
+    ("androidx.savedstate", "savedstate-android"),
+    ("androidx.camera", "camera-core"),
+    ("androidx.credentials", "credentials"),
+    ("com.google.android.libraries.identity.googleid", "googleid"),
 ];
 
 /// Robolectric 4.17 and what its runner loads, from the Gradle cache.
@@ -243,9 +333,13 @@ fn find_cached(group: &str, artifact: &str, ext: &str) -> Option<PathBuf> {
             .map_while(|n| n.parse().ok())
             .collect();
         let file = format!("{artifact}-{}{ext}", name_of(&version));
+        // A multiplatform library's Android artifact is stored as `<name>-release.aar`.
+        let release = format!("{}-release{ext}", artifact.trim_end_matches("-android"));
         for hash in entries(&version) {
-            if hash.join(&file).is_file() {
-                found.push((key.clone(), hash.join(&file)));
+            for name in [&file, &release] {
+                if hash.join(name).is_file() {
+                    found.push((key.clone(), hash.join(name)));
+                }
             }
         }
     }
@@ -312,6 +406,9 @@ fn scratch(name: &str) -> PathBuf {
 /// The Android sources `slice` declares, relative to its package directory. The WebView
 /// slices name theirs in the shipped declaration; the other packages have one adapter file.
 fn declared_sources(slice: &Slice) -> Vec<String> {
+    if !slice.kotlin.is_empty() {
+        return slice.kotlin.iter().map(|s| s.to_string()).collect();
+    }
     if slice.dir != "webview" {
         return entries(
             &modules_root()
@@ -468,11 +565,15 @@ fn run_kotlin_tests(
 ) -> Result<String, String> {
     let out = scratch(&format!("betapkg-s2-robolectric-{tag}"));
     let mut files = vec![runtime()];
+    let mut compiled_dirs = Vec::new();
     for (dir, test, _) in KOTLIN_TESTS {
-        let slice = SLICES.iter().find(|s| s.dir == *dir).unwrap();
-        let src = out.join("src").join(dir);
-        std::fs::create_dir_all(&src).unwrap();
-        files.extend(slice_sources(slice, &declared_sources(slice), &src, edit));
+        if !compiled_dirs.contains(dir) {
+            compiled_dirs.push(*dir);
+            let slice = SLICES.iter().find(|s| s.dir == *dir).unwrap();
+            let src = out.join("src").join(dir);
+            std::fs::create_dir_all(&src).unwrap();
+            files.extend(slice_sources(slice, &declared_sources(slice), &src, edit));
+        }
         files.push(modules_root().join("packages").join(dir).join(test));
     }
     let lib = kotlin_lib();
@@ -521,7 +622,7 @@ fn mutated(mut source: String, edits: &[(&str, &str)]) -> String {
     source
 }
 
-const KOTLIN_TEST_COUNT: usize = 12;
+const KOTLIN_TEST_COUNT: usize = 30;
 
 #[test]
 #[ignore = "needs a JDK, a Kotlin compiler, Robolectric and Android 15's instrumented platform"]
@@ -545,6 +646,142 @@ struct Seed {
 }
 
 const SEEDS: &[Seed] = &[
+    // An application-context launch starts its Custom Tab without a task, which Android refuses.
+    Seed {
+        tag: "auth-session-new-task",
+        dir: "auth-session",
+        edits: &[(
+            "    if (!hasActivityContext(context)) customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)\n",
+            "",
+        )],
+        test: "theDefaultLauncherStartsANewTaskFromTheApplicationContext",
+        message: "outside of an Activity context requires the FLAG_ACTIVITY_NEW_TASK flag",
+        failures: 1,
+    },
+    // Launchers unregister on whichever thread destroy() came from.
+    Seed {
+        tag: "photos-off-main",
+        dir: "photos",
+        edits: &[("            unregisterOnMain(single, multi)\n", "            single?.unregister()\n            multi?.unregister()\n")],
+        test: "destroyOffTheMainThreadSettlesThePickAndUnregisters",
+        message: "destroy() off the main thread threw",
+        failures: 1,
+    },
+    // Removing launcher unregistration entirely leaks both registrations.
+    Seed {
+        tag: "photos-skip-unregister",
+        dir: "photos",
+        edits: &[("            unregisterOnMain(single, multi)\n", "")],
+        test: "destroyOffTheMainThreadSettlesThePickAndUnregisters",
+        message: "both launchers must unregister during destroy()",
+        failures: 1,
+    },
+    // destroy() leaves a sign-in the provider never answers suspended.
+    Seed {
+        tag: "sign-in-destroy",
+        dir: "sign-in",
+        edits: &[(
+            "        activeRequest.getAndSet(null)?.failDestroyed(\n            IllegalStateException(\"$PACKAGE_ID session is destroyed\"),\n        )\n",
+            "",
+        )],
+        test: "destroyEndsASignInTheProviderNeverAnswers",
+        message: "a sign-in the provider never answered outlived destroy()",
+        failures: 2,
+    },
+    // Delayed cleanup from an earlier sign-in unconditionally wipes a later request's slot.
+    Seed {
+        tag: "sign-in-stale-clear",
+        dir: "sign-in",
+        edits: &[(
+            "        } finally {\n            activeRequest.compareAndSet(active, null)\n        }\n",
+            "        } finally {\n            activeRequest.set(null)\n        }\n",
+        )],
+        test: "aCompletedRequestCannotStrandASubsequentRequestOnDestroy",
+        message: "second sign-in was stranded after first request's delayed cleanup",
+        failures: 1,
+    },
+    // An MPEG_4 recording claims crash-safe fragmented framing it does not have.
+    Seed {
+        tag: "media-fragmented",
+        dir: "media",
+        edits: &[(
+            "fragmentedMp4 = false)",
+            "fragmentedMp4 = true)",
+        )],
+        test: "aRecordingDoesNotClaimFragmentedFraming",
+        message: "an MPEG_4 recording claimed fragmented MP4 framing",
+        failures: 1,
+    },
+    // A reminder the OS would drop is accepted and dropped without a word.
+    Seed {
+        tag: "notifications-deliverable",
+        dir: "notifications",
+        edits: &[("            requireDeliverable(reminder.channelId)\n", "")],
+        test: "aReminderTheOsWouldDropIsRefusedAndLeavesNoRecord",
+        message: "a reminder was accepted while notifications are off",
+        failures: 1,
+    },
+    // A blocked channel or blocked channel group is silently accepted.
+    Seed {
+        tag: "notifications-blocked-channel-group",
+        dir: "notifications",
+        edits: &[(
+            "        if (groupId != null) {\n            check(manager.getNotificationChannelGroup(groupId)?.isBlocked != true) {\n                \"PermissionDenied: notification channel group $groupId for channel $channelId is blocked; enable it in Settings\"\n            }\n        }\n",
+            "",
+        )],
+        test: "aReminderTheOsWouldDropIsRefusedAndLeavesNoRecord",
+        message: "a reminder in a blocked channel group was accepted",
+        failures: 1,
+    },
+    // A partition WebView still holds is refused with the raw in-use error, not by name.
+    Seed {
+        tag: "webview-partition-in-use",
+        dir: "webview",
+        edits: &[(
+            "    } catch (inUse: IllegalStateException) {\n",
+            "    } catch (inUse: UnsupportedOperationException) {\n",
+        )],
+        test: "aPartitionInUseIsRefusedByNameAndAReleasedOneIsDeleted",
+        message: "an in-use partition was not refused by name with nothing deleted",
+        failures: 1,
+    },
+    // A second destroy while teardown is still erasing reports completion early.
+    Seed {
+        tag: "webview-second-destroy-early",
+        dir: "webview",
+        edits: &[(
+            "        if (teardownFinished) {\n            onDone?.invoke()\n            return\n        }\n        if (onDone != null) {\n            teardownWaiters += onDone\n        }\n        if (destroyed) {\n            return\n        }\n",
+            "        if (destroyed) {\n            onDone?.invoke()\n            return\n        }\n        if (onDone != null) {\n            teardownWaiters += onDone\n        }\n",
+        )],
+        test: "aSecondDestroyWhileTeardownIsInProgressWaitsForTheSameCompletion",
+        message: "second destroy reported completion while first teardown was in progress",
+        failures: 1,
+    },
+    // Reporting completion before both cookie and browsing-data callbacks finish is refused.
+    Seed {
+        tag: "webview-teardown-early-done",
+        dir: "webview",
+        edits: &[(
+            "        if (remaining.decrementAndGet() == 0) onDone()\n",
+            "        onDone()\n",
+        )],
+        test: "browsingDataClearWaitsForBothCookieAndProfileErasureCallbacks",
+        message: "completion fired while",
+        failures: 1,
+    },
+    // A profile WebView still holds is deleted unguarded; its refusal ends the app.
+    Seed {
+        tag: "webview-in-use",
+        dir: "webview",
+        edits: &[(
+            "        } catch (_: IllegalStateException) {\n            false\n        }\n",
+            "        } finally {\n        }\n",
+        )],
+        test: "theSweepDeletesReleasedEphemeralProfilesAndSkipsOnesInUse",
+        message: "Cannot delete in-use profile",
+        // The host sweep-token test exercises the same in-use guard.
+        failures: 2,
+    },
     Seed {
         tag: "notifications",
         dir: "notifications",
