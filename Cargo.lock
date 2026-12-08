@@ -1527,6 +1527,7 @@ dependencies = [
 name = "exact-data"
 version = "0.1.0"
 dependencies = [
+ "exact-data-crypto",
  "exact-fs",
  "exact-grants",
  "exact-kernel",
@@ -1549,6 +1550,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-data-crypto"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "exact-delivery"
 version = "0.1.0"
 dependencies = [
@@ -1564,17 +1572,6 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
-]
-
-[[package]]
-name = "exact-desktop-secrets"
-version = "0.1.0"
-dependencies = [
- "exact-data",
- "libc",
- "serde",
- "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1930,7 +1927,7 @@ dependencies = [
 name = "exact-js-ibex"
 version = "0.1.0"
 dependencies = [
- "exact-data",
+ "exact-data-crypto",
  "exact-engine-api",
  "exact-js-api",
  "exact-js-ibex-compile",
@@ -2309,7 +2306,6 @@ name = "exact-module-registry"
 version = "0.1.0"
 dependencies = [
  "exact-builtins-parity",
- "exact-desktop-secrets",
  "exact-documents-parity",
  "exact-module-door",
  "exact-module-doubles",
@@ -2328,6 +2324,7 @@ dependencies = [
  "exact-pkg-photos",
  "exact-pkg-sign-in",
  "exact-pkg-webview",
+ "exact-secrets",
  "exact-subtle-crypto",
  "serde",
  "serde_json",
@@ -2508,10 +2505,10 @@ dependencies = [
 name = "exact-pkg-local-auth"
 version = "0.1.0"
 dependencies = [
- "exact-desktop-secrets",
  "exact-module-door",
  "exact-module-doubles",
  "exact-module-schema",
+ "exact-secrets",
  "serde",
  "serde_json",
 ]
@@ -2751,6 +2748,9 @@ dependencies = [
  "exact-runner",
  "libc",
  "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "windows-sys 0.61.2",
 ]
