@@ -27,6 +27,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyze } from './page-style.mjs';
+import { inlineScript } from './inline-script.mjs';
 import { bundleHostModule, gateAgent, localImports, stageHostGlue } from './glue.mjs';
 import { bakedRustSource, buildEditor, buildFlow, buildMarkdown, buildModule, buildMotion, fresh, leafTaken, moduleGrants, webCompiler, inspectHooked, withInspectHooks, withoutDev, withRuntimeStamp } from './module.mjs';
 import { developmentStore } from '../../tools/browser/launch.mjs';
@@ -616,7 +617,7 @@ if (how !== 'none' || markdownReaders) {
 const preloadModules = [];
 {
   const b = await rolldown({ input: resolve(gen, 'main.js'),  transform: { ...bundleOptions.transform, define: { ...bundleOptions.transform.define, ...runtimeDefines, 'globalThis.__exactRender': 'false' } },
-    plugins: scopedPlugins(), logLevel: 'warn', onLog });
+    plugins: [...scopedPlugins(), ...(args.includes('--inline') ? [inlineScript()] : [])], logLevel: 'warn', onLog });
   // The entry leads with V8's explicit compile hint (LLP 1071 §7, generated
   // code at scale): Chrome compiles every function in it eagerly, and a
   // module it fetches (not `--inline`'s) as it streams in, on a background
@@ -688,7 +689,7 @@ writeFileSync(resolve(out, 'index.html'), `<!doctype html>
 ${releaseLinks}${colorSchemeMeta(interfaceStyle(manifest))}${icon}
 ${preloads}<style>${base}${css}</style>
 ${webHead(manifest)}<div id="exact-root"${manifest.audio_session ? ` data-audio-session="${manifest.audio_session}"` : ''}></div>
-${webAudioSession(manifest)}${args.includes('--inline') ? `<script type="module">${readFileSync(resolve(out, 'app.js'), 'utf8').replaceAll('</script', '<\\/script')}</script>` : '<script type="module" src="./app.js"></script>'}
+${webAudioSession(manifest)}${args.includes('--inline') ? `<script type="module">${readFileSync(resolve(out, 'app.js'), 'utf8')}</script>` : '<script type="module" src="./app.js"></script>'}
 `);
 if (production && saved) {
   if (replanned && existsSync(resolve(saved.bake, 'exact.json'))) {

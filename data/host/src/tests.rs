@@ -3,6 +3,7 @@ use super::*;
 mod composition;
 mod delivery;
 mod storage_changed;
+mod tool_reply;
 
 use exact_data::storage;
 use exact_runner::{FailureKind, Request};

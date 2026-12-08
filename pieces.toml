@@ -1162,6 +1162,7 @@ grow = [
   [32, "Add Material/forma vector symbol encoder, ImageStyle tint forwarding, opt-in ExactSymbolRenderer HWUI renderer, and JniMeasure::new deduplication (LLP 1224.000 D2)."],
   [83, "Account for Android HWUI symbol renderer Kotlin source lines added in 3d19efe09 (LLP 1224.000 D2)."],
   [118, "Carry request headers and bodies to the Android transport, preload only bare GETs, lay out non-cover plans in the safe area, fail closed on JNI exceptions and oversized frames, and raise a refused boot with its reason (LLP 1207 D5, Q2)."],
+  [22, "Name a refused window URL by its scheme alone (after leading C0 controls and spaces, at most 64 characters), never its path, query or the engine refusal's detail."],
 ]
 
 [[piece]]
@@ -1262,6 +1263,8 @@ ceiling = 4050
 grow = [
   [220, "Add deadline-paced frame loop, live RGBA image refresh, product-scoped Host::boot_product const generics, P9 optional feature gates, and shared IbexModule helper (LLP 1211)."],
   [261, "Add runtime plan hot-reload (Host::reload_plan, CallHandler::take_hot_reload) and multiline textarea editing/painting with Shift+Enter/Alt+Enter chords in host/terminal (LLP 1211)."],
+  [154, "Read a PNG file within 32 MiB with its IHDR checked first, check decoded size before allocating, and bound the image cache by bytes and entries, evicting unshown sources in one sort and unshown failures at once."],
+  [14, "Check IHDR chunk length before reading PNG body and skip eviction scans on unchanged live refreshes."],
 ]
 
 [[piece]]

@@ -32,8 +32,13 @@ enum Pending {
     /// A kept reply's delivery continuation, under its child's token. The
     /// runner holds it as module work, outside what `forgotten` names.
     Delivery(u64),
+    /// A tool call's continuation (an untargeted `tool:` source), under its
+    /// child's token. The runner holds it outside what `forgotten` names and
+    /// hands it back to `parse_tool` once it has run, so it is kept until
+    /// then (or `discard`), as `Mixed` keeps a tool's.
+    Tool(u64),
     #[cfg(not(target_arch = "wasm32"))]
-    Storage(Vec<u8>, String),
+    Storage(Vec<u8>, String, bool),
 }
 
 /// A source with optional host-owned storage. Native storage uses the existing
@@ -129,6 +134,16 @@ impl<D: DataSource> Storage<D> {
         store: &mut Store,
         result: Result<Answer, DataError>,
     ) -> Result<Answer, DataError> {
+        self.step_as(store, result, false)
+    }
+
+    /// `step`, its continuation a tool call's if `tool`.
+    fn step_as(
+        &mut self,
+        store: &mut Store,
+        result: Result<Answer, DataError>,
+        tool: bool,
+    ) -> Result<Answer, DataError> {
         let mut answer = result?;
         if let Answer::Later(request) = &mut answer {
             // Storage becomes a continuation below: a deadline on it is
@@ -174,13 +189,18 @@ impl<D: DataSource> Storage<D> {
                         .grants
                         .clone()
                         .unwrap_or_else(|| self.grants().into());
-                    let token = self.token(Pending::Storage(payload.clone(), scope))?;
+                    let token = self.token(Pending::Storage(payload.clone(), scope, tool))?;
                     *request = exact_runner::Request::continuation(token);
                     return Ok(answer);
                 }
             }
             if let Some(child) = request.continuation {
-                request.continuation = Some(self.token(Pending::Child(child))?);
+                let pending = if tool {
+                    Pending::Tool(child)
+                } else {
+                    Pending::Child(child)
+                };
+                request.continuation = Some(self.token(pending)?);
             }
         }
         Ok(answer)
@@ -236,7 +256,7 @@ impl<D: DataSource> exact_runner::DataSourceWrapper for Storage<D> {
         args: &[Value],
     ) -> Result<Answer, DataError> {
         let answer = self.source.answer(store, name, args);
-        self.step(store, answer)
+        self.step_as(store, answer, name.starts_with("tool:"))
     }
     fn parse(
         &mut self,
@@ -341,7 +361,7 @@ impl<D: DataSource> exact_runner::DataSourceWrapper for Storage<D> {
             return self.source.host_continuation(token);
         }
         match self.pending.get(&token) {
-            Some(Pending::Child(child) | Pending::Delivery(child)) => {
+            Some(Pending::Child(child) | Pending::Delivery(child) | Pending::Tool(child)) => {
                 self.source.host_continuation(*child)
             }
             _ => false,
@@ -429,8 +449,20 @@ impl<D: DataSource> exact_runner::DataSourceWrapper for Storage<D> {
             })
             .collect();
         let tokens: HashSet<u64> = in_flight.iter().filter_map(|f| f.continuation).collect();
-        self.pending
-            .retain(|outer, p| matches!(p, Pending::Delivery(_)) || tokens.contains(outer));
+        self.pending.retain(|outer, p| {
+            matches!(p, Pending::Delivery(_) | Pending::Tool(_))
+                || {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        matches!(p, Pending::Storage(_, _, true))
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        false
+                    }
+                }
+                || tokens.contains(outer)
+        });
         self.source.forgotten(store, &view);
     }
 
@@ -448,6 +480,7 @@ impl<D: DataSource> exact_runner::DataSourceWrapper for Storage<D> {
                 }
                 dispatch
             }
+            Some(Pending::Tool(child)) => self.source.dispatch(*child, store),
             #[cfg(not(target_arch = "wasm32"))]
             Some(Pending::Storage(..)) => match DataSource::continuation(self, token) {
                 Some(work) => Dispatch::Run(exact_runner::Work::Now(work)),
@@ -463,12 +496,14 @@ impl<D: DataSource> exact_runner::DataSourceWrapper for Storage<D> {
             let outer = self
                 .pending
                 .iter()
-                .find(|(_, p)| matches!(p, Pending::Child(c) | Pending::Delivery(c) if *c == child))
+                .find(|(_, p)| matches!(p, Pending::Child(c) | Pending::Delivery(c) | Pending::Tool(c) if *c == child))
                 .map(|(outer, _)| *outer);
             let Some(outer) = outer else {
                 continue;
             };
-            if !matches!(dispatch, Dispatch::Held) {
+            if !matches!(dispatch, Dispatch::Held)
+                && !matches!(self.pending.get(&outer), Some(Pending::Tool(_)))
+            {
                 self.pending.remove(&outer);
             }
             released.push((outer, dispatch));
@@ -477,7 +512,8 @@ impl<D: DataSource> exact_runner::DataSourceWrapper for Storage<D> {
     }
 
     fn discard(&mut self, token: u64) {
-        if let Some(Pending::Child(child) | Pending::Delivery(child)) = self.pending.remove(&token)
+        if let Some(Pending::Child(child) | Pending::Delivery(child) | Pending::Tool(child)) =
+            self.pending.remove(&token)
         {
             self.source.discard(child);
         }
@@ -569,8 +605,20 @@ impl<D: DataSource> exact_runner::DataSourceWrapper for Storage<D> {
         args: &[Value],
         outcome: Outcome,
     ) -> Result<Answer, DataError> {
-        self.source
-            .parse_tool(fetch, continuation, store, source, args, outcome)
+        // The runner hands back the token this source gave it: the child's
+        // own goes to the child, and the tool's next request is wrapped as
+        // its first was. A storage request's token stood for no child
+        // continuation.
+        let child = match continuation.map(|outer| (outer, self.pending.remove(&outer))) {
+            Some((_, Some(Pending::Tool(child)))) => Some(child),
+            Some((outer, Some(other))) => {
+                self.pending.insert(outer, other);
+                return Err(unavailable("the tool's continuation is not a tool call's"));
+            }
+            Some((_, None)) | None => None,
+        };
+        let answer = (self.source).parse_tool(fetch, child, store, source, args, outcome);
+        self.step_as(store, answer, true)
     }
 
     fn module_identity(&self, source: &str) -> Option<exact_runner::ModuleIdentity> {
@@ -589,10 +637,14 @@ impl<D: DataSource> exact_runner::DataSourceWrapper for Storage<D> {
         if token == exact_runner::BACKGROUND {
             return self.source.continuation(token);
         }
+        if let Some(Pending::Tool(child)) = self.pending.get(&token) {
+            return self.source.continuation(*child);
+        }
         match self.pending.remove(&token)? {
             Pending::Child(token) | Pending::Delivery(token) => self.source.continuation(token),
+            Pending::Tool(_) => unreachable!("kept above"),
             #[cfg(not(target_arch = "wasm32"))]
-            Pending::Storage(payload, grants) => {
+            Pending::Storage(payload, grants, _) => {
                 let paths = self.directories.clone();
                 let owner = self.document_owner;
                 let alive = self.alive.clone();
