@@ -391,6 +391,7 @@ grow = [
   [6, "Normalize checkout-relative parent manifest segments during game workspace discovery (LLP 1172.025)."],
   [9, "Verify canonical manifest resolution in Scope::cargo before granting the game/GPU blocking exemption (LLP 1172.025)."],
   [325, "Hold early Cargo rows to a pool of four private targets in dispatch and replay, pool browser rows by settings.browser_limit beside simulator_limit, add the daily tier behind scripts/hourly --tier, keep the tiers apart in caches, pruning, timings and Apple traces, and fail a panicking worker or compilation instead of hanging dispatch."],
+  [89, "Keep the hourly host macOS while projecting both macOS and Linux budgets and Linux row ordering, run daily readers' hourly publishers and advertise their Apple traces, require recorded.jsonl base lines as an exact prefix and refuse duplicate same-kind appends across both single changes and concurrent queue merges, let zero-second measurements yield to apportioned readings, and pass EXACT_DEFECTS_PLATFORM so defects runners execute once per platform."],
 ]
 
 [[piece]]

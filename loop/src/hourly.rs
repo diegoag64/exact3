@@ -373,9 +373,21 @@ fn hourly_run(
     test_threads: usize,
     run: impl FnOnce(&std::path::Path, &Units, &mut [Command], Instant, ProcessorClass) -> bool,
 ) -> Result<(Record, PathBuf), String> {
+    hourly_run_on(Platform::Macos, root, cache, (workers, test_threads), run)
+}
+
+/// The full hourly tier of `platform`'s rows, run by `run`.
+#[cfg(test)]
+fn hourly_run_on(
+    platform: Platform,
+    root: &std::path::Path,
+    cache: &std::path::Path,
+    (workers, test_threads): (usize, usize),
+    run: impl FnOnce(&std::path::Path, &Units, &mut [Command], Instant, ProcessorClass) -> bool,
+) -> Result<(Record, PathBuf), String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let units = Units::load(&root, None)?;
-    let selection = subset::Selection::full(commands_for(&units, Platform::Macos));
+    let selection = subset::Selection::full(commands_for(&units, platform));
     record_run(&root, &cache.join(STORAGE_NAME), &units, selection, (workers, test_threads), run)
 }
 
@@ -394,15 +406,12 @@ fn record_run(
     let (tree, _) = tree_id(root, Some(snapshot_deadline))?;
     let label = selection.label();
     let subset::Selection { mut commands, subset, tier: selection_tier, .. } = selection;
-    let included = subset.as_ref().map(|_| {
-        commands
-            .iter()
-            .flat_map(|command| &command.units)
-            .collect::<std::collections::BTreeSet<_>>()
-    });
+    // A full run covers its tier's rows and each hourly publisher a daily reader pulled in; a
+    // subset covers the rows it kept.
+    let ran: std::collections::BTreeSet<_> =
+        commands.iter().flat_map(|command| &command.units).collect();
     let (provisional_apple_traces, untraced) = apple_trace::coverage(root, units, |unit| {
-        selection_tier.runs(Some(unit))
-            && included.as_ref().is_none_or(|ids| ids.contains(&unit.id))
+        ran.contains(&unit.id) || subset.is_none() && selection_tier.runs(Some(unit))
     })?;
     if subset.is_none() {
         crate::gate::deps_files(
@@ -541,10 +550,13 @@ pub(super) fn commands_for(units: &Units, platform: Platform) -> Vec<Command> {
 }
 
 pub(super) fn commands_in(units: &Units, platform: Platform, tier: Tier) -> Vec<Command> {
-    let due: std::collections::BTreeSet<_> = units
-        .units
-        .iter()
-        .filter(|u| u.hourly_host() == platform && tier.runs(Some(u)))
+    let here = || units.units.iter().filter(|u| u.hourly_host() == platform);
+    // A run also publishes each cache its rows read. A publisher reads no cache (refused at
+    // load), so this one step reaches every publisher the run needs.
+    let read: std::collections::BTreeSet<_> =
+        here().filter(|u| tier.runs(Some(u))).flat_map(|u| &u.prebuilt).collect();
+    let due: std::collections::BTreeSet<_> = here()
+        .filter(|u| tier.runs(Some(u)) || u.publishes.as_ref().is_some_and(|c| read.contains(c)))
         .map(|u| &u.id)
         .collect();
     commands(units)

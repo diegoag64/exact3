@@ -1,4 +1,4 @@
-use super::super::{artifacts::Guard, commands_for, Dispatch};
+use super::super::{artifacts::Guard, commands_for, commands_in, Dispatch, Tier};
 use crate::{
     tests::Repo,
     units::{Platform, Units},
@@ -118,8 +118,9 @@ fn cargo_output_selectors_used_by_hourly_rows_are_admitted() {
 
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(workspace, None).unwrap();
+    // Every tier's rows, so a daily row's selectors are admitted too.
     let schedules = [Platform::Macos, Platform::Linux].map(|platform| {
-        let commands = commands_for(&units, platform);
+        let commands = commands_in(&units, platform, Tier::All);
         let layout = Dispatch::new(workspace, &units, &commands);
         (commands, layout)
     });
@@ -818,7 +819,8 @@ fn row_guard(repo: &Repo, row: &str, inherited: Option<&Path>) -> Guard {
 
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(workspace, None).unwrap();
-    let commands = commands_for(&units, Platform::Macos);
+    let host = units.units.iter().find(|u| u.id == row).expect(row).hourly_host();
+    let commands = commands_in(&units, host, Tier::All);
     let layout = Dispatch::new(workspace, &units, &commands);
     let i = commands.iter().position(|c| c.units.iter().any(|id| id == row)).unwrap();
     let unit = unit_for(&units, &commands[i]).unwrap();
@@ -1317,7 +1319,8 @@ fn builds_its_archive_with_the_device_recipe(row: &str, cache: &str, name: &str)
 
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(workspace, None).unwrap();
-    let commands = commands_for(&units, Platform::Macos);
+    let host = units.units.iter().find(|u| u.id == row).expect(row).hourly_host();
+    let commands = commands_in(&units, host, Tier::All);
     let layout = Dispatch::new(workspace, &units, &commands);
     let i = commands.iter().position(|c| c.units.iter().any(|id| id == row)).expect(row);
     let declared_unit = unit_for(&units, &commands[i]).unwrap();

@@ -1,5 +1,6 @@
 use super::super::super::{self as hourly, schedule, Command};
-use crate::units::Units;
+use crate::hourly::timings::HOSTS;
+use crate::units::{Platform, Units};
 use std::collections::BTreeSet;
 
 use crate::hourly::replay::{simulate, Projection, Run};
@@ -236,12 +237,33 @@ fn check_replay(
     (ceiling_path, ceilings): (&str, &str),
     readings: bool,
 ) -> BTreeSet<(String, Option<String>)> {
-    let commands: Vec<Command> = hourly::commands_for(units, crate::units::Platform::Macos);
-    let collisions = hourly::timings::collisions(units, &commands);
+    let every: Vec<Command> = HOSTS
+        .into_iter()
+        .flat_map(|host| hourly::commands_in(units, host, hourly::Tier::All))
+        .collect();
+    let collisions = hourly::timings::collisions(units, &every);
     assert!(collisions.is_empty(), "{}", collisions.join("\n"));
     let timings = Timings::parse_at(record_path, records, || {}).unwrap();
-    let [ceiling, writers, measured_ceiling] =
-        crate::pieces::replay_bounds(ceiling_path, ceilings).unwrap();
+    let bounds = crate::pieces::replay_bounds(ceiling_path, ceilings).unwrap();
+    let mut seeded = BTreeSet::new();
+    let provisional = HOSTS
+        .into_iter()
+        .flat_map(|host| check_host(units, host, &timings, bounds, readings, &mut seeded))
+        .collect();
+    // Each pool's over-limit seed runs on a host that fills the pool.
+    assert_eq!(seeded, BTreeSet::from(["browser", "early-target", "reader", "simulator"]));
+    provisional
+}
+
+fn check_host(
+    units: &Units,
+    host: Platform,
+    timings: &Timings,
+    [ceiling, writers, measured_ceiling]: [usize; 3],
+    readings: bool,
+    seeded: &mut BTreeSet<&'static str>,
+) -> BTreeSet<(String, Option<String>)> {
+    let commands: Vec<Command> = hourly::commands_for(units, host);
     let (ceiling, measured_ceiling) = (ceiling as f64, measured_ceiling as f64);
     let rows: Vec<_> = commands
         .iter()
@@ -257,9 +279,13 @@ fn check_replay(
         .filter(|t| t.evidence == Evidence::Apportioned)
         .map(|t| (t.command.clone(), t.build_prepare.clone()))
         .collect();
-    let (early, [full, measured_only]) = Projection::from_record(units, &commands, &timings, &rows);
+    let (early, [full, measured_only]) = Projection::from_record(units, &commands, timings, &rows);
     let jobs = &full.jobs;
-    assert!(jobs.iter().any(|j| !j.reads.is_empty()), "the real replay must protect readers");
+    // The hourly readers of prebuilt caches run on macOS.
+    assert!(
+        host == Platform::Linux || jobs.iter().any(|j| !j.reads.is_empty()),
+        "the real replay must protect readers"
+    );
     let shared_writers: Vec<_> = full.shared_writers().map(|j| &j.command).collect();
     assert!(
         shared_writers.len() <= writers,
@@ -290,9 +316,9 @@ fn check_replay(
         let measured = measured_only.durations(cold);
         let measured_runs = replay(measured_jobs, &measured, &early);
         // Both time ceilings round up the greater of the warm and cold replays.
-        println!("REPLAY_MAKESPAN {temperature} {:.6}", finish(&runs));
+        println!("REPLAY_MAKESPAN {host:?} {temperature} {:.6}", finish(&runs));
         println!(
-            "MEASURED_REPLAY {temperature} {:.6} apportioned={}",
+            "MEASURED_REPLAY {host:?} {temperature} {:.6} apportioned={}",
             finish(&measured_runs),
             provisional.len()
         );
@@ -304,7 +330,18 @@ fn check_replay(
             accepts(measured_jobs, &measured, &measured_runs, &early, measured_ceiling),
             "measured {temperature} replay must satisfy resource admission and the {measured_ceiling:.3}s ceiling"
         );
-        accepts_simulator_chain(measured_jobs, &measured).unwrap();
+        let simulator: Vec<_> = jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| j.exclusive.iter().any(|r| r == "simulator"))
+            .take(units.pools.simulator + 1)
+            .map(|(i, _)| i)
+            .collect();
+        // The simulator runs on macOS only.
+        assert_eq!(simulator.is_empty(), host == Platform::Linux);
+        if !simulator.is_empty() {
+            accepts_simulator_chain(measured_jobs, &measured).unwrap();
+        }
         let makespan = finish(&runs);
         if ceiling - makespan > FOLD_MARGIN_SECONDS {
             println!("REPLAY_FOLD replay-ceilings.toml {ceiling}s exceeds the {makespan:.3}s reading by more than {FOLD_MARGIN_SECONDS}s");
@@ -314,41 +351,46 @@ fn check_replay(
             .enumerate()
             .all(|(i, j)| early.get(i) != Some(&true)
                 || !j.reads.iter().any(|r| r == "build-directory")));
-        let mut restored = measured_jobs.clone();
-        for job in restored.iter_mut().filter(|j| j.exclusive.iter().any(|r| r == "simulator")) {
-            job.exclusive.push("serial-simulator-builds".into());
+        if !simulator.is_empty() {
+            let mut restored = measured_jobs.clone();
+            for job in restored.iter_mut().filter(|j| j.exclusive.iter().any(|r| r == "simulator"))
+            {
+                job.exclusive.push("serial-simulator-builds".into());
+            }
+            let refusal = accepts_simulator_chain(&restored, &measured).unwrap_err();
+            assert!(refusal.contains("exceeds 55%"), "restoring serial build ownership: {refusal}");
         }
-        let refusal = accepts_simulator_chain(&restored, &measured).unwrap_err();
-        assert!(refusal.contains("exceeds 55%"), "restoring serial build ownership: {refusal}");
         if readings {
             print_critical_paths(jobs, &runs, &durations, cold);
         }
-        println!("REAL_REPLAY {} rows={} readers={} shared-writers={} early={} compile={compile:.3}s makespan={makespan:.3}s",
+        println!("REAL_REPLAY {host:?} {} rows={} readers={} shared-writers={} early={} compile={compile:.3}s makespan={makespan:.3}s",
             if cold { "cold" } else { "warm" }, rows.len(), jobs.iter().filter(|j| !j.reads.is_empty()).count(),
             shared_writers.len(), early.iter().filter(|&&e| e).count());
         assert!(!accepts(jobs, &durations, &runs[1..], &early, ceiling), "omitted row seed");
-        let simulator: Vec<_> = jobs
-            .iter()
-            .enumerate()
-            .filter(|(_, j)| j.exclusive.iter().any(|r| r == "simulator"))
-            .take(units.pools.simulator + 1)
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(simulator.len(), units.pools.simulator + 1);
-        let mut third = runs.clone();
-        for row in &mut third {
-            if simulator.contains(&row.0) {
-                row.1 = 0.0;
-                row.2 = durations[row.0];
+        if !simulator.is_empty() {
+            assert_eq!(simulator.len(), units.pools.simulator + 1);
+            let mut third = runs.clone();
+            for row in &mut third {
+                if simulator.contains(&row.0) {
+                    row.1 = 0.0;
+                    row.2 = durations[row.0];
+                }
             }
+            assert!(
+                !accepts(jobs, &durations, &third, &early, ceiling),
+                "third simulator holder seed"
+            );
+            seeded.insert("simulator");
         }
-        assert!(!accepts(jobs, &durations, &third, &early, ceiling), "third simulator holder seed");
         for (resource, limit) in [("browser", units.pools.browser), (EARLY_TARGET, EARLY_TARGETS)] {
             let holders: Vec<_> = (0..rows.len())
                 .filter(|&i| durations[i] > 0.0 && jobs[i].exclusive.iter().any(|r| r == resource))
                 .take(limit + 1)
                 .collect();
-            assert_eq!(holders.len(), limit + 1, "{resource}");
+            if holders.len() <= limit {
+                continue;
+            }
+            seeded.insert(if resource == "browser" { "browser" } else { EARLY_TARGET });
             let mut over = runs.clone();
             for row in over.iter_mut().filter(|row| holders.contains(&row.0)) {
                 (row.1, row.2) = (0.0, durations[row.0]);
@@ -386,32 +428,33 @@ fn check_replay(
             !accepts(jobs, &durations, &concurrent_writers, &early, ceiling),
             "two writers of build-directory must be refused"
         );
-        let reader = jobs
-            .iter()
-            .enumerate()
-            .position(|(i, j)| !j.reads.is_empty() && durations[i] > 0.0)
-            .unwrap();
-        let writer = jobs
-            .iter()
-            .enumerate()
-            .find(|(i, j)| {
-                *i != reader
-                    && j.exclusive.iter().any(|r| r == "build-directory")
-                    && durations[*i] > 0.0
-            })
-            .unwrap()
-            .0;
-        let mut overlap = runs.clone();
-        for row in &mut overlap {
-            if row.0 == reader || row.0 == writer {
-                row.1 = 0.0;
-                row.2 = durations[row.0];
+        // The overlap seed runs on a host with a timed reader.
+        let reader =
+            jobs.iter().enumerate().position(|(i, j)| !j.reads.is_empty() && durations[i] > 0.0);
+        if let Some(reader) = reader {
+            let writer = jobs
+                .iter()
+                .enumerate()
+                .find(|(i, j)| {
+                    *i != reader
+                        && j.exclusive.iter().any(|r| r == "build-directory")
+                        && durations[*i] > 0.0
+                })
+                .unwrap()
+                .0;
+            let mut overlap = runs.clone();
+            for row in &mut overlap {
+                if row.0 == reader || row.0 == writer {
+                    row.1 = 0.0;
+                    row.2 = durations[row.0];
+                }
             }
+            assert!(
+                !accepts(jobs, &durations, &overlap, &early, ceiling),
+                "reader overlaps writer seed"
+            );
+            seeded.insert("reader");
         }
-        assert!(
-            !accepts(jobs, &durations, &overlap, &early, ceiling),
-            "reader overlaps writer seed"
-        );
         let mut serial = jobs.clone();
         for (i, job) in serial.iter_mut().enumerate() {
             if early.get(i) == Some(&true) || !job.exclusive.is_empty() {
@@ -579,7 +622,7 @@ fn merge_records(legacy: bool) {
 }
 
 #[test]
-fn replay_timing_index_bounds_work_and_refuses_duplicate_records() {
+fn replay_timing_index_bounds_work_and_keeps_the_last_reading_of_each_kind() {
     use std::time::Instant;
     for retained in [8, 64] {
         let start = Instant::now();
@@ -591,9 +634,9 @@ fn replay_timing_index_bounds_work_and_refuses_duplicate_records() {
         let timings = Timings::parse(&rows.join("\n"), || visits += 1).unwrap();
         assert_eq!(timings.values().count(), retained);
         assert_eq!(visits, retained);
-        let duplicate = format!("{}\n{replacement}", rows.join("\n"));
-        let reason = Timings::parse(&duplicate, || {}).err().unwrap();
-        assert!(reason.contains(&format!("{FILE}:1 and {FILE}:{}", retained + 1)), "{reason}");
+        let again = Timings::parse(&format!("{}\n{replacement}", rows.join("\n")), || {}).unwrap();
+        let chosen = again.get(("test 0", None)).unwrap();
+        assert_eq!((chosen.seconds, again.values().count()), (5.0, retained));
         let mut repeated = 0;
         for _ in 0..2 {
             Timings::parse(&rows.join("\n"), || repeated += 1).unwrap();
@@ -613,9 +656,19 @@ fn replay_timing_index_bounds_work_and_refuses_duplicate_records() {
             assert!(chosen.evidence == Evidence::Measured);
             assert_eq!((chosen.seconds, chosen.build_seconds), (5.0, 1.0));
             assert_eq!(measured.values().count(), retained);
-            let duplicate = format!("{merged}\n{provisional}");
-            let refusal = Timings::parse(&duplicate, || {}).err().unwrap();
-            assert!(refusal.contains("duplicate timing"), "{refusal}");
+            // A later apportioned reading replaces the earlier one and still yields to a
+            // measurement, unless the measurement read no run seconds.
+            let reread = provisional.replace(":9,", ":7,");
+            let later = Timings::parse(&format!("{merged}\n{reread}"), || {}).unwrap();
+            assert_eq!(later.get(("test 0", None)).unwrap().seconds, 5.0);
+            let alone = Timings::parse(&format!("{draft}\n{reread}"), || {}).unwrap();
+            assert_eq!(alone.get(("test 0", None)).unwrap().seconds, 7.0);
+            let skipped = replacement.replace(":5,", ":0,");
+            for text in [format!("{draft}\n{skipped}"), format!("{skipped}\n{draft}")] {
+                let chosen = Timings::parse(&text, || {}).unwrap();
+                let chosen = chosen.get(("test 0", None)).unwrap();
+                assert!(chosen.evidence == Evidence::Apportioned && chosen.seconds == 9.0);
+            }
         }
         println!(
             "REPLAY_TIMINGS retained={retained} visits={visits} elapsed_us={}",

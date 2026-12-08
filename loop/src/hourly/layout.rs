@@ -45,14 +45,17 @@ pub(super) fn jobs_with_timings(
                 publishes: unit.is_some_and(|u| u.publishes.is_some()),
                 after,
                 simulator_slots: unit.and_then(|u| u.simulator_slots).unwrap_or(1),
+                // A row without an estimate is ordered by its host's budget, then by its
+                // recorded reading, then by its measured processor time.
                 seconds: unit.and_then(|u| u.hourly_seconds).unwrap_or_else(|| {
-                    if unit.is_some_and(|u| u.hourly_host() == Platform::Linux) {
-                        unit.and_then(|u| u.linux_budget_ms).unwrap_or(0) as f64 / 1000.0
-                    } else {
-                        recorded.get(timings::identity(c.command.as_str(), unit)).map_or_else(
-                            || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
-                            |j| j.seconds,
-                        )
+                    let linux = unit.is_some_and(|u| u.hourly_host() == Platform::Linux);
+                    let budget = unit.and_then(|u| u.linux_budget_ms).filter(|_| linux);
+                    let reading = recorded.get(timings::identity(c.command.as_str(), unit));
+                    let measured = unit.and_then(|u| u.measured_ms).filter(|_| !linux);
+                    match (budget, reading) {
+                        (Some(ms), _) => ms as f64 / 1000.0,
+                        (None, Some(j)) => j.seconds,
+                        (None, None) => measured.unwrap_or(0) as f64 / 1000.0,
                     }
                 }),
                 exclusive: units

@@ -42,12 +42,18 @@ The gate reads these keys:
 - `check`: the command.
 - `gate`: required. `true` blocks; `false` runs hourly.
 - `daily`: `true` moves a `gate = false` row from the hourly tier to the daily
-  tier. A blocking row refuses it.
+  tier. A blocking row refuses it. A daily row may read an hourly publisher's
+  cache, and the daily run then runs that publisher too; an hourly row reading
+  a daily publisher's cache is refused. A `defects-<platform>` runner with an
+  active row stays hourly: the defects census refuses `daily` on it. The runner
+  runs each candidate unit whole, so a candidate's own row may be daily.
 - `platform`: hourly assignment. An omitted field keeps a row on macOS.
   `"macos"` marks a row that cannot move. Only `"linux"` assigns a row to Linux.
   Before moving a row, pass a Linux census, verify that every test it selects
-  is compiled and enabled on Linux, and provide a positive `linux_budget_ms`
-  if the row declares `quiet`, `budget_ms` or `measured_ms`.
+  is compiled and enabled on Linux, and check that it has no WebKit leg. A row on Linux that declares
+  `quiet`, `budget_ms` or `measured_ms` needs a positive `linux_budget_ms`,
+  and a row holding `simulator`, declaring `simulator_slots`, or holding,
+  reading or publishing a `cache:apple-*` cache is refused on Linux.
   A publisher and all its readers must run on the same platform. Blocking
   selection still uses the gate's own rules.
 - `paths`: path prefixes whose change selects the unit; `"."` is every path.
@@ -629,7 +635,10 @@ from `HEAD`, so a record names the tree that printed it. A candidate runs as its
 hourly row would: requirements, its `build_prepare` or `tool_build` (a simple
 Cargo build exports the tool map to the later steps through `EXACT_TEST_TOOLS`),
 then `prepare`, the derived Cargo build and the check, under hourly's deadlines.
-A unit shared by several rows runs once. Only a check that exits zero and prints
+Its preparation and check see the row's platform in `EXACT_DEFECTS_PLATFORM`, so a
+unit that serves several platforms may run that platform's leg alone. A unit shared
+by several rows of one platform runs once, and once for each platform whose rows name
+it. Only a check that exits zero and prints
 `seed refused: <seed> :: <diagnostic>` qualifies; for an active row the
 diagnostic must contain `expect`.
 
@@ -652,10 +661,12 @@ process ends, so a kill of the row reaches nested candidates.
 
 `scripts/hourly --tier hourly|daily|all` picks the rows: `hourly` (the
 default) runs the workspace commands and every row not marked `daily`,
-`daily` runs only the `daily` rows, and `all` runs both. The record gives the
+`daily` runs the `daily` rows and the hourly publishers whose caches they
+read, and `all` runs both. The record gives the
 `tier`; a daily run writes `daily/<revision>.json` and an `all` run
 `all-tiers/<revision>.json`, so neither replaces the hourly record. The replay
-and its timing audit project the hourly tier.
+and its timing audit project the hourly tier of each host, macOS and Linux,
+against the same ceilings in `loop/tables/replay-ceilings.toml`.
 
 Use `scripts/hourly --only <unit>[,<unit>…]` to name hourly units on this
 host. A unit outside the run's tier is refused with the `--tier` that runs it. The dispatcher keeps whole commands and their required publishers,
@@ -1015,10 +1026,11 @@ readers of one published cache. Each filter accepts a test. Seeds exercise
 excess admission scans, undeclared builds, overlapping writers and a reader
 overlapping a writer.
 
-The replay models the macOS selection with its current command grouping,
-prerequisite order, resource ownership, quiet admission and simulator capacity.
-Linux has no replay ceiling until the replay supports platform selections.
-Adding Linux timing lines alone leaves the replay on macOS. Put one JSON object per line in
+The replay models each host's hourly selection, macOS and Linux, with its
+current command grouping, prerequisite order, resource ownership, quiet
+admission and simulator capacity, and holds each to the same ceilings. A
+command whose rows are split across the hosts shares one timing identity and
+is refused. Put one JSON object per line in
 `recorded.jsonl`. An identity consists of the command and its `build_prepare`
 text. These paths trigger the timing audit and ceiling replay:
 
@@ -1039,10 +1051,12 @@ line in the gate failure's `append.line` and its destination in `append.file`.
 Read the line as raw text, for example with `jq -r '.failures[].append.line // empty'`.
 Its seconds use `hourly_seconds` when declared, the blocking measurement
 when available, and zero otherwise. Separate jobs that share an identity are refused.
-The timing file keeps every base line in order. Append a new identity or append a
-measured reading for an apportioned identity. A measurement wins in either line order
-after a merge. Two readings of the same evidence kind for an identity refuse the
-merge and name both lines. Timings default to measured. The historical dispatcher
+The timing file keeps every base line in order. Append a line to add an identity or to
+read one again: of an identity's readings of one evidence kind, the last line wins. A
+measurement outranks an apportioned reading in either line order, unless it read no run
+seconds, which is a run that did not execute its check. A change that appends two
+readings of one kind for one identity is refused and both lines are named, so a merge of
+two changes that each read it is refused. Timings default to measured. The historical dispatcher
 comparison looks up the same identity in the fixed `dispatcher-baseline.jsonl` record.
 Each phase accepts finite durations from zero through 86,400 seconds (one day).
 The audit names the first invalid line. It caps the sum of recorded phases at

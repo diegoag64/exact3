@@ -679,7 +679,6 @@ fn hourly_summary_counts_untraced_apple_simulator_rows() {
     simulator("untraced-new");
     simulator("traced");
     fixture.row("non-simulator", "check = 'true # non-simulator'");
-    fixture.row("linux", "check = 'true # linux'\nplatform = 'linux'\nexclusive = ['simulator']");
     let trace = fixture.root.path().join("loop/src/hourly/apple-trace.json");
     fs::create_dir_all(trace.parent().unwrap()).unwrap();
     fs::write(

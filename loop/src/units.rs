@@ -123,6 +123,17 @@ impl Platform {
     }
 }
 
+/// A row holding the simulator or an Apple cache cannot run on Linux.
+fn apple_bound(unit: &Unit) -> bool {
+    unit.simulator_slots.is_some()
+        || unit
+            .exclusive
+            .iter()
+            .chain(&unit.prebuilt)
+            .chain(&unit.publishes)
+            .any(|r| r == "simulator" || r.starts_with("cache:apple-"))
+}
+
 impl Unit {
     pub(crate) fn hourly_host(&self) -> Platform {
         self.platform.unwrap_or_default()
@@ -377,11 +388,14 @@ impl Units {
                 u.quiet |= u.gate() && u.builds.is_some();
             }
             if u.linux_budget_ms == Some(0)
-                || u.platform == Some(Platform::Linux)
+                || u.hourly_host() == Platform::Linux
                     && u.linux_budget_ms.is_none()
                     && (u.quiet || u.budget_ms.is_some() || u.measured_ms.is_some())
             {
                 return Err(format!("{}: set a positive linux_budget_ms before assigning a timed or quiet row to Linux", u.id));
+            }
+            if u.hourly_host() == Platform::Linux && apple_bound(u) {
+                return Err(format!("{}: a row that holds the simulator or an Apple cache runs on macOS; remove platform = \"linux\"", u.id));
             }
         }
         if in_git {
@@ -671,11 +685,12 @@ fn validate_product_resources(units: &[Unit], simulator_limit: usize) -> Result<
                     unit.id
                 ));
             }
-            if let Some(p) = publisher.filter(|p| p.daily != unit.daily) {
-                let tier = |u: &Unit| if u.daily { "daily" } else { "hourly" };
+            // The daily run publishes an hourly cache its readers need; the hourly run never
+            // reaches a daily publisher.
+            if let Some(p) = publisher.filter(|p| p.daily && !unit.daily) {
                 return Err(format!(
-                    "{}: prebuilt cache {name} is published by {} in the {} tier but read in the {} tier; declare both rows in one tier",
-                    unit.id, p.id, tier(p), tier(unit)
+                    "{}: prebuilt cache {name} is published by {} in the daily tier but read in the hourly tier; declare the publisher hourly",
+                    unit.id, p.id
                 ));
             }
         }

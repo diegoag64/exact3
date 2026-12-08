@@ -129,7 +129,7 @@ fn a_run_takes_only_its_tier_and_records_it() {
 }
 
 #[test]
-fn a_prebuilt_cache_is_read_only_in_its_publisher_tier() {
+fn a_daily_reader_runs_its_hourly_publisher_and_an_hourly_reader_refuses_a_daily_one() {
     let repo = Repo::new();
     let rows = |publisher: bool, reader: bool| {
         format!(
@@ -150,19 +150,194 @@ daily = {reader}
 "#
         )
     };
-    let refusal = |from: &str, to: &str| {
-        format!("row-001: prebuilt cache cache:fixture is published by row-000 in the {from} tier but read in the {to} tier; declare both rows in one tier")
-    };
+    let refusal = "row-001: prebuilt cache cache:fixture is published by row-000 in the daily tier but read in the hourly tier; declare the publisher hourly";
     for (publisher, reader, expected) in [
-        (true, false, Some(refusal("daily", "hourly"))),
-        (false, true, Some(refusal("hourly", "daily"))),
+        (true, false, Some(refusal.to_string())),
+        (false, true, None),
         (false, false, None),
         (true, true, None),
     ] {
         repo.write_units(&rows(publisher, reader));
-        let loaded = Units::load(repo.directory.path(), None).map(|_| ());
-        assert_eq!(loaded.err(), expected, "publisher daily {publisher}, reader daily {reader}");
+        let loaded = Units::load(repo.directory.path(), None);
+        assert_eq!(
+            loaded.as_ref().err(),
+            expected.as_ref(),
+            "publisher daily {publisher}, reader daily {reader}"
+        );
+        let Ok(units) = loaded else { continue };
+        // A daily reader's run publishes the cache it reads; the hourly run keeps its publisher.
+        for tier in [Tier::Hourly, Tier::Daily, Tier::All] {
+            reads_are_published(&units, &commands_in(&units, Platform::Macos, tier)).unwrap();
+        }
+        if !publisher && reader {
+            // Seed: the daily run takes only daily rows and leaves the hourly publisher out.
+            let mut seed = commands_in(&units, Platform::Macos, Tier::Daily);
+            for command in &mut seed {
+                command.units.retain(|id| units.units.iter().any(|u| u.id == *id && u.daily));
+            }
+            seed.retain(|command| !command.units.is_empty());
+            assert_eq!(
+                reads_are_published(&units, &seed),
+                Err("row-001 reads cache:fixture, which no row of the run publishes".into())
+            );
+        }
+        let hourly = [(!publisher, "row-000"), (!reader, "row-001")];
+        let daily = [(publisher || reader, "row-000"), (reader, "row-001")];
+        for (tier, rows) in [(Tier::Hourly, hourly), (Tier::Daily, daily)] {
+            let ids: Vec<&str> = rows.into_iter().filter(|r| r.0).map(|r| r.1).collect();
+            let selected: Vec<_> = commands_in(&units, Platform::Macos, tier)
+                .into_iter()
+                .flat_map(|c| c.units)
+                .filter(|id| id.starts_with("row-"))
+                .collect();
+            assert_eq!(
+                selected, ids,
+                "{tier:?}: publisher daily {publisher}, reader daily {reader}"
+            );
+        }
     }
+}
+
+#[test]
+fn a_publisher_reads_no_cache_so_one_step_pulls_every_publisher() {
+    let repo = Repo::new();
+    let chain = |second: &str| {
+        format!(
+            r#"
+---
+check = "cargo test -p leaf -- first"
+gate = false
+paths = ["leaf"]
+exclusive = ["cache:first"]
+publishes = "cache:first"
+---
+check = "cargo test -p leaf -- second"
+gate = false
+paths = ["leaf"]
+exclusive = ["cache:second"]
+publishes = "cache:second"
+{second}
+---
+check = "cargo test -p leaf -- read"
+gate = false
+daily = true
+paths = ["leaf"]
+prebuilt = ["cache:second"]
+"#
+        )
+    };
+    repo.write_units(&chain("prebuilt = [\"cache:first\"]"));
+    assert_eq!(
+        Units::load(repo.directory.path(), None).err().as_deref(),
+        Some("row-001: publish cache:second with one exclusive builder and no prebuilt inputs")
+    );
+    repo.write_units(&chain(""));
+    let units = Units::load(repo.directory.path(), None).unwrap();
+    let daily: Vec<_> = commands_in(&units, Platform::Macos, Tier::Daily)
+        .into_iter()
+        .flat_map(|c| c.units)
+        .collect();
+    assert_eq!(daily, ["row-001", "row-002"]);
+}
+
+/// Each cache a row of the run reads is published by a row of the same run.
+fn reads_are_published(units: &Units, commands: &[Command]) -> Result<(), String> {
+    let ran = |id: &String| commands.iter().any(|c| c.units.contains(id));
+    let publishes = |u: &crate::units::Unit, cache: &String| u.publishes.as_ref() == Some(cache);
+    let missing: Vec<_> = units
+        .units
+        .iter()
+        .filter(|u| ran(&u.id))
+        .flat_map(|u| u.prebuilt.iter().map(move |cache| (u, cache)))
+        .filter(|(_, cache)| units.units.iter().any(|p| publishes(p, cache)))
+        .filter(|(_, cache)| !units.units.iter().any(|p| publishes(p, cache) && ran(&p.id)))
+        .map(|(u, cache)| format!("{} reads {cache}, which no row of the run publishes", u.id))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing.join("; "))
+    }
+}
+
+/// A reader declared before its publisher and a publisher that writes its product a second
+/// into its run, so a reader that does not wait for it reads nothing.
+const PUBLISHED: &str = r#"
+#[test]
+#[ignore]
+fn publish() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::fs::write(out.join("product"), "published").unwrap();
+}
+#[test]
+#[ignore]
+fn read() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    assert_eq!(std::fs::read_to_string(out.join("product")).unwrap(), "published");
+}
+"#;
+
+fn published_rows(publisher_daily: bool, reader_prebuilt: &str) -> String {
+    format!(
+        r#"
+---
+check = "cargo test --offline -p leaf --lib -- --ignored --exact read"
+gate = false
+daily = true
+paths = ["leaf"]
+{reader_prebuilt}
+---
+check = "cargo test --offline -p leaf --lib -- --ignored --exact publish"
+gate = false
+daily = {publisher_daily}
+paths = ["leaf"]
+exclusive = ["cache:fixture"]
+publishes = "cache:fixture"
+"#
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn a_daily_run_publishes_the_hourly_cache_its_reader_reads_before_the_reader() {
+    let repo = Repo::new();
+    repo.write("leaf/src/lib.rs", PUBLISHED);
+    repo.command(&["cargo", "fmt", "--all"]);
+    let daily = |rows: &str| {
+        repo.write_units(rows);
+        repo.commit();
+        std::fs::remove_file(repo.directory.path().join("target/product")).ok();
+        let run = (Tier::Daily, &[][..]);
+        hourly_on(
+            repo.directory.path(),
+            repo.cache.path(),
+            Platform::Macos,
+            Pruning::Skip,
+            0,
+            run,
+            |_| Ok(Timings::default()),
+        )
+        .unwrap()
+        .unwrap()
+        .0
+    };
+    let record = daily(&published_rows(false, "prebuilt = [\"cache:fixture\"]"));
+    assert!(record.passed, "{:?}", record.commands);
+    let mut ran: Vec<_> = record.commands.iter().map(|c| (c.units.clone(), &c.status)).collect();
+    ran.sort();
+    assert_eq!(
+        ran,
+        [
+            (vec!["row-000".to_string()], &"passed".into()),
+            (vec!["row-001".into()], &"passed".into())
+        ]
+    );
+    // Seed: the same two rows in the daily run without the reader's edge to its publisher.
+    let seed = daily(&published_rows(true, ""));
+    assert!(!seed.passed, "{:?}", seed.commands);
+    let reader = seed.commands.iter().find(|c| c.units == ["row-000"]).unwrap();
+    assert_eq!(reader.status, "failed", "{reader:?}");
 }
 
 #[cfg(unix)]
@@ -204,6 +379,49 @@ fn a_record_advertises_its_own_tier_apple_traces_and_a_refresh_finds_a_daily_row
     let mut hourly = commands_in(&units, Platform::Macos, Tier::Hourly);
     let refusal = apple_trace::request(&units, &mut hourly, &daily).unwrap_err();
     assert_eq!(refusal, "row-002: name an existing macOS hourly unit");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_daily_run_advertises_the_trace_of_the_hourly_publisher_it_pulls() {
+    use super::apple_trace;
+    let repo = Repo::new();
+    repo.write_units(
+        r#"
+---
+check = "cargo build --offline -p leaf --lib"
+gate = false
+warm = true
+paths = ["leaf"]
+exclusive = ["cache:fixture"]
+publishes = "cache:fixture"
+---
+check = "true # reader"
+gate = false
+daily = true
+paths = ["leaf"]
+prebuilt = ["cache:fixture"]
+"#,
+    );
+    let trace = serde_json::json!({ "id": "row-000", "command": "true", "provisional": true, "writes": [] });
+    repo.write(apple_trace::FILE, &serde_json::to_string(&[trace]).unwrap());
+    repo.commit();
+    let run = (Tier::Daily, &[][..]);
+    let (record, _) = hourly_on(
+        repo.directory.path(),
+        repo.cache.path(),
+        Platform::Macos,
+        Pruning::Skip,
+        0,
+        run,
+        |_| Ok(Timings::default()),
+    )
+    .unwrap()
+    .unwrap();
+    // Seed: a record that advertises only its tier's rows leaves the pulled publisher's out.
+    let ran: Vec<_> = record.commands.iter().flat_map(|c| c.units.clone()).collect();
+    assert_eq!(ran, ["row-000", "row-001"]);
+    assert_eq!(record.provisional_apple_traces, ["row-000"]);
 }
 
 #[test]
