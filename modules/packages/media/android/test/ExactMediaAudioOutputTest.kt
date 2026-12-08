@@ -25,7 +25,7 @@ class ExactMediaAudioOutputTest {
         val dir = File(app.cacheDir, "media-output-test").apply { mkdirs() }
         val session = ExactMediaSession(app, dir)
         session.startAudioRecording(context, ExactMedia_StartAudioRecordingArgs)
-        val output = session.stopAudioRecording()
+        val output = session.stopAudioRecording(context, ExactMedia_StopAudioRecordingArgs)
         assertFalse("an MPEG_4 recording claimed fragmented MP4 framing", output.fragmentedMp4)
         assertTrue("the recording reported a negative duration", output.durationMs >= 0)
         session.destroy(0)

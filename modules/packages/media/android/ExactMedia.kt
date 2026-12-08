@@ -73,7 +73,11 @@ class ExactMediaSession(
         }
     }
 
-    fun stopAudioRecording(): RecordingOutput {
+    override suspend fun stopAudioRecording(
+        context: CallContext,
+        args: ExactMedia_StopAudioRecordingArgs,
+    ): RecordingOutput {
+        args.validate()
         synchronized(lock) {
             ensureAlive()
             val recorder = activeRecorder ?: error("NotRecording: no active recording in session")

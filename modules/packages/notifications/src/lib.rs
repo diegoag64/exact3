@@ -458,9 +458,14 @@ pub fn schema() -> ModuleSchema {
                     target: Target::Android,
                     supported: true,
                     min_os: None,
-                    refusal_reason: None,
+                    refusal_reason: Some(
+                        "Android serves local notifications only; push delivery has no Android adapter.".into(),
+                    ),
                     binding: Some("NotificationManagerFcm".into()),
-                    predicates: vec![],
+                    predicates: vec![SupportPredicate {
+                        field: SLICE_PREDICATE.into(),
+                        allowed_values: vec!["local".into()],
+                    }],
                     receipt_class: ReceiptClass::Unattended,
                 },
                 TargetSupport {
