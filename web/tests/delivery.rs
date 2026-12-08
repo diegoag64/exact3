@@ -469,7 +469,7 @@ const SEEDS: &[(&str, &[(&str, &str)], &str)] = &[
     (
         "no expiry re-check at activation",
         &[
-            ("        checkClock(activateNow, current.timeFloor, root.issuedAt, root.expiresAt, 'root');\n        checkClock(activateNow, current.timeFloor, targets.issuedAt, targets.expiresAt, 'targets');\n        if (ts) checkClock(activateNow, current.timeFloor, ts.issuedAt, ts.expiresAt, 'timestamp');\n", ""),
+            ("          checkClock(activateNow, current.timeFloor, root.issuedAt, root.expiresAt, 'root');\n          checkClock(activateNow, current.timeFloor, targets.issuedAt, targets.expiresAt, 'targets');\n          if (ts) checkClock(activateNow, current.timeFloor, ts.issuedAt, ts.expiresAt, 'timestamp');\n", ""),
         ],
         "re-checks every signed expiry",
     ),
@@ -486,6 +486,20 @@ const SEEDS: &[(&str, &[(&str, &str)], &str)] = &[
             ("        if (p.stage !== 'post_first_pixel' || p.crashed) return false;\n        p.stage = 'closed';", "        p.stage = 'closed';"),
         ],
         "page hidden",
+    ),
+    (
+        "evicted cache trusted",
+        &[
+            ("        if (st.active && !(await cachedBlobsHeld(st, st.active)) && !(await demoteActive(st, null))) {", "        if (false) {"),
+        ],
+        "cached blobs are gone",
+    ),
+    (
+        "blobs inline beside CacheStorage",
+        &[
+            ("  const openedBlobs = cacheBlobs(bootstrap.domain, bootstrap.channel);", "  const openedBlobs = Promise.resolve(null);"),
+        ],
+        "kept in CacheStorage",
     ),
     (
         "collection ignores live-tab pins",
@@ -518,7 +532,7 @@ const SEEDS: &[(&str, &[(&str, &str)], &str)] = &[
     (
         "page boot arms staged attempt",
         &[
-            ("const launched = await client.launch({ renders: false });", "const launched = await client.launch();"),
+            ("    launched = await client.launch({ renders: false });\n  } catch (error) {", "    launched = await client.launch();\n  } catch (error) {"),
         ],
         "page boot runs its embedded build",
     ),
@@ -560,7 +574,7 @@ const SEEDS: &[(&str, &[(&str, &str)], &str)] = &[
     (
         "clock read before recovery verification",
         &[
-            ("        await collect(current);\n        const activateNow = nowSec();\n", "        await collect(current);\n"),
+            ("        const fresh = () => {\n          const activateNow = nowSec();\n", "        const fresh = () => {\n"),
             ("        const result = { sequence: seq, manifest_sha256: manifestSha };\n", "        const activateNow = nowSec();\n        const result = { sequence: seq, manifest_sha256: manifestSha };\n"),
         ],
         "expires while the recovery is verified",
@@ -585,6 +599,48 @@ const SEEDS: &[(&str, &[(&str, &str)], &str)] = &[
             ("      if (event?.persisted) return;\n", ""),
         ],
         "back-forward cache",
+    ),
+    (
+        "clock checked before the cache writes",
+        &[
+            ("      if (blobStore && cached.length) await blobStore.put(cached);\n      const serialized = JSON.stringify(st);\n      check();\n", "      check();\n      if (blobStore && cached.length) await blobStore.put(cached);\n      const serialized = JSON.stringify(st);\n"),
+        ],
+        "carries the clock past expiry",
+    ),
+    (
+        "clock checked before JSON serialization",
+        &[
+            ("      const serialized = JSON.stringify(st);\n      check();\n", "      check();\n      const serialized = JSON.stringify(st);\n"),
+        ],
+        "rechecked after JSON serialization",
+    ),
+    (
+        "a cache that refuses to open is used",
+        &[
+            ("  let cache;\n  try {\n    cache = await caches.open(name);\n  } catch {\n    return null;\n  }\n", "  const cache = await caches.open(name);\n"),
+        ],
+        "refuses to open",
+    ),
+    (
+        "uncommitted blobs left in the cache",
+        &[
+            ("          await blobStore.sweep(cachedIn(raw ? JSON.parse(raw).blobs : {}));\n", ""),
+        ],
+        "fails before the commit",
+    ),
+    (
+        "a failed sweep fails a committed activation",
+        &[
+            ("    await blobStore?.sweep(cachedIn(st.blobs)).catch(() => {});\n", "    await blobStore?.sweep(cachedIn(st.blobs));\n"),
+        ],
+        "fails after the commit",
+    ),
+    (
+        "evicted migrated release not fetched again",
+        &[
+            ("    if (!error?.evicted || !bootstrap.origin) throw error;\n", "    throw error;\n"),
+        ],
+        "fetches it from the origin again",
     ),
     (
         "collection drops pins of open sessions",

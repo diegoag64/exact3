@@ -1569,6 +1569,9 @@ name = "exact-delivery"
 version = "0.1.0"
 dependencies = [
  "exact-trust",
+ "oxc_allocator 0.154.0",
+ "oxc_parser 0.154.0",
+ "oxc_span 0.154.0",
  "ring",
  "rustix",
  "same-file",
