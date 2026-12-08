@@ -791,6 +791,10 @@ grow = [
     [952, "LLP 1226.001 D1/D2/D3: Z1 pure-integer ASTC 4x4 baker, EXASBND1 AssetBundle, AssetBakeSpec, and Plant Life textured parity"],
     [221, "LLP 1226.002 D2-D4 shared pressure_max_hz, canonical WorldHaptic, Player BatchQueue, opt-in EXM1 bridge, and Web GAMEPAD"],
     [221, "LLP 1226.003 D1/D3 dev-only drift and plant-life playtest example binaries and verified staged reload runner"],
+  [75, "A session holds a contact's farthest move for the next tick beside its latest, from where it went down, so an out-and-back within one tick shows the world it strayed (LLP 1183.008.000 W2)."],
+  [44, "Keep active contact press anchors on game/core::Input across save/load and checkpoint restores, and apply only current-tick events when resolving anchors (LLP 1183.008.000 W2)."],
+  [57, "Validate saved press anchors against held contacts without duplicates, hash active anchors canonically, and match held move tick on flush (LLP 1183.008.000 W2)."],
+  [2, "Sort held contact keys once in Pending::validate so anchor validation is O((C + A) log (C + A)) instead of quadratic (LLP 1183.008.000 W2)."],
 ]
 
 [[piece]]
@@ -862,6 +866,8 @@ grow = [
     [82, "LLP 1226.001 D1/D3: Android Vulkan Z3 ASTC negotiation and optional asset bundle handoff"],
     [123, "LLP 1226.002 D3 Android gamepad Pad routing and bounded haptics sink wiring"],
     [4, "Sync game/android ceiling for LLP 1226.002 PadButton/PadAxis pump arms and focus check"],
+  [15, "Coalesce a pointer's pending moves to its latest and its farthest from where it went down, so a contact that strays and returns before a drain shows it strayed (LLP 1183.014 N6)."],
+  [1, "Put a return move that finds no slot in place of the latest, and rank excursions as the world does (LLP 1183.014 N6)."],
 ]
 
 [[piece]]
@@ -1243,6 +1249,8 @@ grow = [
   [456, "Add PostInbox, RecordSink, and ExactWorldSurface JNI bridge for embedded Android Contract HUDs (LLP 1221.000 D4.3)."],
   [159, "Make PostInbox transactional with typed PostStatus, W1 tests, and handleLock synchronization in ExactWorldSurface (LLP 1225.004 D1/D4)."],
     [421, "LLP 1226.002 D3 Android world-surface controller decoding and bounded JNI HapticInbox"],
+  [35, "Keep each contact's farthest pending move from where it went down beside its latest, so a run that strays and returns before a drain shows it strayed (LLP 1183.014 N6)."],
+  [83, "Rank a contact's excursions in the world's sixty-fourths of a point without overflow, put a return move that finds no slot in place of the latest, and in a batch credit merged slots and give first moves their slots before return moves, with their seeds (LLP 1183.014 N6)."],
 ]
 
 [[piece]]
