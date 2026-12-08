@@ -776,6 +776,7 @@ grow = [
     [58, "Add single-source Contract HUD projector, plant-life-contract-web sibling WASM crate, and ordered-map-free lamps index (LLP 1225.003)."],
     [244, "Sync game ceiling in pieces.toml (+244) for game/fixtures/plant-life-contract-web source lines landed in a5af14fa5 (LLP 1225.003)."],
     [41, "Add typed UnsentKind in game/mount and transactional pump post handling (LLP 1225.004 D1)."],
+    [339, "Touch steering in Drift (a drag across) and Grey box (a stick, a tap that acts, an upward flick that jumps), the held contact kept in a capability that saves, checkpoints, and hashes nothing while no contact is held, with tests of keys-only save bytes, a replay recorded before touch, pointer-range overflow, and the unit disk (LLP 1183.014)."],
 ]
 
 [[piece]]
