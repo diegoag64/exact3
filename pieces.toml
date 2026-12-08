@@ -407,6 +407,7 @@ grow = [
   [6, "Name every unit path that does not exist in one load refusal instead of the first."],
   [75, "Require each defects runner to hold exactly its active candidates' resources, caches and widest simulator share, with three seeds, and keep a caller's borrowed Simulator out of every guarded row, checked in a child process that exports one."],
   [77, "Check candidate quiet requirements, share Guard::is_private_workspace_build so private preparations keep EXACT_HOURLY_PRIVATE_TARGET while shared writers require build-directory, and add quiet, missing-cache and private-target W1 tests."],
+  [25, "Allow retiring a top-level pieces.toml row when every tracked file under its directory is deleted in the same change."],
 ]
 
 [[piece]]
@@ -487,35 +488,10 @@ reason = "Contains copied pieces whose oracles are recorded in copied/."
 
 [[piece]]
 path = "js"
-check = "cargo test -p exact-js-admit -p exact-js-ibex -p exact-js-runtime"
+check = "cargo test -p exact-js-admit -p exact-js-ibex"
 seeded = "cargo test -p exact-js-admit -p exact-js-ibex seeded_"
 interface = "js/api/src/lib.rs"
 ceiling = 13500
-
-[[piece]]
-path = "js/bench"
-exception = "trial"
-reason = "Part of the separate JavaScript research workspace."
-
-[[piece]]
-path = "js/bridge"
-exception = "trial"
-reason = "Part of the separate JavaScript research workspace."
-
-[[piece]]
-path = "js/builtins"
-exception = "trial"
-reason = "Part of the separate JavaScript research workspace."
-
-[[piece]]
-path = "js/compile"
-exception = "trial"
-reason = "Part of the separate JavaScript research workspace."
-
-[[piece]]
-path = "js/conformance"
-exception = "trial"
-reason = "Part of the separate JavaScript research workspace."
 
 [[piece]]
 path = "js/ibex"
@@ -523,29 +499,9 @@ exception = "trial"
 reason = "Part of the separate JavaScript research workspace."
 
 [[piece]]
-path = "js/syntax"
-exception = "trial"
-reason = "Part of the separate JavaScript research workspace."
-
-[[piece]]
 path = "js/test262"
 exception = "trial"
-reason = "Part of the separate JavaScript research workspace."
-
-[[piece]]
-path = "js/vm"
-exception = "trial"
-reason = "Part of the separate JavaScript research workspace."
-
-[[piece]]
-path = "js/vm-api"
-exception = "trial"
-reason = "Part of the separate JavaScript research workspace."
-
-[[piece]]
-path = "js/vm-fixtures"
-exception = "trial"
-reason = "Part of the separate JavaScript research workspace."
+reason = "Standalone Test262 runner for ibex3."
 
 [[piece]]
 path = "js/value"
@@ -635,11 +591,6 @@ ceiling = 400
 path = "tools/browser"
 exception = "copied"
 reason = "Changed in place against its oracle (copied/web.toml)."
-
-[[piece]]
-path = "trials"
-exception = "trial"
-reason = "Experiments settle designs before production pieces depend on them."
 
 [[piece]]
 path = "vendor"
@@ -831,13 +782,6 @@ ceiling = 27500
 grow = [[100, "3D CCD sweep cache, direct 3-vector arithmetic, and geometry fast paths"]]
 
 [[piece]]
-path = "game/net"
-check = "cargo test --manifest-path game/Cargo.toml -p exact-game-net"
-seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-net seeded_"
-interface = "game/net/src/lib.rs"
-ceiling = 1000
-
-[[piece]]
 path = "game/id-pass"
 check = "cargo test --manifest-path game/Cargo.toml -p exact-game-id-pass"
 seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-id-pass seeded_"
@@ -853,13 +797,6 @@ check = "cargo test --manifest-path game/Cargo.toml -p exact-game-music"
 seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-music seeded_"
 interface = "game/music/src/lib.rs"
 ceiling = 1000
-
-[[piece]]
-path = "game/nav"
-check = "cargo test --manifest-path game/Cargo.toml -p exact-game-nav"
-seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-nav seeded_"
-interface = "game/nav/src/lib.rs"
-ceiling = 900
 
 [[piece]]
 path = "game/android"
@@ -900,34 +837,9 @@ grow = [
 ]
 
 [[piece]]
-path = "game/upscale"
-check = "cargo test --manifest-path game/Cargo.toml -p exact-game-upscale"
-seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-upscale seeded_"
-interface = "game/upscale/src/lib.rs"
-ceiling = 1200
-grow = [
-    [1689, "Add multi-pass FSR 3-style compute upscaler (Fsr3Pass) and end-to-end camera motion, bilinear, Filmic SDR, and EDR tonemap passes in exact-game-upscale (LLP 1183.028)."],
-    [202, "Parameterize default-neutral ToneMapGrading uniforms in FilmicToneMapPass and EdrToneMapPass and add unified UpscalerBackend::encode_frame across TaauPass and Fsr3Pass."],
-    [229, "Document GPU handle retirement and add persistent bind-group dispatch to exact-game-upscale (515e4ace84)."],
-    [4, "Canonical rustfmt line wrapping in game/upscale (LLP 1225.000 D1)."],
-]
-
-[[piece]]
-path = "game/clusters"
-check = "cargo test --manifest-path game/Cargo.toml -p exact-game-clusters"
-seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-clusters seeded_"
-interface = "game/clusters/src/lib.rs"
-ceiling = 2400
-
-[[piece]]
 path = "game/trials/compare"
 exception = "trial"
 reason = "The experiment compares fixed simulations and cost laws before production depends on its result."
-
-[[piece]]
-path = "game/trials/cells"
-exception = "trial"
-reason = "The trial reads whether a sleeping world of cells equals a step of every chunk and what a step costs, before a crate depends on its result."
 
 [[piece]]
 path = "explore-engine"
@@ -1059,13 +971,6 @@ ceiling = 1500
 grow = [[132, "Confirm directory attachments on each lease and guard staged credential installation"], [149, "Pin ordinary reads, confirm ancestor links on deletion, and repair credential directories without trusting exposed entries"], [150, "Validate opened credential directories and confirm missing-store ancestry"], [144, "Persist credential directory refusals, validate leaf descriptors, and confirm write ancestry"], [286, "Fence held credentials by directory birth, permissions, and durable attachment, and preserve search-only reads"], [100, "Verify credential attachment and staged files through installation, and recover private directory permissions"], [222, "Persist credential exposure across moves and confirm readiness and ordinary writes durably"], [63, "Keep exposure markers from other writers and flush new Windows store directories durably"], [13, "Treat a sticky credential directory as exposed and skip refused Windows flushes of directories the store did not create"], [9, "Report a refused flush of a directory given a new entry as unknown durability"], [17, "Refuse trailing parent steps before path collapse and avoid Instant::now() on wasm32 memory leases"], [19, "Ask for the OAuth lease without waiting in every store, so a pump never stalls on another holder's lease (LLP 1172.009 E15)"], [49, "Hold a named flight over the OAuth store apart from its lease, which the platform lets go with its process, so one refresh of a token is out across every handle however long it takes (LLP 1146 D2)"], [-131, "Move the Apple Keychain store to the opt-in sign-in unit apple/auth (P9) and share the lease wait"]]
 
 [[piece]]
-path = "process"
-check = "cargo test -p exact-process"
-seeded = "cargo test -p exact-process seeded_"
-interface = "process/src/lib.rs"
-ceiling = 1700
-
-[[piece]]
 path = "fs"
 check = "cargo test -p exact-fs"
 seeded = "cargo test -p exact-fs seeded_"
@@ -1093,8 +998,8 @@ reason = "Filesystem issue records track verified defects and their resolutions.
 
 [[piece]]
 path = "modules"
-check = "cargo test -p exact-module-vertical-slice"
-seeded = "cargo test -p exact-module-vertical-slice seeded_"
+check = "cargo test -p exact-module-registry --lib"
+seeded = "cargo test -p exact-module-registry --lib seeded_"
 interface = "modules/schema/src/lib.rs"
 ceiling = 40000
 grow = [
@@ -1126,17 +1031,6 @@ check = "cargo test -p exact-session-verify --test s4_protocol_validate_scene"
 seeded = "cargo test -p exact-session-verify --test s4_protocol_validate_scene d5a_"
 interface = "contract/validate/src/lib.rs"
 ceiling = 900
-
-[[piece]]
-path = "sync"
-check = "cargo test -p exact-sync-conformance"
-seeded = "cargo test -p exact-sync-conformance seeded_"
-interface = "sync/reference/src/lib.rs"
-ceiling = 14500
-grow = [
-  [37, "Add per-group FIFO OutboxGroups with account-epoch fencing and logical-ID Unknown reconciliation (LLP 1209.000 D1)."],
-  [11, "Refuse a paged collection's page commit by name in the sync door."],
-]
 
 [[piece]]
 path = "android"
@@ -1288,8 +1182,8 @@ grow = [
 
 [[piece]]
 path = "sdui"
-check = "cargo test -p exact-sdui-wire -p exact-sdui-host -p exact-sdui-server -p exact-sdui-tui"
-seeded = "cargo test -p exact-sdui-wire -p exact-sdui-host -p exact-sdui-server -p exact-sdui-tui seeded_"
+check = "cargo test -p exact-sdui-wire -p exact-sdui-host -p exact-sdui-server"
+seeded = "cargo test -p exact-sdui-wire -p exact-sdui-host -p exact-sdui-server seeded_"
 interface = "sdui/wire/src/lib.rs"
 ceiling = 8950
 grow = [
