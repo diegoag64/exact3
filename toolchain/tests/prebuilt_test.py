@@ -201,8 +201,15 @@ def check_pages(name, output, report):
           ", ".join(f"{filename} {row['raw']}/{row['brotli']} bytes" for filename, row in files.items()))
 
 
-def mac_sandbox_profile(root, allow_execs, deny_reads=(), deny_network=False):
-    """Like the Linux trace, a checkout read, an unlisted exec or a denied read ends the process."""
+def mac_sandbox_profile(root, allow_execs, deny_reads=(), deny_network=False, deny_fork=False,
+                        archive_links=(), read_only_dirs=()):
+    """Like the Linux trace, a checkout read, an unlisted exec or a denied read ends the process.
+    With `deny_fork`, so does any fork or `posix_spawn`: the command is one process, each image of
+    which is an allowed exec (an unreadable path under the real home fails with EPERM first).
+    `archive_links` are the hashes of archives an install hard-links from its `.update-*.stage`
+    directory into `cache`: macOS Seatbelt checks `process-exec` on both names of `link(2)`, so
+    only `update` passes `archive_links`; every other command omits it. `read_only_dirs` are
+    directories outside `root` the command may read but never modify."""
     resolved_root = Path(root).resolve()
     resolved_checkout = CHECKOUT.resolve()
     resolved_home = Path.home().resolve()
@@ -215,16 +222,26 @@ def mac_sandbox_profile(root, allow_execs, deny_reads=(), deny_network=False):
         f"(deny file-write* (subpath {json.dumps(str(resolved_home))}))",
         f"(allow file-read* file-write* (subpath {json.dumps(str(resolved_root))}))",
     ]
+    for directory in read_only_dirs:
+        resolved = Path(directory).resolve()
+        lines.append(f"(allow file-read* (subpath {json.dumps(str(resolved))}))")
+        lines.append(f"(deny file-write* (with send-signal SIGKILL) (subpath {json.dumps(str(resolved))}))")
     for denied in deny_reads:
         resolved = Path(denied).resolve()
         clause = "subpath" if resolved.is_dir() else "literal"
         lines.append(f"(deny file-read-data (with send-signal SIGKILL) ({clause} {json.dumps(str(resolved))}))")
     if deny_network:
         lines.append("(deny network-outbound (with send-signal SIGKILL))")
+    if deny_fork:
+        lines.append("(deny process-fork (with send-signal SIGKILL))")
     lines.extend([
         "(deny process-exec (with send-signal SIGKILL))",
         f"(allow process-exec (literal {literals}))",
     ])
+    for digest in archive_links:
+        assert re.fullmatch("[0-9a-f]{64}", digest), digest
+        pattern = f"^{re.escape(str(resolved_root))}/(cache|\\.update-[^/]+\\.stage)/{digest}\\.tar\\.gz$"
+        lines.append(f'(allow process-exec (regex #"{pattern}"))')
     profile = resolved_root / f"sandbox-{time.monotonic_ns()}.sb"
     profile.write_text("\n".join(lines) + "\n")
     return ["/usr/bin/sandbox-exec", "-f", str(profile)]
@@ -307,7 +324,8 @@ def mac_sandbox_ignore(app):
 
 
 def clean_build(root, bootstrap, env, app, origin, cache, out, *, airgapped=False, verify=False,
-                trace=False, allow_execs=(), deny_reads=(), deny_network=False):
+                trace=False, allow_execs=(), deny_reads=(), deny_network=False, deny_fork=False,
+                read_only_dirs=()):
     args = [bootstrap, app, origin, cache, *(["--airgapped-origin"] if airgapped else []),
             *(["--verify"] if verify else []), "--",
             "--static-web", "build", app, "--out", out, "--json"]
@@ -318,7 +336,8 @@ def clean_build(root, bootstrap, env, app, origin, cache, out, *, airgapped=Fals
     elif trace and IS_MACOS:
         mac_sandbox_ignore(app)
         prefix = mac_sandbox_profile(root, allow_execs or (bootstrap,), deny_reads=deny_reads,
-                                     deny_network=deny_network)
+                                     deny_network=deny_network, deny_fork=deny_fork,
+                                     read_only_dirs=read_only_dirs)
         args = [*prefix, *args]
     result = timed(f"{bootstrap.name} --static-web build {out.name}", args, cwd=root, env=env)
     if trace:

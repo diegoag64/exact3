@@ -4,11 +4,20 @@ stage, refuse and roll back.
 
 The pack is published at sequence 1 into an origin served over HTTPS on loopback, with a fixture
 CA the clean environment trusts through `SSL_CERT_FILE`, and installed from it under a PATH and
-HOME from which no Rust tool can be found. Every command runs under `strace` and executes no
-compiler or Rust tool: each build executes the release bootstrap and the installed core and
-nothing else, and fetches nothing. `exact check` runs the Contract compiler through lowering on
-each app. Each app is built twice (the builds must agree) and once by the checkout's development
-CLI (the bytes must agree).
+HOME from which no Rust tool can be found. No command executes a compiler or Rust tool, and each
+build fetches nothing. On Linux every command runs under `strace`, and each build executes the
+release bootstrap and the installed core and nothing else. On macOS, which has no unprivileged
+exec trace, every command runs in a `sandbox-exec` profile that ends it with SIGKILL at any fork
+or `posix_spawn`, at any exec outside the launcher, the installed core, the read-only PATH
+sentinels and the shell that runs them, and at any read of the checkout (an unreadable path under
+the real home fails with EPERM first). Each command is one process, and each of its images is an
+allowed exec. The clean PATH begins with a read-only sentinel directory outside the writable test
+root holding one sentinel per compiler and Rust tool (`/usr/bin` holds Xcode's `cc`, `clang` and
+`ld` shims), each of which writes a tagged line to stderr and exits 99; a tagged line or exit 99
+refuses the command. `setup --check` and the `build android` and `build ios` host-matrix checks run
+the same way. `exact check` runs the Contract compiler through lowering on each app. Each app is
+built twice (the builds must agree) and once by the checkout's development CLI (the bytes must
+agree).
 
 Each app's opted-in build carries a `delivery.json` naming `/<app>/update.json` on a loopback HTTP
 origin. Its own build is the embedded release (sequence 1); sequence 2 is the build of a copy
@@ -22,16 +31,19 @@ with a validly signed timestamp at sequence 3, above the timestamp floor. The sa
 published `delivery.js` under Bun's WebCrypto), each of which publishes one release at a time as
 the origin's `update.json` and fetches it and its blobs from there.
 
-Run it on Linux x86-64 after packing, as `toolchain/README.md` describes:
+Run it on Linux x86-64 or arm64 macOS after packing, as `toolchain/README.md` describes:
 `python3 toolchain/tests/publish_test.py target/debug CleanMachine`.
 """
 import base64
+import ctypes
 import hashlib
 import json
 import os
 import re
 from pathlib import Path
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -41,9 +53,10 @@ import unittest
 
 from https_test import hosted
 from prebuilt_test import (
-    CHECKOUT, HAS_STRACE, PACK, SignedOrigin, assert_execs, clean_build, clean_env, timed,
+    CHECKOUT, HAS_STRACE, IS_MACOS, PACK, SignedOrigin, assert_execs, clean_build, clean_env,
+    mac_sandbox_canaries, mac_sandbox_ignore, mac_sandbox_profile, timed,
 )
-from publish_test import BINS, FIXTURE_CRYPTO, command, passed, sha, write
+from publish_test import BINS, FIXTURE_CRYPTO, command, passed, sha, snapshot, write
 
 APPS = ("notes", "shop")
 # Each app's update changes, in `app.contract`, text its first page's scripts render: the anchor,
@@ -56,6 +69,11 @@ EDITS = {
 # What a booted first page shows in every release of the app.
 MARKERS = {"notes": 'data-testid="list"', "shop": "Alder &amp; Spindle"}
 COMPILERS = ("cargo", "rustc", "rustup", "rustdoc", "cc", "gcc", "clang", "ld")
+# What a macOS PATH sentinel exits with and prefixes on stderr. `/bin/sh` runs each sentinel, and
+# re-executes `/bin/bash`.
+SENTINEL_EXIT = 99
+SENTINEL_TAG = "EXACT_CLEAN_SENTINEL:"
+SHELLS = ("/bin/sh", "/bin/bash")
 # One Bun signs every release, runs the web leg and, through `prebuilt_test`, the trust fixtures.
 BUN = shutil.which("bun")
 
@@ -79,14 +97,83 @@ def assert_fetched_nothing(label, stderr):
     assert counters and sum(counters) == 0, f"{label}: fetched_bytes {counters}: {stderr}"
 
 
-def traced_run(label, argv, root, env):
-    """Runs a clean-machine command under `strace` and refuses any compiler or Rust tool it executes."""
-    log = root / "strace-exec"
-    result = timed(label, ["/usr/bin/strace", "-f", "-qq", "-o", log, "-e", "trace=execve,execveat", *argv],
-                   cwd=root, env=env)
-    tried = compiler_execs(log.read_text().splitlines())
-    assert not tried, f"{label} tried to execute {sorted(set(tried))}"
+def sentinel_env(root, sentinels, env):
+    """macOS: `env` under an empty HOME of its own, with `sentinels` (a read-only directory outside
+    `root`) first on PATH holding one sentinel per compiler and Rust tool. A sentinel writes its
+    tagged command line to stderr (the parent pipe) and exits 99; because fork is denied, a
+    sandboxed command cannot run a sentinel in a child and swallow its stderr."""
+    home = root / "home"
+    home.mkdir()
+    for name in COMPILERS:
+        script = sentinels / name
+        script.write_text(f"#!/bin/sh\nprintf '{SENTINEL_TAG}%s\\n' \"$0 $*\" >&2\nexit {SENTINEL_EXIT}\n")
+        script.chmod(0o555)
+    sentinels.chmod(0o555)
+    assert not {"CARGO_HOME", "RUSTUP_HOME"} & env.keys(), sorted(env)
+    env = dict(env, PATH=f"{sentinels}:{env['PATH']}", HOME=str(home))
+    for name in COMPILERS:
+        found = shutil.which(name, path=env["PATH"])
+        assert found == str(sentinels / name), f"{name} resolves to {found}, not its sentinel"
+    return env
+
+
+def mac_python_executable():
+    """The real Mach-O binary of this Python process (bypassing Xcode's trampoline wrapper)."""
+    libc = ctypes.CDLL(None)
+    buf = ctypes.create_string_buffer(4096)
+    size = ctypes.c_uint32(len(buf))
+    assert libc._NSGetExecutablePath(buf, ctypes.byref(size)) == 0
+    return str(Path(buf.value.decode()).resolve())
+
+
+def mac_execs(sentinels, *programs):
+    """The execs a macOS clean command may make: `programs`, the read-only sentinels and shells."""
+    return (*programs, *SHELLS, *(sentinels / name for name in COMPILERS))
+
+
+def assert_confined(label, result):
+    """macOS: no sentinel ran and the sandbox did not end the command."""
+    tried = [line[len(SENTINEL_TAG):] for line in result.stderr.splitlines()
+             if line.startswith(SENTINEL_TAG)]
+    assert not tried, f"{label} tried to execute {tried}"
+    assert result.returncode != SENTINEL_EXIT, f"{label} exited with sentinel status {SENTINEL_EXIT}"
+    assert result.returncode != -signal.SIGKILL, (
+        f"{label} was ended by the sandbox: it forked, spawned or executed an unlisted program, "
+        f"or read the checkout (stderr={result.stderr!r})")
+
+
+def clean_run(c, label, argv, env, *, allow_archive_links=False, extra_execs=()):
+    """Runs a clean-machine command and refuses any compiler or Rust tool it executes: under
+    `strace` on Linux, and on macOS in the sandbox `assert_confined` reads. Only `update` passes
+    `allow_archive_links=True` so its hard link from `.update-*.stage` into `cache` succeeds."""
+    if not IS_MACOS:
+        log = c.root / "strace-exec"
+        result = timed(label, ["/usr/bin/strace", "-f", "-qq", "-o", log, "-e", "trace=execve,execveat", *argv],
+                       cwd=c.root, env=env)
+        tried = compiler_execs(log.read_text().splitlines())
+        assert not tried, f"{label} tried to execute {sorted(set(tried))}"
+        return result
+    archives = ([row["hash"] for row in [c.o.record, *c.o.record["parts"].values()]]
+                if allow_archive_links else ())
+    prefix = mac_sandbox_profile(c.root, mac_execs(c.sentinels, c.o.release, c.core, *extra_execs),
+                                 deny_fork=True, archive_links=archives,
+                                 read_only_dirs=(c.sentinels,))
+    result = timed(label, [*prefix, *argv], cwd=c.root, env=env)
+    assert_confined(label, result)
     return result
+
+
+def confined_build(c, label, launcher, app, out, *, env=None, extra_execs=()):
+    """Runs one clean build under the real policy used by both Notes/Shop builds and W1 seeds."""
+    use_env = c.env if env is None else env
+    if not IS_MACOS:
+        return clean_build(c.root, launcher, use_env, app, c.url, c.root / "cache", out, trace=True)
+    result, trace = clean_build(
+        c.root, launcher, use_env, app, c.url, c.root / "cache", out, trace=True,
+        allow_execs=mac_execs(c.sentinels, launcher, c.o.release, c.core, *extra_execs),
+        deny_fork=True, read_only_dirs=(c.sentinels,),
+    )
+    return result, trace
 
 
 def files(root):
@@ -197,41 +284,54 @@ class Signer:
 
 class CleanMachine(unittest.TestCase):
     def test_notes_and_shop_build_and_deliver_without_rust(self):
-        if not HAS_STRACE:
+        if not HAS_STRACE and not IS_MACOS:
             if sys.platform.startswith("linux"):
                 self.fail("install strace: on Linux the clean-machine acceptance traces every command with it")
-            raise unittest.SkipTest("the clean-machine acceptance traces each command with Linux strace")
+            raise unittest.SkipTest("the clean-machine acceptance runs on Linux under strace and on macOS")
         assert PACK, "set EXACT_TOOLCHAIN_TEST_PACK to a pack of the current committed revision"
         assert os.environ.get("EXACT_TOOLCHAIN_TEST_SIGNING_KEY"), "use the fixture signing key pinned by the pack"
         assert BUN, "put Bun on PATH"
         print(f"bun {passed(command(BUN, '--version')).strip()} at {BUN}")
         reference_cli = BINS / "exact"
         assert reference_cli.is_file(), "build the reference CLI: cargo build --locked -p exact-cli --bins"
-        with tempfile.TemporaryDirectory(prefix="exact-clean-machine-") as folder:
+        with tempfile.TemporaryDirectory(prefix="exact-clean-machine-") as folder, \
+                tempfile.TemporaryDirectory(prefix="exact-clean-sentinels-") as sentinel_folder:
             root = Path(folder).resolve()
-            o = SignedOrigin(root, Path(PACK).resolve())
-            core = root / "cache" / o.record["hash"] / "bin/exact"
-            env = clean_env(root)
-            delivery_origin = root / "delivery-origin"
-            delivery_origin.mkdir()
-            with hosted(o.s, tls=True) as toolchain, \
-                    hosted(SimpleNamespace(origin=delivery_origin, env={}), tls=False) as server:
-                tls_env = dict(env, SSL_CERT_FILE=str(root / "tls-ca.pem"))
-                c = SimpleNamespace(root=root, o=o, env=tls_env, url=toolchain.url, toolchain=toolchain,
-                                    core=core, reference_cli=reference_cli, signer=Signer(root),
-                                    now=int(time.time()), delivery_url=server.url)
-                vectors = {"commit": o.record["commit"], "now": c.now, "apps": {}}
-                for index, name in enumerate(APPS):
-                    vectors["apps"][name] = self.app(c, name, cold=index == 0)
-                self.seeded_compiler_exec(c)
-                self.android(c)
-                clean_env(root)
-                print("clean environment at the end: no rustc, cargo or rustup on PATH, "
-                      "and no .cargo or .rustup in HOME")
-                path = root / "vectors.json"
-                write(path, vectors)
-                self.host_leg(path, server)
-                self.web_leg(path, server)
+            sentinels = Path(sentinel_folder).resolve()
+            try:
+                o = SignedOrigin(root, Path(PACK).resolve())
+                core = root / "cache" / o.record["hash"] / "bin/exact"
+                env = clean_env(root)
+                if IS_MACOS:
+                    env = sentinel_env(root, sentinels, env)
+                    mac_sandbox_canaries(root, env)
+                delivery_origin = root / "delivery-origin"
+                delivery_origin.mkdir()
+                with hosted(o.s, tls=True) as toolchain, \
+                        hosted(SimpleNamespace(origin=delivery_origin, env={}), tls=False) as server:
+                    tls_env = dict(env, SSL_CERT_FILE=str(root / "tls-ca.pem"))
+                    c = SimpleNamespace(root=root, sentinels=sentinels, o=o, env=tls_env,
+                                        url=toolchain.url, toolchain=toolchain, core=core,
+                                        reference_cli=reference_cli, signer=Signer(root),
+                                        now=int(time.time()), delivery_url=server.url)
+                    vectors = {"commit": o.record["commit"], "now": c.now, "apps": {}}
+                    for index, name in enumerate(APPS):
+                        vectors["apps"][name] = self.app(c, name, cold=index == 0)
+                    self.seeded_compiler_exec(c)
+                    self.host_matrix(c)
+                    clean_env(root)
+                    assert not any((Path(env["HOME"]) / name).exists() for name in (".cargo", ".rustup"))
+                    print("clean environment at the end: no rustc, cargo or rustup on PATH, "
+                          "and no .cargo or .rustup in HOME")
+                    path = root / "vectors.json"
+                    write(path, vectors)
+                    self.host_leg(path, server)
+                    self.web_leg(path, server)
+            finally:
+                if IS_MACOS and sentinels.exists():
+                    sentinels.chmod(0o755)
+                    for item in sentinels.iterdir():
+                        item.chmod(0o755)
 
     def install(self, c, name, app, cold):
         """Installs the pinned pack over HTTPS: an `update` and a `--verify` from the loopback
@@ -239,16 +339,17 @@ class CleanMachine(unittest.TestCase):
         record, cache, toolchain = c.o.record, c.root / "cache", c.toolchain
         if cold:
             untrusted = {key: value for key, value in c.env.items() if key != "SSL_CERT_FILE"}
-            refused = traced_run(f"{name}: bootstrap update without the fixture CA",
-                                 [c.o.release, app, c.url, cache, "--", "update"], c.root, untrusted)
+            refused = clean_run(c, f"{name}: bootstrap update without the fixture CA",
+                                [c.o.release, app, c.url, cache, "--", "update"], untrusted)
             said = refused.stdout + refused.stderr
             assert refused.returncode != 0 and "toolchain.origin-tls" in said, said
             assert not cache.exists(), "a refused install wrote the cache"
         toolchain.requests.clear()
-        passed(traced_run(f"{name}: bootstrap update over HTTPS",
-                          [c.o.release, app, c.url, cache, "--", "update"], c.root, c.env))
-        passed(traced_run(f"{name}: bootstrap --verify over HTTPS",
-                          [c.o.release, app, c.url, cache, "--verify", "--", "version"], c.root, c.env))
+        passed(clean_run(c, f"{name}: bootstrap update over HTTPS",
+                         [c.o.release, app, c.url, cache, "--", "update"], c.env,
+                         allow_archive_links=True))
+        passed(clean_run(c, f"{name}: bootstrap --verify over HTTPS",
+                         [c.o.release, app, c.url, cache, "--verify", "--", "version"], c.env))
         archives = [f"/stream/{row['hash']}.tar.gz" for row in [record, *record["parts"].values()]]
         fetched = toolchain.requests
         assert "/stream/head.json" in fetched and "/stream/trust/targets.txt" in fetched, fetched
@@ -256,19 +357,21 @@ class CleanMachine(unittest.TestCase):
         if cold:
             assert f"/stream/commits/{record['commit']}.json" in fetched, fetched
             assert sorted(path for path in fetched if path.endswith(".tar.gz")) == sorted(archives), fetched
-            for row in [record, *record["parts"].values()]:
-                assert (cache / row["hash"] / ".complete.json").is_file(), row["hash"]
-                archive = f"{row['hash']}.tar.gz"
-                assert (cache / archive).read_bytes() == (c.o.s.origin / archive).read_bytes(), archive
         else:
             assert set(path for path in fetched if path.endswith(".tar.gz")) <= set(archives), fetched
+        for row in [record, *record["parts"].values()]:
+            assert (cache / row["hash"] / ".complete.json").is_file(), row["hash"]
+            archive = f"{row['hash']}.tar.gz"
+            cached = cache / archive
+            assert cached.read_bytes() == (c.o.s.origin / archive).read_bytes(), archive
+            assert (cached.stat().st_mode & 0o111) == 0, f"{archive} has execute bits"
         print(f"{name}: installed over HTTPS from {c.url}: {len(fetched)} requests, "
               f"{len([p for p in fetched if p.endswith('.tar.gz')])} archives")
 
     def check(self, c, app):
         """`exact check` runs the Contract compiler through lowering on the app's `app.contract`."""
-        result = traced_run(f"{app.name}: exact check", [c.o.release, app, c.url, c.root / "cache", "--",
-                                                         "check", app / "app.contract", "--json"], c.root, c.env)
+        result = clean_run(c, f"{app.name}: exact check", [c.o.release, app, c.url, c.root / "cache", "--",
+                                                           "check", app / "app.contract", "--json"], c.env)
         report = json.loads(passed(result))
         refusals = [f for f in report["findings"] if f["severity"] != "warning"]
         assert report["verdict"] == "pass" and report["result"]["ok"] and not refusals, report
@@ -292,21 +395,26 @@ class CleanMachine(unittest.TestCase):
             config = app / "app.json"
             write(config, dict(json.loads(config.read_bytes()), toolchain=pin))
             write(app / "delivery.json", bootstrap)
+            if IS_MACOS:
+                mac_sandbox_ignore(app)
             return app
 
         def build(app, out):
-            result, trace = clean_build(root, release, c.env, app, c.url, cache, out, trace=True)
+            result, trace = confined_build(c, f"{name}: build {out.name}", release, app, out)
+            if IS_MACOS:
+                assert_confined(f"{name}: build {out.name}", result)
             report = json.loads(passed(result))
             refusals = [f for f in report["findings"] if f["severity"] != "warning"]
             assert report["exit_code"] == 0 and not refusals, refusals
             warnings.update(f["id"] for f in report["findings"])
-            assert_rust_free(trace, release, c.core)
+            if not IS_MACOS:
+                assert_rust_free(trace, release, c.core)
             assert_fetched_nothing(f"{name}: build {out.name}", result.stderr)
             return out
 
         warnings = set()
         embedded = copy("v1")
-        passed(traced_run(f"{name}: bootstrap trust-root", [release, "trust-root", embedded, o.root1], root, c.env))
+        passed(clean_run(c, f"{name}: bootstrap trust-root", [release, "trust-root", embedded, o.root1], c.env))
         self.install(c, name, embedded, cold)
         updated = copy("v2")
         anchor, replacement, shown = EDITS[name]
@@ -314,7 +422,7 @@ class CleanMachine(unittest.TestCase):
         assert text.count(anchor) == 1, f"{name}: the edit's anchor must occur once in app.contract: {anchor!r}"
         (updated / "app.contract").write_text(text.replace(anchor, replacement))
         checks = {label: self.check(c, app) for label, app in (("v1", embedded), ("v2", updated))}
-        print(f"{name}: exact check under strace: {checks}")
+        print(f"{name}: exact check, {'confined' if IS_MACOS else 'under strace'}: {checks}")
 
         site, again, site2 = (build(app, root / f"{name}-{out}") for app, out in (
             (embedded, "site"), (embedded, "site-again"), (updated, "site-v2")))
@@ -378,35 +486,153 @@ class CleanMachine(unittest.TestCase):
         """W1: a launcher that shells out to Cargo and rustc before the real build is refused. It
         runs under a HOME of its own, as a Rust tool it reaches writes its state there."""
         cargo = shutil.which("cargo") or "/usr/bin/cargo"
+        if IS_MACOS:
+            return self.mac_seeds(c, cargo)
         launcher = c.root / "seeded-launcher"
-        launcher.write_text(f"#!/bin/sh\ncargo --version\nrustc --version\n{cargo} --version\n"
-                            f'exec {c.o.release} "$@"\n')
+        launcher.write_text(f"#!/bin/sh\ncargo --version\nrustc --version\n"
+                            f"{shlex.quote(cargo)} --version\n"
+                            f'exec {shlex.quote(str(c.o.release))} "$@"\n')
         launcher.chmod(0o755)
         home = c.root / "seeded-home"
         home.mkdir()
-        result, trace = clean_build(c.root, launcher, dict(c.env, HOME=str(home)), c.root / "notes-v1", c.url,
-                                    c.root / "cache", c.root / "seeded-site", trace=True)
+        result, trace = confined_build(c, "seed compiler", launcher, c.root / "notes-v1",
+                                       c.root / "seeded-site", env=dict(c.env, HOME=str(home)))
         with self.assertRaisesRegex(AssertionError, "tried to execute .*cargo"):
             assert_rust_free(trace, launcher, c.o.release, c.core)
         print(f"seed: a launcher that executes Cargo and rustc is refused ({sorted(set(compiler_execs(trace)))})")
 
-    def android(self, c):
-        """What the prebuilt CLI can say about Android here: readiness, and the host-matrix check's
-        refusal without an SDK. Neither compiles a plan; packaging an APK is not in the pack."""
+    def mac_seeds(self, c, cargo):
+        """W1 on macOS: every seed runs through `confined_build` or `clean_run` (the exact policy
+        selection real commands use, with no seed-only `deny_fork`), distinguishing fork denial,
+        `posix_spawn` denial, read-only PATH sentinel refusal, absolute/relative unlisted exec
+        denial, and `clean_run` policy refusal. A control launcher builds Notes byte for byte."""
+        quoted_release = shlex.quote(str(c.o.release))
+        python = mac_python_executable()
+        sentinel_cargo = str(c.sentinels / "cargo")
+        spawn_script = c.root / "seeded-posix-spawn.py"
+        spawn_script.write_text(
+            "import os, sys\n"
+            "sys.stderr.write('SEED_BEFORE_SPAWN\\n'); sys.stderr.flush()\n"
+            f"pid = os.posix_spawn({sentinel_cargo!r}, [{sentinel_cargo!r}, '--version'], os.environ)\n"
+            "os.waitpid(pid, 0)\n"
+            "sys.stderr.write('SEED_AFTER_SPAWN\\n'); sys.stderr.flush()\n"
+            f"os.execv({str(c.o.release)!r}, [{str(c.o.release)!r}, *sys.argv[1:]])\n"
+        )
+        expected_sentinel = f"{c.sentinels / 'cargo'} --version"
+        seeds = (
+            ("control", f'exec {quoted_release} "$@"\n', (), None, None, None),
+            ("fork in child",
+             f"printf 'SEED_BEFORE_FORK\\n' >&2\ncargo --version\n"
+             f"printf 'SEED_AFTER_FORK\\n' >&2\nexec {quoted_release} \"$@\"\n",
+             (), "ended by the sandbox", "SEED_BEFORE_FORK", ("SEED_AFTER_FORK", SENTINEL_TAG)),
+            ("posix_spawn in child",
+             f'exec {shlex.quote(python)} {shlex.quote(str(spawn_script))} "$@"\n',
+             (python,), "ended by the sandbox", "SEED_BEFORE_SPAWN", ("SEED_AFTER_SPAWN", SENTINEL_TAG)),
+            ("cargo through PATH, in place",
+             f'exec cargo --version\n',
+             (), re.escape(f"tried to execute [{expected_sentinel!r}]"), SENTINEL_TAG, ()),
+            ("/usr/bin/clang by absolute path, in place",
+             f"printf 'SEED_BEFORE_ABS\\n' >&2\nexec /usr/bin/clang --version\n",
+             (), "ended by the sandbox", "SEED_BEFORE_ABS", ("Apple clang", "clang version")),
+            ("./clang by relative path, in place",
+             f"cd /usr/bin && printf 'SEED_BEFORE_REL\\n' >&2 && exec ./clang --version\n",
+             (), "ended by the sandbox", "SEED_BEFORE_REL", ("Apple clang", "clang version")),
+        )
+        for index, (label, body, extra_execs, refusal, before_mark, forbidden) in enumerate(seeds):
+            launcher = c.root / f"seeded-launcher-{index}"
+            launcher.write_text(f"#!/bin/sh\n{body}")
+            launcher.chmod(0o755)
+            out = c.root / f"seeded-site-{index}"
+            result, _ = confined_build(c, f"seed {label}", launcher, c.root / "notes-v1", out,
+                                       extra_execs=extra_execs)
+            if refusal is None:
+                assert_confined(f"seed {label}", result)
+                passed(result)
+                assert_fetched_nothing(f"seed {label}", result.stderr)
+                assert not differing(c.root / "notes-site", out), differing(c.root / "notes-site", out)
+                print(f"seed {label}: a launcher that runs nothing else is admitted and builds notes' site")
+                continue
+            with self.assertRaisesRegex(AssertionError, refusal) as refused:
+                assert_confined(f"seed {label}", result)
+            combined = result.stdout + result.stderr
+            assert before_mark in combined, f"seed {label}: missing marker {before_mark!r}: {combined!r}"
+            for mark in forbidden:
+                assert mark not in combined, f"seed {label}: forbidden marker {mark!r} seen: {combined!r}"
+            assert not out.exists(), f"seed {label}: a refused launcher built {out}"
+            print(f"seed {label}: refused (exit {result.returncode}): {refused.exception}")
+        # Also verify `clean_run` itself enforces confinement (not just `confined_build`).
+        run_seed = c.root / "seeded-clean-run"
+        run_seed.write_text("#!/bin/sh\nprintf 'SEED_RUN_EXEC\\n' >&2\nexec /usr/bin/clang --version\n")
+        run_seed.chmod(0o755)
+        with self.assertRaisesRegex(AssertionError, r"ended by the sandbox.*SEED_RUN_EXEC") as refused:
+            clean_run(c, "seed clean_run", [run_seed], c.env, extra_execs=(run_seed,))
+        assert "Apple clang" not in str(refused.exception), str(refused.exception)
+        print(f"seed clean_run: refused: {refused.exception}")
+
+    def host_matrix(self, c):
+        """What the prebuilt CLI can say about native targets here: readiness, and the host-matrix
+        checks of `build android` and `build ios`. None compiles a plan; packaging an APK or an iOS
+        app is not in the pack. Readiness reads the host: an Android SDK under ANDROID_HOME,
+        ANDROID_SDK_ROOT or HOME, which the clean environment has not, and on macOS
+        `/Applications/Xcode.app`."""
         cache = c.root / "cache"
-        setup = traced_run("setup --check", [c.o.release, c.root / "notes-v1", c.url, cache, "--",
-                                             "setup", "--check", "--json"], c.root, c.env)
-        targets = json.loads(passed(setup))["result"]["targets"]
-        assert targets["web"]["ready"], targets
-        assert not targets["android"]["ready"] and "ANDROID_HOME" in targets["android"]["remedy"], targets
+        setup = clean_run(c, "setup --check", [c.o.release, c.root / "notes-v1", c.url, cache, "--",
+                                               "setup", "--check", "--json"], c.env)
+        report = json.loads(passed(setup))["result"]
+        targets = report["targets"]
+        assert targets["web"] == {"ready": True, "mode": "local-no-platform-sdk", "remedy": None}, targets
+        android = targets["android"]
+        assert android["ready"] is False and android["mode"] is None and "ANDROID_HOME" in (android["remedy"] or ""), (
+            android)
         for name in APPS:
-            built = traced_run(f"{name}: build android", [c.o.release, c.root / f"{name}-v1", c.url, cache,
-                                                          "--", "build", "android", "--json"], c.root, c.env)
+            built = clean_run(c, f"{name}: build android", [c.o.release, c.root / f"{name}-v1", c.url, cache,
+                                                            "--", "build", "android", "--json"], c.env)
             envelope = json.loads(built.stdout)
             assert built.returncode != 0 and envelope["verdict"] != "pass", envelope
             assert "ANDROID_HOME" in json.dumps(envelope["findings"]), envelope
         print("android: setup reports no SDK; the `build android` host-matrix check refuses naming "
               "ANDROID_HOME for notes and shop")
+        self.ios(c, report)
+
+    def ios(self, c, report):
+        """On macOS, iOS is ready exactly when `/Applications/Xcode.app` exists, and `build ios`
+        then reports `local-xcode` without writing to the app; without Xcode both refuse naming
+        Xcode. On Linux, iOS requires a remote prebuilt host (`setup.remote-ios-required`)."""
+        ios = report["targets"]["ios"]
+        if IS_MACOS:
+            xcode = Path("/Applications/Xcode.app").exists()
+            assert report["host"] == "aarch64-apple-darwin", report
+            if xcode:
+                assert ios == {"ready": True, "mode": "local-xcode", "remedy": None}, ios
+            else:
+                assert ios["ready"] is False and ios["mode"] is None and "Xcode" in (ios["remedy"] or ""), ios
+        else:
+            xcode = False
+            assert report["host"] == "x86_64-unknown-linux-gnu", report
+            assert (ios["ready"] is False and ios["mode"] is None
+                    and "remote" in (ios["remedy"] or "").lower()), ios
+        for name in APPS:
+            app = c.root / f"{name}-v1"
+            before = snapshot(app)
+            built = clean_run(c, f"{name}: build ios", [c.o.release, app, c.url, c.root / "cache", "--",
+                                                        "build", "ios", "--json"], c.env)
+            envelope = json.loads(built.stdout)
+            if IS_MACOS and xcode:
+                result = json.loads(passed(built))["result"]
+                assert envelope["verdict"] == "pass", envelope
+                assert (result["target"], result["build_mode"]) == ("ios", "local-xcode"), result
+            else:
+                assert built.returncode != 0 and envelope["verdict"] != "pass", envelope
+                needle = "Xcode" if IS_MACOS else "remote prebuilt host"
+                assert needle in json.dumps(envelope["findings"]), envelope
+            assert snapshot(app) == before, f"{name}: build ios wrote to the app"
+        if IS_MACOS:
+            print(f"ios: Xcode.app {'present' if xcode else 'absent'}; setup reports {ios}; `build ios` "
+                  f"{'plans local-xcode' if xcode else 'refuses naming Xcode'} for notes and shop, "
+                  "running no Xcode tool")
+        else:
+            print(f"ios: setup reports {ios}; `build ios` refuses naming remote prebuilt host "
+                  "for notes and shop")
 
     def assert_served(self, label, fetched):
         for name in APPS:
