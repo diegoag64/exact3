@@ -465,6 +465,7 @@ impl L1Reducer for MediaReducer {
                 } else {
                     next.session["recording"] = json!(true);
                     next.session["startedAtMs"] = json!(env.now_ms);
+                    next.session["recordedBoxes"] = Json::Null;
                     Ok(Json::Null)
                 };
                 (
@@ -484,6 +485,11 @@ impl L1Reducer for MediaReducer {
                     let started = next.session["startedAtMs"].as_u64().unwrap_or(env.now_ms);
                     let duration = env.now_ms.saturating_sub(started);
                     next.session["recording"] = json!(false);
+                    // Fragmented framing is a `moof` box among the recorded file's top-level
+                    // boxes, as every target's adapter reads them.
+                    let fragmented = next.session["recordedBoxes"]
+                        .as_array()
+                        .is_some_and(|boxes| boxes.iter().any(|b| b == "moof"));
                     match env.target {
                         Target::Web => {
                             if duration > crate::native::MAX_RECORDING_DURATION_MS {
@@ -491,17 +497,13 @@ impl L1Reducer for MediaReducer {
                             } else {
                                 Ok(json!({
                                     "durationMs": duration,
-                                    "fragmentedMp4": true,
+                                    "fragmentedMp4": fragmented,
                                 }))
                             }
                         }
-                        Target::Android => Ok(json!({
-                            "durationMs": duration.min(crate::native::MAX_RECORDING_DURATION_MS),
-                            "fragmentedMp4": false,
-                        })),
                         _ => Ok(json!({
                             "durationMs": duration.min(crate::native::MAX_RECORDING_DURATION_MS),
-                            "fragmentedMp4": true,
+                            "fragmentedMp4": fragmented,
                         })),
                     }
                 } else {
@@ -526,6 +528,12 @@ impl L1Reducer for MediaReducer {
                     result: Ok(json!("doc:/1/photo.jpg")),
                 }],
             ),
+            // The top-level box types of the file the platform recorder wrote, observed as the
+            // recording stops.
+            ReducerInput::Stimulus { kind, payload } if kind == "recordedBoxes" => {
+                next.session["recordedBoxes"] = payload["boxes"].clone();
+                (next, vec![])
+            }
             ReducerInput::Stimulus { kind, payload } if kind == "configurePcmRing" => {
                 if let Some(cap) = payload.get("capacity").and_then(|v| v.as_u64()) {
                     next.session["pcmCapacity"] = json!(cap.max(1));

@@ -539,6 +539,7 @@ pub fn schema() -> ModuleSchema {
                     "InvalidTrigger".into(),
                     "InvalidChannel".into(),
                     "PermissionDenied".into(),
+                    "Unavailable".into(),
                 ],
                 resources: vec![],
                 coordinators: vec!["user-notification-center".into()],

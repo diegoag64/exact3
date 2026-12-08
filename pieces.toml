@@ -1054,6 +1054,7 @@ grow = [
   [4126, "Add the Beta Slice 2 background, notifications, photos and webview packages beside Slice 1's: native hosts, Swift adapters, Web providers and Android manifest fragments."],
   [390, "Add LLP 1020/1210.000 Tier 2b artifact jail module and seeded tests in modules/packages/webview."],
   [386, "Generate each slice's exact reachable enums and shapes, deduplicated multi-slice Kotlin/Swift package builds with normalized name-collision refusals and read-only Kotlin callback budgets, @exact/media stopAudioRecording through ModuleDoor, and five Android slice refusals (LLP 1172.008 E3, E7, P9)."],
+  [271, "Fix the Beta adapters caught by iOS Simulator and real-browser qualification: media activation-to-destroy fence and process/injectable audio-session coordinator, fragmentedMp4 read from recorded moof boxes on iOS, Web, and the media reducer, iOS notifications destroy fence, Web notifications unavailable-API refusal and revoked repeating-reminder cleanup, iOS webview deletePartition declared refusal, non-in-use cause preservation, and second-mount refusal, iOS Google and Web Apple sign-in destroy races, and iOS IPv6 loopback auth URLs (LLP 1172.008 §6)."],
 ]
 
 [[piece]]

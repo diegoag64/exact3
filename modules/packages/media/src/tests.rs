@@ -709,7 +709,7 @@ fn stop_audio_recording_returns_the_recording_output_and_refuses_when_idle() {
         reply,
         [ReducerEffect::Reply {
             request_id: 1_250,
-            result: Ok(json!({ "durationMs": 250, "fragmentedMp4": true })),
+            result: Ok(json!({ "durationMs": 250, "fragmentedMp4": false })),
         }]
     );
     assert_eq!(stopped.session["recording"], json!(false));
@@ -717,6 +717,45 @@ fn stop_audio_recording_returns_the_recording_output_and_refuses_when_idle() {
     assert!(
         matches!(&again[..], [ReducerEffect::Reply { result: Err(e), .. }] if e == "NotRecording")
     );
+}
+
+/// `fragmentedMp4` is read from the top-level boxes of the file the recorder wrote: a `moof`
+/// box is fragmented framing; one `moov` and no `moof`, WebM, or no file observed is not.
+#[test]
+fn fragmented_mp4_is_read_from_the_recorded_boxes() {
+    let fragmented = |boxes: Option<&[&str]>| {
+        let (mut state, _) = reply_at(&MediaReducer.initial_state(), "startAudioRecording", 0);
+        if let Some(boxes) = boxes {
+            let env = StepEnv {
+                now_ms: 10,
+                target: Target::Web,
+                provider: "default".into(),
+                grants: BTreeSet::new(),
+                binding: exact_module_door::Binding::Double,
+            };
+            let wrote = ReducerInput::Stimulus {
+                kind: "recordedBoxes".into(),
+                payload: json!({ "boxes": boxes }),
+            };
+            state = MediaReducer.step(&state, &wrote, &env).0;
+        }
+        let (stopped, reply) = reply_at(&state, "stopAudioRecording", 20);
+        let [ReducerEffect::Reply {
+            result: Ok(out), ..
+        }] = &reply[..]
+        else {
+            panic!("{reply:?}");
+        };
+        // The next recording starts with no framing observed.
+        let (next, _) = reply_at(&stopped, "startAudioRecording", 30);
+        assert!(next.session["recordedBoxes"].is_null());
+        out["fragmentedMp4"].as_bool().unwrap()
+    };
+    assert!(!fragmented(None));
+    assert!(!fragmented(Some(&["ftyp", "moov", "mdat"])));
+    assert!(!fragmented(Some(&["ftyp", "mdat", "moov"])));
+    assert!(!fragmented(Some(&[])));
+    assert!(fragmented(Some(&["ftyp", "moov", "moof", "mdat"])));
 }
 
 /// The audio slice reaches `RecordingOutput` through `stopAudioRecording`; the camera

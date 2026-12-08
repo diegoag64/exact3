@@ -443,9 +443,10 @@ fn ios_partition_index_is_per_key_and_recorded_on_persistent_mount() {
     assert_eq!(partition_index_is_per_key(&[embed, partitioned]), Ok(()));
     assert_eq!(persistent_mount_records(embed), Ok(()));
     let removed = partitioned
-        .find("try await WKWebsiteDataStore.remove(forIdentifier: uuid)")
+        .find("try await Self.removeStore(uuid: uuid)")
         .unwrap();
     assert!(partitioned[removed..].contains("index.remove(args.partitionId)"));
+    assert!(partitioned.contains("try await WKWebsiteDataStore.remove(forIdentifier: uuid)"));
     assert!(partitioned.contains("return index.list().map"));
 
     // Seeded: the one-array index and a persistent mount that records nothing.
