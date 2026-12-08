@@ -107,6 +107,7 @@ grow = [
   [370, "Add Rust-parity Web SDUI decoder validation, KPI/control labels, flex visibility, in-place chart updates, atomic cell-graph rollback, fail-closed verifyServerAction, BigInt epoch-fenced push stall/backoff, streaming 128 KiB widget reads, and UTF-8 emit_module_js fix within Brotli ceilings (LLP 1222.001-1222.002)."],
   [9, "Fix Web SDUI control sink preservation, remount kind-swap rebuild, hidden island fallback subtree skipping, scalar numeric formatting parity, zero-seq header emission, header-stall watchdog arming, and atomic cold-sync delta pre-validation (LLP 1222.001-1222.002)."],
   [58, "Stage and pre-validate finite X3RS streams atomically at Frame::Done in mountRemoteSurface before mutating DOM or pushEpoch (LLP 1222.001)."],
+  [53, "Retire an unmounted component instance on the web target on the one-key and keyed runtimes and conditionally through the account gate wrappers only when a mount entry exists, with CoreEngine parity checks for `if` and `match` arms and byte pins of unauthenticated, keyed, and authenticated pages without a mount entry (LLP 1191 S4b)."],
 ]
 
 [[piece]]
@@ -264,6 +265,7 @@ grow = [
     [43, "Start a paged app in the development session on the paged writer with the paging-aware reader, and check it in session/src/origin_tests/paged.rs (LLP 1198.001 D1)."],
     [28, "Handle vNext typed AST variants in session/verify/src/symmetry.rs (LLP 1223.001 D1)."],
     [45, "Cut session/src/origin.rs over to CoreEngine-backed Collecting with temporary Provenance/Resolved bridges until Wave 5E-3 (Wave 5E-1c, LLP 1190 C10)."],
+    [33, "Run a component file's own tests standalone with `exact test <file>` within its enclosing app, refusing what it cannot run for its own cause, with its end-to-end checks and refusal seeds (LLP 1191 S4b); 34 lines, one of them in main's unused line."],
 ]
 
 [[piece]]
