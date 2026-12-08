@@ -808,6 +808,7 @@ grow = [
   [2, "Sort held contact keys once in Pending::validate so anchor validation is O((C + A) log (C + A)) instead of quadratic (LLP 1183.008.000 W2)."],
   [406, "LLP 1227 D1/D4: zero-dep AudioPull/MobileAudioStream traits in game/host, pre-allocated zero-alloc AudioRenderNode in game/player, and Plant Life native mobile audio wiring"],
   [1800, "LLP 1228.000/1228.001/1228.004: depth-aware post steps, Effect::TIME, opt-in AgX and AerialPerspective in game/post, shared shadow/cloud-shadow/no_sky hooks in game/3d, time shader assembly in game/render-core, and held frame_metrics in game/native"],
+  [2932, "LLP 1229: canonical Sim::adopt_save classifier, save-first staged Session reload with CoW witness fork, O14 Web/Native dev reload adapters, fixed-path frozen snapshots and keyed Cargo cache, static policy checker, and resident game dev loop"],
 ]
 
 [[piece]]
@@ -895,6 +896,7 @@ grow = [
   [620, "Add per-player gesture leases, CoW-atomic multi-event enqueue, failure-honesty envelopes, and grouped owner actionability (LLP 1214.000)."],
   [459, "Add deterministic timed flick, detent_drag, and longpress gesture verbs and W1 tests (LLP 1215.002)."],
     [530, "LLP 1226.003 D1 reusable run_stdio_jsonl driver, capsule export/replay, verify_held_save, and geometry-backed pick_pixel"],
+    [-8, "LLP 1229: delegate verify_held_save classification to canonical Sim::adopt_save (P11)"],
 ]
 
 [[piece]]

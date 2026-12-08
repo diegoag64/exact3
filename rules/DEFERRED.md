@@ -71,6 +71,10 @@ Without one of the two, a reviewer refuses the change.
 - **Certified `.ibx.ts` native C11 leaves and Rust-to-`.ibx.ts` crate migrations.** First-party Rust
   crates stay pure Rust, and any `.ibx.ts` native leaf proposal waits until after Beta and
   `LLP 1208` S2 under a consumer-backed Spec (`LLP 1208.000` D1–D3).
+- **Live replacement of app Rust data crates** (`LLP 1029.000`, superseded by `LLP 1229`). Ordinary
+  app iteration uses Contract and TypeScript (`ibex3`); optional custom app Rust crates iterate via
+  hostless `cargo test` and incremental rebuilds, and in-process native `dylib` patching is not
+  built. Whole-instance save-carrying reload for Rust games remains on the game track (`LLP 1183.009`, `LLP 1229`).
 
 ## Authoring and verification
 
