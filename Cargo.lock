@@ -801,12 +801,12 @@ dependencies = [
  "exact-core-link",
  "exact-core-plan",
  "exact-engine-api",
- "exact-kernel",
  "exact-loader",
  "exact-motion",
  "exact-plan",
  "exact-route",
  "exact-scene",
+ "exact-schema",
  "exact-svg-parse",
  "serde_json",
 ]
@@ -925,10 +925,10 @@ dependencies = [
  "exact-apple-session",
  "exact-core-engine",
  "exact-engine-api",
- "exact-kernel",
  "exact-loader",
  "exact-plan",
  "exact-scene",
+ "exact-schema",
  "exact-session-host",
  "exact-style",
  "exact-style-api",
@@ -1087,6 +1087,7 @@ dependencies = [
  "exact-runner",
  "exact-scene",
  "exact-scene-images",
+ "exact-schema",
  "exact-session-host",
  "exact-store-file-host",
  "exact-vector",
@@ -1501,6 +1502,7 @@ dependencies = [
  "exact-plan",
  "exact-runner",
  "exact-scene",
+ "exact-schema",
  "libm",
  "serde_json",
 ]
@@ -2072,6 +2074,7 @@ dependencies = [
  "exact-color",
  "exact-motion",
  "exact-num",
+ "exact-schema",
  "exact-stdlib",
  "exact-svg-filter",
  "exact-svg-parse",
@@ -2079,7 +2082,6 @@ dependencies = [
  "icu_properties",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "smol_str",
  "taffy",
 ]
@@ -2698,6 +2700,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-schema"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "exact-sdui-host"
 version = "0.1.0"
 dependencies = [
@@ -2718,9 +2729,9 @@ dependencies = [
  "exact-android-session",
  "exact-core",
  "exact-engine-wire",
- "exact-kernel",
  "exact-markdown",
  "exact-plan",
+ "exact-schema",
  "exact-sdui-host",
  "exact-sdui-wire",
  "exact-static-web",
@@ -2889,7 +2900,6 @@ dependencies = [
  "exact-diag",
  "exact-engine-api",
  "exact-engine-carrier",
- "exact-kernel",
  "exact-module-door",
  "exact-module-doubles",
  "exact-module-schema",
@@ -2897,6 +2907,7 @@ dependencies = [
  "exact-route",
  "exact-runner",
  "exact-scene",
+ "exact-schema",
  "exact-session",
  "exact-session-host",
  "exact-session-verify-api",
