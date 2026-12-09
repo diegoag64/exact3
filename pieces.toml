@@ -839,6 +839,7 @@ grow = [
     [10, "Gate plant-life compute diagnostics WGSL source behind not(exact_baked_shaders) so iOS/Android release builds carry zero @compute markers."],
     [28, "Auto-generate plant-life art into a cleaned-up temp dir in bake_shaders --bake-assets when assets/art is absent on fresh checkouts."],
     [213, "Add compile-time baked-shader gating (shader_baked_or!, Registrar::shader/PRELUDE/time cfg), close 2d/3d/sky/terrain/foliage WGSL leaks, and wire host-only RenderShaderDecl into game/bake (LLP 1233.000 D1)."],
+    [125, "Account for mod/use submodule headers from splitting 9 game/ render hub files strictly below 1,100 lines (LLP 1233.000 D3.1)."],
 ]
 
 [[piece]]
