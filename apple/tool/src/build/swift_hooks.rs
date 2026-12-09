@@ -871,7 +871,37 @@ impl SwiftHooks {
         window_hooks::emit_app_hooks(out, self.window_host, self.in_app_abi);
         out.push_str("extension ScreenController {\n");
         if self.ibex_carrier {
-            out.push_str("  func prepareIbexCarrier() -> AnyObject? { (try? loadBundledPlan()).flatMap { IbexCarrierHost.loadBundled(plan: $0) } }\n");
+            if self.delivery != DeliveryHooks::None {
+                let plan_name = match self.delivery {
+                    DeliveryHooks::Origin | DeliveryHooks::Account => "origin.plan",
+                    DeliveryHooks::View | DeliveryHooks::None => "hello.plan",
+                };
+                let _ = writeln!(
+                    out,
+                    "  func prepareIbexCarrier() -> AnyObject? {{\n\
+                     \x20   if let view = sessions.first, DeliveryHost.attached(to: view) != nil {{\n\
+                     \x20     guard let pair = DeliveryHost.loadPlanAndAsset(attachedTo: view, planName: \"{plan_name}\", assetName: \"app.ibc\") else {{\n\
+                     \x20       return (try? loadBundledPlan()).flatMap {{ IbexCarrierHost.loadBundled(plan: $0) }}\n\
+                     \x20     }}\n\
+                     \x20     let carrier = IbexCarrierHost(plan: pair.plan, ibc: pair.asset)\n\
+                     \x20     if let host = DeliveryHost.attached(to: view) {{\n\
+                     \x20       host.onDemoted = {{ [weak host, weak carrier] _ in\n\
+                     \x20         guard let carrier else {{ return }}\n\
+                     \x20         if let host, let recovered = try? host.openAssets([\"{plan_name}\", \"app.ibc\"]), let p = recovered[\"{plan_name}\"], let b = recovered[\"app.ibc\"] {{\n\
+                     \x20           carrier.reload(plan: p, ibc: b)\n\
+                     \x20         }} else {{\n\
+                     \x20           carrier.close()\n\
+                     \x20         }}\n\
+                     \x20       }}\n\
+                     \x20     }}\n\
+                     \x20     return carrier\n\
+                     \x20   }}\n\
+                     \x20   return (try? loadBundledPlan()).flatMap {{ IbexCarrierHost.loadBundled(plan: $0) }}\n\
+                     \x20 }}"
+                );
+            } else {
+                out.push_str("  func prepareIbexCarrier() -> AnyObject? { (try? loadBundledPlan()).flatMap { IbexCarrierHost.loadBundled(plan: $0) } }\n");
+            }
             out.push_str("  func closeIbexCarrier(_ carrier: AnyObject?) { (carrier as? IbexCarrierHost)?.close() }\n");
         } else {
             out.push_str("  @inline(__always) func prepareIbexCarrier() -> AnyObject? { nil }\n");
@@ -1316,7 +1346,30 @@ mod tests {
         }
         .emit(&mut wired);
         assert!(wired.contains("IbexCarrierHost.loadBundled(plan: $0)"));
+        assert!(!wired.contains("DeliveryHost"));
         assert!(wired.contains("(carrier as? IbexCarrierHost)?.close()"));
+
+        let mut delivered = String::new();
+        SwiftHooks {
+            ibex_carrier: true,
+            delivery: DeliveryHooks::View,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut delivered);
+        assert!(delivered.contains(
+            "DeliveryHost.loadPlanAndAsset(attachedTo: view, planName: \"hello.plan\", assetName: \"app.ibc\")"
+        ));
+        assert!(delivered.contains("host.onDemoted"));
+        assert!(delivered.contains("carrier.reload(plan: p, ibc: b)"));
+
+        let mut origin_delivered = String::new();
+        SwiftHooks {
+            ibex_carrier: true,
+            delivery: DeliveryHooks::Origin,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut origin_delivered);
+        assert!(origin_delivered.contains("planName: \"origin.plan\", assetName: \"app.ibc\""));
     }
 
     #[test]
