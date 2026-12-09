@@ -840,6 +840,7 @@ grow = [
     [28, "Auto-generate plant-life art into a cleaned-up temp dir in bake_shaders --bake-assets when assets/art is absent on fresh checkouts."],
     [213, "Add compile-time baked-shader gating (shader_baked_or!, Registrar::shader/PRELUDE/time cfg), close 2d/3d/sky/terrain/foliage WGSL leaks, and wire host-only RenderShaderDecl into game/bake (LLP 1233.000 D1)."],
     [125, "Account for mod/use submodule headers from splitting 9 game/ render hub files strictly below 1,100 lines (LLP 1233.000 D3.1)."],
+    [153, "Account for mod/use submodule headers from splitting 14 game/ core/store/session/physics/scenario/playtest hub files and HeightfieldError wasm zero-format separation (LLP 1233.000 D3.1, D4.1)."],
 ]
 
 [[piece]]
@@ -919,6 +920,7 @@ grow = [
   [459, "Add deterministic timed flick, detent_drag, and longpress gesture verbs and W1 tests (LLP 1215.002)."],
     [530, "LLP 1226.003 D1 reusable run_stdio_jsonl driver, capsule export/replay, verify_held_save, and geometry-backed pick_pixel"],
     [-8, "LLP 1229: delegate verify_held_save classification to canonical Sim::adopt_save (P11)"],
+    [48, "Account for mod/use submodule headers from splitting game/playtest/src/{session,json}.rs strictly below 1,100 lines (LLP 1233.000 D3.1)."],
 ]
 
 [[piece]]

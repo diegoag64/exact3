@@ -3,7 +3,7 @@
 
 use super::{check_positive, check_segments, push_quad, push_tri, ring_dir};
 use crate::shapes::{Shape, Vertex};
-use exact_game_core::math::{sin_cos, Vec3};
+use exact_game_core::math::{Vec3, sin_cos};
 use std::f32::consts::PI;
 
 fn signed_area_xz(points: &[[f32; 2]]) -> f32 {

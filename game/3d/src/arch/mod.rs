@@ -9,7 +9,7 @@ mod architectural;
 mod organic;
 
 use crate::shapes::{Shape, Vertex};
-use exact_game_core::math::{floor, sin_cos, sqrt, Vec3};
+use exact_game_core::math::{Vec3, floor, sin_cos, sqrt};
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
 
@@ -219,6 +219,145 @@ pub(crate) fn smooth_normals(positions: &[Vec3], dirs: &[Vec3], tris: &[[u32; 3]
         .collect()
 }
 
+#[derive(Clone, Copy, Debug)]
+enum HeightfieldError {
+    BadBoundsOrSegments,
+    BadMinSpan,
+    CountOverflow,
+    OverCap(usize),
+    BadStepSize,
+    OutOfMemory,
+    NonFiniteHeight,
+}
+
+impl HeightfieldError {
+    fn into_string(self) -> String {
+        match self {
+            Self::BadBoundsOrSegments => {
+                "heightfield requires finite min < max and seg_x, seg_z >= 1".into()
+            }
+            Self::BadMinSpan => "heightfield min_span requires a finite non-negative value".into(),
+            Self::CountOverflow => "heightfield vertex or index count overflow".into(),
+            Self::OverCap(count) => {
+                format!("heightfield vertex count {count} exceeds cap {MAX_HEIGHTFIELD_VERTICES}")
+            }
+            Self::BadStepSize => "heightfield step size requires a finite non-zero extent".into(),
+            Self::OutOfMemory => "heightfield buffer allocation failed".into(),
+            Self::NonFiniteHeight => "heightfield sampled a non-finite height".into(),
+        }
+    }
+}
+
+fn build_heightfield_inner(
+    min_xz: [f32; 2],
+    max_xz: [f32; 2],
+    seg_x: u32,
+    seg_z: u32,
+    min_span: f32,
+    mut height: impl FnMut(f32, f32) -> f32,
+) -> Result<Shape, HeightfieldError> {
+    if !(min_xz[0].is_finite()
+        && min_xz[1].is_finite()
+        && max_xz[0].is_finite()
+        && max_xz[1].is_finite())
+        || max_xz[0] <= min_xz[0]
+        || max_xz[1] <= min_xz[1]
+        || seg_x == 0
+        || seg_z == 0
+    {
+        return Err(HeightfieldError::BadBoundsOrSegments);
+    }
+    if !min_span.is_finite() || min_span < 0.0 {
+        return Err(HeightfieldError::BadMinSpan);
+    }
+    let vx = usize::try_from(seg_x)
+        .ok()
+        .and_then(|s| s.checked_add(1))
+        .ok_or(HeightfieldError::CountOverflow)?;
+    let vz = usize::try_from(seg_z)
+        .ok()
+        .and_then(|s| s.checked_add(1))
+        .ok_or(HeightfieldError::CountOverflow)?;
+    let vertex_count = vx.checked_mul(vz).ok_or(HeightfieldError::CountOverflow)?;
+    if vertex_count > MAX_HEIGHTFIELD_VERTICES || vertex_count > u32::MAX as usize {
+        return Err(HeightfieldError::OverCap(vertex_count));
+    }
+    let index_count = (seg_x as usize)
+        .checked_mul(seg_z as usize)
+        .and_then(|q| q.checked_mul(6))
+        .ok_or(HeightfieldError::CountOverflow)?;
+
+    let dx = (max_xz[0] - min_xz[0]) / seg_x as f32;
+    let dz = (max_xz[1] - min_xz[1]) / seg_z as f32;
+    if !(dx.is_finite() && dz.is_finite() && dx > 0.0 && dz > 0.0) {
+        return Err(HeightfieldError::BadStepSize);
+    }
+
+    let mut hs = Vec::new();
+    hs.try_reserve_exact(vertex_count)
+        .map_err(|_| HeightfieldError::OutOfMemory)?;
+    let mut vertices = Vec::new();
+    vertices
+        .try_reserve_exact(vertex_count)
+        .map_err(|_| HeightfieldError::OutOfMemory)?;
+    let mut indices = Vec::new();
+    indices
+        .try_reserve_exact(index_count)
+        .map_err(|_| HeightfieldError::OutOfMemory)?;
+
+    for iz in 0..vz {
+        let z = min_xz[1] + iz as f32 * dz;
+        for ix in 0..vx {
+            let x = min_xz[0] + ix as f32 * dx;
+            let y = height(x, z);
+            if !y.is_finite() {
+                return Err(HeightfieldError::NonFiniteHeight);
+            }
+            hs.push(y);
+        }
+    }
+
+    for iz in 0..vz {
+        let z = min_xz[1] + iz as f32 * dz;
+        let iz_m = iz.saturating_sub(1);
+        let iz_p = (iz + 1).min(vz - 1);
+        let raw_z = (iz_p - iz_m) as f32 * dz;
+        let span_z = if min_span > 0.0 {
+            raw_z.max(min_span)
+        } else {
+            raw_z
+        };
+        for ix in 0..vx {
+            let x = min_xz[0] + ix as f32 * dx;
+            let ix_m = ix.saturating_sub(1);
+            let ix_p = (ix + 1).min(vx - 1);
+            let raw_x = (ix_p - ix_m) as f32 * dx;
+            let span_x = if min_span > 0.0 {
+                raw_x.max(min_span)
+            } else {
+                raw_x
+            };
+            let dh_dx = (hs[iz * vx + ix_p] - hs[iz * vx + ix_m]) / span_x;
+            let dh_dz = (hs[iz_p * vx + ix] - hs[iz_m * vx + ix]) / span_z;
+            let n = Vec3::new(-dh_dx, 1.0, -dh_dz).normalize_or_zero();
+            vertices.push(Vertex::new(Vec3::new(x, hs[iz * vx + ix], z), n));
+        }
+    }
+
+    let stride = vx as u32;
+    for iz in 0..seg_z {
+        for ix in 0..seg_x {
+            let a = iz * stride + ix;
+            let b = a + 1;
+            let c = a + stride;
+            let d = c + 1;
+            // Upward (+Y) CCW winding: (a, c, b) and (b, c, d).
+            indices.extend([a, c, b, b, c, d]);
+        }
+    }
+    Ok(Shape { vertices, indices })
+}
+
 impl Shape {
     /// Bounded, fallible subdivided XZ height grid over explicit `[min_xz, max_xz]`
     /// bounds with central-difference unit normals and white `[255; 4]` vertex colours
@@ -233,112 +372,10 @@ impl Shape {
         seg_x: u32,
         seg_z: u32,
         min_span: f32,
-        mut height: impl FnMut(f32, f32) -> f32,
+        height: impl FnMut(f32, f32) -> f32,
     ) -> Result<Shape, String> {
-        if !(min_xz[0].is_finite()
-            && min_xz[1].is_finite()
-            && max_xz[0].is_finite()
-            && max_xz[1].is_finite())
-            || max_xz[0] <= min_xz[0]
-            || max_xz[1] <= min_xz[1]
-            || seg_x == 0
-            || seg_z == 0
-        {
-            return Err("heightfield requires finite min < max and seg_x, seg_z >= 1".into());
-        }
-        if !min_span.is_finite() || min_span < 0.0 {
-            return Err("heightfield min_span must be finite and non-negative".into());
-        }
-        let vx = usize::try_from(seg_x)
-            .ok()
-            .and_then(|s| s.checked_add(1))
-            .ok_or_else(|| "heightfield seg_x overflow".to_string())?;
-        let vz = usize::try_from(seg_z)
-            .ok()
-            .and_then(|s| s.checked_add(1))
-            .ok_or_else(|| "heightfield seg_z overflow".to_string())?;
-        let vertex_count = vx
-            .checked_mul(vz)
-            .ok_or_else(|| "heightfield vertex count overflow".to_string())?;
-        if vertex_count > MAX_HEIGHTFIELD_VERTICES || vertex_count > u32::MAX as usize {
-            return Err(format!(
-                "heightfield vertex count {vertex_count} exceeds cap {MAX_HEIGHTFIELD_VERTICES}"
-            ));
-        }
-        let index_count = (seg_x as usize)
-            .checked_mul(seg_z as usize)
-            .and_then(|q| q.checked_mul(6))
-            .ok_or_else(|| "heightfield index count overflow".to_string())?;
-
-        let dx = (max_xz[0] - min_xz[0]) / seg_x as f32;
-        let dz = (max_xz[1] - min_xz[1]) / seg_z as f32;
-        if !(dx.is_finite() && dz.is_finite() && dx > 0.0 && dz > 0.0) {
-            return Err("heightfield step size must be positive and finite".into());
-        }
-
-        let mut hs = Vec::new();
-        hs.try_reserve_exact(vertex_count)
-            .map_err(|e| format!("heightfield elevation buffer allocation failed: {e}"))?;
-        let mut vertices = Vec::new();
-        vertices
-            .try_reserve_exact(vertex_count)
-            .map_err(|e| format!("heightfield vertex buffer allocation failed: {e}"))?;
-        let mut indices = Vec::new();
-        indices
-            .try_reserve_exact(index_count)
-            .map_err(|e| format!("heightfield index buffer allocation failed: {e}"))?;
-
-        for iz in 0..vz {
-            let z = min_xz[1] + iz as f32 * dz;
-            for ix in 0..vx {
-                let x = min_xz[0] + ix as f32 * dx;
-                let y = height(x, z);
-                if !y.is_finite() {
-                    return Err(format!("heightfield height at ({x}, {z}) is not finite"));
-                }
-                hs.push(y);
-            }
-        }
-
-        for iz in 0..vz {
-            let z = min_xz[1] + iz as f32 * dz;
-            let iz_m = iz.saturating_sub(1);
-            let iz_p = (iz + 1).min(vz - 1);
-            let raw_z = (iz_p - iz_m) as f32 * dz;
-            let span_z = if min_span > 0.0 {
-                raw_z.max(min_span)
-            } else {
-                raw_z
-            };
-            for ix in 0..vx {
-                let x = min_xz[0] + ix as f32 * dx;
-                let ix_m = ix.saturating_sub(1);
-                let ix_p = (ix + 1).min(vx - 1);
-                let raw_x = (ix_p - ix_m) as f32 * dx;
-                let span_x = if min_span > 0.0 {
-                    raw_x.max(min_span)
-                } else {
-                    raw_x
-                };
-                let dh_dx = (hs[iz * vx + ix_p] - hs[iz * vx + ix_m]) / span_x;
-                let dh_dz = (hs[iz_p * vx + ix] - hs[iz_m * vx + ix]) / span_z;
-                let n = Vec3::new(-dh_dx, 1.0, -dh_dz).normalize_or_zero();
-                vertices.push(Vertex::new(Vec3::new(x, hs[iz * vx + ix], z), n));
-            }
-        }
-
-        let stride = vx as u32;
-        for iz in 0..seg_z {
-            for ix in 0..seg_x {
-                let a = iz * stride + ix;
-                let b = a + 1;
-                let c = a + stride;
-                let d = c + 1;
-                // Upward (+Y) CCW winding: (a, c, b) and (b, c, d).
-                indices.extend([a, c, b, b, c, d]);
-            }
-        }
-        Ok(Shape { vertices, indices })
+        build_heightfield_inner(min_xz, max_xz, seg_x, seg_z, min_span, height)
+            .map_err(HeightfieldError::into_string)
     }
 
     /// A smooth terrain mesh centered on XZ (`size_x` by `size_z`) with `cols * rows`
@@ -359,7 +396,7 @@ impl Shape {
         check_positive("a heightfield's extents", &[size_x, size_z]);
         let hx = size_x * 0.5;
         let hz = size_z * 0.5;
-        Self::try_heightfield_bounds([-hx, -hz], [hx, hz], cols, rows, 0.0, |x, z| height(x, z))
-            .unwrap_or_else(|e| panic!("{e}"))
+        build_heightfield_inner([-hx, -hz], [hx, hz], cols, rows, 0.0, |x, z| height(x, z))
+            .unwrap_or_else(|e| panic!("{}", e.into_string()))
     }
 }
