@@ -795,6 +795,7 @@ grow = [
     [6, "Gate Held::back for release wasm32 and fix gpu-census screen HUD fixture capture."],
     [47, "Specialize render-core fixed-schedule framing and convert ZeroBase to an opt-in hook to shrink simple-tier web delivery bytes."],
     [97, "Wire opt-in game/3d effects, IBL, cloud-shadow, and shadow-quality hooks plus compile-time LIT post schedule guard to shrink lit 3D web delivery bytes."],
+    [10, "Gate plant-life compute diagnostics WGSL source behind not(exact_baked_shaders) so iOS/Android release builds carry zero @compute markers."],
 ]
 
 [[piece]]

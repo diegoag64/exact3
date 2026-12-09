@@ -14,6 +14,7 @@ use exact_gpu_device::{
 pub const HISTOGRAM_BINS: usize = 16;
 
 /// Baked-compatible luminance histogram compute shader (`@workgroup_size(8, 8, 1)`).
+#[cfg(not(exact_baked_shaders))]
 pub const HISTOGRAM_SHADER: &str = r#"
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var<storage, read_write> bins: array<atomic<u32>, 16>;
@@ -82,8 +83,17 @@ pub fn histogram_frame(
     let shader_cmd = match baked_key {
         Some(key) => Command::CreateBakedShaderModule(shader, key, Capabilities::default()),
         None => {
-            let src_range = push(HISTOGRAM_SHADER.as_bytes());
-            Command::CreateShaderModule(shader, src_range, Capabilities::default())
+            #[cfg(not(exact_baked_shaders))]
+            {
+                let src_range = push(HISTOGRAM_SHADER.as_bytes());
+                Command::CreateShaderModule(shader, src_range, Capabilities::default())
+            }
+            #[cfg(exact_baked_shaders)]
+            {
+                panic!(
+                    "plant-life diagnostics requires a baked ShaderKey under exact_baked_shaders"
+                )
+            }
         }
     };
 

@@ -67,7 +67,7 @@ exact-gpu-manifest = { workspace = true }
 exact-gpu-vulkan = { path = "../../../gpu/vulkan" }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_game_development)', 'cfg(plant_life_seed_unlit)', 'cfg(plant_life_seed_crop_late)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_baked_shaders)', 'cfg(exact_game_development)', 'cfg(plant_life_seed_unlit)', 'cfg(plant_life_seed_crop_late)'] }
 
 [[example]]
 name = "wasm_drive"
