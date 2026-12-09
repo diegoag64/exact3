@@ -1077,6 +1077,7 @@ grow = [
   [109, "Add LLP 1210.000 runtime VectorRecord canvas bounds and gradient lowering in android/session."],
   [1, "Gate android/session runtime_vector behind runtime-vector feature on Android so hello pays 0 B (P9, LLP 1210.000)."],
   [46, "Cut over android/session off interim onto CoreEngine with product-selected const-generic boot and Erased engine adapter (Wave 5D-1)."],
+  [47, "Add generation-atomic open_assets, open_app_and_ibc, and open_ibex_worker to AndroidDeliveryHost per LLP 1172.014 and LLP 1208.001 D4."],
 ]
 
 [[piece]]
