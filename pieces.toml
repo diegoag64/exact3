@@ -793,6 +793,7 @@ grow = [
     [315, "LLP 1232.002 D2/D5/D6: compute shader capture and EXGSKEY1 verification in game/bake, EXACT_GPU_COMPUTE detection and feature-absent gate in game/web/build.mjs, and opt-in host baked compute luminance histogram diagnostics in game/fixtures/plant-life."],
     [-1821, "Reconcile LLP 1232 with origin/main: prune superseded 1232.007 D1 dev loop (satisfied by LLP 1229) and deduplicate shared post steps."],
     [6, "Gate Held::back for release wasm32 and fix gpu-census screen HUD fixture capture."],
+    [47, "Specialize render-core fixed-schedule framing and convert ZeroBase to an opt-in hook to shrink simple-tier web delivery bytes."],
 ]
 
 [[piece]]

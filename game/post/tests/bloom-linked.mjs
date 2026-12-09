@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 const json = async path => JSON.parse(await readFile(path));
 const bodies = ({ rows }) => rows['code/exact-game-render-core'] + (rows['code/exact-game-post'] ?? 0);
 const family = [
-  /exact_game_render_core::renderer::Renderer>::(?:plan|frame_with|draw_schedule)(?:::)?<(?:false|true), true>/,
+  /exact_game_render_core::renderer::Renderer>::(?:(?:plan|frame_with)(?:::)?<(?:false|true), true, false>|draw_schedule(?:::)?<(?:false|true), true>)/,
   /exact_game_render_core::(?:gpu::Gpu>::(?:prepare|make|describe|named|inputs)|renderer::Renderer>::prepare_upload|frame::check_depth|post::schedule)::<true>/,
   /exact_game_post::(?:RegisteredPost<true,|Post>::(?:draw_with|schedule_with)::<true(?:, (?:true|false))?>|Post>::register_with::<true,|Entry>::register::<true>)/,
 ];
@@ -54,7 +54,7 @@ if (mode === '--compare' || mode === '--seed') {
   const registered = await json(join(mode, 'ledger.json'));
   const frames = registered.functions.filter(({ name }) => /^<exact_game_render_core::renderer::Renderer>::frame_with::<[^>]+>$/.test(name));
   assert.equal(frames.length, 1, 'a registered page must link one frame body');
-  assert.match(frames[0].name, /, true>$/, 'the registered frame must handle multi-pass effects');
+  assert.match(frames[0].name, /, true, false>$/, 'the registered frame must handle multi-pass effects');
   await assert.rejects(absent(mode), /unused bloom (function|shader) is linked/);
   for (const dist of args) await absent(dist);
 }

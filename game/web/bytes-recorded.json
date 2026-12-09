@@ -1,143 +1,89 @@
 {
   "nightly": {
-    "total": 160809,
-    "grow": [
-      {"bytes": 416, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 824, "for": "Drift's touch controls (a contact dragged across steers the first body), its held contact kept in a capability that saves and hashes nothing while no contact is held (LLP 1183.014), and the page's one contact at a time, measured against main built on the same machine"},
-      {"bytes": 12138, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 11264, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 172942,
+    "grow": [],
+    "tierAllowance": {"bytes": 9216, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "stable": {
-    "total": 184723,
-    "grow": [
-      {"bytes": 378, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 913, "for": "Drift's touch controls (a contact dragged across steers the first body), its held contact kept in a capability that saves and hashes nothing while no contact is held (LLP 1183.014), and the page's one contact at a time, measured against main built on the same machine"},
-      {"bytes": 13026, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 35840, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and touch controls whose held contact a capability keeps, saving and hashing nothing while no contact is held (LLP 1183.014), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 197308,
+    "grow": [],
+    "tierAllowance": {"bytes": 33792, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and touch controls whose held contact a capability keeps, saving and hashing nothing while no contact is held (LLP 1183.014), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "lantern-field": {
     "total": 237455,
     "grow": [
       {"bytes": 432, "for": "packed pose runs and exact near-unit quaternion normalization"},
       {"bytes": 302, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 14710, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+      {"bytes": 14710, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"},
+      {"bytes": 1989, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
     ],
-    "tierAllowance": {"bytes": 27648, "for": "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "tierAllowance": {"bytes": 29696, "for": "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "lantern-field-stable": {
     "total": 279874,
     "grow": [
       {"bytes": 547, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 16005, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+      {"bytes": 16005, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"},
+      {"bytes": 1379, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
     ],
-    "tierAllowance": {"bytes": 71680, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, over Lantern Field's own excess on nightly, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "tierAllowance": {"bytes": 72704, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, over Lantern Field's own excess on nightly, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "sounding-nightly": {
-    "total": 206499,
-    "grow": [
-      {"bytes": 182, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 575, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 537, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 12798, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 8192, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 219161,
+    "grow": [],
+    "tierAllowance": {"bytes": 7168, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "sounding-stable": {
-    "total": 242036,
-    "grow": [
-      {"bytes": 206, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 227, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 706, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 13776, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 44032, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 255011,
+    "grow": [],
+    "tierAllowance": {"bytes": 43008, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "belfry-nightly": {
-    "total": 286247,
-    "grow": [
-      {"bytes": 786, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 545, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 13838, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ]
+    "total": 300189,
+    "grow": []
   },
   "belfry-stable": {
-    "total": 330244,
-    "grow": [
-      {"bytes": 219, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 412, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 890, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 14735, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 39936, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 344535,
+    "grow": [],
+    "tierAllowance": {"bytes": 37888, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "easel-nightly": {
-    "total": 187931,
-    "grow": [
-      {"bytes": 299, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 13968, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ]
+    "total": 200790,
+    "grow": []
   },
   "easel-stable": {
-    "total": 214191,
-    "grow": [
-      {"bytes": 735, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 14339, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ]
+    "total": 227515,
+    "grow": []
   },
   "drift-kept-nightly": {
-    "total": 164034,
-    "grow": [
-      {"bytes": 707, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 918, "for": "Drift's touch controls (a contact dragged across steers the first body), its held contact kept in a capability that saves and hashes nothing while no contact is held (LLP 1183.014), and the page's one contact at a time, measured against main built on the same machine"},
-      {"bytes": 12193, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 12288, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 176337,
+    "grow": [],
+    "tierAllowance": {"bytes": 11264, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "drift-kept-stable": {
-    "total": 188266,
-    "grow": [
-      {"bytes": 397, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 868, "for": "Drift's touch controls (a contact dragged across steers the first body), its held contact kept in a capability that saves and hashes nothing while no contact is held (LLP 1183.014), and the page's one contact at a time, measured against main built on the same machine"},
-      {"bytes": 12956, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 36864, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and touch controls whose held contact a capability keeps, saving and hashing nothing while no contact is held (LLP 1183.014), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 200846,
+    "grow": [],
+    "tierAllowance": {"bytes": 35840, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and touch controls whose held contact a capability keeps, saving and hashing nothing while no contact is held (LLP 1183.014), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "sounding-kept-nightly": {
-    "total": 209954,
-    "grow": [
-      {"bytes": 150, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 646, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 333, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 12834, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 9216, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 222651,
+    "grow": [],
+    "tierAllowance": {"bytes": 8192, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "sounding-kept-stable": {
-    "total": 245592,
-    "grow": [
-      {"bytes": 584, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 418, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 13800, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 46080, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 258530,
+    "grow": [],
+    "tierAllowance": {"bytes": 44032, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "host-count-nightly": {
-    "total": 167559,
-    "grow": [
-      {"bytes": 420, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 12168, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 13312, "for": "the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 178647,
+    "grow": [],
+    "tierAllowance": {"bytes": 12288, "for": "the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "host-count-stable": {
-    "total": 190612,
-    "grow": [
-      {"bytes": 399, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 12663, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 36864, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 201999,
+    "grow": [],
+    "tierAllowance": {"bytes": 35840, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "plant-life-nightly": {
     "total": 313213,
@@ -147,9 +93,10 @@
       {"bytes": 273, "for": "packed pose runs and exact near-unit quaternion normalization"},
       {"bytes": 524, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
       {"bytes": 876, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 67363, "for": "clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
+      {"bytes": 67363, "for": "clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"},
+      {"bytes": 3213, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
     ],
-    "tierAllowance": {"bytes": 74752, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a model's material draws five pictures from one text (LLP 1183.007 L6), and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
+    "tierAllowance": {"bytes": 77824, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a model's material draws five pictures from one text (LLP 1183.007 L6), and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
   },
   "plant-life-stable": {
     "total": 367669,
@@ -159,110 +106,66 @@
       {"bytes": 141, "for": "packed pose runs and exact near-unit quaternion normalization"},
       {"bytes": 229, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
       {"bytes": 1095, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 70787, "for": "clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
+      {"bytes": 70787, "for": "clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"},
+      {"bytes": 3439, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
     ],
-    "tierAllowance": {"bytes": 132096, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
+    "tierAllowance": {"bytes": 135168, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
   },
   "look-rows-nightly": {
-    "total": 146490,
-    "grow": [
-      {"bytes": 458, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 12065, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ]
+    "total": 157523,
+    "grow": []
   },
   "look-rows-plain-nightly": {
-    "total": 145561,
-    "grow": [
-      {"bytes": 147, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 651, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 11775, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ]
+    "total": 156738,
+    "grow": []
   },
   "look-rows-plain-stable": {
-    "total": 168189,
-    "grow": [
-      {"bytes": 365, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 12596, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 17408, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 179457,
+    "grow": [],
+    "tierAllowance": {"bytes": 16384, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "look-rows-stable": {
-    "total": 168836,
-    "grow": [
-      {"bytes": 514, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 12641, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 18432, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 180233,
+    "grow": [],
+    "tierAllowance": {"bytes": 17408, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "wharf-nightly": {
-    "total": 270313,
-    "grow": [
-      {"bytes": 250, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 609, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 12502, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ]
+    "total": 282286,
+    "grow": []
   },
   "cairn-nightly": {
-    "total": 303664,
-    "grow": [
-      {"bytes": 1165, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"},
-      {"bytes": 510, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 11878, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 10240, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 315743,
+    "grow": [],
+    "tierAllowance": {"bytes": 9216, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "wharf-stable": {
-    "total": 303924,
-    "grow": [
-      {"bytes": 170, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 13137, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 10240, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 315285,
+    "grow": [],
+    "tierAllowance": {"bytes": 8192, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "cairn-stable": {
-    "total": 336859,
-    "grow": [
-      {"bytes": 463, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 1115, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"},
-      {"bytes": 579, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 11228, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 44032, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, the spatial physics' free tumble and its sweep, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4), and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization, and the rigid-body solver's whole-pack contact paths, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 348427,
+    "grow": [],
+    "tierAllowance": {"bytes": 41984, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, the spatial physics' free tumble and its sweep, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4), and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization, and the rigid-body solver's whole-pack contact paths, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "lantern-isle-nightly": {
-    "total": 316742,
-    "grow": [
-      {"bytes": 230, "for": "the glow's hooks in the lit producer, which a game that draws lit solids links"},
-      {"bytes": 337, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 1320, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"},
-      {"bytes": 504, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 12122, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 24576, "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 329846,
+    "grow": [],
+    "tierAllowance": {"bytes": 23552, "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "lantern-isle-stable": {
-    "total": 349410,
-    "grow": [
-      {"bytes": 1147, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"},
-      {"bytes": 584, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 13224, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 57344, "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 362544,
+    "grow": [],
+    "tierAllowance": {"bytes": 56320, "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "starter-2d-stable": {
-    "total": 172598,
-    "grow": [
-      {"bytes": 436, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 12531, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ],
-    "tierAllowance": {"bytes": 22528, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
+    "total": 183716,
+    "grow": [],
+    "tierAllowance": {"bytes": 20480, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "starter-2d-nightly": {
-    "total": 149915,
-    "grow": [
-      {"bytes": 647, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 11819, "for": "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
-    ]
+    "total": 161018,
+    "grow": []
   },
   "greybox-nightly": {
     "total": 284387,
@@ -271,7 +174,8 @@
       {"bytes": 4308, "for": "captured pointer motion and wheel steps through the device rules, and held controls applied by the page before a replaced world first ticks"},
       {"bytes": 572, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
       {"bytes": 1314, "for": "Grey box's touch controls (one contact is a stick, a tap acts and an upward flick jumps), its held contact kept in a capability that saves and hashes nothing while no contact is held (LLP 1183.014), and the page's capture asked only by a mouse, measured against main built on the same machine"},
-      {"bytes": 27476, "for": "3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
+      {"bytes": 27476, "for": "3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"},
+      {"bytes": 3007, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
     ]
   },
   "greybox-stable": {
@@ -282,39 +186,45 @@
       {"bytes": 3886, "for": "captured pointer motion and wheel steps through the device rules, and held controls applied by the page before a replaced world first ticks"},
       {"bytes": 387, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
       {"bytes": 1519, "for": "Grey box's touch controls (one contact is a stick, a tap acts and an upward flick jumps), its held contact kept in a capability that saves and hashes nothing while no contact is held (LLP 1183.014), and the page's capture asked only by a mouse, measured against main built on the same machine"},
-      {"bytes": 28220, "for": "3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
+      {"bytes": 28220, "for": "3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"},
+      {"bytes": 3110, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
     ],
-    "tierAllowance": {"bytes": 49152, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and captured pointer motion through the device rules, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and touch controls whose held contact a capability keeps, saving and hashing nothing while no contact is held (LLP 1183.014), and 3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
+    "tierAllowance": {"bytes": 52224, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and captured pointer motion through the device rules, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and touch controls whose held contact a capability keeps, saving and hashing nothing while no contact is held (LLP 1183.014), and 3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
   },
   "plant-life-contract-web-nightly": {
     "total": 374773,
     "grow": [
-      {"bytes": 10571, "for": "procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
+      {"bytes": 10571, "for": "procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"},
+      {"bytes": 3047, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
     ],
-    "tierAllowance": {"bytes": 73728, "for": "Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
+    "tierAllowance": {"bytes": 76800, "for": "Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
   },
   "plant-life-contract-web-stable": {
     "total": 432039,
     "grow": [
-      {"bytes": 10780, "for": "procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
+      {"bytes": 10780, "for": "procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"},
+      {"bytes": 3263, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
     ],
-    "tierAllowance": {"bytes": 131072, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
+    "tierAllowance": {"bytes": 134144, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
   },
   "starter-3d-nightly": {
     "total": 211146,
     "grow": [
       {"bytes": 6679, "for": "procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, and beveled/architectural Shape builders in starter-3d"},
       {"bytes": 3588, "for": "ShadowQuality::High 12-tap Vogel-disk PCF with RPDB and cascade cross-fading, horizon-based GTAO, and screen-space ContactShadows in starter-3d"},
-      {"bytes": 3493, "for": "LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"}
-    ]
+      {"bytes": 3493, "for": "LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"},
+      {"bytes": 3136, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
+    ],
+    "tierAllowance": {"bytes": 3072, "for": "procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, beveled/architectural Shape builders, ShadowQuality::High, bilateral GTAO, ContactShadows, and reconciled in-place post parameter reads"}
   },
   "starter-3d-stable": {
     "total": 240548,
     "grow": [
       {"bytes": 15718, "for": "procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, and beveled/architectural Shape builders in starter-3d"},
       {"bytes": 3561, "for": "ShadowQuality::High 12-tap Vogel-disk PCF with RPDB and cascade cross-fading, horizon-based GTAO, and screen-space ContactShadows in starter-3d"},
-      {"bytes": 1879, "for": "LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"}
+      {"bytes": 1879, "for": "LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"},
+      {"bytes": 3372, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
     ],
-    "tierAllowance": {"bytes": 36864, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, beveled/architectural Shape builders, ShadowQuality::High, horizon-based GTAO, and ContactShadows in starter-3d, and LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"}
+    "tierAllowance": {"bytes": 39936, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, beveled/architectural Shape builders, ShadowQuality::High, horizon-based GTAO, and ContactShadows in starter-3d, and LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"}
   }
 }

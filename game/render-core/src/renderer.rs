@@ -443,7 +443,7 @@ impl Renderer {
     /// slices so draws always pass first_instance = 0 on devices lacking
     /// Capabilities::BASE_INSTANCE (such as iOS Simulator Metal).
     pub fn set_zero_base_instance(&mut self, enabled: bool) {
-        self.gpu.zero_base.enabled = enabled;
+        self.gpu.zero_base.set_enabled(enabled);
     }
 
     /// Asks that the view a host attaches as `view` be lit, with a linear scene a

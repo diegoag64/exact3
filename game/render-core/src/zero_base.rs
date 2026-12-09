@@ -18,24 +18,30 @@ use exact_gpu_device::{
 
 const ALIGN: usize = 256;
 
+type PrepareFn = fn(&mut super::Gpu, &mut Writer, &[Slot], &[Vec<Plan>], usize);
+
 #[derive(Default)]
 pub(crate) struct ZeroBase {
-    pub(crate) enabled: bool,
+    pub(crate) prepare: Option<PrepareFn>,
     scratch: Option<(Handle<Buffer>, u64)>,
     groups: Vec<((usize, u32, u32), Handle<BindGroup>)>,
 }
 
 impl ZeroBase {
-    pub(crate) fn new(enabled: bool) -> Self {
+    pub(crate) fn for_target() -> Self {
         Self {
-            enabled,
+            prepare: cfg!(target_abi = "sim").then_some(super::Gpu::prepare_zero_base),
             scratch: None,
             groups: Vec::new(),
         }
     }
 
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        self.prepare = enabled.then_some(super::Gpu::prepare_zero_base);
+    }
+
     pub(crate) fn find(&self, producer: usize, start: u32, end: u32) -> Option<Handle<BindGroup>> {
-        if !self.enabled {
+        if self.prepare.is_none() {
             return None;
         }
         self.groups
@@ -48,6 +54,10 @@ impl ZeroBase {
         for (_, group) in self.groups.drain(..) {
             w.destroy(Kind::BindGroup, group);
         }
+    }
+
+    pub(crate) fn has_groups(&self) -> bool {
+        !self.groups.is_empty()
     }
 }
 
@@ -63,9 +73,6 @@ impl super::Gpu {
         now: usize,
     ) {
         self.zero_base.release_groups(w);
-        if !self.zero_base.enabled {
-            return;
-        }
         let mut needed: Vec<(usize, u32, u32)> = Vec::new();
         for pass in planned {
             for plan in pass {

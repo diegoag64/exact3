@@ -217,7 +217,7 @@ impl Gpu {
         let mut gpu = Gpu::new(generation, transient, self.target_format);
         gpu.newest = self.newest.max(generation);
         gpu.eager_pipelines = self.eager_pipelines;
-        gpu.zero_base.enabled = self.zero_base.enabled;
+        gpu.zero_base.prepare = self.zero_base.prepare;
         gpu
     }
 
@@ -253,7 +253,7 @@ impl Gpu {
             transient,
             has_lit_post: false,
             msaa: None,
-            zero_base: zero_base::ZeroBase::new(cfg!(target_abi = "sim")),
+            zero_base: zero_base::ZeroBase::for_target(),
             #[cfg(debug_assertions)]
             named_made: 0,
             #[cfg(debug_assertions)]
