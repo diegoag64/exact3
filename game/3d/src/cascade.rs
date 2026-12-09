@@ -14,7 +14,7 @@
 //! shadows what is inside.
 
 use crate::producer::{Solids, SolidsFault};
-use crate::{ShadowQuality, Shadows};
+use crate::Shadows;
 use exact_game_core::math::{powf, tan, Vec3};
 use exact_game_core::{Camera, Lens, ViewId};
 use exact_game_render_core::{Filter, Fitted, FrameAt, Pipeline, PipelineId, Registrar, Sampled};
@@ -138,74 +138,91 @@ pub(crate) struct Parts<M: crate::producer::models::Mode> {
 }
 
 pub(crate) static PARTS: Parts<()> = Parts {
-    text,
-    declare: |solids, r, (shadows, filter), pipelines| {
-        let names = &NAMES[..shadows.cascades as usize];
-        if solids.local_shadows.is_none() {
-            r.depth_passes(names, [shadows.size; 2]);
-        }
-        r.comparison_sampler(1, filter);
-        for kind in 0..4 {
-            let entry = ["lit_opaque_sun", "lit_cutout_sun"][kind / 2];
-            let pipeline = (PARTS.read)(solids.colour(kind, entry), shadows);
-            pipelines.push(r.pipeline(pipeline));
-        }
-        let unbiased = solids.fault(SolidsFault::CastersUnbiased);
-        for kind in 0..4 {
-            let pipeline = solids.depth(kind);
-            pipelines.push(r.pipeline(match unbiased {
-                true => pipeline,
-                false => pipeline.depth_bias(BIAS.0, BIAS.1),
-            }));
-        }
-    },
-    read: |mut pipeline, shadows| {
-        for (n, name) in NAMES[..shadows.cascades as usize].iter().enumerate() {
-            pipeline = pipeline.samples(n as u32, name, Sampled::Depth);
-        }
-        pipeline
-    },
+    text: text_standard,
+    declare: declare_rigid,
+    read: read_cascades,
     fit: Solids::<()>::fit_cascades,
     forget: Solids::<()>::forget_fit,
 };
+pub(crate) static PARTS_HIGH: Parts<()> = Parts {
+    text: text_high,
+    declare: declare_rigid,
+    read: read_cascades,
+    fit: Solids::<()>::fit_cascades,
+    forget: Solids::<()>::forget_fit,
+};
+
+fn declare_rigid(
+    solids: &Solids<()>,
+    r: &mut Registrar<'_>,
+    (shadows, filter): (&Shadows, Filter),
+    pipelines: &mut Vec<PipelineId>,
+) {
+    let names = &NAMES[..shadows.cascades as usize];
+    if solids.local_shadows.is_none() {
+        r.depth_passes(names, [shadows.size; 2]);
+    }
+    r.comparison_sampler(1, filter);
+    for kind in 0..4 {
+        let entry = ["lit_opaque_sun", "lit_cutout_sun"][kind / 2];
+        let pipeline = read_cascades(solids.colour(kind, entry), shadows);
+        pipelines.push(r.pipeline(pipeline));
+    }
+    let unbiased = solids.fault(SolidsFault::CastersUnbiased);
+    for kind in 0..4 {
+        let pipeline = solids.depth(kind);
+        pipelines.push(r.pipeline(match unbiased {
+            true => pipeline,
+            false => pipeline.depth_bias(BIAS.0, BIAS.1),
+        }));
+    }
+}
+
+fn read_cascades(mut pipeline: Pipeline, shadows: &Shadows) -> Pipeline {
+    for (n, name) in NAMES[..shadows.cascades as usize].iter().enumerate() {
+        pipeline = pipeline.samples(n as u32, name, Sampled::Depth);
+    }
+    pipeline
+}
+
 impl<M: crate::producer::models::Moving> Parts<M> {
-    pub(crate) const VALUE: Self = Self {
-        text,
-        declare: |solids, r, (shadows, filter), pipelines| {
-            let names = &NAMES[..shadows.cascades as usize];
-            if solids.local_shadows.is_none() {
-                r.depth_passes(names, [shadows.size; 2]);
-            }
-            r.comparison_sampler(1, filter);
-            for kind in 0..4 {
-                let entry = ["lit_opaque_sun", "lit_cutout_sun"][kind / 2];
-                let pipeline = (Self::VALUE.read)(solids.colour(kind, entry), shadows);
-                pipelines.push(r.pipeline(pipeline));
-            }
-            let unbiased = solids.fault(SolidsFault::CastersUnbiased);
-            for kind in 0..4 {
-                let pipeline = solids.depth(kind);
-                pipelines.push(r.pipeline(match unbiased {
-                    true => pipeline,
-                    false => pipeline.depth_bias(BIAS.0, BIAS.1),
-                }));
-            }
-        },
-        read: |mut pipeline, shadows| {
-            for (n, name) in NAMES[..shadows.cascades as usize].iter().enumerate() {
-                pipeline = pipeline.samples(n as u32, name, Sampled::Depth);
-            }
-            pipeline
-        },
-        fit: Solids::<M>::fit_cascades,
-        forget: Solids::<M>::forget_fit,
-    };
+    pub(crate) const VALUE: Self = Self::with_text(text_standard);
+    pub(crate) const VALUE_HIGH: Self = Self::with_text(text_high);
+
+    const fn with_text(text: fn(&mut String, &Shadows)) -> Self {
+        Self {
+            text,
+            declare: |solids, r, (shadows, filter), pipelines| {
+                let names = &NAMES[..shadows.cascades as usize];
+                if solids.local_shadows.is_none() {
+                    r.depth_passes(names, [shadows.size; 2]);
+                }
+                r.comparison_sampler(1, filter);
+                for kind in 0..4 {
+                    let entry = ["lit_opaque_sun", "lit_cutout_sun"][kind / 2];
+                    let pipeline = read_cascades(solids.colour(kind, entry), shadows);
+                    pipelines.push(r.pipeline(pipeline));
+                }
+                let unbiased = solids.fault(SolidsFault::CastersUnbiased);
+                for kind in 0..4 {
+                    let pipeline = solids.depth(kind);
+                    pipelines.push(r.pipeline(match unbiased {
+                        true => pipeline,
+                        false => pipeline.depth_bias(BIAS.0, BIAS.1),
+                    }));
+                }
+            },
+            read: read_cascades,
+            fit: Solids::<M>::fit_cascades,
+            forget: Solids::<M>::forget_fit,
+        }
+    }
 }
 
 /// The shader text of `n` cascades: each one's depth at its binding of the
 /// input group, the comparison sampler at the producer's group's binding 1,
 /// the text that reads them, and their count.
-fn text(out: &mut String, shadows: &Shadows) {
+fn text_common(out: &mut String, shadows: &Shadows) {
     use exact_game_core::data::{decimal, replace};
     let n = shadows.cascades;
     // A line once for each cascade, its `I` the cascade's one digit (`NAMES` bounds them).
@@ -225,13 +242,17 @@ fn text(out: &mut String, shadows: &Shadows) {
     out.push_str("default: { return 1.0; }\n}\n}\nconst LIT_CASCADES: u32 = ");
     out.push_str(&decimal(n.into()));
     out.push_str("u;\n");
-    match shadows.quality {
-        ShadowQuality::Standard => out.push_str(crate::text::shader!("shadow.wgsl")),
-        ShadowQuality::High => {
-            out.push_str(crate::shadow_quality::SHADOW_HIGH_CORE_WGSL);
-            out.push_str(crate::text::shader!("shadow_high.wgsl"));
-        }
-    }
+}
+
+fn text_standard(out: &mut String, shadows: &Shadows) {
+    text_common(out, shadows);
+    out.push_str(crate::text::shader!("shadow.wgsl"));
+}
+
+fn text_high(out: &mut String, shadows: &Shadows) {
+    text_common(out, shadows);
+    out.push_str(crate::shadow_quality::SHADOW_HIGH_CORE_WGSL);
+    out.push_str(crate::text::shader!("shadow_high.wgsl"));
 }
 
 /// Each cascade's matrix, world to clip column by column with depth reversed,

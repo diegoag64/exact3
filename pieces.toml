@@ -794,6 +794,7 @@ grow = [
     [-1821, "Reconcile LLP 1232 with origin/main: prune superseded 1232.007 D1 dev loop (satisfied by LLP 1229) and deduplicate shared post steps."],
     [6, "Gate Held::back for release wasm32 and fix gpu-census screen HUD fixture capture."],
     [47, "Specialize render-core fixed-schedule framing and convert ZeroBase to an opt-in hook to shrink simple-tier web delivery bytes."],
+    [97, "Wire opt-in game/3d effects, IBL, cloud-shadow, and shadow-quality hooks plus compile-time LIT post schedule guard to shrink lit 3D web delivery bytes."],
 ]
 
 [[piece]]

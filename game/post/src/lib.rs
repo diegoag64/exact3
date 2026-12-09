@@ -502,7 +502,7 @@ impl Entry {
             });
             source.push_str(&shader_stage::<true>(number, &function, copied));
         }
-        self.pipelines = Some(effect_pipelines::<true>(r, number));
+        self.pipelines = Some(effect_pipelines(r, number, true));
     }
 
     fn bytes(&self, change: &OrderedChange<'_>, starts_over: bool) -> Option<Vec<u8>> {
@@ -517,14 +517,14 @@ impl Entry {
     }
 }
 
-fn effect_pipelines<const DEPTH: bool>(r: &mut Registrar<'_>, number: usize) -> [PipelineId; 6] {
+fn effect_pipelines(r: &mut Registrar<'_>, number: usize, depth: bool) -> [PipelineId; 6] {
     // Each source has an encoded target followed by a linear target.
     std::array::from_fn(|n| {
         let pipeline = Pipeline::new(Role::Color, "post_vertex", &[VertexFormat::Float32])
             .fragment(numbered("post_fragment_", number, ""))
             .depth_write(false)
             .samples(0, SOURCES[n / 2], Sampled::Color);
-        let pipeline = if DEPTH {
+        let pipeline = if depth {
             pipeline.samples(1, "post.depth", Sampled::Depth)
         } else {
             pipeline
@@ -993,9 +993,15 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
             return None;
         }
         state.scheduled = Some(next);
-        let mut passes = match self.lit.filter(|_| LIT) {
-            Some(hooks) => (hooks.schedule)(state, &self.entries, narrow, producer_depth),
-            None => post_schedule::<false>(
+        let mut passes = if LIT {
+            (self.lit.expect("lit post hooks").schedule)(
+                state,
+                &self.entries,
+                narrow,
+                producer_depth,
+            )
+        } else {
+            post_schedule::<false>(
                 state.active.len() as u32,
                 pixels,
                 reversed,
@@ -1004,7 +1010,7 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
                 false,
                 true,
                 has_hud,
-            ),
+            )
         };
         if MULTI {
             steps::expand(state, &self.entries, &mut passes);
@@ -1125,10 +1131,19 @@ impl Producer for Post {
         skipped: bool,
         has_hud: bool,
     ) -> Option<Vec<ScheduledPass>> {
-        if self.multi.is_some() {
-            self.schedule_with::<true, true>(view, pixels, reversed, skipped, has_hud)
-        } else {
-            self.schedule_with::<false, true>(view, pixels, reversed, skipped, has_hud)
+        match (self.multi.is_some(), self.lit.is_some()) {
+            (true, true) => {
+                self.schedule_with::<true, true>(view, pixels, reversed, skipped, has_hud)
+            }
+            (true, false) => {
+                self.schedule_with::<true, false>(view, pixels, reversed, skipped, has_hud)
+            }
+            (false, true) => {
+                self.schedule_with::<false, true>(view, pixels, reversed, skipped, has_hud)
+            }
+            (false, false) => {
+                self.schedule_with::<false, false>(view, pixels, reversed, skipped, has_hud)
+            }
         }
     }
     fn draw(&self, role: Role, pass: &mut Pass<'_>) {
@@ -1276,7 +1291,7 @@ const LIT: LitHooks = LitHooks {
             let function = numbered("post_", number, "_effect");
             let variant = count + number;
             source.push_str(&shader_stage::<false>(variant, &function, copied));
-            entry.scene_pipelines = Some(effect_pipelines::<false>(r, variant));
+            entry.scene_pipelines = Some(effect_pipelines(r, variant, false));
         }
     },
     #[cfg(exact_baked_shaders)]
@@ -1288,7 +1303,7 @@ const LIT: LitHooks = LitHooks {
             .filter(|(_, e)| e.has_colour_only_entry())
         {
             let variant = count + number;
-            entry.scene_pipelines = Some(effect_pipelines::<false>(r, variant));
+            entry.scene_pipelines = Some(effect_pipelines(r, variant, false));
         }
     },
     scene: |post, view, linear| {

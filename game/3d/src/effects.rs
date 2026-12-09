@@ -119,8 +119,40 @@ pub(crate) struct Effects {
     held: Option<(Owner, Atmosphere)>,
     deadlines: Vec<(Option<ViewId>, Owner, Tick)>,
     animated_records: Vec<(Option<ViewId>, Owner, u32)>,
-    translucency: bool,
+    translucency: Option<fn(&mut String)>,
     no_dither_discard: bool,
+}
+
+pub(crate) struct Hooks {
+    pub register: fn(&mut Effects, &mut Registrar<'_>, &mut Option<PayloadId>, &[u8; 128]),
+    pub text: fn(&Effects, bool, &mut String),
+    pub sync: fn(&mut Effects, &Changes<'_>, &mut Records<'_>),
+    pub note_record: fn(&mut Effects, Option<ViewId>, &Owner, u32, bool),
+    pub forget_view: fn(&mut Effects, ViewId),
+    pub until: fn(&Effects, ViewId) -> Option<Tick>,
+}
+
+pub(crate) static HOOKS: Hooks = Hooks {
+    register: Effects::register,
+    text: Effects::text,
+    sync: Effects::sync,
+    note_record: Effects::note_record,
+    forget_view: Effects::forget_view,
+    until: Effects::until,
+};
+
+fn apply_translucency(text: &mut String) {
+    text.push_str(TRANSLUCENCY_WGSL);
+    *text = text
+        .replaced("rim: f32,\n}", "rim: f32,\ntranslucency: f32,\n}")
+        .replaced(
+            "s.rim = m[7].w;",
+            "s.rim = m[7].w;\ns.translucency = f32((fx_packed >> 19u) & 31u) / 31.0;",
+        )
+        .replaced(
+            "if ((flags & 512u) != 0u) {\ns.rim = o[3].z;\n}",
+            "if ((flags & 512u) != 0u) {\ns.rim = o[3].z;\n}\nif ((flags & 1024u) != 0u && (o[2].w < 0.0 || m[2].w == o[2].w)) {\ns.translucency = o[6].w;\n}",
+        );
 }
 
 const TRANSLUCENCY_WGSL: &str = r#"
@@ -151,7 +183,7 @@ fn fx_translucency(
 
 impl Effects {
     pub(crate) fn enable_translucency(&mut self) {
-        self.translucency = true;
+        self.translucency = Some(apply_translucency);
     }
 
     pub(crate) fn set_dither_discard(&mut self, enabled: bool) {
@@ -172,7 +204,7 @@ impl Effects {
         }
         let atmo = r.payload_record(&encode(&Atmosphere::default()));
         r.shader_part(12, &[1, atmo.index()]);
-        if self.translucency {
+        if self.translucency.is_some() {
             r.shader_part(15, &[1]);
         }
         if self.no_dither_discard {
@@ -254,7 +286,7 @@ impl Effects {
             )
             .replaced(
                 "c = mix(c, l[5].rgb, 1.0 - exp(-optical));",
-                if self.translucency {
+                if self.translucency.is_some() {
                     "c += (fx_s.emissive - m[1].rgb) + fx_clearcoat_and_rim(n, v, nv, sun, fx_s.clearcoat, fx_s.rim) + fx_translucency(n, v, base, metallic, sun, fx_s.translucency);\nc = mix(c, l[5].rgb, fx_fog_factor(optical, far));"
                 } else {
                     "c += (fx_s.emissive - m[1].rgb) + fx_clearcoat_and_rim(n, v, nv, sun, fx_s.clearcoat, fx_s.rim);\nc = mix(c, l[5].rgb, fx_fog_factor(optical, far));"
@@ -264,24 +296,13 @@ impl Effects {
                 "var c = lit_sky(d);",
                 "var c = lit_sky(d) + fx_sky_dusk(d) + fx_sky_clouds(d);",
             );
-        if self.translucency {
-            text.push_str(TRANSLUCENCY_WGSL);
-            *text = text
-                .replaced("rim: f32,\n}", "rim: f32,\ntranslucency: f32,\n}")
-                .replaced(
-                    "s.rim = m[7].w;",
-                    "s.rim = m[7].w;\ns.translucency = f32((fx_packed >> 19u) & 31u) / 31.0;",
-                )
-                .replaced(
-                    "if ((flags & 512u) != 0u) {\ns.rim = o[3].z;\n}",
-                    "if ((flags & 512u) != 0u) {\ns.rim = o[3].z;\n}\nif ((flags & 1024u) != 0u && (o[2].w < 0.0 || m[2].w == o[2].w)) {\ns.translucency = o[6].w;\n}",
-                );
+        if let Some(apply) = self.translucency {
+            apply(text);
         }
     }
 
     pub(crate) fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
-        let view = out.view();
-        if view.is_none() {
+        if out.view().is_none() {
             let mut changed = false;
             for (owner, value) in changes.of::<Atmosphere>() {
                 match value {
@@ -306,6 +327,9 @@ impl Effects {
                 }
             }
         }
+    }
+
+    pub(crate) fn sync_models(&mut self, changes: &Changes<'_>, view: Option<ViewId>) {
         for (owner, look) in changes.of::<crate::ModelLook>() {
             self.deadlines
                 .retain(|(v, o, _)| !(*v == view && o == owner));

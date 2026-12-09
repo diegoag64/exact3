@@ -170,6 +170,20 @@ pub(crate) struct CloudShadows {
     held: Option<(Owner, CloudShadow)>,
 }
 
+pub(crate) struct Hooks {
+    pub register: fn(&mut CloudShadows, &mut Registrar<'_>, &mut Option<PayloadId>, &[u8; 128]),
+    pub text: fn(&CloudShadows, &mut String),
+    pub sync: fn(&mut CloudShadows, &Changes<'_>, &mut Records<'_>),
+    pub until: fn(&CloudShadows) -> Option<Tick>,
+}
+
+pub(crate) static HOOKS: Hooks = Hooks {
+    register: CloudShadows::register,
+    text: CloudShadows::text,
+    sync: CloudShadows::sync,
+    until: CloudShadows::until,
+};
+
 impl CloudShadows {
     pub(crate) fn register(
         &mut self,

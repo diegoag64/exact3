@@ -157,9 +157,12 @@ pub struct Solids<M: models::Mode = ()> {
     )>,
     /// The glows, once told it draws them.
     glows: Option<Box<dyn crate::glow::Glowing>>,
-    effects: Option<crate::effects::Effects>,
-    cloud_shadow: Option<crate::cloud_shadow::CloudShadows>,
-    ibl: Option<crate::ibl::Ibl>,
+    effects: Option<(crate::effects::Effects, &'static crate::effects::Hooks)>,
+    cloud_shadow: Option<(
+        crate::cloud_shadow::CloudShadows,
+        &'static crate::cloud_shadow::Hooks,
+    )>,
+    ibl: Option<(crate::ibl::Ibl, &'static crate::ibl::Hooks)>,
     draw_sky: bool,
     models: Option<(models::Attached<M>, &'static models::Hooks<M>)>,
     shapes: Vec<(Shape, Held)>,
@@ -237,7 +240,7 @@ impl<M: models::Mode> Solids<M> {
 }
 
 macro_rules! solids {
-    ($mode:ty, $parts:path, $panes:path; $($generic:tt)*) => {
+    ($mode:ty, $parts:path, $parts_high:path, $panes:path; $($generic:tt)*) => {
 impl $($generic)* Solids<$mode> {
     /// Cascades fitted: each a view's at a frame whose camera, view size or sun
     /// differed from its last.
@@ -251,6 +254,7 @@ impl $($generic)* Solids<$mode> {
     /// # Panics
     /// When the producer is in a renderer already, or the cascades are not one
     /// to three, of a side of 16 texels or more, reaching a positive distance.
+    #[inline]
     pub fn shadows(&mut self, shadows: Shadows) {
         self.unregistered("shadows", 0);
         let valid_radius = shadows.quality == crate::ShadowQuality::Standard
@@ -266,7 +270,11 @@ impl $($generic)* Solids<$mode> {
                 && valid_radius,
             "A-shadow-cascades"
         );
-        self.shadows = Some((shadows, &$parts));
+        let parts = match shadows.quality {
+            crate::ShadowQuality::Standard => &$parts,
+            crate::ShadowQuality::High => &$parts_high,
+        };
+        self.shadows = Some((shadows, parts));
     }
 
     /// Injects a debug-only `ShadowQualityFault` for W1 testing (`LLP 1232.000 D5`).
@@ -304,7 +312,7 @@ impl $($generic)* Solids<$mode> {
     pub fn effects(&mut self) {
         self.unregistered("effects", 0);
         self.effects
-            .get_or_insert_with(crate::effects::Effects::default);
+            .get_or_insert_with(|| (crate::effects::Effects::default(), &crate::effects::HOOKS));
     }
 
     /// Suppresses the far-plane procedural sky draw while keeping [`Environment`]
@@ -318,8 +326,12 @@ impl $($generic)* Solids<$mode> {
     /// via [`crate::CloudShadow`] (`0 B` and identical shader when unused).
     pub fn cloud_shadow(&mut self) {
         self.unregistered("cloud_shadow", 0);
-        self.cloud_shadow
-            .get_or_insert_with(crate::cloud_shadow::CloudShadows::default);
+        self.cloud_shadow.get_or_insert_with(|| {
+            (
+                crate::cloud_shadow::CloudShadows::default(),
+                &crate::cloud_shadow::HOOKS,
+            )
+        });
     }
 
     /// Enables backlit foliage subsurface translucency ([`crate::ModelLook::translucency`]),
@@ -327,7 +339,8 @@ impl $($generic)* Solids<$mode> {
     pub fn translucency(&mut self) {
         self.unregistered("translucency", 0);
         self.effects
-            .get_or_insert_with(crate::effects::Effects::default)
+            .get_or_insert_with(|| (crate::effects::Effects::default(), &crate::effects::HOOKS))
+            .0
             .enable_translucency();
     }
 
@@ -341,7 +354,8 @@ impl $($generic)* Solids<$mode> {
     pub fn dither_discard(&mut self, enabled: bool) {
         self.unregistered("dither_discard", 0);
         self.effects
-            .get_or_insert_with(crate::effects::Effects::default)
+            .get_or_insert_with(|| (crate::effects::Effects::default(), &crate::effects::HOOKS))
+            .0
             .set_dither_discard(enabled);
     }
 
@@ -349,7 +363,7 @@ impl $($generic)* Solids<$mode> {
     /// Panics if already registered or `map` is invalid.
     pub fn ibl(&mut self, map: crate::EnvironmentMap) {
         self.unregistered("ibl", 0);
-        self.ibl = Some(crate::ibl::Ibl::new(map));
+        self.ibl = Some((crate::ibl::Ibl::new(map), &crate::ibl::HOOKS));
     }
 
     /// Applies a negative mip LOD bias (in `-4.0..=0.0`) to model texture sampling.
@@ -587,14 +601,14 @@ impl $($generic)* Solids<$mode> {
         if let Some(glows) = &self.glows {
             glows.text(&mut text);
         }
-        if let Some(effects) = &self.effects {
-            effects.text(self.models.is_some(), &mut text);
+        if let Some((effects, hooks)) = &self.effects {
+            (hooks.text)(effects, self.models.is_some(), &mut text);
         }
-        if let Some(cloud_shadow) = &self.cloud_shadow {
-            cloud_shadow.text(&mut text);
+        if let Some((cloud_shadow, hooks)) = &self.cloud_shadow {
+            (hooks.text)(cloud_shadow, &mut text);
         }
-        if let Some(ibl) = &self.ibl {
-            ibl.text(&mut text);
+        if let Some((ibl, hooks)) = &self.ibl {
+            (hooks.text)(ibl, &mut text);
         }
         #[cfg(all(exact_3d_seed_host, target_arch = "wasm32"))]
         {
@@ -686,8 +700,8 @@ impl $($generic)* Solids<$mode> {
             own = had.and_then(|had| had.payload).filter(|p| !shared(p));
         }
         let Some(solid) = solid else {
-            if let Some(effects) = &mut self.effects {
-                effects.note_record(out.view(), owner, part, false);
+            if let Some((effects, hooks)) = &mut self.effects {
+                (hooks.note_record)(effects, out.view(), owner, part, false);
             }
             if had.is_some() {
                 out.remove(owner, part);
@@ -713,8 +727,8 @@ impl $($generic)* Solids<$mode> {
         let animated = material.pattern == crate::SurfacePattern::Water
             || material.surface_fx != crate::SurfaceEffect::None;
         let class = class(material);
-        if let Some(effects) = &mut self.effects {
-            effects.note_record(out.view(), owner, part, animated);
+        if let Some((effects, hooks)) = &mut self.effects {
+            (hooks.note_record)(effects, out.view(), owner, part, animated);
         }
         let index = match owner {
             Owner::Entity(entity) => entity.index,
@@ -935,10 +949,11 @@ impl $($generic)* Solids<$mode> {
 }
     };
 }
-solids!((), crate::cascade::PARTS, crate::panes::PANES;);
+solids!((), crate::cascade::PARTS, crate::cascade::PARTS_HIGH, crate::panes::PANES;);
 solids!(
     M,
     Parts::<M>::VALUE,
+    Parts::<M>::VALUE_HIGH,
     Panes::<M>::VALUE
 ; <M: models::Moving>);
 
@@ -963,16 +978,22 @@ fn max_tick(
 macro_rules! motion_until {
     (rigid) => {
         fn until(&self, view: ViewId) -> Option<exact_game_core::Tick> {
-            let a = self.effects.as_ref().and_then(|fx| fx.until(view));
-            let b = self.cloud_shadow.as_ref().and_then(|cs| cs.until());
+            let a = self
+                .effects
+                .as_ref()
+                .and_then(|(fx, h)| (h.until)(fx, view));
+            let b = self.cloud_shadow.as_ref().and_then(|(cs, h)| (h.until)(cs));
             max_tick(a, b)
         }
     };
     (moving) => {
         fn until(&self, view: ViewId) -> Option<exact_game_core::Tick> {
             let a = self.models.as_ref().and_then(|(m, _)| m.until(view));
-            let b = self.effects.as_ref().and_then(|fx| fx.until(view));
-            let c = self.cloud_shadow.as_ref().and_then(|cs| cs.until());
+            let b = self
+                .effects
+                .as_ref()
+                .and_then(|(fx, h)| (h.until)(fx, view));
+            let c = self.cloud_shadow.as_ref().and_then(|(cs, h)| (h.until)(cs));
             max_tick(max_tick(a, b), c)
         }
     };
@@ -1121,17 +1142,17 @@ impl $($generic)* Producer for Solids<$mode> {
             self.models = Some((models, hooks));
         }
         let initial = self.lights();
-        if let Some(mut effects) = self.effects.take() {
-            effects.register(r, &mut self.light, &initial);
-            self.effects = Some(effects);
+        if let Some((mut effects, hooks)) = self.effects.take() {
+            (hooks.register)(&mut effects, r, &mut self.light, &initial);
+            self.effects = Some((effects, hooks));
         }
-        if let Some(mut cloud_shadow) = self.cloud_shadow.take() {
-            cloud_shadow.register(r, &mut self.light, &initial);
-            self.cloud_shadow = Some(cloud_shadow);
+        if let Some((mut cloud_shadow, hooks)) = self.cloud_shadow.take() {
+            (hooks.register)(&mut cloud_shadow, r, &mut self.light, &initial);
+            self.cloud_shadow = Some((cloud_shadow, hooks));
         }
-        if let Some(mut ibl) = self.ibl.take() {
-            ibl.register(r, &mut self.light, &initial);
-            self.ibl = Some(ibl);
+        if let Some((mut ibl, hooks)) = self.ibl.take() {
+            (hooks.register)(&mut ibl, r, &mut self.light, &initial);
+            self.ibl = Some((ibl, hooks));
         }
         r.shader(crate::text::baked_or(|| self.text()));
         if self.fault(SolidsFault::RewriteEachSync) {
@@ -1244,8 +1265,8 @@ impl $($generic)* Producer for Solids<$mode> {
         if let Some((local, hooks)) = &mut self.local_shadows {
             (hooks.forget)(local, view);
         }
-        if let Some(effects) = &mut self.effects {
-            effects.forget_view(view);
+        if let Some((effects, hooks)) = &mut self.effects {
+            (hooks.forget_view)(effects, view);
         }
         if let Some((_, parts)) = self.shadows {
             (parts.forget)(self, view);
@@ -1274,11 +1295,14 @@ impl $($generic)* Producer for Solids<$mode> {
         if let Some((local, hooks)) = &mut self.local_shadows {
             (hooks.sync)(local, changes, out);
         }
-        if let Some(effects) = &mut self.effects {
-            effects.sync(changes, out);
+        if let Some((effects, hooks)) = &mut self.effects {
+            (hooks.sync)(effects, changes, out);
+            if let Some((_, mhooks)) = &self.models {
+                (mhooks.sync_effects)(effects, changes, out.view());
+            }
         }
-        if let Some(cloud_shadow) = &mut self.cloud_shadow {
-            cloud_shadow.sync(changes, out);
+        if let Some((cloud_shadow, hooks)) = &mut self.cloud_shadow {
+            (hooks.sync)(cloud_shadow, changes, out);
         }
         let initial = self.lights();
         let light = *self.light.get_or_insert_with(|| out.payload(&initial));

@@ -119,6 +119,16 @@ pub(crate) struct Ibl {
     payload: Option<PayloadId>,
 }
 
+pub(crate) struct Hooks {
+    pub register: fn(&mut Ibl, &mut Registrar<'_>, &mut Option<PayloadId>, &[u8; 128]),
+    pub text: fn(&Ibl, &mut String),
+}
+
+pub(crate) static HOOKS: Hooks = Hooks {
+    register: Ibl::register,
+    text: Ibl::text,
+};
+
 impl Ibl {
     pub(crate) fn new(map: EnvironmentMap) -> Self {
         map.validate().expect("valid EnvironmentMap");

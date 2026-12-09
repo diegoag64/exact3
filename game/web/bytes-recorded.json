@@ -86,30 +86,14 @@
     "tierAllowance": {"bytes": 35840, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"}
   },
   "plant-life-nightly": {
-    "total": 313213,
-    "grow": [
-      {"bytes": 696, "for": "a model's material draws five pictures from one text and one bind group layout"},
-      {"bytes": 150, "for": "the glow's hooks in the lit producer, which a game that draws lit solids links"},
-      {"bytes": 273, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 524, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 876, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 67363, "for": "clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"},
-      {"bytes": 3213, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
-    ],
-    "tierAllowance": {"bytes": 77824, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a model's material draws five pictures from one text (LLP 1183.007 L6), and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
+    "total": 382211,
+    "grow": [],
+    "tierAllowance": {"bytes": 73728, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a model's material draws five pictures from one text (LLP 1183.007 L6), and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
   },
   "plant-life-stable": {
-    "total": 367669,
-    "grow": [
-      {"bytes": 535, "for": "a model's material draws five pictures from one text and one bind group layout"},
-      {"bytes": 176, "for": "the glow's hooks in the lit producer, which a game that draws lit solids links"},
-      {"bytes": 141, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 229, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 1095, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 70787, "for": "clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"},
-      {"bytes": 3439, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
-    ],
-    "tierAllowance": {"bytes": 135168, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
+    "total": 439992,
+    "grow": [],
+    "tierAllowance": {"bytes": 131072, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
   },
   "look-rows-nightly": {
     "total": 157523,
@@ -168,63 +152,31 @@
     "grow": []
   },
   "greybox-nightly": {
-    "total": 284387,
-    "grow": [
-      {"bytes": 2534, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 4308, "for": "captured pointer motion and wheel steps through the device rules, and held controls applied by the page before a replaced world first ticks"},
-      {"bytes": 572, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 1314, "for": "Grey box's touch controls (one contact is a stick, a tap acts and an upward flick jumps), its held contact kept in a capability that saves and hashes nothing while no contact is held (LLP 1183.014), and the page's capture asked only by a mouse, measured against main built on the same machine"},
-      {"bytes": 27476, "for": "3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"},
-      {"bytes": 3007, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
-    ]
+    "total": 312473,
+    "grow": []
   },
   "greybox-stable": {
-    "total": 338951,
-    "grow": [
-      {"bytes": 213, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 2726, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 3886, "for": "captured pointer motion and wheel steps through the device rules, and held controls applied by the page before a replaced world first ticks"},
-      {"bytes": 387, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"},
-      {"bytes": 1519, "for": "Grey box's touch controls (one contact is a stick, a tap acts and an upward flick jumps), its held contact kept in a capability that saves and hashes nothing while no contact is held (LLP 1183.014), and the page's capture asked only by a mouse, measured against main built on the same machine"},
-      {"bytes": 28220, "for": "3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"},
-      {"bytes": 3110, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
-    ],
-    "tierAllowance": {"bytes": 52224, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and captured pointer motion through the device rules, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and touch controls whose held contact a capability keeps, saving and hashing nothing while no contact is held (LLP 1183.014), and 3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
+    "total": 368351,
+    "grow": [],
+    "tierAllowance": {"bytes": 40960, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and captured pointer motion through the device rules, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and touch controls whose held contact a capability keeps, saving and hashing nothing while no contact is held (LLP 1183.014), and 3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
   },
   "plant-life-contract-web-nightly": {
-    "total": 374773,
-    "grow": [
-      {"bytes": 10571, "for": "procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"},
-      {"bytes": 3047, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
-    ],
-    "tierAllowance": {"bytes": 76800, "for": "Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
+    "total": 384585,
+    "grow": [],
+    "tierAllowance": {"bytes": 72704, "for": "Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
   },
   "plant-life-contract-web-stable": {
-    "total": 432039,
-    "grow": [
-      {"bytes": 10780, "for": "procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"},
-      {"bytes": 3263, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
-    ],
-    "tierAllowance": {"bytes": 134144, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
+    "total": 442485,
+    "grow": [],
+    "tierAllowance": {"bytes": 131072, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
   },
   "starter-3d-nightly": {
-    "total": 211146,
-    "grow": [
-      {"bytes": 6679, "for": "procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, and beveled/architectural Shape builders in starter-3d"},
-      {"bytes": 3588, "for": "ShadowQuality::High 12-tap Vogel-disk PCF with RPDB and cascade cross-fading, horizon-based GTAO, and screen-space ContactShadows in starter-3d"},
-      {"bytes": 3493, "for": "LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"},
-      {"bytes": 3136, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
-    ],
-    "tierAllowance": {"bytes": 3072, "for": "procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, beveled/architectural Shape builders, ShadowQuality::High, bilateral GTAO, ContactShadows, and reconciled in-place post parameter reads"}
+    "total": 224926,
+    "grow": []
   },
   "starter-3d-stable": {
-    "total": 240548,
-    "grow": [
-      {"bytes": 15718, "for": "procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, and beveled/architectural Shape builders in starter-3d"},
-      {"bytes": 3561, "for": "ShadowQuality::High 12-tap Vogel-disk PCF with RPDB and cascade cross-fading, horizon-based GTAO, and screen-space ContactShadows in starter-3d"},
-      {"bytes": 1879, "for": "LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"},
-      {"bytes": 3372, "for": "reconciled in-place post parameter reads, post pipeline updates, and LLP 1232 delivery sync"}
-    ],
-    "tierAllowance": {"bytes": 39936, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, beveled/architectural Shape builders, ShadowQuality::High, horizon-based GTAO, and ContactShadows in starter-3d, and LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"}
+    "total": 262045,
+    "grow": [],
+    "tierAllowance": {"bytes": 36864, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, beveled/architectural Shape builders, ShadowQuality::High, horizon-based GTAO, and ContactShadows in starter-3d, and LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"}
   }
 }
