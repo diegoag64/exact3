@@ -17,8 +17,8 @@ export default {
     KeyE: 'act', KeyQ: 'water', KeyR: 'refill', KeyF: 'feed', Space: 'jump', KeyZ: 'overview', KeyG: 'smooth',
   },
   namesHeld: {
-    nightly: ['AmbientOcclusion', 'Args', 'Atmosphere', 'Clear', 'Emitter3D', 'Entity', 'Environment', 'Fill', 'Fruit', 'Grade', 'Harvest', 'Lamp', 'ModelLook', 'None', 'Outline', 'Plant', 'Pose', 'Quat', 'Rain', 'Refill', 'Shop', 'Snow', 'Solid', 'Spot', 'Storm', 'ToneMap', 'Vec3', 'Water'],
-    stable: ['AmbientOcclusion', 'Args', 'Atmosphere', 'Census', 'Clear', 'Clock', 'Emitter3D', 'Entity', 'Environment', 'Farm', 'Fill', 'Fruit', 'GardenClock', 'Grade', 'Harvest', 'Lamp', 'ModelLook', 'None', 'Outline', 'Plant', 'Plots', 'Pose', 'Quat', 'Rain', 'Refill', 'Rules', 'Schedule', 'Shop', 'Snow', 'Solid', 'Spot', 'Storm', 'ToneMap', 'Vec3', 'Water', 'Weather', 'World', 'WorldPose'],
+    nightly: ['Args', 'Atmosphere', 'Clear', 'Emitter3D', 'Entity', 'Environment', 'Fill', 'Fruit', 'Grade', 'Harvest', 'Lamp', 'ModelLook', 'None', 'Outline', 'Plant', 'Pose', 'Quat', 'Rain', 'Refill', 'Shop', 'Snow', 'Solid', 'Spot', 'Storm', 'ToneMap', 'Vec3', 'Water'],
+    stable: ['Args', 'Atmosphere', 'Census', 'Clear', 'Clock', 'Emitter3D', 'Entity', 'Environment', 'Farm', 'Fill', 'Fruit', 'GardenClock', 'Grade', 'Harvest', 'Lamp', 'ModelLook', 'None', 'Outline', 'Plant', 'Plots', 'Pose', 'Quat', 'Rain', 'Refill', 'Rules', 'Schedule', 'Shop', 'Snow', 'Solid', 'Spot', 'Storm', 'ToneMap', 'Vec3', 'Water', 'Weather', 'World', 'WorldPose'],
   },
   allowances: { stable: { sort: 26_000, float: 26_000 } },
   away: { topic: 'plant-life.away', most: 30 * 24 * 60 * 60 * 1000 },

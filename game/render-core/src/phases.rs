@@ -45,16 +45,24 @@ fn idle_post_depth(
     renderer: &mut Renderer,
     passes: &[ScheduledPass],
 ) -> Option<(usize, PassTarget)> {
-    let (encoded, passes) = passes.split_last()?;
+    let encoded_at = passes.iter().rposition(|pass| pass.encoded_only)?;
+    let encoded = &passes[encoded_at];
+    let earlier = &passes[..encoded_at];
     let scene = encoded.depth_from?;
-    let prepass = passes.iter().find(|pass| {
+    let prepass = earlier.iter().find(|pass| {
         pass.name == "post.depth"
             && pass.role == Role::DepthOnly
             && matches!((pass.target, scene),
                 (PassTarget::Depth("post.depth", a), PassTarget::Linear(_, b)) if a == b)
     })?;
-    let idle = encoded.encoded_only && !encoded.reads.contains(&"post.depth");
-    (idle && !encodes(renderer, encoded)).then_some((passes.len(), prepass.target))
+    let after_uses_depth = passes[encoded_at + 1..].iter().any(|pass| {
+        !pass.color_only && {
+            let src = pass.depth_from.unwrap_or(pass.target);
+            src == scene || src == prepass.target
+        }
+    });
+    let idle = !after_uses_depth && !encoded.reads.contains(&"post.depth");
+    (idle && !encodes(renderer, encoded)).then_some((encoded_at, prepass.target))
 }
 
 /// What the depth choice keeps across frames, in the multisampling that alone
@@ -124,10 +132,10 @@ fn scene_post_depth(
     passes: &[ScheduledPass],
     plans: &[Vec<Plan>],
 ) -> Option<(usize, PassTarget)> {
-    let (encoded, passes) = passes.split_last()?;
-    if !encoded.encoded_only {
-        return None;
-    }
+    let encoded_at = passes.iter().rposition(|pass| pass.encoded_only)?;
+    let encoded = &passes[encoded_at];
+    let tail = &passes[encoded_at + 1..];
+    let passes = &passes[..encoded_at];
     let scene = encoded.depth_from?;
     let source = |pass: &ScheduledPass| pass.depth_from.unwrap_or(pass.target);
     let colour_at = passes
@@ -173,7 +181,13 @@ fn scene_post_depth(
     let prepass_was_reused = passes[colour_at + 1..]
         .iter()
         .any(|pass| depth_passes(&pass));
-    if scene_depth_is_shared || prepass_was_reused {
+    let tail_uses_depth = tail.iter().any(|pass| {
+        !pass.color_only && {
+            let src = source(pass);
+            src == scene || src == depth
+        }
+    });
+    if scene_depth_is_shared || prepass_was_reused || tail_uses_depth {
         return None;
     }
     // A prepass before a pass that rewrites a texture the scene reads was drawn
@@ -202,7 +216,7 @@ fn scene_post_depth(
             return None;
         }
         if prepass.clear_depth {
-            return Some((passes.len(), depth));
+            return Some((encoded_at, depth));
         }
     }
     None
@@ -333,29 +347,75 @@ fn merge(
         tick: r.tick,
         phase,
     };
-    let (names, size) = r.slots[slot]
+    let depth = r.slots[slot]
         .registered
         .depth
         .expect("declared depth passes");
+    let count = depth.names.len();
     let mut cameras = [None; crate::gpu::MAX_READS];
-    let cameras = &mut cameras[..names.len()];
-    r.slots[slot].producer.fit(&at, &mut Fitted { cameras });
-    if cameras.iter().all(Option::is_none) {
+    let mut tiles = Vec::new();
+    let mut fitted = Fitted {
+        cameras: &mut cameras[..count],
+        tiles: &mut tiles,
+        names: depth.names,
+        sizes: &depth.sizes[..count],
+        tiled: &depth.tiled[..count],
+    };
+    r.slots[slot].producer.fit(&at, &mut fitted);
+    let non_tiled = depth.tiled[..count].iter().take_while(|&&t| !t).count();
+    let any_tiled = non_tiled < count;
+    let non_tiled_fitted = cameras[..non_tiled].iter().filter(|c| c.is_some()).count();
+    if !any_tiled && non_tiled_fitted == 0 {
         return None;
     }
     assert!(
-        cameras.iter().all(Option::is_some) && passes[scene].reads.is_empty(),
-        "a producer fits every depth pass it declared or none, and a scene pass with depth passes reads no other"
+        (non_tiled_fitted == 0 || non_tiled_fitted == non_tiled) && passes[scene].reads.is_empty(),
+        "a producer fits every non-tiled depth pass it declared or none, and a scene pass with depth passes reads no other"
     );
+    let clear_every_tile = r.fault(RenderFault::AtlasClearsEveryTile);
     let mut merged = passes[..scene].to_vec();
-    for (name, camera) in names.iter().zip(cameras.iter()) {
-        let pass = ScheduledPass::depth_only().named(name);
-        merged.push(
-            pass.target(PassTarget::Depth(name, size))
-                .camera(camera.unwrap()),
-        );
+    if non_tiled_fitted > 0 {
+        for (i, camera) in cameras.iter().enumerate().take(non_tiled) {
+            let name = depth.names[i];
+            merged.push(
+                ScheduledPass::depth_only()
+                    .named(name)
+                    .target(PassTarget::Depth(name, depth.sizes[i]))
+                    .camera(camera.unwrap()),
+            );
+        }
     }
-    merged.push(passes[scene].reads(names));
+    for i in non_tiled..count {
+        let name = depth.names[i];
+        let target = PassTarget::Depth(name, depth.sizes[i]);
+        let mut emitted = 0usize;
+        for tile in tiles.iter().filter(|t| t.target == i) {
+            merged.push(
+                ScheduledPass::depth_only()
+                    .named(name)
+                    .target(target)
+                    .clear(None, emitted == 0 || clear_every_tile)
+                    .camera(tile.camera)
+                    .tile(tile.rect),
+            );
+            emitted += 1;
+        }
+        if emitted == 0 {
+            merged.push(
+                ScheduledPass::depth_only()
+                    .named(name)
+                    .target(target)
+                    .clear(None, true)
+                    .clear_only(),
+            );
+        }
+    }
+    let reads = if non_tiled_fitted > 0 {
+        depth.names
+    } else {
+        &depth.names[non_tiled..]
+    };
+    merged.push(passes[scene].reads(reads));
     merged.extend_from_slice(&passes[scene + 1..]);
     Some(merged)
 }

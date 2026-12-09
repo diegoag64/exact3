@@ -224,4 +224,14 @@ pub enum RenderFault {
     EncodedPassRescanned,
     /// `frame_lit_scheduled` omits producer-declared depth passes.
     ScheduledSkipsDepthMerge,
+    /// Tiled passes omit `SetViewport` and `SetScissor` commands.
+    TileViewportSkipped,
+    /// Tiled depth targets clear their attachment on every tile instead of only the first.
+    AtlasClearsEveryTile,
+    /// `PassCamera::Screen` uses the view camera matrix instead of screen-space projection.
+    HudUsesViewCamera,
+    /// `post.hud` binds and tests against scene depth instead of drawing depth-free.
+    HudTestsDepth,
+    /// Clip-aware batches ignore record clip rectangles and skip `SetScissor`.
+    HudIgnoresClip,
 }

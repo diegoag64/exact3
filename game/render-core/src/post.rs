@@ -120,19 +120,31 @@ fn check(renderer: &mut Renderer, sim: &Sim, view: &View, seat: &mut Seat) -> (b
 fn schedule<const MULTI: bool>(renderer: &mut Renderer, id: ViewId, seat: &mut Seat) {
     let reversed = renderer.fault(RenderFault::PostReversed);
     let skipped = renderer.fault(RenderFault::PostSkipped);
+    let has_hud = renderer
+        .slots
+        .iter()
+        .any(|slot| slot.registered.passes.contains(&"post.hud"));
     let post = renderer.post.unwrap().0;
     let had_post = !seat.schedule.is_empty();
+    let had_named = seat
+        .schedule
+        .iter()
+        .any(|old| !matches!(old.target, crate::PassTarget::View));
     if let Some(schedule) =
         renderer.slots[post]
             .producer
-            .schedule(id, seat.pixels, reversed, skipped)
+            .schedule(id, seat.pixels, reversed, skipped, has_hud)
     {
-        let retire = had_post
-            && (schedule.is_empty()
-                || MULTI
-                    && seat.schedule.iter().any(|old| {
-                        old.color_only && !schedule.iter().any(|new| new.target == old.target)
-                    }));
+        let has_named = schedule
+            .iter()
+            .any(|new| !matches!(new.target, crate::PassTarget::View));
+        let retire = (had_named && !has_named)
+            || (had_post
+                && (schedule.is_empty()
+                    || MULTI
+                        && seat.schedule.iter().any(|old| {
+                            old.color_only && !schedule.iter().any(|new| new.target == old.target)
+                        })));
         seat.schedule = schedule;
         if retire {
             renderer.retired_post_views.push(id.0);

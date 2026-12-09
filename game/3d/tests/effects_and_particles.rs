@@ -472,3 +472,154 @@ fn dither_discard_false_omits_discard_from_opaque_lit_shade_and_renders() {
         "expected visible lit pixels with dither_discard(false)"
     );
 }
+
+#[test]
+fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
+    if device::device().is_none() {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    }
+    const S: [u32; 2] = [128, 96];
+
+    #[derive(Clone, Copy, Default, PartialEq, Data)]
+    struct PArgs {
+        cloud_coverage: f32,
+    }
+    exact_game_core::components! { resources: [PArgs], }
+    struct PScene;
+    impl Game for PScene {
+        type Args = PArgs;
+        fn registration() -> Registration {
+            Registration::new()
+                .hz(60)
+                .list(list())
+                .list(exact_game_3d::list())
+                .list(effects_list())
+                .list(exact_game_post::grade_list())
+                .list(exact_game_post::tone_map_list())
+                .list(exact_game_render_core::list())
+        }
+        fn setup(world: &mut World, args: &PArgs) {
+            world.insert_resource(*args);
+        }
+        fn tick(_: &mut World, _: &Input, _: &PArgs) {}
+        fn present(read: &Read, out: &mut Present, _: &Settings) {
+            out.global(|out| {
+                let cov = out.resource::<PArgs>(read).cloud_coverage;
+                let mut lighting = exact_game_3d::Lighting::day().shadows(false);
+                lighting.atmosphere.clouds[0] = cov;
+                lighting.present_with_atmosphere(out);
+                out.instance("block")
+                    .look(Place(Pose {
+                        translation: Vec3::new(0.0, 0.0, 0.0),
+                        ..Pose::IDENTITY
+                    }))
+                    .look(Solid::new(
+                        exact_game_3d::ShapeId(0),
+                        exact_game_3d::MaterialId(0),
+                    ));
+            });
+        }
+        fn view(_: &Read, view: &mut ViewTick) {
+            let eye = Vec3::new(0.0, 1.8, 4.8);
+            let back = (eye - Vec3::new(0.0, 0.8, 0.0)).normalize_or_zero();
+            let right = Vec3::Y.cross(back).normalize_or_zero();
+            let up = back.cross(right);
+            view.camera(Camera::new(
+                Pose {
+                    translation: eye,
+                    rotation: Quat::from_columns(right, up, back),
+                    scale: Vec3::splat(1.0),
+                },
+                Lens::perspective(0.75, 0.1),
+            ));
+            view.post(Grade::exposed(exact_game_3d::Lighting::day().exposure));
+            view.post(exact_game_post::ToneMap::filmic());
+        }
+    }
+
+    let render_case =
+        |pat: exact_game_3d::SurfacePattern, pat_strength: f32, cloud_coverage: f32| -> Vec<u8> {
+            let mut gpu = device::device().expect("GPU adapter");
+            let mut sim =
+                Sim::new::<PScene>(PArgs { cloud_coverage }, 1, Identity::default()).unwrap();
+            let mut view = View::new(
+                ViewId(0),
+                Size {
+                    width: S[0] as f32,
+                    height: S[1] as f32,
+                },
+                1.0,
+            )
+            .lit();
+            let mut renderer = Renderer::new(Capabilities::default(), 1, 1);
+            let mut solids = Solids::new();
+            solids.effects();
+            solids.dither_discard(false);
+            solids.shape(Shape::beveled_cuboid(Vec3::new(1.6, 0.8, 1.6), 0.12));
+            solids.material(Material::new([0.70, 0.64, 0.56]).roughness(0.75).pattern(
+                pat,
+                1.0,
+                pat_strength,
+            ));
+            renderer.add(solids);
+            renderer.add(Post::builtins().lit());
+            renderer.advance(&mut sim, &mut [&mut view], 2, &Settings::default());
+            let tex = Handle::new(0, 1);
+            let init = Frame {
+                commands: vec![Command::CreateTexture(
+                    tex,
+                    TextureDesc {
+                        size: exact_gpu_device::Size {
+                            width: S[0],
+                            height: S[1],
+                        },
+                        format: TARGET_FORMAT,
+                        usage: TextureUsage::RENDER_ATTACHMENT
+                            | TextureUsage::TEXTURE_BINDING
+                            | TextureUsage::COPY_SRC,
+                        samples: SampleCount::One,
+                        layers: 0,
+                    },
+                )],
+                bytes: Vec::new(),
+            };
+            let mut frame = renderer.frame(&sim, &view, 0.0, PresentTarget::SharedTexture(tex));
+            frame.commands.insert(
+                frame.commands.len() - 1,
+                Command::ReadTexture {
+                    texture: tex,
+                    into: 1,
+                },
+            );
+            device::draw(&mut gpu, &[init, frame]).pop().unwrap()
+        };
+
+    let diff_count = |a: &[u8], b: &[u8]| -> usize {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(p, q)| {
+                p[0].abs_diff(q[0]) > 4 || p[1].abs_diff(q[1]) > 4 || p[2].abs_diff(q[2]) > 4
+            })
+            .count()
+    };
+
+    let flat_clear = render_case(exact_game_3d::SurfacePattern::None, 0.0, 0.0);
+    let stone_clear = render_case(exact_game_3d::SurfacePattern::Stone, 0.9, 0.0);
+    let water_clouds = render_case(exact_game_3d::SurfacePattern::Water, 0.9, 0.6);
+    let seeded_zero_strength = render_case(exact_game_3d::SurfacePattern::Stone, 0.0, 0.0);
+
+    assert_eq!(
+        diff_count(&flat_clear, &seeded_zero_strength),
+        0,
+        "zero-strength pattern must match flat baseline"
+    );
+    assert!(
+        diff_count(&flat_clear, &stone_clear) > 200,
+        "SurfacePattern::Stone must visibly modulate surface pixels"
+    );
+    assert!(
+        diff_count(&flat_clear, &water_clouds) > 400,
+        "SurfacePattern::Water and sky clouds must visibly modulate rendered pixels"
+    );
+}

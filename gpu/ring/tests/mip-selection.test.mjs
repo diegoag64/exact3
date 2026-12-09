@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { bundleJs, frameMipCommands } from '../../../game/web/build.mjs';
 
-async function bundled(mips) {
+async function bundled(mips, compute = false) {
   const sources = {};
   for (const file of ['ring.mjs', 'command-reader.mjs', 'reply-schema.mjs']) {
-    sources[`./${file}`] = (await readFile(`gpu/ring/${file}`, 'utf8')).replaceAll('EXACT_GPU_MIPS', String(mips));
+    sources[`./${file}`] = (await readFile(`gpu/ring/${file}`, 'utf8'))
+      .replaceAll('EXACT_GPU_MIPS', String(mips))
+      .replaceAll('EXACT_GPU_COMPUTE', String(compute));
   }
   const { main } = await bundleJs('./ring.mjs', sources);
   return main.code;

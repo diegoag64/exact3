@@ -144,3 +144,15 @@ fn seeded_manifest_file_refuses_ambiguous_shader_entries() {
         "invalid Metal manifest entry: combined Metal shader entry stage"
     );
 }
+
+#[test]
+fn seeded_metal_file_version_3_is_refused() {
+    let mut w = Writer::default();
+    MAGIC.put(&mut w);
+    3u32.put(&mut w);
+    w.elements(&entries()[..1]);
+    assert_eq!(
+        decode_metal_manifest(&w.bytes).unwrap_err(),
+        "unsupported Metal manifest file version"
+    );
+}

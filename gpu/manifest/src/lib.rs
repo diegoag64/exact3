@@ -1,6 +1,8 @@
 //! The Metal library registration record (LLP 1187 D2 and D3).
 #![forbid(unsafe_code)]
-use exact_gpu_device::{ShaderEntryReflection, ShaderKey, ShaderReflection, Stages, VertexLayout};
+use exact_gpu_device::{
+    BindingKind, ShaderEntryReflection, ShaderKey, ShaderReflection, Stages, VertexLayout,
+};
 
 pub const MANIFEST_VERSION: u32 = 5;
 pub const SIZES_BUFFER_SLOT: u8 = 30;
@@ -68,6 +70,8 @@ pub struct MetalStageSlots {
     pub max_buffer_slot: u8,
     pub max_texture_slot: u8,
     pub max_sampler_slot: u8,
+    /// Compute workgroup size `[x, y, z]` (`[0, 0, 0]` for non-compute stages).
+    pub workgroup_size: [u32; 3],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +97,16 @@ pub struct SourceShaderEntry {
     pub key: ShaderKey,
     pub wgsl: String,
     pub reflection: ShaderReflection,
+}
+
+/// Whether a bind-group layout entry of `layout_kind` satisfies a shader reflection's
+/// `reflected_kind`. Exact matches always pass; a shader that only performs non-filtering
+/// operations (`TextureUnfilterable`) accepts either `TextureUnfilterable` or `Texture` in
+/// the bind-group layout, while a shader that filters (`Texture`) requires `Texture`.
+pub fn binding_kind_compatible(layout_kind: BindingKind, reflected_kind: BindingKind) -> bool {
+    layout_kind == reflected_kind
+        || (reflected_kind == BindingKind::TextureUnfilterable
+            && layout_kind == BindingKind::Texture)
 }
 
 /// Whether a pipeline over `layouts` may name `entry`: a fragment entry always, a vertex

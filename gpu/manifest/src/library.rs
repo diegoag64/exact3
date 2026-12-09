@@ -3,7 +3,7 @@
 //! The header holds the function list's offset and size as little-endian u64s at byte 24;
 //! the list is a u32 count, then one group per function: a u32 size counting itself, then
 //! tagged fields (four tag bytes, a u16 length, the value) ending at `ENDT`. `NAME` is the
-//! NUL-terminated function name and `TYPE` its kind: 0 vertex, 1 fragment.
+//! NUL-terminated function name and `TYPE` its kind: 0 vertex, 1 fragment, 2 compute.
 use exact_gpu_device::Stages;
 
 const MALFORMED: &str = "malformed Metal library function list";
@@ -15,8 +15,7 @@ fn word<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], String> {
         .ok_or_else(|| MALFORMED.into())
 }
 
-/// Each listed function's name and stage; `None` for a kind that is neither vertex nor
-/// fragment.
+/// Each listed function's name and stage; `None` for a kind outside vertex, fragment, or compute.
 pub(crate) fn functions(library: &[u8]) -> Result<Vec<(&str, Option<Stages>)>, String> {
     if !library.starts_with(b"MTLB") {
         return Err("invalid Metal library magic".into());
@@ -59,6 +58,7 @@ pub(crate) fn functions(library: &[u8]) -> Result<Vec<(&str, Option<Stages>)>, S
                     stage = Some(match value {
                         [0] => Some(Stages::Vertex),
                         [1] => Some(Stages::Fragment),
+                        [2] => Some(Stages::Compute),
                         _ => None,
                     })
                 }

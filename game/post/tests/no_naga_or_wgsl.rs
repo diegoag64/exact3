@@ -64,25 +64,31 @@ fn release_post_binary_links_zero_naga_and_zero_wgsl() {
     let post_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let game_dir = post_dir.parent().unwrap();
     let render_core_dir = game_dir.join("render-core");
-    let scratch =
-        std::env::temp_dir().join(format!("exact-post-baked-probe-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
+    let target_dir = game_dir.join("target/post-baked-probe");
+    // Keep the probe manifest and link map at stable paths inside the target dir so
+    // `CARGO_ENCODED_RUSTFLAGS` stays constant across runs instead of busting Cargo's
+    // dependency fingerprint on every process id.
+    let scratch = target_dir.join("probe-src");
     let src_dir = scratch.join("src");
     std::fs::create_dir_all(&src_dir).unwrap();
+    let write_if_changed = |path: std::path::PathBuf, content: &[u8]| {
+        if std::fs::read(&path).ok().as_deref() != Some(content) {
+            std::fs::write(&path, content).unwrap();
+        }
+    };
     let probe_toml = format!(
         "[workspace]\n\n[package]\nname = \"post-baked-probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nexact-game-post = {{ path = {:?} }}\nexact-game-render-core = {{ path = {:?} }}\n\n[profile.release]\noverflow-checks = true\ncodegen-units = 1\n",
         post_dir.display().to_string(),
         render_core_dir.display().to_string(),
     );
-    std::fs::write(scratch.join("Cargo.toml"), probe_toml).unwrap();
-    std::fs::copy(game_dir.join("Cargo.lock"), scratch.join("Cargo.lock")).unwrap();
-    std::fs::write(
+    write_if_changed(scratch.join("Cargo.toml"), probe_toml.as_bytes());
+    let lock_bytes = std::fs::read(game_dir.join("Cargo.lock")).unwrap();
+    write_if_changed(scratch.join("Cargo.lock"), &lock_bytes);
+    write_if_changed(
         src_dir.join("main.rs"),
-        "use exact_game_post::{post, AmbientOcclusion, Bloom};\nuse exact_game_render_core::Renderer;\nfn main() {\n    let mut r = Renderer::new(Default::default(), 1, 1);\n    r.record_selections().unwrap();\n    r.add(post!(lit; builtins, AmbientOcclusion, Bloom));\n    std::hint::black_box(r.selections().len());\n}\n",
-    )
-    .unwrap();
-    let map_path = scratch.join("probe.map");
-    let target_dir = game_dir.join("target/post-baked-probe");
+        b"use exact_game_post::{post, AmbientOcclusion, Bloom};\nuse exact_game_render_core::Renderer;\nfn main() {\n    let mut r = Renderer::new(Default::default(), 1, 1);\n    r.record_selections().unwrap();\n    r.add(post!(lit; builtins, AmbientOcclusion, Bloom));\n    std::hint::black_box(r.selections().len());\n}\n",
+    );
+    let map_path = target_dir.join("probe.map");
     #[cfg(target_os = "macos")]
     let map_flag = format!("-Clink-arg=-Wl,-map,{}", map_path.display());
     #[cfg(not(target_os = "macos"))]
@@ -123,5 +129,4 @@ fn release_post_binary_links_zero_naga_and_zero_wgsl() {
         .expect("post-baked-probe executable from cargo json");
     let bin = std::fs::read(&bin_path).expect("read post-baked-probe binary");
     check_binary_wgsl(&bin).unwrap();
-    let _ = std::fs::remove_dir_all(&scratch);
 }

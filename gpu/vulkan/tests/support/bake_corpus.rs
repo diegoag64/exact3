@@ -105,11 +105,8 @@ pub fn main() {
             }
         }
     }
-    let mut generated =
-        String::from("pub(super) fn baked() -> Vec<(&'static str, BakedVulkanShader)> { vec![\n");
-    for (wgsl, layouts) in shaders {
-        let layout_refs: Vec<_> = layouts.iter().map(Vec::as_slice).collect();
-        let shader = bake_vulkan(&wgsl, &layout_refs, &tool)
+    let emit_shader = |generated: &mut String, wgsl: &str, layouts: &[&[VertexLayout]]| {
+        let shader = bake_vulkan(wgsl, layouts, &tool)
             .unwrap_or_else(|error| panic!("cannot bake parity fixture: {error}\n{wgsl}"));
         writeln!(generated, "({wgsl:?}, BakedVulkanShader {{").unwrap();
         generated.push_str("modules: vec![\n");
@@ -131,11 +128,19 @@ pub fn main() {
         )
         .unwrap();
         for entry in &shader.reflection.entries {
-            writeln!(generated, "ShaderEntryReflection {{ name: {:?}.into(), stage: Stages::{:?}, vertex_inputs: vec!{:?}, bindings: vec![",
-                entry.name, entry.stage, entry.vertex_inputs).unwrap();
+            writeln!(
+                generated,
+                "ShaderEntryReflection {{ name: {:?}.into(), stage: Stages::{:?}, vertex_inputs: vec!{:?}, bindings: vec![",
+                entry.name, entry.stage, entry.vertex_inputs
+            )
+            .unwrap();
             for b in &entry.bindings {
-                writeln!(generated, "ShaderBindingReflection {{ group: {}, binding: {}, visibility: Stages::{:?}, kind: BindingKind::{:?}, min_binding_size: {} }},",
-                    b.group, b.binding, b.visibility, b.kind, b.min_binding_size).unwrap();
+                writeln!(
+                    generated,
+                    "ShaderBindingReflection {{ group: {}, binding: {}, visibility: Stages::{:?}, kind: BindingKind::{:?}, min_binding_size: {} }},",
+                    b.group, b.binding, b.visibility, b.kind, b.min_binding_size
+                )
+                .unwrap();
             }
             generated.push_str("] },\n");
         }
@@ -160,8 +165,54 @@ pub fn main() {
             generated.push_str("},\n");
         }
         generated.push_str("] }),\n");
+    };
+    let mut generated =
+        String::from("pub(super) fn baked() -> Vec<(&'static str, BakedVulkanShader)> { vec![\n");
+    for (wgsl, layouts) in shaders {
+        let layout_refs: Vec<_> = layouts.iter().map(Vec::as_slice).collect();
+        emit_shader(&mut generated, &wgsl, &layout_refs);
     }
-    generated.push_str("] }");
+    generated.push_str("] }\n");
+
+    let compute_wgsl = r#"
+@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+@group(0) @binding(1) var src_mip: texture_2d<f32>;
+@group(0) @binding(2) var dst_mip: texture_storage_2d<r32float, write>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x < 4u) {
+        data[gid.x] = data[gid.x] * 3u + gid.x;
+    } else {
+        var acc: u32 = gid.x + 1u;
+        for (var i: u32 = 0u; i < 64u; i = i + 1u) {
+            acc = (acc * 1664525u + 1013904223u) ^ i;
+        }
+        data[gid.x] = acc;
+    }
+    if (gid.x == 0u) {
+        let d00 = textureLoad(src_mip, vec2<i32>(0, 0), 0).r;
+        let d10 = textureLoad(src_mip, vec2<i32>(1, 0), 0).r;
+        let d01 = textureLoad(src_mip, vec2<i32>(0, 1), 0).r;
+        let d11 = textureLoad(src_mip, vec2<i32>(1, 1), 0).r;
+        let m = min(min(d00, d10), min(d01, d11));
+        textureStore(dst_mip, vec2<i32>(0, 0), vec4<f32>(m, 0.0, 0.0, 1.0));
+    }
+}
+
+@compute @workgroup_size(1, 1, 1)
+fn read_mip1(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x == 0u) {
+        data[4] = bitcast<u32>(textureLoad(src_mip, vec2<i32>(0, 0), 0).r);
+    }
+}
+"#;
+    generated.push_str("pub(super) fn baked_compute() -> (&'static str, BakedVulkanShader) {\n");
+    emit_shader(&mut generated, compute_wgsl, &[]);
+    // Remove trailing comma after tuple so it returns a value expression.
+    let trimmed = generated.trim_end_matches(",\n").len();
+    generated.truncate(trimmed);
+    generated.push_str("\n}\n");
     let output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("baked.rs");
     std::fs::write(output, generated).unwrap();
 }

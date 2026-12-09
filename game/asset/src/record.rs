@@ -91,6 +91,8 @@ pub enum Refused {
     Absent,
     /// A picture's row wider than the bytes arrival writes a step.
     Bound,
+    /// A model-picture pool has no encoding supported by this device.
+    UnsupportedEncoding,
 }
 
 impl Refused {
@@ -116,6 +118,7 @@ impl Refused {
             Unlike => "E0836",
             Absent => "E0837",
             Bound => "E0838",
+            UnsupportedEncoding => "E0839",
         }
     }
 
@@ -125,6 +128,9 @@ impl Refused {
             Refused::Absent => "serve every record the catalogue names beside it, or bake again",
             Refused::Bound => {
                 "raise the bytes written a frame (`layer_bound`), or use a narrower picture"
+            }
+            Refused::UnsupportedEncoding => {
+                "bake an RGBA8 fallback or a compressed variant this device supports"
             }
             _ => "this is not a record the bake wrote; bake the assets again",
         }
@@ -236,6 +242,8 @@ pub enum ReadSeed {
     KeepersUnchecked,
     /// A frame warned of before its picture has arrived.
     WarnUnarrived,
+    /// Compressed model-picture encodings admitted without checking GPU capabilities.
+    CapabilitiesUnchecked,
 }
 
 /// The seed a read runs with: none, outside a development build.

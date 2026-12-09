@@ -216,8 +216,12 @@ pub fn upload(s: &mut exact_game_web::Session) -> u32 {
 
 impl exact_game_web::WebGame for crate::Drawn {
     #[cfg(not(plant_life_seed_unlit))]
-    fn renderer(generation: u32, lifetime: u64) -> exact_game_web::Renderer {
-        exact_game_web::Renderer::for_post(Default::default(), generation, lifetime)
+    fn renderer(
+        capabilities: exact_game_web::Capabilities,
+        generation: u32,
+        lifetime: u64,
+    ) -> exact_game_web::Renderer {
+        exact_game_web::Renderer::for_post(capabilities, generation, lifetime)
     }
     fn producers(renderer: &mut exact_game_web::Renderer) {
         producers(renderer);

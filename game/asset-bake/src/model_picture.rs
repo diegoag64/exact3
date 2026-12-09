@@ -1,11 +1,51 @@
 //! Colour pictures are resampled and filtered in linear light before storage.
 
-use crate::{png, Fault, Seeds};
-use exact_game_asset::model_picture::{self, CLASSES};
+use crate::{compress, png, Fault, Seeds};
+use exact_game_asset::model_picture::{self, Encoding, CLASSES};
 use exact_game_core::math;
 
-/// Decodes a PNG once, refusing its dimensions before allocating its pixels.
+/// Decodes a PNG once, refusing its dimensions before allocating its pixels,
+/// and emits a version-1 uncompressed RGBA8 mip chain.
 pub fn bake(bytes: &[u8], srgb: bool, seeds: Seeds) -> Result<Vec<u8>, Fault> {
+    bake_encoded(bytes, srgb, Encoding::Rgba8, seeds)
+}
+
+/// Decodes a PNG (or validates a bounded pre-encoded KTX2 matching `encoding`)
+/// and emits a validated `EXAR` v1 (RGBA8) or v2 (ASTC 4×4, ASTC 8×8, BC7) mip chain.
+pub fn bake_encoded(
+    bytes: &[u8],
+    srgb: bool,
+    encoding: Encoding,
+    seeds: Seeds,
+) -> Result<Vec<u8>, Fault> {
+    if bytes.starts_with(&compress::KTX2_MAGIC) {
+        let (found, record) = compress::ingest_ktx2(bytes, srgb)?;
+        if found != encoding {
+            return Err(Fault::new(
+                "A-model-picture",
+                format!("KTX2 encoding `{found:?}` does not match requested `{encoding:?}`"),
+                "supply a KTX2 matching the requested encoding, or encode from PNG",
+            ));
+        }
+        return Ok(record);
+    }
+    let (size, all) = build_rgba_chain(bytes, srgb, seeds)?;
+    compress::encode_chain(&all, size, srgb, encoding)
+}
+
+/// Validates and converts an uncompressed, top-left, complete-mip KTX2 file
+/// (`ASTC 4×4`, `ASTC 8×8`, or `BC7`) into an `EXAR` v2 model-picture record.
+pub fn bake_ktx2(bytes: &[u8], srgb: bool) -> Result<Vec<u8>, Fault> {
+    compress::ingest_ktx2(bytes, srgb).map(|(_, record)| record)
+}
+
+/// Decodes a PNG and resamples its complete RGBA8 mip chain (exact IEEE `f32`,
+/// no FMA, `exact_game_core::math::powf`) so multiple encodings share one decode.
+pub(crate) fn build_rgba_chain(
+    bytes: &[u8],
+    srgb: bool,
+    seeds: Seeds,
+) -> Result<(u32, Vec<u8>), Fault> {
     let fault = |why| {
         Fault::new(
             "A-model-picture",
@@ -37,7 +77,7 @@ pub fn bake(bytes: &[u8], srgb: bool, seeds: Seeds) -> Result<Vec<u8>, Fault> {
         all.extend(&level);
         side /= 2;
     }
-    model_picture::write(size, srgb, &all).map_err(|_| fault("invalid mip chain".into()))
+    Ok((size, all))
 }
 
 fn resample(pixels: &[u8], source: [u32; 2], size: u32, linear: &[f32; 256]) -> Vec<u8> {

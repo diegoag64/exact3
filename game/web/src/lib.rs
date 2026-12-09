@@ -20,14 +20,15 @@ use exact_game_session::Seed::{TimeTruncated, Unguarded};
 pub use exact_game_session::{core, Entry, Reader, Renderer, Unread, KEPT};
 use exact_game_session::{refusal, Origin, Refusal, CAP};
 pub use exact_game_session::{DeliverySeed, Seed};
+pub use exact_gpu_device::Capabilities;
 use exact_gpu_device::{Command, Frame};
 
 /// Supplies the game's drawing capabilities before the renderer first reads it.
 pub trait WebGame: Game {
     fn producers(renderer: &mut Renderer);
     /// Constructs the page's renderer before its other producers are added.
-    fn renderer(generation: u32, lifetime: u64) -> Renderer {
-        Renderer::single(Default::default(), generation, lifetime)
+    fn renderer(capabilities: Capabilities, generation: u32, lifetime: u64) -> Renderer {
+        Renderer::single(capabilities, generation, lifetime)
     }
     /// The digests of the game's logic and simulation content (LLP 1183.000 F7),
     /// which its saves carry and a load checks: the identity its crate states,
@@ -99,6 +100,12 @@ impl Session {
             queued: vec![],
             clamped: 0,
         }
+    }
+
+    /// Records the host-negotiated GPU capability bitmask before `make`.
+    #[inline]
+    pub fn set_capabilities(&mut self, bits: u32) {
+        self.session.set_capabilities(Capabilities(bits));
     }
 
     /// Sets the rebased worker-clock capture timestamp (ms) for the next live
@@ -242,6 +249,7 @@ impl Session {
     #[inline]
     pub fn make<G: WebGame>(&mut self) -> u32 {
         let bytes = &self.bytes;
+        let capabilities = self.session.capabilities();
         let done = self.session.make_with(
             || {
                 let at = bytes.len().checked_sub(8);
@@ -250,7 +258,7 @@ impl Session {
                 let args = bytes[..at].to_vec();
                 Ok(Origin::of::<G>(G::identity(), args, seed, G::producers))
             },
-            G::renderer,
+            |generation, lifetime| G::renderer(capabilities, generation, lifetime),
         );
         if done.is_ok() {
             self.inspect = G::inspect;
@@ -281,6 +289,7 @@ impl Session {
     #[inline]
     pub fn make_supplied<G: WebGame>(&mut self) -> u32 {
         let bytes = &self.bytes;
+        let capabilities = self.session.capabilities();
         let done = self.session.make_with(
             || {
                 let at = bytes.len().checked_sub(8);
@@ -290,7 +299,7 @@ impl Session {
                 let identity = G::identity();
                 Ok(Origin::supplied::<G>(identity, args, seed, G::producers))
             },
-            G::renderer,
+            |generation, lifetime| G::renderer(capabilities, generation, lifetime),
         );
         if done.is_ok() {
             self.inspect = G::inspect;

@@ -144,7 +144,7 @@ pub(super) fn pass(
                 };
                 let group = entry.insert(r.group(h.index));
                 count.group_lookups(1);
-                for (id, scope) in &group.buffers {
+                for (id, scope, _) in &group.buffers {
                     // An unused group may still name a destroyed buffer. Shared draw
                     // validation checks every binding of each group that a draw reads.
                     if buffers.insert((*id, scope.0.as_raw(), scope.1.as_raw()))

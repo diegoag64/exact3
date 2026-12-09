@@ -98,6 +98,7 @@ pub trait Producer: 'static {
         _pixels: [u32; 2],
         _reversed: bool,
         _skipped: bool,
+        _has_hud: bool,
     ) -> Option<Vec<ScheduledPass>> {
         None
     }
@@ -421,9 +422,10 @@ pub(crate) struct Registered {
     pub passes: Vec<&'static str>,
     pub pixel: Option<(PixelInit, PixelConfig)>,
     pub post: Option<&'static crate::post::PostHooks>,
+    pub clipping: Option<&'static crate::clip::ClipHooks>,
     /// The depth passes it declared, and their size.
     pub buffers: Option<Box<crate::gpu::buffers::Declaration>>,
-    pub depth: Option<(&'static [&'static str], [u32; 2])>,
+    pub depth: Option<crate::depth_fit::DepthTargets>,
     /// What installs its depth passes and its blended phase, once declared.
     pub admit: [Option<crate::phases::Admit>; 3],
 }
@@ -778,7 +780,15 @@ impl Registrar<'_> {
             names.len() <= crate::MAX_READS && !size.contains(&0),
             "declare at most four depth passes, of a positive size"
         );
-        self.registered.depth = Some((names, size));
+        let targets: [([u32; 2], bool); crate::MAX_READS] = [(size, false); crate::MAX_READS];
+        self.depth_targets(names, &targets[..names.len()]);
+    }
+
+    /// Declares per-target depth passes (`<= crate::MAX_READS`), each with its own
+    /// pixel extent and whether it is rasterized as variable per-frame tiles (`0..=64`)
+    /// via [`Fitted::push_tile`]. Non-tiled targets must precede tiled targets.
+    pub fn depth_targets(&mut self, names: &'static [&'static str], targets: &[([u32; 2], bool)]) {
+        self.registered.depth = Some(crate::depth_fit::DepthTargets::new(names, targets));
         self.registered.admit[0] = Some(crate::phases::admit_depth);
     }
 
@@ -800,6 +810,11 @@ impl Registrar<'_> {
     /// Enables linear scenes and their encoded pass for this post producer.
     pub fn lit(&mut self) {
         self.registered.post = Some(&crate::post::LIT);
+    }
+
+    /// Enables producer-owned clip rectangles (`Records::alloc_clip`, `update_clip`, `free_clip`).
+    pub fn clipping(&mut self) {
+        self.registered.clipping = Some(&crate::clip::HOOKS);
     }
 
     /// Declares that this producer's view-local records compose the frame's post
@@ -1043,6 +1058,7 @@ pub struct Draw {
     pub poses: Option<PoseRange>,
     /// As [`Record::clip`].
     pub clip: u32,
+    pub(crate) clip_id: Option<crate::ClipId>,
     /// Whether this record uses the registered pose order rule.
     pub ordered_by_pose: bool,
     /// Whether this record asks for pose notifications; [`Draw::told_pose`] alone sets it.
@@ -1060,6 +1076,7 @@ impl PartialEq for Draw {
             self.words,
             self.poses,
             self.clip,
+            self.clip_id,
             self.ordered_by_pose,
             self.told_pose,
             self.count,
@@ -1069,6 +1086,7 @@ impl PartialEq for Draw {
             other.words,
             other.poses,
             other.clip,
+            other.clip_id,
             other.ordered_by_pose,
             other.told_pose,
             other.count,
@@ -1087,6 +1105,7 @@ impl Draw {
             words: [0; 2],
             poses: None,
             clip: 0,
+            clip_id: None,
             ordered_by_pose: false,
             told_pose: false,
             install: None,
@@ -1134,6 +1153,14 @@ impl Draw {
 
     pub fn clip(mut self, clip: u32) -> Draw {
         self.clip = clip;
+        self.clip_id = None;
+        self
+    }
+
+    /// Clips this record to a live clip rectangle from [`Records::alloc_clip`].
+    pub fn clip_id(mut self, clip: crate::ClipId) -> Draw {
+        self.clip = u32::from(clip.slot);
+        self.clip_id = Some(clip);
         self
     }
 }
@@ -1329,7 +1356,16 @@ impl Records<'_> {
         if let Some(run) = draw.poses {
             self.run(run);
         }
-        if draw.clip != 0 {
+        if let Some(clips) = self.store.clips.as_deref() {
+            if let Some(id) = draw.clip_id {
+                clips.validate(id, self.producer, self.owner, self.renderer);
+                if draw.clip != u32::from(id.slot) {
+                    crate::refusal::clip_invalid(self.producer);
+                }
+            } else if draw.clip != 0 {
+                crate::refusal::clip_invalid(self.producer);
+            }
+        } else if draw.clip != 0 || draw.clip_id.is_some() {
             crate::refusal::clip_unsupported(self.producer);
         }
         if draw.sort == u64::MAX {
@@ -1428,30 +1464,4 @@ impl Records<'_> {
     }
 }
 
-/// A frame of a lit view, as [`Producer::fit`] is given it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct FrameAt {
-    pub view: ViewId,
-    /// The camera the view draws with at this frame: its pose and its lens
-    /// between the last two ticks at the frame's phase.
-    pub camera: exact_game_core::Camera,
-    /// The view's size in pixels.
-    pub pixels: [u32; 2],
-    /// The presented tick whose preceding interval `phase` measures.
-    pub tick: exact_game_core::Tick,
-    pub phase: f32,
-}
-
-/// Where [`Producer::fit`] writes the camera of each depth pass it declared.
-pub struct Fitted<'a> {
-    pub(crate) cameras: &'a mut [Option<[f32; 16]>],
-}
-
-impl Fitted<'_> {
-    /// Draws the depth pass declared `n`th from `matrix`: world to clip space,
-    /// column by column, depth reversed (1 nearest).
-    pub fn camera(&mut self, n: usize, matrix: [f32; 16]) {
-        self.cameras[n] = Some(matrix);
-    }
-}
+pub use crate::depth_fit::{Fitted, FrameAt};

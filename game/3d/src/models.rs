@@ -194,6 +194,10 @@ impl ModelLook {
         })
     }
 
+    pub(crate) fn animated_surface(&self) -> bool {
+        self.fx.flags & 4 != 0 && self.fx.fx_mode != 0 && self.fx.fx_strength_u8 > 0
+    }
+
     pub(crate) fn has_effects(&self) -> bool {
         self.fx.flags & (127 | 512) != 0
     }
@@ -395,11 +399,32 @@ fn white_block(encoding: exact_game_asset::model_picture::Encoding) -> &'static 
     }
 }
 
+fn encoding_supported(
+    enc: exact_game_asset::model_picture::Encoding,
+    caps: exact_gpu_device::Capabilities,
+) -> bool {
+    use exact_game_asset::model_picture::Encoding::{Astc4x4, Astc8x8, Bc7, Rgba8};
+    use exact_gpu_device::Capabilities as C;
+    match enc {
+        Rgba8 => true,
+        Astc4x4 | Astc8x8 => caps.contains(C::TEXTURE_COMPRESSION_ASTC),
+        Bc7 => caps.contains(C::TEXTURE_COMPRESSION_BC),
+    }
+}
+
 impl ModelAssets {
-    /// Checks catalogue counts before reserving storage. Shares the host's shelf
-    /// and arrival's digest checks; refuses malformed catalogue bytes, and panics
-    /// naming two pictures placed on one layer.
+    /// Checks catalogue counts before reserving storage (uncompressed-only capabilities).
     pub fn new(shelf: Shelf, catalogue: &[u8]) -> Result<Self, Refused> {
+        Self::with_capabilities(shelf, catalogue, exact_gpu_device::Capabilities::default())
+    }
+
+    /// Checks catalogue counts and GPU compression capabilities before reserving
+    /// storage (`E0839` if any pool requires an ungranted capability).
+    pub fn with_capabilities(
+        shelf: Shelf,
+        catalogue: &[u8],
+        capabilities: exact_gpu_device::Capabilities,
+    ) -> Result<Self, Refused> {
         let c = Catalogue::read(catalogue)?;
         let mut layers = [0; 6];
         let mut encodings: [Option<exact_game_asset::model_picture::Encoding>; 6] = [None; 6];
@@ -447,6 +472,14 @@ impl ModelAssets {
             }
         }
         let encodings = encodings.map(Option::unwrap_or_default);
+        if !shelf.seeded(ReadSeed::CapabilitiesUnchecked)
+            && !encodings
+                .iter()
+                .enumerate()
+                .all(|(i, &enc)| layers[i] == 0 || encoding_supported(enc, capabilities))
+        {
+            return Err(Refused::UnsupportedEncoding);
+        }
         let pool_bytes: u64 = layers
             .iter()
             .enumerate()
@@ -763,6 +796,7 @@ impl Solids {
         let Self {
             shape_order,
             lamps,
+            local_shadows,
             glows,
             effects,
             cloud_shadow,
@@ -779,6 +813,8 @@ impl Solids {
             mip_grad_scale,
             anisotropy,
             shadows,
+            #[cfg(debug_assertions)]
+            shadow_quality_fault,
             panes,
             fits,
             fitted,
@@ -789,6 +825,7 @@ impl Solids {
         let mut solids = Solids::<M> {
             shape_order,
             lamps,
+            local_shadows,
             glows,
             effects,
             cloud_shadow,
@@ -805,6 +842,8 @@ impl Solids {
             mip_grad_scale,
             anisotropy,
             shadows: shadows.map(|(s, _)| (s, &Parts::<M>::VALUE)),
+            #[cfg(debug_assertions)]
+            shadow_quality_fault,
             panes: panes.map(|_| &Panes::<M>::VALUE),
             fits,
             fitted,

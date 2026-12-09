@@ -33,10 +33,36 @@ pub(crate) fn check(m: &Material, cutoff: f32) {
             && unit(m.metallic)
             && unit(m.roughness)
             && unit(cutoff)
+            && unit(m.pattern_strength)
+            && unit(m.translucency)
+            && m.pattern_scale.is_finite()
+            && m.pattern_scale > 0.0
             && m.emissive.iter().all(|e| e.is_finite() && *e >= 0.0),
-        "a material's base, metallic, roughness or cut-out is outside 0..=1, or its emission \
-         is negative or not finite: give each in its range"
+        "a material's base, metallic, roughness, cut-out, pattern_strength or translucency is \
+         outside 0..=1, pattern_scale is not positive, or its emission is negative or not \
+         finite: give each in its range"
     );
+}
+
+/// Packs surface FX (3b), procedural pattern (4b), quantized scale (7b, 1/8 m),
+/// strength (5b), and translucency (5b) into an exact 24-bit integer stored in `f32`.
+/// When pattern and translucency are unused this equals `m.surface_fx as u32 as f32`.
+pub(crate) fn pack_fx_and_pattern(m: &Material) -> f32 {
+    let fx = (m.surface_fx as u32) & 7;
+    let pat = (m.pattern as u32) & 15;
+    let scale_q = if pat != 0 {
+        (m.pattern_scale * 8.0 + 0.5).clamp(1.0, 127.0) as u32
+    } else {
+        0
+    };
+    let strength_q = if pat != 0 {
+        (m.pattern_strength * 31.0 + 0.5).clamp(0.0, 31.0) as u32
+    } else {
+        0
+    };
+    let trans_q = (m.translucency * 31.0 + 0.5).clamp(0.0, 31.0) as u32;
+    let bits = fx | (pat << 3) | (scale_q << 7) | (strength_q << 14) | (trans_q << 19);
+    bits as f32
 }
 
 pub(crate) fn encode(m: &Material) -> [u8; PAYLOAD] {
@@ -66,7 +92,7 @@ pub(crate) fn encode(m: &Material) -> [u8; PAYLOAD] {
         m.grid[2],
         m.clearcoat,
         m.sway,
-        m.surface_fx as u32 as f32,
+        pack_fx_and_pattern(m),
         m.opacity - 1.0,
         m.rim,
     ]);

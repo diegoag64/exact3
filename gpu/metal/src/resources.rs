@@ -40,7 +40,14 @@ pub(super) enum Object {
     Shader(ShaderKey),
     Group(GroupEntries),
     Pipeline(Box<Pipeline>),
+    ComputePipeline(Box<ComputeState>),
     Sampler(Obj<dyn MTLSamplerState>),
+}
+pub(super) struct ComputeState {
+    pub state: Obj<dyn MTLComputePipelineState>,
+    pub slots: MetalStageSlots,
+    pub workgroup_size: [u32; 3],
+    pub minimums: validate::BindingSizes,
 }
 pub(super) struct TextureData {
     pub raw: Obj<dyn MTLTexture>,
@@ -121,12 +128,19 @@ impl Resources<'_> {
     access!(shader, ShaderModule, Shader, ShaderKey);
     access!(group, BindGroup, Group, GroupEntries);
     access!(pipeline, RenderPipeline, Pipeline, Pipeline);
+    access!(
+        compute_pipeline,
+        ComputePipeline,
+        ComputePipeline,
+        ComputeState
+    );
 }
 impl MetalDevice {
     pub(super) fn stage(
         &mut self,
         frame: &Frame,
         mut minimums: BTreeMap<u32, validate::BindingSizes>,
+        mut compute_minimums: BTreeMap<u32, validate::BindingSizes>,
     ) -> Result<StagedResources, Refusal> {
         let mut staged = StagedResources::default();
         let mut pending = PipelineBatch::new();
@@ -148,7 +162,11 @@ impl MetalDevice {
             #[cfg(debug_assertions)]
             if matches!(
                 kind,
-                Kind::Texture | Kind::Buffer | Kind::Sampler | Kind::RenderPipeline
+                Kind::Texture
+                    | Kind::Buffer
+                    | Kind::Sampler
+                    | Kind::RenderPipeline
+                    | Kind::ComputePipeline
             ) && let Some(n) = &mut self.fail_allocation
             {
                 *n -= 1;
@@ -225,6 +243,24 @@ impl MetalDevice {
                         transient: tex.desc.usage.contains(TextureUsage::TRANSIENT),
                     })
                 }
+                Command::CreateTextureViewMip {
+                    texture,
+                    base_mip,
+                    mip_count,
+                    ..
+                } => {
+                    let tex = r.texture(texture.index);
+                    let raw = ffi::mip_view(&tex.raw, *base_mip, *mip_count).ok_or_else(|| {
+                        fail(
+                            "Metal mip texture view allocation failed; fix: check mip range".into(),
+                        )
+                    })?;
+                    Object::View(ViewData {
+                        raw,
+                        texture: texture.index,
+                        transient: tex.desc.usage.contains(TextureUsage::TRANSIENT),
+                    })
+                }
                 Command::CreateSampler(_, d) => {
                     self.count.allocations(1);
                     Object::Sampler(
@@ -298,6 +334,35 @@ impl MetalDevice {
                         self.finish_pipelines(&mut pending, &mut staged)?;
                     }
                     continue;
+                }
+                Command::CreateComputePipeline(_, d) => {
+                    let shader_key = *r.shader(d.shader.index);
+                    let empty_layouts = vertex_layouts_digest(&[]);
+                    let entry = self
+                        .shaders
+                        .get(&(shader_key, empty_layouts))
+                        .or_else(|| {
+                            self.shaders
+                                .range((shader_key, [0; 32])..=(shader_key, [255; 32]))
+                                .next()
+                                .map(|(_, v)| v)
+                        })
+                        .ok_or_else(|| {
+                            fail(format!(
+                                "missing Metal compute variant {shader_key:?}; fix: bake this compute shader"
+                            ))
+                        })?;
+                    self.count.pipelines_created(1);
+                    let prepared = compute::prepare_compute_pipeline(
+                        &self.raw,
+                        frame,
+                        d,
+                        &entry.0,
+                        &entry.1,
+                        compute_minimums.remove(&id).unwrap_or_default(),
+                    )
+                    .map_err(fail)?;
+                    Object::ComputePipeline(Box::new(prepared))
                 }
                 _ => continue,
             };

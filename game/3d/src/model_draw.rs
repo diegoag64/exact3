@@ -513,7 +513,9 @@ pub(super) mod animated {
                     for &((class, shape), _) in &m.stands {
                         let declined =
                             class & NO_CAST != 0 && !a.seeded(SolidsFault::DeclinedCasts);
-                        if !colour && (class & BLENDED != 0 || sun == 1 && declined) {
+                        let shadow_pass =
+                            sun == 1 || pass.name() == crate::local_shadows::ATLAS_NAME;
+                        if !colour && (class & BLENDED != 0 || shadow_pass && declined) {
                             continue;
                         }
                         let kind = if class & BLENDED != 0 {
@@ -599,7 +601,9 @@ pub(super) mod animated {
                     {
                         let is_stood = (c & 1) != 0;
                         let no_cast = (c & 2) != 0;
-                        if !colour && sun == 1 && no_cast && !declined_casts {
+                        let shadow_pass =
+                            sun == 1 || pass.name() == crate::local_shadows::ATLAS_NAME;
+                        if !colour && shadow_pass && no_cast && !declined_casts {
                             continue;
                         }
                         if !every && (m.drawn[c][w] == 0 || is_stood && !stood) {

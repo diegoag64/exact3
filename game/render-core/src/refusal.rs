@@ -82,6 +82,8 @@ refusals! {
     pipeline_target(name: &'static str) = "E0214": "producer `{name}` declares a pipeline for the wrong target: match Pipeline::linear to the target format";
     shared_depth(name: &'static str) = "E0215": "pass `{name}` cannot load its shared depth: declare an earlier source of the same size and preserve its depth until this pass";
     lit_missing() = "E0216": "a lit view has no capable post producer: register Post::lit before drawing the view";
+    clip_limit(producer: &'static str, max: usize) = "E0218": "`{producer}` exceeded the clip rectangle limit of {max}: free unused clips with `Records::free_clip` before allocating more";
+    clip_invalid(producer: &'static str) = "E0219": "`{producer}` passed an invalid, stale, foreign, or still-referenced clip: allocate a finite non-negative clip with `Records::alloc_clip`, keep its owner and renderer, and remove referencing records before freeing";
     pose_rule() = "E0220": "pose ordering requires a rule; fix: call Registrar::pose_order before setting a subscribed record";
     pose_key() = "E0221": "pose ordering returned u64::MAX; fix: return a lower sort key";
     geometry_vertices(name: &'static str, bytes: usize, stride: usize) = "E0222": "`{name}` registered geometry of {bytes} bytes of vertices of {stride} bytes each: pass whole vertices of the layout, and at least one";
@@ -126,6 +128,7 @@ refusals! {
     pass_target_redeclared(name: &'static str, target: &'static str) = "E0261": "pass `{name}` redeclares target `{target}`: use one size and kind per name";
     pass_too_many_reads(name: &'static str, max: usize) = "E0262": "pass `{name}` reads too many textures: a pass reads at most {max}";
     pass_clear_nonfinite(name: &'static str) = "E0378": "pass `{name}` clears to a nonfinite colour: use four finite components";
+    hud_pass_missing(producer: &'static str) = "E0379": "`{producer}` draws only in `post.hud`, and this frame's schedule has no `post.hud` pass: register a `Post` producer or include a `post.hud` pass in the schedule";
     pass_reads_own(name: &'static str, read: &'static str) = "E0263": "pass `{name}` reads `{read}` and draws into it: read a texture an earlier pass drew";
     pass_reads_missing(name: &'static str, read: &'static str) = "E0264": "pass `{name}` reads `{read}`, which no earlier pass drew: put a pass into it before this one";
     pass_sample_kind(name: &'static str, texture: &'static str, kind: &'static str) = "E0265": "pass `{name}` samples `{texture}` as {kind}: declare a target of that kind";

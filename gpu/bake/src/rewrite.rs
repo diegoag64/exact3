@@ -94,6 +94,9 @@ fn compact_arena(source: &Frame, frame: &mut Frame) -> Result<(), String> {
                 ranges.push(&mut desc.vertex_entry);
                 ranges.extend(desc.fragment_entry.iter_mut());
             }
+            Command::CreateComputePipeline(_, desc) => {
+                ranges.push(&mut desc.entry);
+            }
             _ => {}
         }
     }
@@ -151,6 +154,15 @@ pub fn rewrite_frames(
                             requested.push((key, digest, stage, arena(frame, range)?));
                         }
                     }
+                }
+                Command::CreateComputePipeline(_, desc) => {
+                    let key = *handles
+                        .get(&desc.shader)
+                        .ok_or("compute pipeline shader missing from recording")?;
+                    let layouts = layouts_by_shader.entry(key).or_insert_with(BTreeMap::new);
+                    let digest = vertex_layouts_digest(&[]);
+                    layouts.insert(digest, &[]);
+                    requested.push((key, digest, Stages::Compute, arena(frame, desc.entry)?));
                 }
                 _ => {}
             }

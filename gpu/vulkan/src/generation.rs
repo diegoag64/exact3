@@ -87,6 +87,9 @@ impl<M: Mode> GraphicsQueue<M> {
         self.flight.clear();
         self.retired.clear();
         self.present_drawer = None;
+        if let Some(ts) = &mut self.timestamps {
+            ts.clear();
+        }
     }
 
     fn closure_evidence(
@@ -299,6 +302,7 @@ impl<M: Mode> Drop for GraphicsQueue<M> {
             std::mem::take(&mut self.shaders),
             std::mem::take(&mut self.passes),
             std::mem::take(&mut self.belt),
+            std::mem::take(&mut self.timestamps),
             self.launch.abandon(),
         ));
         // Even a closed diagnostic pipe must leave the driver's owners intact.

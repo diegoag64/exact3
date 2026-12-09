@@ -340,6 +340,7 @@ impl Producer for MiniPost {
         pixels: [u32; 2],
         _: bool,
         _: bool,
+        _: bool,
     ) -> Option<Vec<ScheduledPass>> {
         if self.active.contains(&view) {
             Some(vec![

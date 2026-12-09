@@ -23,8 +23,15 @@ impl Producer for Counted {
             self.post.scene(view, linear);
         }
     }
-    fn schedule(&mut self, v: ViewId, p: [u32; 2], r: bool, s: bool) -> Option<Vec<ScheduledPass>> {
-        self.post.schedule(v, p, r, s)
+    fn schedule(
+        &mut self,
+        v: ViewId,
+        p: [u32; 2],
+        r: bool,
+        s: bool,
+        has_hud: bool,
+    ) -> Option<Vec<ScheduledPass>> {
+        self.post.schedule(v, p, r, s, has_hud)
     }
     fn view_moving(&self, v: ViewId) -> bool {
         self.post.view_moving(v)

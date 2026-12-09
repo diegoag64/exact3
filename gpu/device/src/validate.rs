@@ -562,6 +562,22 @@ impl<'a> ValidationView<'a, '_> {
             _ => unreachable!(),
         }
     }
+    pub fn compute_group(&self, slot: u32) -> Result<&'a [Binding], String> {
+        match self
+            .0
+            .table
+            .get(Kind::BindGroup, &self.0.compute_groups[&slot])?
+        {
+            Live::Group(_, entries) => Ok(entries),
+            _ => unreachable!(),
+        }
+    }
+    pub fn view_mip(
+        &self,
+        view: &Handle<TextureView>,
+    ) -> Result<(Handle<Texture>, u32, u32), String> {
+        self.0.table.view_mip(view)
+    }
     #[inline]
     pub fn drawing(&self) -> (&'a PassDesc, &'a PipelineDesc) {
         (

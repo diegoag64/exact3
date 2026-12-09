@@ -1,7 +1,9 @@
-//! Built-in 5x7 bitmap font for world-space counters and short labels.
+//! Built-in 5x7 bitmap font for world-space counters, text, and screen-space HUD.
 //!
-//! Fourteen glyphs (`0`..=`9`, `-`, `.`, `:`, `%`) packed into a 70x7 RGBA
-//! atlas (1,960 bytes) generated at registration. No font file and no shaping.
+//! The 14-glyph numeric subset (`0`..=`9`, `-`, `.`, `:`, `%`, 70x7 RGBA, 1,960 bytes)
+//! is derived at compile time from `ASCII_BITMAPS` so numbers-only builds link only
+//! the 98-byte numeric table. Printable ASCII (95 glyphs, 475x7 RGBA) serves `Text`
+//! and `ScreenHud`. No font file and no shaping.
 
 /// Width and height of one glyph in bitmap pixels.
 pub const GLYPH_SIZE: [u32; 2] = [5, 7];
@@ -29,23 +31,18 @@ const GLYPHS: [char; 14] = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '.', ':', '%',
 ];
 
+const fn derive_number_bitmaps() -> [[u8; 7]; 14] {
+    let mut out = [[0u8; 7]; 14];
+    let mut i = 0;
+    while i < 14 {
+        out[i] = ASCII_BITMAPS[GLYPHS[i] as usize - 32];
+        i += 1;
+    }
+    out
+}
+
 /// Seven 5-bit rows per glyph, top to bottom; bit 4 is the leftmost column.
-const BITMAPS: [[u8; 7]; 14] = [
-    [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E], // 0
-    [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E], // 1
-    [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F], // 2
-    [0x0E, 0x11, 0x01, 0x06, 0x01, 0x11, 0x0E], // 3
-    [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02], // 4
-    [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E], // 5
-    [0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E], // 6
-    [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08], // 7
-    [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E], // 8
-    [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C], // 9
-    [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00], // -
-    [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C], // .
-    [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00], // :
-    [0x19, 0x1A, 0x04, 0x04, 0x0B, 0x13, 0x00], // %
-];
+const BITMAPS: [[u8; 7]; 14] = derive_number_bitmaps();
 
 // Printable ASCII in code-point order. Five low bits of each row are pixels.
 const ASCII_BITMAPS: [[u8; 7]; 95] = [

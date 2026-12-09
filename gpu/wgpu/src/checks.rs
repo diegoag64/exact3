@@ -336,7 +336,7 @@ fn timestamp_conversion_handles_period_order_and_invalid_inputs() {
 fn seeded_capability_gate_grants_unsupported_work() {
     for cap in [
         Capability::MultiDrawIndirect,
-        Capability::TransientAttachments,
+        Capability::FramebufferFetch,
         Capability::TimestampQueries,
         Capability::IndirectFirstInstance,
         Capability::MultiDrawIndirectCount,
@@ -358,6 +358,22 @@ fn seeded_capability_gate_grants_unsupported_work() {
             true
         )));
     }
+    assert_eq!(
+        convert::features_inner(
+            Capabilities::BASE_INSTANCE | Capabilities::TRANSIENT_ATTACHMENTS,
+            wgpu::Features::empty(),
+            false
+        ),
+        Ok(wgpu::Features::empty())
+    );
+    assert!(
+        convert::features_inner(
+            Capabilities::SAMPLE_COUNT_TWO,
+            wgpu::Features::empty(),
+            false
+        )
+        .is_err()
+    );
 }
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

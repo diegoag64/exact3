@@ -449,3 +449,118 @@ fn seeded_answer_kept_across_another_group_reports_another_text() {
 fn seeded_answer_kept_across_another_group_accepts_the_frame() {
     seeded_kept_answer(draw());
 }
+
+#[test]
+fn compute_dispatch_indirect_refusal_order() {
+    let table = ResourceTable::new(1, Capabilities::default());
+    let mut bytes = Vec::new();
+    let wgsl = ByteRange {
+        offset: 0,
+        length: 41,
+    };
+    bytes.extend_from_slice(b"@compute @workgroup_size(1) fn main() {}");
+    bytes.push(b' ');
+    let entry = ByteRange {
+        offset: 31,
+        length: 4,
+    };
+    let setup = vec![
+        CreateBuffer(
+            at(0),
+            BufferDesc {
+                size: 64,
+                usage: BufferUsage::STORAGE | BufferUsage::INDIRECT,
+            },
+        ),
+        CreateBuffer(
+            at(1),
+            BufferDesc {
+                size: 64,
+                usage: BufferUsage::INDIRECT,
+            },
+        ),
+        CreateShaderModule(at(0), wgsl, Capabilities::default()),
+        CreateBindGroupLayout(
+            at(0),
+            vec![BindingLayout {
+                binding: 0,
+                visibility: Stages::Compute,
+                kind: BindingKind::StorageReadWrite,
+            }],
+        ),
+        CreateBindGroup(
+            at(0),
+            at(0),
+            vec![Binding {
+                binding: 0,
+                resource: BindingResource::Buffer(at(0), 0, 64),
+            }],
+        ),
+        CreatePipelineLayout(at(0), vec![at(0)]),
+        CreateComputePipeline(
+            at(0),
+            ComputePipelineDesc {
+                layout: at(0),
+                shader: at(0),
+                entry,
+            },
+        ),
+        BeginComputePass(ComputePassDesc {
+            reads: vec![],
+            writes: vec![],
+            pass: 1,
+        }),
+    ];
+    let run = |extra: Vec<Command>| {
+        let mut commands = setup.clone();
+        commands.extend(extra);
+        commands.push(EndComputePass);
+        validate(
+            &Frame {
+                commands,
+                bytes: bytes.clone(),
+            },
+            &table,
+        )
+    };
+    let e = run(vec![DispatchWorkgroupsIndirect(at(0), 2)]).unwrap_err();
+    assert_eq!(
+        e.reason,
+        "dispatch with no compute pipeline; fix: SetComputePipeline before dispatching"
+    );
+    let e = run(vec![
+        SetComputePipeline(at(0)),
+        DispatchWorkgroupsIndirect(at(0), 2),
+    ])
+    .unwrap_err();
+    assert_eq!(
+        e.reason,
+        "unbound compute bind group 0; fix: SetComputeBindGroup before dispatching"
+    );
+    let e = run(vec![
+        SetComputePipeline(at(0)),
+        SetComputeBindGroup(0, at(0)),
+        DispatchWorkgroupsIndirect(at(0), 2),
+    ])
+    .unwrap_err();
+    assert_eq!(
+        e.reason,
+        "aliased storage buffer; fix: do not bind a StorageReadWrite buffer as read-only, uniform, or indirect in the same dispatch"
+    );
+    let e = run(vec![
+        SetComputePipeline(at(0)),
+        SetComputeBindGroup(0, at(0)),
+        DispatchWorkgroupsIndirect(at(1), 2),
+    ])
+    .unwrap_err();
+    assert_eq!(
+        e.reason,
+        "indirect dispatch alignment; fix: align offset to 4 bytes"
+    );
+    run(vec![
+        SetComputePipeline(at(0)),
+        SetComputeBindGroup(0, at(0)),
+        DispatchWorkgroupsIndirect(at(1), 0),
+    ])
+    .expect("valid indirect compute dispatch");
+}

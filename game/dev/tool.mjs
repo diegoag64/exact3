@@ -1,11 +1,12 @@
 // The commands of a game's directory but `ship` (LLP 1183.009 O4): `test [filter]`, `prove`,
-// `engine --at <path>`, `engine <commit>`, `guide`, and `new <dir> [--starter <kind>]
+// `inspect`, `engine --at <path>`, `engine <commit>`, `guide`, and `new <dir> [--starter <kind>]
 // [--member]`. `main` checks a game's engine line (`line.mjs`) before any of them runs, and
 // before one that compiles what Cargo would build the engine's crates from, and refuses with
 // the fix. `ship` builds deliveries and is in `ship.mjs`, which the entry adds:
 // nothing here links the page build, so a check of these commands needs no optimizer.
 import { existsSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
+import { inspect } from './inspect.mjs';
 import { cargoEnv, engineState, holds, readGame, Refusal, resolvedPackages, sourced } from './line.mjs';
 import { movedManifest, relink, scaffold, seedLock } from './new.mjs';
 
@@ -88,12 +89,12 @@ const guide = game => {
 
 /** The commands of a game's directory. Each runs only after the engine line holds, but
  * `engine`, which is the fix a refusal of the line names. */
-export const NAMES = ['test', 'prove', 'ship', 'dev', 'guide', 'engine'];
+export const NAMES = ['test', 'prove', 'inspect', 'ship', 'dev', 'guide', 'engine'];
 /** The commands that compile. Each asks Cargo first what it would build the engine's crates from (`sourced`). */
-export const BUILDS = ['test', 'prove', 'ship', 'dev'];
+export const BUILDS = ['test', 'prove', 'inspect', 'ship', 'dev'];
 /** Their bodies, but `ship`'s. */
-export const BODIES = { test, prove, dev, guide, engine };
-const USAGE = 'usage: game new <dir> [--starter <kind>] [--member] | game [--dir <game>] test [filter] | prove | ship | dev | guide | engine --at <path> | engine <commit>';
+export const BODIES = { test, prove, inspect, dev, guide, engine };
+const USAGE = 'usage: game new <dir> [--starter <kind>] [--member] | game [--dir <game>] test [filter] | prove | inspect | ship | dev | guide | engine --at <path> | engine <commit>';
 
 /** Runs one command line with the bodies in `commands`, one for each of `NAMES`. A check
  * doubles how the engine checkout is read (`state`), the check itself (`held`), what Cargo

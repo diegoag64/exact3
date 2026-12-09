@@ -6,6 +6,7 @@ mod buffer;
 pub(super) use buffer::Buffer;
 pub(super) mod clock;
 mod commands;
+mod compute;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 pub(crate) use commands::DedicatedPools;
 pub(crate) use commands::PoolCache;
@@ -31,6 +32,8 @@ mod reopen;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 pub(super) use reopen::ReopenInstance;
 mod swapchain;
+pub(super) mod timestamps;
+pub(super) mod transient;
 #[cfg(all(test, feature = "surface-tests"))]
 pub(crate) use swapchain::Window;
 #[cfg(all(test, feature = "xlib-test", target_os = "linux"))]

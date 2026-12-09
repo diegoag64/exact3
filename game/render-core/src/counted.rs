@@ -111,6 +111,7 @@ fn push(
             geometry,
             range,
             spans: vec![span],
+            clips: Vec::new(),
             scope: normal.scope,
             indexed: geometry != u32::MAX && normal.indexed,
             deferred: pass.registered.pipelines[pipeline as usize].back_to_front,

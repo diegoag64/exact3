@@ -22,7 +22,7 @@ use exact_game_steer::{
     blend_priority, blend_weighted, flee, school_each_buffered, seek, wander,
     Limits as SteerLimits, Plane, SchoolRule, SchoolScratch, Steer,
 };
-use exact_game_web::{Renderer, WebGame};
+use exact_game_web::{Capabilities, Renderer, WebGame};
 
 pub mod authored;
 mod refusal;
@@ -916,8 +916,8 @@ pub const IDENTITY: Identity = Identity {
     content: 0,
 };
 impl WebGame for LanternField {
-    fn renderer(generation: u32, lifetime: u64) -> Renderer {
-        Renderer::for_post(Default::default(), generation, lifetime)
+    fn renderer(capabilities: Capabilities, generation: u32, lifetime: u64) -> Renderer {
+        Renderer::for_post(capabilities, generation, lifetime)
     }
     fn producers(renderer: &mut Renderer) {
         renderer.add(sprites());

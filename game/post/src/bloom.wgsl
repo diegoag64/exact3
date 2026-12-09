@@ -7,7 +7,6 @@ struct bloom_vertex_out {
     let p = array(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3))[i];
     return bloom_vertex_out(vec4f(p,1,1), exact_record(instance).payload, p*vec2f(0.5,-0.5)+0.5);
 }
-@group(2) @binding(2) var bloom_halo: texture_2d<f32>;
 @group(2) @binding(6) var bloom_filter: sampler;
 fn bloom_parameter(id: u32, slot: u32) -> f32 {
     return mix(post_payloads[id].before[slot].x, post_payloads[id].now[slot].x, exact_globals.phase);
@@ -62,8 +61,8 @@ fn bloom_add(input: vec4f, glow: vec3f, id: u32) -> vec4f {
 }
 @fragment fn bloom_compose(v: bloom_vertex_out) -> @location(0) vec4f {
     let c = textureLoad(post_colour,vec2i(v.position.xy),0);
-    let radius = bloom_parameter(v.payload,2u)*0.01*f32(textureDimensions(bloom_halo).y);
-    let spread = bloom_tent(bloom_halo,v.uv,0.5/max(1.0,radius));
+    let radius = bloom_parameter(v.payload,2u)*0.01*f32(textureDimensions(post_extra_0).y);
+    let spread = bloom_tent(post_extra_0,v.uv,0.5/max(1.0,radius));
     let local_light = bloom_bright(c.rgb,bloom_parameter(v.payload,0u));
     return bloom_add(c,mix(local_light,spread,clamp(2.0*radius,0.0,1.0)),v.payload);
 }

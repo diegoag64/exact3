@@ -27,12 +27,13 @@ pub(crate) fn listing(functions: &[(&str, u8)]) -> Vec<u8> {
 
 #[test]
 fn seeded_function_lists_are_read_and_bounded() {
-    let both = listing(&[("vs_", 0), ("fs_", 1)]);
+    let both = listing(&[("vs_", 0), ("fs_", 1), ("cs_", 2)]);
     assert_eq!(
         functions(&both).unwrap(),
         [
             ("vs_", Some(Stages::Vertex)),
-            ("fs_", Some(Stages::Fragment))
+            ("fs_", Some(Stages::Fragment)),
+            ("cs_", Some(Stages::Compute)),
         ]
     );
     assert_eq!(functions(&listing(&[])).unwrap(), []);
@@ -41,7 +42,7 @@ fn seeded_function_lists_are_read_and_bounded() {
     let mut cut = both.clone();
     cut.truncate(both.len() - 1);
     let mut counted = both.clone();
-    counted[40] = 3;
+    counted[40] = 4;
     let mut magic = both.clone();
     magic[0] = 0;
     for (bytes, reason) in [
@@ -51,5 +52,5 @@ fn seeded_function_lists_are_read_and_bounded() {
     ] {
         assert_eq!(functions(&bytes).unwrap_err(), reason);
     }
-    assert_eq!(functions(&extended).unwrap().len(), 2);
+    assert_eq!(functions(&extended).unwrap().len(), 3);
 }

@@ -53,6 +53,7 @@ fn spec() -> BakeSpec {
         frames: 8,
         period_ns: 16_666_667,
         probes: PROBES,
+        compute_shaders: None,
     }
 }
 

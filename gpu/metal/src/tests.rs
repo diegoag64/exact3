@@ -21,6 +21,8 @@ pub(super) enum Seed {
     SnapshotAnyFormat,
     /// Every submission that leaves work makes the poll deadline, read or not.
     EagerPollDeadline,
+    /// Drops resolved per-pass timestamp nanoseconds to `None`.
+    DropTimestamps,
 }
 
 pub(super) fn extra_buffer(d: &mut MetalDevice) {
@@ -482,4 +484,140 @@ fn under_validation(seed: &str) -> bool {
 fn seeded_a_nil_depth_state_is_refused_by_metal_validation() {
     assert!(under_validation("default"));
     assert!(!under_validation("nil"));
+}
+
+#[test]
+fn supported_capabilities_probe_and_unsupported_request_fails_closed() {
+    let supported = MetalDevice::supported_capabilities().expect("probe Metal capabilities");
+    let err = MetalDevice::new(Capabilities::MULTI_DRAW_INDIRECT)
+        .err()
+        .expect("ungranted capability must fail closed before queue creation");
+    assert!(err.contains("unavailable Metal capabilities"), "{err}");
+    let device = MetalDevice::new(supported).expect("device opens with probed capabilities");
+    assert_eq!(device.capabilities(), supported);
+}
+
+#[test]
+fn timestamp_tick_conversion_rejects_error_value_and_degenerate_calibration() {
+    assert_eq!(
+        timestamps::convert_ticks(MTLCounterErrorValue, 100, (0, 0), (1000, 1000)),
+        None
+    );
+    assert_eq!(
+        timestamps::convert_ticks(10, MTLCounterErrorValue, (0, 0), (1000, 1000)),
+        None
+    );
+    assert_eq!(
+        timestamps::convert_ticks(10, 20, (100, 50), (100, 60)),
+        None
+    );
+    assert_eq!(
+        timestamps::convert_ticks(10, 20, (100, 50), (200, 50)),
+        None
+    );
+    assert_eq!(
+        timestamps::convert_ticks(100, 200, (1000, 500), (2000, 750)),
+        Some(400)
+    );
+    assert_eq!(
+        timestamps::convert_ticks(200, 100, (1000, 500), (2000, 750)),
+        Some(0)
+    );
+}
+
+#[test]
+fn seeded_metal_timestamp_queries_emit_some_nanos_and_survive_recovery() {
+    let supported = MetalDevice::supported_capabilities().expect("probe");
+    if !supported.contains(Capabilities::TIMESTAMP_QUERIES) {
+        return;
+    }
+    let rec = exact_gpu_bake::rewrite_frames(
+        &[modes::frame(SampleCount::One, false, false)],
+        crate::target(),
+        exact_gpu_manifest::MetalMathMode::DefaultFast,
+    )
+    .expect("bake draw frame");
+    let run_pass = |seed: Seed, recover: bool| -> Result<Option<u64>, String> {
+        let mut d = MetalDevice::new(Capabilities::TIMESTAMP_QUERIES)?;
+        d.seed = seed;
+        d.register_shaders(rec.metal_variants.clone())?;
+        let mut frame = rec.frames[0].clone();
+        if recover {
+            d.lose_device();
+            let _ = d.poll();
+            d.recover_device()?;
+            assert!(d.capabilities().contains(Capabilities::TIMESTAMP_QUERIES));
+            for cmd in &mut frame.commands {
+                match cmd {
+                    Command::CreateBuffer(h, _) => h.generation = 2,
+                    Command::CreateTexture(h, _) | Command::CreateMipTexture(h, _, _) => {
+                        h.generation = 2
+                    }
+                    Command::CreateTextureView(h, t) => {
+                        h.generation = 2;
+                        t.generation = 2;
+                    }
+                    Command::CreateBakedShaderModule(h, ..) => h.generation = 2,
+                    Command::CreatePipelineLayout(h, gs) => {
+                        h.generation = 2;
+                        for g in gs {
+                            g.generation = 2;
+                        }
+                    }
+                    Command::CreateRenderPipeline(h, desc) => {
+                        h.generation = 2;
+                        desc.layout.generation = 2;
+                        desc.shader.generation = 2;
+                    }
+                    Command::WriteBuffer { buffer, .. } => buffer.generation = 2,
+                    Command::BeginRenderPass(p) => {
+                        for c in &mut p.colors {
+                            c.view.generation = 2;
+                            if let Some(r) = &mut c.resolve {
+                                r.generation = 2;
+                            }
+                        }
+                        if let Some(depth) = &mut p.depth {
+                            depth.view.generation = 2;
+                        }
+                        for r in &mut p.reads {
+                            r.generation = 2;
+                        }
+                    }
+                    Command::SetPipeline(h) => h.generation = 2,
+                    Command::SetVertexBuffer(_, h, ..) => h.generation = 2,
+                    Command::SetIndexBuffer(h, ..) => h.generation = 2,
+                    Command::ReadTexture { texture, .. } => texture.generation = 2,
+                    _ => {}
+                }
+            }
+        }
+        d.submit(SubmissionId(1), &frame);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut got = None;
+        while got.is_none() {
+            for r in d.poll() {
+                if let ReplyBody::PassTime { nanos, .. } = r.body {
+                    got = Some(nanos);
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for PassTime"
+            );
+        }
+        Ok(got.unwrap())
+    };
+    assert!(
+        run_pass(Seed::None, false).unwrap().is_some(),
+        "real Metal draw pass must report Some(ns)"
+    );
+    assert!(
+        run_pass(Seed::DropTimestamps, false).unwrap().is_none(),
+        "seeded DropTimestamps must yield None"
+    );
+    assert!(
+        run_pass(Seed::None, true).unwrap().is_some(),
+        "recovered Metal device must recreate timestamp buffers and report Some(ns)"
+    );
 }

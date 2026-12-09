@@ -1,5 +1,5 @@
 import { decodeRefusal, readSidecar } from './refusal.mjs';
-import { bindEncoder, encodeWire, recordedFrame } from './ring/ring.mjs';
+import { bindEncoder, encodeWire, gpuTimestamps, recordedFrame, webGpuDeviceDescriptor } from './ring/ring.mjs';
 import { decodeReplies } from './ring/shared/replies.mjs';
 import { decodeReport, encode } from './wire.mjs';
 import { record } from './record.mjs';
@@ -37,7 +37,8 @@ const ask = async (allowFallback, foundAdapter) => {
   if (!navigator.gpu) throw Error('WebGPU unavailable; fix: enable WebGPU in a secure browser');
   const adapter = foundAdapter ?? await navigator.gpu.requestAdapter(); current();
   if (!adapter || (adapter.info.isFallbackAdapter && !allowFallback)) throw Object.assign(Error('hardware adapter required; fix: enable hardware WebGPU or explicitly allow fallback'), { adapter });
-  const found = await adapter.requestDevice(); if (stopped) found.destroy(); current(); raw = found; return found;
+  const desc = webGpuDeviceDescriptor(adapter, gpuTimestamps ? ['texture-compression-astc', 'texture-compression-bc', 'timestamp-query'] : ['texture-compression-astc', 'texture-compression-bc']);
+  const found = await adapter.requestDevice(desc); if (stopped) found.destroy(); current(); raw = found; return found;
 };
 let asked = ask(false), compiled = WebAssembly.compileStreaming(fetch(new URL('./fixture.wasm', import.meta.url), { signal: lifetime.signal }));
 asked.catch(() => {}); compiled.catch(() => {});
@@ -240,6 +241,7 @@ async function dispatch(data) {
       MARKS && performance.mark('start.device');
       ({ wasm, pointer, device, draw: submitFrame } = binding);
       device.hold(true);
+      wasm.set_capabilities?.(pointer, device.capabilities());
       const args = encode(PAGE_START, argumentsShape);
       const bytes = new Uint8Array(args.length + 8); bytes.set(args); new DataView(bytes.buffer).setBigUint64(args.length, seed, true);
       const assets = ASSETS && await wait(import('./assets.mjs'));

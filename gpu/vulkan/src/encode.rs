@@ -37,6 +37,7 @@ impl<'a> Recording<'a> {
         belt: &mut Belt,
         passes: &mut legacy::Passes<'_>,
         present_drawer: &mut Option<ffi::PresentDrawer>,
+        mut timestamps: Option<&mut timestamps::Submission>,
         count: &mut Counters,
     ) -> Result<(), (u32, ffi::Error)> {
         use Command::*;
@@ -52,17 +53,21 @@ impl<'a> Recording<'a> {
                 }
                 CreateTexture(h, _) | CreateMipTexture(h, ..) => {
                     let texture = r.texture(h.index);
-                    self.access
-                        .initialize_image(h.index, texture, TRANSFER_WRITE);
-                    self.access.flush(encoder, count);
-                    if texture.desc.format.is_compressed() {
-                        self.zero_compressed_image(encoder, texture, belt, count)
-                            .map_err(fail)?;
+                    if texture.desc.usage.contains(TextureUsage::TRANSIENT) {
+                        self.access.initialize_transient_image(h.index, texture);
                     } else {
-                        encoder.zero_image(
-                            &texture.raw,
-                            texture.range(0, texture.levels, 0, texture.desc.layers.max(1)),
-                        );
+                        self.access
+                            .initialize_image(h.index, texture, TRANSFER_WRITE);
+                        self.access.flush(encoder, count);
+                        if texture.desc.format.is_compressed() {
+                            self.zero_compressed_image(encoder, texture, belt, count)
+                                .map_err(fail)?;
+                        } else {
+                            encoder.zero_image(
+                                texture.raw.allocated(),
+                                texture.range(0, texture.levels, 0, texture.desc.layers.max(1)),
+                            );
+                        }
                     }
                 }
                 WriteBuffer { buffer, .. } => {
@@ -111,7 +116,7 @@ impl<'a> Recording<'a> {
                     self.access.flush(encoder, count);
                     encoder.write_image(
                         self.transfers.buffer(span),
-                        &texture.raw,
+                        texture.raw.allocated(),
                         copy(texture, span.offset, area, *layer, mip),
                     );
                     count.upload_bytes(len as u64);
@@ -204,17 +209,65 @@ impl<'a> Recording<'a> {
                         self.transfers.buffer(span),
                         copy(texture, span.offset, &area, 0, 0),
                     );
-                    self.transfers.reads.push(Read {
+                    self.transfers.reads.push(Read::Texture {
                         slice: span,
                         id: *into,
                         size,
                         format,
                     });
                 }
+                ReadBuffer {
+                    buffer,
+                    offset,
+                    size,
+                    into,
+                } => {
+                    let src = r.buffer(buffer.index);
+                    let len = *size as usize;
+                    let span = self
+                        .transfers
+                        .reserve(&encoder.cx, belt, len, 4, count)
+                        .map_err(fail)?;
+                    self.transfers.prepare(span, encoder, count);
+                    self.access.buffer(buffer.index, src, TRANSFER_READ, false);
+                    self.access.flush(encoder, count);
+                    encoder.copy_buffer(
+                        src,
+                        self.transfers.buffer(span),
+                        &[vk::BufferCopy {
+                            src_offset: *offset,
+                            dst_offset: span.offset as u64,
+                            size: *size,
+                        }],
+                    );
+                    count.buffer_copies(1);
+                    self.transfers.reads.push(Read::Buffer {
+                        slice: span,
+                        id: *into,
+                    });
+                }
+                BeginComputePass(desc) => {
+                    let rest = &frame.commands[i + 1..];
+                    let slot = timestamps
+                        .as_deref_mut()
+                        .and_then(|ts| ts.begin_pass(encoder, desc.pass));
+                    let n = compute::pass(encoder, &mut self.access, r, desc, rest, count)
+                        .map_err(fail)?;
+                    if let Some(ts) = timestamps.as_deref() {
+                        ts.end_pass(encoder, slot);
+                    }
+                    i += n + 1;
+                }
                 BeginRenderPass(desc) => {
                     let rest = &frame.commands[i + 1..];
+                    let slot = timestamps
+                        .as_deref_mut()
+                        .and_then(|ts| ts.begin_pass(encoder, desc.pass));
                     let n = render::pass(encoder, &mut self.access, r, desc, rest, passes, count)
                         .map_err(fail)?;
+                    if let Some(ts) = timestamps.as_deref() {
+                        ts.end_pass(encoder, slot);
+                    }
                     i += n + 1;
                 }
                 Present {
@@ -361,7 +414,7 @@ impl<'a> Recording<'a> {
                         .image_subresource(layers)
                         .image_extent(extent(size)),
                 );
-                self.transfers.reads.push(Read {
+                self.transfers.reads.push(Read::Texture {
                     slice: span,
                     id: into,
                     size,
@@ -416,7 +469,7 @@ impl<'a> Recording<'a> {
             for layer in 0..layers {
                 encoder.write_image(
                     self.transfers.buffer(span),
-                    &texture.raw,
+                    texture.raw.allocated(),
                     copy(texture, span.offset, &area, layer, mip),
                 );
             }
@@ -586,13 +639,16 @@ fn records_commands(command: &Command) -> bool {
             target: PresentTarget::Surface { .. },
         } => false,
         Command::WriteBuffer { bytes, .. } => bytes.length != 0,
+        Command::CreateTexture(_, d) | Command::CreateMipTexture(_, d, _) => {
+            !d.usage.contains(TextureUsage::TRANSIENT)
+        }
         Command::CreateBuffer(..)
-        | Command::CreateTexture(..)
-        | Command::CreateMipTexture(..)
         | Command::WriteTexture(..)
         | Command::WriteTextureMip(..)
         | Command::BeginRenderPass(..)
+        | Command::BeginComputePass(..)
         | Command::ReadTexture { .. }
+        | Command::ReadBuffer { .. }
         | Command::CopyTexture { .. }
         | Command::Present { .. } => true,
         _ => false,

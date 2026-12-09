@@ -40,6 +40,8 @@ mod animation_pixels;
 mod animation_states;
 #[path = "animation_ticks.rs"]
 mod animation_ticks;
+#[path = "arch.rs"]
+mod arch;
 #[path = "cascades.rs"]
 mod cascades;
 #[path = "cinematic_hooks.rs"]
@@ -84,6 +86,8 @@ mod ibl_and_surface_fx;
 mod light;
 #[path = "lobe.rs"]
 mod lobe;
+#[path = "local_shadows.rs"]
+mod local_shadows;
 #[path = "material_maps.rs"]
 mod material_maps;
 #[path = "measure.rs"]
@@ -116,6 +120,8 @@ mod sampling;
 mod seams;
 #[path = "shadow.rs"]
 mod shadow;
+#[path = "shadow_quality.rs"]
+mod shadow_quality;
 #[path = "shapes.rs"]
 mod shapes;
 #[path = "socket_blended.rs"]
@@ -136,5 +142,7 @@ mod sockets;
 mod stand_ins;
 #[path = "steady.rs"]
 mod steady;
+#[path = "wave0_effects_and_particles.rs"]
+mod wave0_effects_and_particles;
 #[path = "windings.rs"]
 mod windings;

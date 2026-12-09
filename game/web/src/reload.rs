@@ -72,11 +72,12 @@ impl Session {
             Ok(parts) => parts,
             Err(err) => return self.code(Err(err)),
         };
+        let capabilities = self.session.capabilities();
         let done = self
             .session
             .adopt_staged_with(
                 || Ok(make_origin(G::identity(), args, seed, G::producers)),
-                G::renderer,
+                |generation, lifetime| G::renderer(capabilities, generation, lifetime),
                 bare_save,
                 content.as_ref(),
                 allow_restart != 0,

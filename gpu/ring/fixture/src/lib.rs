@@ -88,6 +88,12 @@ pub extern "C" fn surface(s: &mut Session, id: u32, attached: u32) {
         s.table.detach(SurfaceId(id));
     }
 }
+/// Mirrors the host-negotiated capability bitmask into shared validation.
+#[cfg(debug_assertions)]
+#[unsafe(no_mangle)]
+pub extern "C" fn set_capabilities(s: &mut Session, bits: u32) {
+    s.table.capabilities = Capabilities(bits);
+}
 /// Output remains live until the next export that changes output or frees the session.
 #[unsafe(no_mangle)]
 pub extern "C" fn output(s: &Session) -> *const u8 {

@@ -33,7 +33,7 @@ const described = createRequire(import.meta.url);
 /** One starter's files and what `new` rewrites in them. */
 function starterOf(engine, kind) {
   const dir = join(engine, 'game/starter', kind);
-  const kinds = existsSync(dirname(dir)) ? readdirSync(dirname(dir)).filter(name => existsSync(join(dirname(dir), name, 'Cargo.toml'))) : [];
+  const kinds = existsSync(dirname(dir)) ? readdirSync(dirname(dir)).filter(name => existsSync(join(dirname(dir), name, 'Cargo.toml'))).sort() : [];
   if (!kinds.includes(kind)) throw new Refusal(`the engine has no starter ${JSON.stringify(kind)}`, `name one of ${kinds.join(', ') || 'none'} with --starter`);
   const listed = Bun.spawnSync(['git', '-C', dir, 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'], { stdout: 'pipe', stderr: 'pipe' });
   if (listed.exitCode !== 0) throw new Refusal(`the starter's files could not be listed (${listed.stderr.toString().trim()})`, 'run the tool from an engine checkout');

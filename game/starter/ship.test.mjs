@@ -27,7 +27,11 @@ describe.skipIf(process.env.GAME_COPIES !== 'ship')('a copy of each starter ship
       await main(['--dir', skiff, 'ship'], { state, commands, env: { ...process.env, EXACT_GAME_WEB_TOOLCHAIN: 'stable' } });
       const records = JSON.parse(read(skiff, 'page-records.json')), allowed = await stableAllowance(ENGINE, (await import(join(starter, 'page.mjs'))).default.tier);
       assert.deepEqual(Object.keys(records).sort(), ['skiff-nightly', 'skiff-stable']);
-      assert.deepEqual([String(records['skiff-stable'].tierAllowance.bytes), records['skiff-stable'].tierAllowance.for], allowed.slice(1), 'a first stable record takes what the engine allows the starter');
+      if (allowed.length) {
+        assert.deepEqual([String(records['skiff-stable'].tierAllowance.bytes), records['skiff-stable'].tierAllowance.for], allowed.slice(1), 'a first stable record takes what the engine allows the starter');
+      } else {
+        assert.equal(records['skiff-stable'].tierAllowance, undefined, 'a starter whose stable build fits its tier takes no allowance');
+      }
       assert(existsSync(join(skiff, 'web/dist/index.html')), 'the directory to publish holds the page');
       await main(['--dir', skiff, 'ship'], { state, commands });
       assert.deepEqual(JSON.parse(read(skiff, 'page-records.json')), records, 'a second delivery is held to the first record and records nothing');

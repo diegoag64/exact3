@@ -62,9 +62,7 @@ pub(super) fn translate(
     if shader.reflection.entries.is_empty()
         || shader.reflection.entries.len() != shader.module.entry_points.len()
     {
-        return Err(
-            "Metal bake requires a render shader with vertex or fragment entry points".into(),
-        );
+        return Err("Metal bake requires vertex, fragment, or compute entry points".into());
     }
     if layouts.len() > usize::from(SIZES_BUFFER_SLOT) {
         return Err("vertex buffer slot overflow: reserve buffer 30 for sizes".into());
@@ -102,12 +100,21 @@ pub(super) fn translate(
     for stage in &mut stages {
         let selected = match stage.stage {
             Stages::Vertex => naga::ShaderStage::Vertex,
-            _ => naga::ShaderStage::Fragment,
+            Stages::Fragment => naga::ShaderStage::Fragment,
+            Stages::Compute => naga::ShaderStage::Compute,
+            Stages::VertexFragment => {
+                return Err("combined Metal entry stage is unsupported".into());
+            }
         };
+        let is_compute = stage.stage == Stages::Compute;
         let pipeline = msl::PipelineOptions {
             entry_point: Some((selected, stage.entry_wgsl.clone())),
-            vertex_pulling_transform: !mappings.is_empty(),
-            vertex_buffer_mappings: mappings.clone(),
+            vertex_pulling_transform: !is_compute && !mappings.is_empty(),
+            vertex_buffer_mappings: if is_compute {
+                Vec::new()
+            } else {
+                mappings.clone()
+            },
             ..Default::default()
         };
         let (msl, info) = msl::write_string(&shader.module, &shader.info, &options, &pipeline)
@@ -215,7 +222,9 @@ fn stage_slots(
                 .into_iter()
                 .map(|b| b.and_then(|b| resources.resources[&b].buffer)),
         );
-        fields.extend(mappings.iter().map(|m| is_vertex.then_some(m.id as u8)));
+        if entry.stage != Stages::Compute {
+            fields.extend(mappings.iter().map(|m| is_vertex.then_some(m.id as u8)));
+        }
     }
     let stage = MetalStageSlots {
         entry_wgsl: entry.name.clone(),
@@ -230,6 +239,7 @@ fn stage_slots(
         max_buffer_slot: resources.sizes_buffer.unwrap_or(buffers.saturating_sub(1)),
         max_texture_slot: textures.saturating_sub(1),
         max_sampler_slot: samplers.saturating_sub(1),
+        workgroup_size: shader.workgroup_sizes[index],
     };
     Ok((stage, resources))
 }

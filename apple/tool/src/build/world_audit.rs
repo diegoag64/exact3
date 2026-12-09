@@ -53,7 +53,14 @@ const FORBIDDEN_SYMBOL_PATTERNS: [&str; 9] = [
 ];
 
 #[cfg(any(target_os = "macos", test))]
-const FORBIDDEN_WGSL_MARKERS: [&[u8]; 4] = [b"@vertex", b"@fragment", b"fn vs_main", b"fn fs_main"];
+const FORBIDDEN_WGSL_MARKERS: [&[u8]; 6] = [
+    b"@vertex",
+    b"@fragment",
+    b"@compute",
+    b"@workgroup_size",
+    b"fn vs_main",
+    b"fn fs_main",
+];
 
 /// Explicit shader-baking policy declared by or resolved from a world crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -19,6 +19,7 @@ macro_rules! lap {
 }
 
 mod cache;
+mod compute;
 mod convert;
 mod encode;
 mod ffi;
@@ -46,6 +47,7 @@ mod render;
 mod resources;
 mod slots;
 mod thread_join;
+mod timestamps;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 mod timing;
 mod transfer;
@@ -124,6 +126,7 @@ struct Flight<M: Mode> {
     _unaccepted_passes: Option<legacy::Cache>,
     _present_held: Vec<ffi::PresentTransient>,
     transfers: Transfers,
+    timestamps: Option<timestamps::Submission>,
 }
 
 /// A session-owned graphics queue without a display update source.
@@ -152,6 +155,7 @@ pub struct GraphicsQueue<M: Mode> {
     retired: VecDeque<(u64, Object)>,
     faults: VecDeque<(u64, SubmissionId, ReplyBody)>,
     belt: Belt,
+    timestamps: Option<timestamps::Timestamps>,
     serial: u64,
     /// The last view identity given.
     view_ids: u64,
@@ -239,6 +243,9 @@ impl<M: Mode> GraphicsQueue<M> {
             retired: VecDeque::new(),
             faults: VecDeque::new(),
             belt: Default::default(),
+            timestamps: requested
+                .contains(Capabilities::TIMESTAMP_QUERIES)
+                .then(timestamps::Timestamps::default),
             serial: 0,
             view_ids: 0,
             completed: 0,
@@ -316,6 +323,7 @@ impl<M: Mode> GraphicsQueue<M> {
         let mut checked: BTreeMap<_, BakedVulkanShader> = BTreeMap::new();
         for artifact in artifacts {
             artifact.verify()?;
+            preflight::check_shader_capabilities(&artifact, self.capabilities())?;
             let key = artifact.reflection.key;
             let previous = checked
                 .get(&key)
@@ -344,6 +352,19 @@ impl<M: Mode> GraphicsQueue<M> {
             if self.shaders.contains_key(&key) {
                 continue;
             }
+            let local_sizes = artifact
+                .reflection
+                .entries
+                .iter()
+                .zip(&artifact.modules)
+                .map(|(entry, words)| {
+                    if entry.stage == Stages::Compute {
+                        exact_gpu_manifest::vulkan::spirv_compute_local_size(words).map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let modules = artifact
                 .modules
                 .iter()
@@ -362,7 +383,14 @@ impl<M: Mode> GraphicsQueue<M> {
                     })
                 })
                 .collect::<Result<_, _>>()?;
-            staged.insert(key, Rc::new(Shader { artifact, modules }));
+            staged.insert(
+                key,
+                Rc::new(Shader {
+                    artifact,
+                    modules,
+                    local_sizes,
+                }),
+            );
         }
         // A device that holds a run of vertex entries expects a run of pipelines.
         let vertex = |shader: &Rc<Shader>| {
@@ -512,6 +540,11 @@ impl<M: Mode> GraphicsQueue<M> {
         for body in self.belt.finish(f.transfers) {
             self.reply(f.id, body);
         }
+        if let (Some(ts), Some(sub)) = (&mut self.timestamps, f.timestamps) {
+            for body in ts.finish(&self.cx, sub) {
+                self.reply(f.id, body);
+            }
+        }
         self.publish_faults(self.completed);
     }
 
@@ -603,6 +636,29 @@ impl<M: Mode> GraphicsQueue<M> {
             live: &self.passes,
             pending: pass_delta,
         };
+        let pass_count = frame
+            .commands
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    Command::BeginRenderPass(..) | Command::BeginComputePass(..)
+                )
+            })
+            .count();
+        let mut ts_sub = if pass_count > 0
+            && let Some(ts) = &mut self.timestamps
+        {
+            match ts.begin(&self.cx, &encoder.commands, pass_count) {
+                Ok(sub) => Some(sub),
+                Err(e) => {
+                    drop(encoder);
+                    return Err((self.stopped(0, e), false));
+                }
+            }
+        } else {
+            None
+        };
         let recorded = recording.run(
             &encoder.commands,
             frame,
@@ -610,6 +666,7 @@ impl<M: Mode> GraphicsQueue<M> {
             &mut self.belt,
             &mut passes,
             &mut self.present_drawer,
+            ts_sub.as_mut(),
             &mut self.counters,
         );
         let encode::Recording {
@@ -648,6 +705,7 @@ impl<M: Mode> GraphicsQueue<M> {
                     _unaccepted_passes: Some(std::mem::take(pass_delta)),
                     _present_held: present_held,
                     transfers,
+                    timestamps: ts_sub,
                 });
                 return Err((refusal, true));
             }
@@ -674,6 +732,7 @@ impl<M: Mode> GraphicsQueue<M> {
             _unaccepted_passes: None,
             _present_held: present_held,
             transfers,
+            timestamps: ts_sub,
         });
         #[cfg(test)]
         if !self.surfaces.is_empty() {
@@ -768,7 +827,7 @@ impl<M: Mode> GraphicsQueue<M> {
                     self.retired.push_back((self.serial, object));
                 }
                 Command::CreateRenderPipeline(h, _) => self.reply(id, ReplyBody::PipelineReady(*h)),
-                Command::BeginRenderPass(pass) => self.reply(
+                Command::BeginRenderPass(pass) if self.timestamps.is_none() => self.reply(
                     id,
                     ReplyBody::PassTime {
                         pass: pass.pass,

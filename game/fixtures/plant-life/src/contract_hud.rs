@@ -246,8 +246,12 @@ impl Game for ContractWindowed {
 
 impl exact_game_web::WebGame for ContractWindowed {
     #[cfg(not(plant_life_seed_unlit))]
-    fn renderer(generation: u32, lifetime: u64) -> exact_game_web::Renderer {
-        exact_game_web::Renderer::for_post(Default::default(), generation, lifetime)
+    fn renderer(
+        capabilities: exact_game_web::Capabilities,
+        generation: u32,
+        lifetime: u64,
+    ) -> exact_game_web::Renderer {
+        exact_game_web::Renderer::for_post(capabilities, generation, lifetime)
     }
 
     fn producers(renderer: &mut exact_game_web::Renderer) {

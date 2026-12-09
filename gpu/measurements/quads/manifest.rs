@@ -100,6 +100,7 @@ pub fn variant(
                 max_buffer_slot: 30,
                 max_texture_slot: 0,
                 max_sampler_slot: 0,
+                workgroup_size: [0, 0, 0],
             },
             MetalStageSlots {
                 entry_wgsl: "fs".into(),
@@ -114,6 +115,7 @@ pub fn variant(
                 max_buffer_slot: 0,
                 max_texture_slot: 0,
                 max_sampler_slot: 0,
+                workgroup_size: [0, 0, 0],
             },
         ],
         libraries,

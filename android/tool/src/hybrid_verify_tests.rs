@@ -423,6 +423,17 @@ fn seeded_hybrid_verify_refuses_every_packaging_p9_and_release_violation() {
     .is_err());
     assert!(no_wgsl_payload(&wgsl_so).is_err());
 
+    // 5b. Compute-only raw WGSL markers in libexact_surface.so are refused (LLP 1232.002 D2).
+    let mut compute_so = so.clone();
+    compute_so.extend_from_slice(b"@compute fn kernel_main() {}");
+    let err = no_wgsl_payload(&compute_so).unwrap_err();
+    assert!(err.contains("@compute"), "{err}");
+
+    let mut workgroup_so = so.clone();
+    workgroup_so.extend_from_slice(b"@workgroup_size(64) fn k() {}");
+    let err = no_wgsl_payload(&workgroup_so).unwrap_err();
+    assert!(err.contains("@workgroup_size"), "{err}");
+
     // 6. Pre-strip naga::, 4naga (mangled), libnaga, and empty symbol tables refused.
     assert!(no_naga_symbols("000 T naga::front::wgsl::parse_str\n").is_err());
     assert!(no_naga_symbols("000 T _ZN4naga5front4wgsl9parse_str17h1234E\n").is_err());

@@ -53,9 +53,9 @@ export async function observeRendering(page, browser, transform = text => text) 
   });
   await page.route('**/worker.mjs', async route => {
     const response = await route.fetch(), text = await response.text();
-    const at = /await (\w+)\.requestDevice\(\)/g;
+    const at = /await (\w+)\.requestDevice\(([^)]*)\)/g;
     assert.equal([...text.matchAll(at)].length, 1, 'the worker exposes one adapter acquisition to the check');
-    const body = text.replace(at, (_, name) => `await (console.log('tune-adapter ' + JSON.stringify({ vendor: ${name}.info.vendor, architecture: ${name}.info.architecture, device: ${name}.info.device, description: ${name}.info.description })), ${name}.requestDevice())`);
+    const body = text.replace(at, (_, name, args) => `await (console.log('tune-adapter ' + JSON.stringify({ vendor: ${name}.info.vendor, architecture: ${name}.info.architecture, device: ${name}.info.device, description: ${name}.info.description })), ${name}.requestDevice(${args}))`);
     await route.fulfill({ response, body: transform(body) });
   });
   return () => {

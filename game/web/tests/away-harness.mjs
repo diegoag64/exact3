@@ -51,7 +51,7 @@ export function session({ worker = source, keeper = store, page = host, saved, n
   let busy = false, presented = false, generation = 1, loss = deferred(), dead = false, recovery, upload;
   const lose = () => { dead = true; loss.resolve(); upload?.resolve(); upload = null; };
   const device = {
-    hold() {}, attach: () => attach.promise, resize: async () => {}, generation: () => generation, lost: () => loss.promise,
+    hold() {}, attach: () => attach.promise, resize: async () => {}, generation: () => generation, capabilities: () => 0, lost: () => loss.promise,
     async recover() {
       recovery = deferred(); const outcome = await recovery.promise; recovery = null;
       if (outcome === 'reject') throw Object.assign(Error('acquisition refused'), { retry: true });
@@ -70,6 +70,7 @@ export function session({ worker = source, keeper = store, page = host, saved, n
     encode: value => { if (typeof value === 'bigint') return [Number(value)]; incoming = value; return new Uint8Array(); },
     decodeReplies: value => value, encodeWire() {}, decodeReport: () => ({}), argumentsShape: {}, seed: 1n, input: {},
     crypto: { subtle: { digest: async () => new ArrayBuffer(32) } }, recordedFrame: value => value,
+    gpuTimestamps: false, webGpuDeviceDescriptor: () => undefined,
     requestAnimationFrame: fn => { frames.set(++frameId, fn); return frameId; }, cancelAnimationFrame: id => frames.delete(id),
     postMessage: data => queueMicrotask(() => running.onmessage({ data })), console: { error: value => { error = value; } },
   };

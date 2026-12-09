@@ -159,7 +159,14 @@ pub fn check_container(bytes: &[u8], entry: &ShaderEntryReflection) -> Result<()
         }
     }
     // The program version: shader kind in the high half (pixel 0, vertex 1), model 6.0 below.
-    let kind = if entry.stage == Stages::Vertex { 1 } else { 0 };
+    // Direct3D 12 compute stays deferred (rules/DEFERRED.md).
+    let kind = match entry.stage {
+        Stages::Vertex => 1,
+        Stages::Fragment => 0,
+        Stages::Compute | Stages::VertexFragment => {
+            return malformed("unsupported or deferred DXIL stage");
+        }
+    };
     if program != Some((kind << 16) | 0x60) {
         return malformed("program kind or shader model");
     }
@@ -236,7 +243,7 @@ impl BakedDxilShader {
         for (container, entry) in self.containers.iter().zip(&self.reflection.entries) {
             let slot = |b: &exact_gpu_device::ShaderBindingReflection| (b.group, b.binding);
             if entry.name.is_empty()
-                || entry.stage == Stages::VertexFragment
+                || matches!(entry.stage, Stages::VertexFragment | Stages::Compute)
                 || entry
                     .bindings
                     .iter()
@@ -307,5 +314,15 @@ mod tests {
         c[30] ^= 1;
         let error = check_container(&c, &entry).unwrap_err();
         assert!(error.contains("malformed"), "{error}");
+        c[30] ^= 1;
+
+        let compute_entry = ShaderEntryReflection {
+            name: "cs".into(),
+            stage: Stages::Compute,
+            bindings: vec![],
+            vertex_inputs: vec![],
+        };
+        let error = check_container(&c, &compute_entry).unwrap_err();
+        assert!(error.contains("deferred"), "{error}");
     }
 }

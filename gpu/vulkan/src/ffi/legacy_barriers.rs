@@ -16,11 +16,16 @@ fn stages(scope: Stage, empty: vk::PipelineStageFlags) -> vk::PipelineStageFlags
 }
 
 fn access(scope: Access) -> vk::AccessFlags {
-    let shader = Access::SHADER_SAMPLED_READ | Access::SHADER_STORAGE_READ;
-    let low = u32::try_from((scope & !shader).as_raw()).expect("unlowered Vulkan access");
+    let shader_read = Access::SHADER_SAMPLED_READ | Access::SHADER_STORAGE_READ;
+    let shader_write = Access::SHADER_STORAGE_WRITE;
+    let low = u32::try_from((scope & !(shader_read | shader_write)).as_raw())
+        .expect("unlowered Vulkan access");
     let mut result = vk::AccessFlags::from_raw(low);
-    if scope.intersects(shader) {
+    if scope.intersects(shader_read) {
         result |= vk::AccessFlags::SHADER_READ;
+    }
+    if scope.intersects(shader_write) {
+        result |= vk::AccessFlags::SHADER_WRITE;
     }
     result
 }

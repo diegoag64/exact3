@@ -17,8 +17,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 objc2-metal = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "objc2-core-foundation", "MTLDrawable", "dispatch2", "MTLDevice", "MTLCommandQueue", "MTLCommandBuffer", "MTLCommandEncoder",
     "MTLBlitCommandEncoder", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline",
+    "MTLComputePipeline", "MTLComputeCommandEncoder", "MTLComputePass",
     "MTLAllocation", "MTLResource", "MTLBuffer", "MTLTexture", "MTLSampler", "MTLDepthStencil",
-    "MTLBinaryArchive", "MTLLibrary", "MTLEvent", "MTLPixelFormat", "MTLTypes", "MTLArgument",
+    "MTLBinaryArchive", "MTLCounters", "MTLLibrary", "MTLEvent", "MTLPixelFormat", "MTLTypes", "MTLArgument",
 ] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CABase", "CADisplayLink", "CALayer", "CATransaction", "CAMetalLayer", "CAMetalDisplayLink", "CAFrameRateRange", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFCGTypes", "CFRunLoop", "CFDate", "block2"] }

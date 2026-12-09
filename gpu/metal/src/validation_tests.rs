@@ -1,8 +1,14 @@
 use super::*;
 
 /// What the device's check answers: a frame's changes and the minimums it reflected.
-pub(in crate::validate) type Answer =
-    Result<(ResourceChanges, BTreeMap<u32, BindingSizes>), Refusal>;
+pub(in crate::validate) type Answer = Result<
+    (
+        ResourceChanges,
+        BTreeMap<u32, BindingSizes>,
+        BTreeMap<u32, BindingSizes>,
+    ),
+    Refusal,
+>;
 
 /// A frame's answer is its answer with every draw and every bind checked whole, on preflight
 /// state of its own: the same refusal, by its whole text, at the same command, or the same
@@ -16,7 +22,7 @@ pub(crate) fn held_to_the_whole_check<'a, F>(
     F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>,
 {
     let whole = validate_native_whole(frame, table, |c, view| fresh.command(c, view))
-        .map(|changes| (changes, fresh.minimums));
+        .map(|changes| (changes, fresh.minimums, fresh.compute_minimums));
     assert_eq!(answer, &whole, "the whole check differs");
 }
 
@@ -32,9 +38,9 @@ where
 {
     let mut first = checks();
     let answer = validate_native(frame, table, |c, view| first.command(c, view))
-        .map(|changes| (changes, first.minimums));
+        .map(|changes| (changes, first.minimums, first.compute_minimums));
     held_to_the_whole_check(frame, table, checks(), &answer);
-    answer.map(|(changes, _)| changes)
+    answer.map(|(changes, _, _)| changes)
 }
 
 fn check(
@@ -420,6 +426,7 @@ fn variant(reflection: &ShaderReflection, layouts: Vec<VertexLayout>) -> BakedMe
             max_buffer_slot: 0,
             max_texture_slot: 0,
             max_sampler_slot: 0,
+            workgroup_size: [0, 0, 0],
         })
         .collect::<Vec<_>>();
     let libraries = vec![vec![]; stages.len()];

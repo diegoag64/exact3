@@ -84,16 +84,49 @@ impl Readback {
         })
     }
 }
+pub(super) enum PendingReadback {
+    Texture(Readback),
+    Buffer(BufferReadback),
+}
+impl PendingReadback {
+    pub fn finish(&self) -> Result<ReplyBody, String> {
+        match self {
+            Self::Texture(r) => r.finish(),
+            Self::Buffer(b) => b.finish(),
+        }
+    }
+    #[cfg(debug_assertions)]
+    pub fn buffer(&self) -> &Obj<dyn MTLBuffer> {
+        match self {
+            Self::Texture(r) => &r.buffer,
+            Self::Buffer(b) => &b.buffer,
+        }
+    }
+}
+pub(super) struct BufferReadback {
+    pub buffer: Obj<dyn MTLBuffer>,
+    pub len: usize,
+    pub id: ReadbackId,
+}
+impl BufferReadback {
+    pub fn finish(&self) -> Result<ReplyBody, String> {
+        Ok(ReplyBody::BufferReadback {
+            id: self.id,
+            bytes: ffi::read_bytes(&self.buffer, self.len)?,
+        })
+    }
+}
 #[derive(Default)]
 pub(super) struct Transfers {
     pub chunks: Vec<Chunk>,
     cursor: usize,
     borrowed: BTreeMap<usize, usize>,
-    pub reads: Vec<Readback>,
+    pub reads: Vec<PendingReadback>,
     pub skipped: Vec<SurfaceId>,
     pub acquired: Vec<(SurfaceId, bool)>,
     pub ticket: Option<feedback::Ticket>,
     pub snapshots: Vec<(SurfaceId, Obj<dyn MTLTexture>)>,
+    pub timestamps: Option<timestamps::Submission>,
 }
 
 #[derive(Default)]
@@ -130,7 +163,7 @@ impl Transfers {
     #[cfg(debug_assertions)]
     pub fn held_bytes(&self) -> u64 {
         let chunks = self.chunks.iter().map(|c| &c.buffer);
-        let buffers = chunks.chain(self.reads.iter().map(|r| &r.buffer));
+        let buffers = chunks.chain(self.reads.iter().map(|r| r.buffer()));
         buffers.map(|b| crate::memory::size(&**b)).sum()
     }
     fn reserve(
@@ -255,7 +288,19 @@ impl Transfers {
                     )))]
                     let no_depth = Some(&*device.no_depth);
                     let commands = &commands[..end];
-                    render::render(scope, pass, commands, &r, no_depth, &mut device.count)?;
+                    let sample = self
+                        .timestamps
+                        .as_mut()
+                        .and_then(|sub| sub.attach_pass(pass.pass));
+                    render::render(
+                        scope,
+                        pass,
+                        commands,
+                        &r,
+                        no_depth,
+                        sample,
+                        &mut device.count,
+                    )?;
                     iter.nth(end);
                     let stores = pass.colors.iter().map(|a| (a.view, a.store, a.resolve));
                     let depth = pass.depth.iter().map(|a| (a.view, a.store, None));
@@ -280,6 +325,34 @@ impl Transfers {
                             discarded.remove(&(Retained::as_ptr(r.view(h.index)) as usize));
                         }
                     }
+                }
+                Command::BeginComputePass(pass) => {
+                    if !discarded.is_empty() {
+                        for view in pass.reads.iter().chain(&pass.writes) {
+                            let t = r.texture(r.view_data(view.index).texture);
+                            define(
+                                &mut discarded,
+                                t,
+                                &mut blit,
+                                scope,
+                                &zeros,
+                                &mut device.count,
+                            )?;
+                        }
+                    }
+                    blit.end();
+                    let commands = iter.as_slice();
+                    let end = commands
+                        .iter()
+                        .position(|c| matches!(c, Command::EndComputePass))
+                        .expect("validated compute pass");
+                    let commands = &commands[..end];
+                    let sample = self
+                        .timestamps
+                        .as_mut()
+                        .and_then(|sub| sub.attach_pass(pass.pass));
+                    compute::compute(scope, commands, &r, sample, &mut device.count)?;
+                    iter.nth(end);
                 }
                 Command::CreateTexture(h, _) | Command::CreateMipTexture(h, _, _) => {
                     let t = r.texture(h.index);
@@ -494,14 +567,37 @@ impl Transfers {
                         level: 0,
                     }
                     .encode(blit.get(scope, &mut device.count)?, true);
-                    self.reads.push(Readback {
+                    self.reads.push(PendingReadback::Texture(Readback {
                         buffer,
                         width,
                         height,
                         format: t.desc.format,
                         id: *into,
                         pitch,
-                    });
+                    }));
+                }
+                Command::ReadBuffer {
+                    buffer,
+                    offset,
+                    size,
+                    into,
+                } => {
+                    let len = *size as usize;
+                    device.count.allocations(1);
+                    let staging = shared(&device.raw, len)?;
+                    ffi::copy_buffer(
+                        blit.get(scope, &mut device.count)?,
+                        r.buffer(buffer.index),
+                        *offset as usize,
+                        &staging,
+                        0,
+                        len,
+                    );
+                    self.reads.push(PendingReadback::Buffer(BufferReadback {
+                        buffer: staging,
+                        len,
+                        id: *into,
+                    }));
                 }
                 _ => {}
             }
@@ -640,14 +736,14 @@ impl Transfers {
             level: 0,
         }
         .encode(blit.get(scope, count)?, true);
-        self.reads.push(Readback {
+        self.reads.push(PendingReadback::Texture(Readback {
             buffer,
             width,
             height,
             format,
             id: into,
             pitch,
-        });
+        }));
         Ok(())
     }
 }
@@ -673,6 +769,12 @@ fn last_writes(commands: &[Command], start: usize, r: &Resources<'_>) -> Texture
                     if let Some(resolve) = color.resolve {
                         written(Retained::as_ptr(r.view(resolve.index)));
                     }
+                }
+            }
+            Command::BeginComputePass(pass) => {
+                for view in &pass.writes {
+                    let tex = r.view_data(view.index).texture;
+                    written(Retained::as_ptr(&r.texture(tex).raw));
                 }
             }
             _ => {}

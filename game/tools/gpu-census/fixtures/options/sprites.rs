@@ -121,6 +121,15 @@ pub fn enumerate(census: &mut Census) {
         "tile-kept",
         exact_game_tiles::Tiles::of(&kept_shelf(), Texture(1)),
     );
+    census.register(
+        "sprites-screen-hud",
+        |r| {
+            r.add(exact_game_post::Post::new());
+            r.add(Sprites::screen_hud());
+        },
+        false,
+        false,
+    );
     let pixel = PixelArt::new([4; 2]).integer_scale([0; 4]);
     // Each kind the engine lists, applied by its builder method.
     let kind = |sprites: Sprites, (name, method): (&str, &str)| match method {

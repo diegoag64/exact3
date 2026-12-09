@@ -8,7 +8,11 @@ license.workspace = true
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[features]
+screen-hud = ["dep:exact-game-2d"]
+
 [dependencies]
+exact-game-2d = { workspace = true, optional = true }
 exact-game-3d = { workspace = true }
 exact-game-audio = { workspace = true }
 exact-game-camera = { workspace = true }

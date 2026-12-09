@@ -54,26 +54,155 @@ For a solid, `ConvexHull3D::seal(vertices, faces)?` takes one vector of outward-
 
 ## Light a native view
 
-Register `exact_game_3d::list()`. In the producers function given to the native start, register shapes and materials, add the solids and lit post producer, then request lighting for the host's view.
+Start from `bun game/dev/game.mjs new <dir> --starter 3d` for a complete sunlit 3D courtyard starter, or wire `Solids` and `Post` directly. Register `exact_game_3d::list()` and the optional lists for any features you turn on (`effects_list()`, `lamp_list()`, `glow_list()`, `particles_list()`), plus the post lists (`exact_game_post::list()`, `grade_list()`, `tone_map_list()`, `ao_list()`, `contact_shadows_list()`, `bloom_list()`). In the producers function, register shapes and materials, enable shadows and effects, add the solids and lit post producers, and request lighting for the host's view.
 
 ```rust
-use exact_game_3d::{Material, Shape, Solid, Solids};
-use exact_game_core::{math::Vec3, ViewId};
-use exact_game_post::Post;
+use exact_game_3d::{Lighting, Material, ShadowQuality, Shadows, Shape, Solid, Solids};
+use exact_game_core::{math::Vec3, GlobalOut, ViewId, ViewTick};
+use exact_game_post::{AmbientOcclusion, Bloom, ContactShadows, LookPreset, Post};
 use exact_game_render_core::Renderer;
 
 fn light_deck(renderer: &mut Renderer) -> Solid {
     let mut solids = Solids::new();
+    solids.shadows(
+        Shadows::new()
+            .size(1024)
+            .distance(40.0)
+            .quality(ShadowQuality::High),
+    );
+    solids.effects();
+    solids.dither_discard(false);
     let deck = solids.shape(Shape::cuboid(Vec3::new(0.82, 0.10, 0.65)));
-    let teal = solids.material(Material::new([0.05, 0.40, 0.36]));
+    let teal = solids.material(
+        Material::new([0.05, 0.40, 0.36])
+            .roughness(0.32)
+            .clearcoat(0.35),
+    );
     renderer.add(solids);
-    renderer.add(Post::builtins().lit());
+    renderer.add(
+        Post::builtins()
+            .effect::<AmbientOcclusion>()
+            .effect::<ContactShadows>()
+            .effect::<Bloom>()
+            .lit(),
+    );
     renderer.light(ViewId(0));
     Solid::new(deck, teal)
 }
+
+fn present_mood(out: &mut GlobalOut<'_>) {
+    Lighting::golden_hour().present_with_atmosphere(out);
+}
+
+fn view_mood(view: &mut ViewTick<'_>) {
+    let lighting = Lighting::golden_hour();
+    let d = lighting.sun.direction;
+    LookPreset::golden_hour(lighting.exposure)
+        .contact_shadows(ContactShadows::sun([d.x, d.y, d.z]))
+        .apply(view);
+}
 ```
 
-Use the same ids in the entity's `Solid::new(deck, teal)` look. A fixed palette can name its slots and check the ids returned at producer setup. In a global presentation scope, give one instance an `Environment::day()` and another a `Sun::new(direction, illuminance)`. The direction points from the sun toward the scene.
+Use the same ids in each entity's `Solid::new(deck, teal)` look. A fixed palette can name its slots and check the ids returned at producer setup.
+
+`Lighting` ships five physically calibrated rigs — `day()`, `golden_hour()`, `overcast()`, `twilight()`, and `night()` — each pairing a `Sun` (shadows on by default; call `.shadows(false)` if your producer has no cascades), opposing sky `Fill`, `Environment` sky/fog, matching `Atmosphere` (wind, horizon dusk glow, Fresnel rim), and recommended `exposure` EV. Use `lighting.present(out)` when you do not enable `solids.effects()` so `Atmosphere` is never linked.
+
+`LookPreset` applies effects in linear-HDR order: `AmbientOcclusion` (horizon-based GTAO over scene depth before exposure) -> optional `ContactShadows` (screen-space sun grounding at sub-texel scale) -> `Grade` (linear EV exposure with a non-negative black floor) -> `Bloom` (selective glow only above the exposed threshold) -> `ToneMap::filmic()` -> `Vignette`. Use `apply_builtins(view)` with `post!(lit; builtins)` to omit `AmbientOcclusion`, `ContactShadows`, and `Bloom` completely from a web delivery.
+
+## Make a 3D scene look great
+
+Every lit-3D feature is opt-in so a game pays only for what it enables:
+
+- **Soft directional shadows & screen-space grounding:** `Shadows::new().quality(ShadowQuality::High)` upgrades sun cascades from 4-tap PCF to 12-tap IGN-rotated Vogel-disk PCF with UV-space receiver-plane depth bias (acne-free slopes) and 10% cascade cross-fading + outer fadeout; pair with opt-in `ContactShadows::sun(dir)` (`contact_shadows_list()`) and horizon-based GTAO `AmbientOcclusion` (`ao_list()`) to ground curbs, foliage, and architectural corners.
+
+- **Procedural PBR surface patterns & animated water (`solids.effects()`, `effects_list()`):** `Material::pattern(SurfacePattern::{Stone, Brick, Planks, Shingles, Stucco, Cobble, Grass, Water}, scale_m, strength)` applies world-space triplanar albedo, roughness variation, and analytic bump normals (or animated dual-scroll ripple normals and caustics for `Water`) with zero external texture files.
+- **Beveled, architectural & organic `Shape` builders:** `Shape::beveled_cuboid` (edges catch sun specular highlights), `Shape::arch`, `Shape::gable_roof`, `Shape::wedge`, `Shape::extrude_polygon`, `Shape::lathe`, `Shape::heightfield`, `Shape::grass_tuft` (baked root-to-tip AO ready for `.sway(...)` + `.translucency(...)`), `Shape::boulder` (deterministic displaced icosphere rock), `Shape::canopy` (multi-lobe organic foliage crown with upward-biased normals and interior-to-crown AO), and `Shape::ribbon` (miter-bevel-capped swept path ribbon for streams, roads, and banners).
+- **Sky clouds, atmosphere & foliage translucency:** `Atmosphere::clouds = [coverage, softness, drift_speed, scale]` draws sunlit drifting clouds on the sky dome and reflects them in water and glossy surfaces (enabled automatically on `Lighting` presets). Combine with `Material::grid`, `Material::clearcoat`, `Material::sway`, `Material::rim`, `Material::surface_fx(SurfaceEffect::{Gold, Rainbow, Shocked})`, `solids.translucency()` + `Material::translucency(0.0..=1.0)` for backlit foliage/grass, and `solids.dither_discard(false)` to retain hardware early-Z / HSR on opaque surfaces.
+- **Image-based lighting (`solids.ibl(map)`):** load an HDRI sky & GGX specular reflection map with `EnvironmentMap::from_bytes(bytes)?`.
+- **Local lights, emissive tracks & 3D particles:** enable `solids.lamps()` for clustered `Lamp` and `Spot` lights (`lamp_list()`), `solids.glows()` for GPU-evaluated emissive `Glow` tracks (`glow_list()`), and add a `Particles3D` producer (`particles_list()`) for deterministic GPU `Emitter3D` bursts and streams.
+
+```rust
+use exact_game_3d::{
+    Emitter3D, Glow, Lamp, Material, ParticleBlend, ParticleShape, Particles3D, Shape, Solids,
+    SpawnShape, Spot, SurfaceEffect, SurfacePattern,
+};
+use exact_game_core::{math::Vec3, Curve, Phase, Tick, Track};
+use exact_game_render_core::Renderer;
+
+fn register_rich_scene(renderer: &mut Renderer) {
+    let mut solids = Solids::new();
+    solids.effects();
+    solids.translucency();
+    solids.dither_discard(false);
+    solids.lamps();
+    solids.glows();
+    let _terrain = solids.shape(Shape::heightfield(16, 16, 40.0, 40.0, |x, z| {
+        0.02 * (x * x + z * z).min(40.0)
+    }));
+    let _wall = solids.shape(Shape::beveled_cuboid(Vec3::new(2.0, 1.0, 0.3), 0.06));
+    let _arch = solids.shape(Shape::arch(2.0, 2.8, 0.35, 0.5, 16));
+    let _roof = solids.shape(Shape::gable_roof(1.2, 1.1, 1.4, 0.2));
+    let _pedestal = solids.shape(Shape::lathe(&[[0.4, 0.0], [0.25, 0.6], [0.38, 0.85]], 16));
+    let _tuft = solids.shape(Shape::grass_tuft(8, 0.32, 0.48));
+    let _boulder = solids.shape(Shape::boulder(1.15, 2, 17));
+    let _canopy = solids.shape(Shape::canopy(1.8, 2.2, 5, 42));
+    let _stream = solids.shape(Shape::ribbon(
+        &[
+            Vec3::new(-6.0, 0.05, -2.0),
+            Vec3::new(-1.0, 0.05, 0.5),
+            Vec3::new(4.5, 0.05, -1.2),
+        ],
+        0.55,
+        0.08,
+    ));
+    let _stone = solids.material(
+        Material::new([0.66, 0.60, 0.51])
+            .roughness(0.84)
+            .pattern(SurfacePattern::Stone, 1.25, 0.75),
+    );
+    let _water = solids.material(
+        Material::new([0.07, 0.32, 0.42])
+            .roughness(0.08)
+            .clearcoat(0.92)
+            .pattern(SurfacePattern::Water, 1.0, 0.90),
+    );
+    let _foliage = solids.material(
+        Material::new([0.22, 0.44, 0.14])
+            .roughness(0.74)
+            .sway(0.10)
+            .translucency(0.65),
+    );
+    let _gilded = solids.material(
+        Material::new([0.90, 0.72, 0.28])
+            .metallic(0.85)
+            .roughness(0.25)
+            .surface_fx(SurfaceEffect::Gold),
+    );
+    renderer.add(solids);
+    renderer.add(Particles3D::new());
+
+    let _lamp = Lamp::new([1.0, 0.68, 0.30], 24_000.0, 10.0);
+    let _spot = Spot::new([1.0, 0.92, 0.78], 40_000.0, 14.0, 0.25, 0.45);
+    let _glow = Glow::new(Track {
+        value: [0.0; 3],
+        target: [60_000.0, 32_000.0, 10_000.0],
+        start: Tick(0),
+        phase: Phase::ZERO,
+        ticks: 30,
+        curve: Curve::EaseOut,
+    });
+    let _embers = Emitter3D::stream(32, 7)
+        .life(0.8, 1.8)
+        .spawn(SpawnShape::Sphere(0.35))
+        .velocity(Vec3::new(0.0, 1.4, 0.0), 0.35)
+        .colour([1.0, 0.75, 0.25, 0.9], [1.0, 0.25, 0.05, 0.0])
+        .size(0.10, 0.02)
+        .shape(ParticleShape::Sparkle)
+        .blend(ParticleBlend::Additive);
+}
+```
+
+To iterate visually without opening a window, run `cargo run -- --held --ticks 60 --screenshot frame.png` and inspect the rendered PNG directly.
 
 ## Check the delivered pixels
 

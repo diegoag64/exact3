@@ -7,11 +7,12 @@ use exact_game_host::{
     Format, Frame, FrameClock, HostTime, Input, Made, Refusal, ViewFacts, WallTime,
 };
 use exact_game_hosted::HostedWorld;
-use exact_game_render_core::{Renderer, ShaderKeys};
+use exact_game_render_core::{Renderer, Row, Selection, ShaderKeys, TableBuilder};
 use exact_gpu_bake::{
-    bake_game, shader_key, GameShaderLedger, GameTarget, ShaderRequest, SpirvValidator,
+    bake_game, reflect_wgsl, shader_key, GameShaderLedger, GameTarget, ShaderRequest,
+    SpirvValidator,
 };
-use exact_gpu_device::{Capabilities, Command, ShaderKey, VertexLayout};
+use exact_gpu_device::{Capabilities, Command, ShaderKey, Stages, VertexLayout};
 use exact_gpu_manifest::{
     decode_metal_manifest, decode_vulkan_manifest, sha256, vertex_layouts_digest, MetalMathMode,
     MetalTarget, BUFFER_LIMIT, MANIFEST_VERSION, SAMPLER_LIMIT, TEXTURE_LIMIT,
@@ -96,6 +97,15 @@ pub struct ProbeStep {
     pub post: &'static str,
 }
 
+/// One explicitly declared compute shader for `EXGSKEY1` selection-table registration
+/// and baked bundle verification (LLP 1232.002 D2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputeShaderDecl {
+    pub name: String,
+    pub words: Vec<u32>,
+    pub wgsl: String,
+}
+
 /// Authoritative bake specification for one hosted world.
 pub struct BakeSpec {
     pub name: &'static str,
@@ -106,6 +116,7 @@ pub struct BakeSpec {
     pub frames: u64,
     pub period_ns: u64,
     pub probes: &'static [ProbeStep],
+    pub compute_shaders: Option<fn(Capabilities) -> Vec<ComputeShaderDecl>>,
 }
 
 /// Authoritative bake specification for a hosted world carrying pre-baked
@@ -233,8 +244,46 @@ pub fn open_spirv_validator_at(path: impl AsRef<Path>) -> Result<SpirvValidator,
     SpirvValidator::open(path)
 }
 
+/// Registers explicitly declared compute shaders into `table`, validating that each
+/// module reflects at least one `Stages::Compute` entry and refusing key conflicts.
+pub fn add_compute_keys(
+    table: &mut ShaderKeys,
+    world: &str,
+    decls: &[ComputeShaderDecl],
+) -> Result<(), String> {
+    let mut builder = TableBuilder::default();
+    builder
+        .merge(table, world)
+        .map_err(|errs| format!("{world}: {}", errs.join("; ")))?;
+    for decl in decls {
+        let (key, reflection) = reflect_wgsl(&decl.wgsl).map_err(|e| {
+            format!(
+                "{world}: compute shader `{}` failed reflection: {e}",
+                decl.name
+            )
+        })?;
+        if !reflection
+            .entries
+            .iter()
+            .any(|e| e.stage == Stages::Compute)
+        {
+            return Err(format!(
+                "{world}: compute shader `{}` declares no @compute entry point",
+                decl.name
+            ));
+        }
+        let selection = Selection {
+            name: decl.name.clone(),
+            words: decl.words.clone(),
+        };
+        builder.insert(selection, Row::new(key, &decl.wgsl), &decl.name)?;
+    }
+    *table = builder.table();
+    Ok(())
+}
+
 /// Derive a world's authoritative `EXGSKEY1` selection table from its producers
-/// using the exact target capabilities.
+/// and optional compute shader declarations using the exact target capabilities.
 pub fn expected_table(spec: &BakeSpec, target: TargetKind) -> Result<ShaderKeys, String> {
     let producers = spec.producers;
     expected_table_inner(
@@ -244,6 +293,7 @@ pub fn expected_table(spec: &BakeSpec, target: TargetKind) -> Result<ShaderKeys,
             producers(r);
             Ok(())
         },
+        spec.compute_shaders,
         target,
     )
 }
@@ -253,13 +303,14 @@ pub fn expected_table_with_assets(
     spec: &AssetBakeSpec<'_>,
     target: TargetKind,
 ) -> Result<ShaderKeys, String> {
-    expected_table_inner(spec.name, spec.renderer, spec.producers, target)
+    expected_table_inner(spec.name, spec.renderer, spec.producers, None, target)
 }
 
 fn expected_table_inner(
     name: &str,
     renderer_kind: RendererKind,
     producers: &dyn Fn(&mut Renderer, Capabilities) -> Result<(), String>,
+    compute_shaders: Option<fn(Capabilities) -> Vec<ComputeShaderDecl>>,
     target: TargetKind,
 ) -> Result<ShaderKeys, String> {
     let caps = target.capabilities();
@@ -270,7 +321,7 @@ fn expected_table_inner(
     renderer.record_selections()?;
     producers(&mut renderer, caps)?;
     let key_error = std::cell::RefCell::new(None);
-    let table = renderer.shader_table(|text| match shader_key(text) {
+    let mut table = renderer.shader_table(|text| match shader_key(text) {
         Ok(key) => key,
         Err(err) => {
             let mut slot = key_error.borrow_mut();
@@ -282,6 +333,10 @@ fn expected_table_inner(
     })?;
     if let Some(err) = key_error.into_inner() {
         return Err(format!("{name}: shader key derivation failed: {err}"));
+    }
+    if let Some(compute_fn) = compute_shaders {
+        let decls = compute_fn(caps);
+        add_compute_keys(&mut table, name, &decls)?;
     }
     if table.0.is_empty() {
         return Err(format!(
@@ -345,17 +400,107 @@ impl CaptureAccumulator {
                         layouts.push(desc.vertices.clone());
                     }
                 }
-                Command::CreateComputePipeline(_, _) => {
-                    return Err(format!(
-                        "{world}: bake captured unsupported Command::CreateComputePipeline; \
-                         baked shader bundles support render pipelines only"
-                    ));
+                Command::CreateComputePipeline(_, desc) => {
+                    let &idx = self.handles.get(&desc.shader.index).ok_or_else(|| {
+                        format!(
+                            "{world}: CreateComputePipeline referenced unknown shader handle {}",
+                            desc.shader.index
+                        )
+                    })?;
+                    let layouts = &mut self.modules[idx].layouts;
+                    if !layouts.iter().any(Vec::is_empty) {
+                        layouts.push(Vec::new());
+                    }
                 }
                 _ => {}
             }
         }
         Ok(())
     }
+
+    fn add_declared_compute(
+        &mut self,
+        world: &str,
+        decls: &[ComputeShaderDecl],
+    ) -> Result<(), String> {
+        for decl in decls {
+            let idx = match self.by_text.get(&decl.wgsl).copied() {
+                Some(existing) => existing,
+                None => {
+                    let key = shader_key(&decl.wgsl).map_err(|e| {
+                        format!(
+                            "{world}: declared compute WGSL `{}` failed reflection: {e}",
+                            decl.name
+                        )
+                    })?;
+                    let idx = self.modules.len();
+                    self.by_text.insert(decl.wgsl.clone(), idx);
+                    self.modules.push(CapturedModule {
+                        key,
+                        wgsl: decl.wgsl.clone(),
+                        layouts: Vec::new(),
+                    });
+                    idx
+                }
+            };
+            let layouts = &mut self.modules[idx].layouts;
+            if !layouts.iter().any(Vec::is_empty) {
+                layouts.push(Vec::new());
+            }
+        }
+        Ok(())
+    }
+
+    fn finalize(self, world: &str, table: ShaderKeys) -> Result<CapturedShaders, String> {
+        if self.modules.is_empty() {
+            return Err(format!(
+                "{world}: world emitted zero shader modules during bake capture"
+            ));
+        }
+        let expected_keys: BTreeSet<ShaderKey> = table.0.values().map(|row| row.key).collect();
+        let mut captured_with_layouts = BTreeSet::new();
+        for module in &self.modules {
+            if !module.layouts.is_empty() {
+                captured_with_layouts.insert(module.key);
+                if !expected_keys.contains(&module.key) {
+                    return Err(format!(
+                        "{world}: captured pipeline for shader key {} absent from expected selection table",
+                        hex_encode(&module.key.0)
+                    ));
+                }
+            }
+        }
+        for (selection, row) in &table.0 {
+            if !captured_with_layouts.contains(&row.key) {
+                return Err(format!(
+                    "{world}: expected selection `{}` {:?} (key {}) captured no pipeline during bake",
+                    selection.name,
+                    selection.words,
+                    hex_encode(&row.key.0)
+                ));
+            }
+        }
+        let modules = self
+            .modules
+            .into_iter()
+            .filter(|m| !m.layouts.is_empty())
+            .collect();
+        Ok(CapturedShaders { table, modules })
+    }
+}
+
+/// Capture shader modules and layouts directly from recorded frames against `table`
+/// (supporting compute-only and mixed render+compute modules).
+pub fn capture_from_frames(
+    world: &str,
+    frames: &[Frame],
+    table: ShaderKeys,
+) -> Result<CapturedShaders, String> {
+    let mut acc = CaptureAccumulator::default();
+    for frame in frames {
+        acc.scan_frame(world, frame)?;
+    }
+    acc.finalize(world, table)
 }
 
 /// Capture every shader module and vertex layout emitted by `spec` under
@@ -363,7 +508,7 @@ impl CaptureAccumulator {
 pub fn capture_shaders(spec: &BakeSpec, target: TargetKind) -> Result<CapturedShaders, String> {
     let producers = spec.producers;
     let make_world = spec.make_world;
-    capture_shaders_with_assets(
+    capture_shaders_inner(
         &AssetBakeSpec {
             name: spec.name,
             renderer: spec.renderer,
@@ -377,6 +522,7 @@ pub fn capture_shaders(spec: &BakeSpec, target: TargetKind) -> Result<CapturedSh
             period_ns: spec.period_ns,
             probes: spec.probes,
         },
+        spec.compute_shaders,
         target,
     )
 }
@@ -385,6 +531,14 @@ pub fn capture_shaders(spec: &BakeSpec, target: TargetKind) -> Result<CapturedSh
 /// under `target.capabilities()` with `materialize_pipelines()` enabled.
 pub fn capture_shaders_with_assets(
     spec: &AssetBakeSpec<'_>,
+    target: TargetKind,
+) -> Result<CapturedShaders, String> {
+    capture_shaders_inner(spec, None, target)
+}
+
+fn capture_shaders_inner(
+    spec: &AssetBakeSpec<'_>,
+    compute_shaders: Option<fn(Capabilities) -> Vec<ComputeShaderDecl>>,
     target: TargetKind,
 ) -> Result<CapturedShaders, String> {
     if spec.frames == 0 {
@@ -399,7 +553,13 @@ pub fn capture_shaders_with_assets(
         }
     }
 
-    let table = expected_table_with_assets(spec, target)?;
+    let table = expected_table_inner(
+        spec.name,
+        spec.renderer,
+        spec.producers,
+        compute_shaders,
+        target,
+    )?;
     let made = (spec.make_world)(target.capabilities(), true)
         .map_err(|e| format!("{}: construct hosted world failed: {}", spec.name, e.0))?
         .into_made(None, WallTime(0))
@@ -447,48 +607,11 @@ pub fn capture_shaders_with_assets(
             .map_err(|e| format!("{}: capture frame {index} failed: {}", spec.name, e.why.0))?;
         acc.scan_frame(spec.name, &frame)?;
     }
-
-    if acc.modules.is_empty() {
-        return Err(format!(
-            "{}: world emitted zero shader modules during bake capture",
-            spec.name
-        ));
+    if let Some(compute_fn) = compute_shaders {
+        let decls = compute_fn(target.capabilities());
+        acc.add_declared_compute(spec.name, &decls)?;
     }
-
-    let expected_keys: BTreeSet<ShaderKey> = table.0.values().map(|row| row.key).collect();
-    let mut captured_with_layouts = BTreeSet::new();
-    for module in &acc.modules {
-        if !module.layouts.is_empty() {
-            captured_with_layouts.insert(module.key);
-            if !expected_keys.contains(&module.key) {
-                return Err(format!(
-                    "{}: captured pipeline for shader key {} absent from expected selection table",
-                    spec.name,
-                    hex_encode(&module.key.0)
-                ));
-            }
-        }
-    }
-    for (selection, row) in &table.0 {
-        if !captured_with_layouts.contains(&row.key) {
-            return Err(format!(
-                "{}: expected selection `{}` {:?} (key {}) captured no render pipeline during bake",
-                spec.name,
-                selection.name,
-                selection.words,
-                hex_encode(&row.key.0)
-            ));
-        }
-    }
-
-    // Retain only modules that had at least one pipeline layout captured.
-    let modules = acc
-        .modules
-        .into_iter()
-        .filter(|m| !m.layouts.is_empty())
-        .collect();
-
-    Ok(CapturedShaders { table, modules })
+    acc.finalize(spec.name, table)
 }
 
 /// Bake a complete `EXGSKEY1` + native manifest bundle from pre-captured shaders.
@@ -548,7 +671,7 @@ pub fn bake_spec(spec: &BakeSpec, target: TargetKind) -> Result<BakeReport, Stri
     bake_captured(spec.name, &captured, target, &game_target)
 }
 
-/// Bake one asset-backed world's complete shader bundle for `target` (LLP 1226.001 D3).
+/// Bake one asset-backed world's complete shader bundle for `target` (LLP 1232.001 D3).
 pub fn bake_asset_spec(spec: &AssetBakeSpec<'_>, target: TargetKind) -> Result<BakeReport, String> {
     let captured = capture_shaders_with_assets(spec, target)?;
     let game_target = match target {
@@ -732,8 +855,12 @@ fn verify_manifest_for_keys(
             let mut actual_pairs = BTreeSet::new();
             for (si, shader) in shaders.iter().enumerate() {
                 present_keys.insert(shader.reflection.key);
-                for &layout_hash in &shader.vertex_layouts {
-                    actual_pairs.insert((shader.reflection.key, layout_hash));
+                if shader.vertex_layouts.is_empty() {
+                    actual_pairs.insert((shader.reflection.key, vertex_layouts_digest(&[])));
+                } else {
+                    for &layout_hash in &shader.vertex_layouts {
+                        actual_pairs.insert((shader.reflection.key, layout_hash));
+                    }
                 }
                 if shader.modules.is_empty() {
                     return Err(format!(

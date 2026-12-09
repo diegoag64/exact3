@@ -7,7 +7,10 @@
 mod support;
 use exact_gpu_device::*;
 use exact_gpu_metal::MetalDevice;
-use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily};
+use objc2_metal::{
+    MTLCommonCounterSetTimestamp, MTLCounterSamplingPoint, MTLCounterSet,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily,
+};
 
 const CAPABILITIES: [(&str, Capabilities); 12] = [
     (
@@ -83,12 +86,19 @@ fn the_device_grants_what_it_reports() {
     // `None` is one this executor never grants, whatever the device reports.
     let has = |f: &str| families.contains(&f);
     let base = has("Apple3") || has("Mac2");
+    let has_timestamps = raw.supportsCounterSampling(MTLCounterSamplingPoint::AtStageBoundary)
+        && raw.counterSets().is_some_and(|sets| {
+            let target = unsafe { MTLCommonCounterSetTimestamp };
+            sets.into_iter().any(|s| s.name().isEqualToString(target))
+        });
     let expected = |caps: Capabilities| match caps {
         Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::BASE_INSTANCE => Some(base),
         Capabilities::SAMPLE_COUNT_TWO => Some(samples.contains(&2)),
         Capabilities::SHADER_F16 => Some(has("Apple1") || has("Mac2")),
         Capabilities::TRANSIENT_ATTACHMENTS => Some(has("Apple1")),
         Capabilities::TEXTURE_COMPRESSION_ASTC => Some(has("Apple2")),
+        Capabilities::TEXTURE_COMPRESSION_BC => Some(raw.supportsBCTextureCompression()),
+        Capabilities::TIMESTAMP_QUERIES => Some(has_timestamps),
         _ => None,
     };
     let mut granted = Capabilities::default();
@@ -125,6 +135,7 @@ fn the_device_grants_what_it_reports() {
             }
         }
     }
+    assert_eq!(MetalDevice::supported_capabilities().unwrap(), granted);
     let mut d = MetalDevice::new(granted).unwrap();
     let base = families.contains(&"Apple3") || families.contains(&"Mac2");
     let largest = if base { 16384 } else { 8192 };

@@ -34,7 +34,7 @@ mod shape_order;
 use shape_order::ShapeOrder;
 
 #[path = "encode.rs"]
-mod encode_mod;
+pub(crate) mod encode_mod;
 use encode_mod::{bytes, check, check_environment, check_fill, check_sun, encode, PAYLOAD};
 
 #[path = "models.rs"]
@@ -151,6 +151,10 @@ struct Fit {
 pub struct Solids<M: models::Mode = ()> {
     shape_order: Box<dyn ShapeOrder>,
     pub(crate) lamps: Option<(crate::lamps::Lamps, &'static crate::lamps::Hooks)>,
+    pub(crate) local_shadows: Option<(
+        crate::local_shadows::State,
+        &'static crate::local_shadows::Hooks,
+    )>,
     /// The glows, once told it draws them.
     glows: Option<Box<dyn crate::glow::Glowing>>,
     effects: Option<crate::effects::Effects>,
@@ -172,6 +176,8 @@ pub struct Solids<M: models::Mode = ()> {
     pub(crate) anisotropy: u8,
     /// The cascades, and what draws them.
     shadows: Option<(Shadows, &'static Parts<M>)>,
+    #[cfg(debug_assertions)]
+    pub(crate) shadow_quality_fault: Option<crate::ShadowQualityFault>,
     /// What draws panes, once told it draws them.
     panes: Option<&'static Panes<M>>,
     fits: Vec<Fit>,
@@ -193,6 +199,7 @@ impl Solids {
         Solids {
             shape_order: Box::new(()),
             lamps: None,
+            local_shadows: None,
             glows: None,
             effects: None,
             cloud_shadow: None,
@@ -209,6 +216,8 @@ impl Solids {
             mip_grad_scale: 1.0,
             anisotropy: 1,
             shadows: None,
+            #[cfg(debug_assertions)]
+            shadow_quality_fault: None,
             panes: None,
             fits: Vec::new(),
             fitted: 0,
@@ -244,14 +253,28 @@ impl $($generic)* Solids<$mode> {
     /// to three, of a side of 16 texels or more, reaching a positive distance.
     pub fn shadows(&mut self, shadows: Shadows) {
         self.unregistered("shadows", 0);
+        let valid_radius = shadows.quality == crate::ShadowQuality::Standard
+            || (shadows.filter_radius.is_finite()
+                && (crate::MIN_FILTER_RADIUS..=crate::MAX_FILTER_RADIUS)
+                    .contains(&shadows.filter_radius)
+                && 2.0 * crate::cascade_room(&shadows) < shadows.size as f32);
         assert!(
             (1..=3).contains(&shadows.cascades)
                 && shadows.size >= 16
                 && shadows.distance.is_finite()
-                && shadows.distance > 0.0,
+                && shadows.distance > 0.0
+                && valid_radius,
             "A-shadow-cascades"
         );
         self.shadows = Some((shadows, &$parts));
+    }
+
+    /// Injects a debug-only `ShadowQualityFault` for W1 testing (`LLP 1232.000 D5`).
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn inject_shadow_quality(&mut self, fault: crate::ShadowQualityFault) {
+        self.unregistered("shadow_quality_fault", 0);
+        self.shadow_quality_fault = Some(fault);
     }
 
     /// Lets the producer draw panes, before it is added to a renderer: solids of
@@ -504,9 +527,12 @@ impl $($generic)* Solids<$mode> {
     /// vertex layout (`shapes`, `models`) appears on frame 0 for shader baking; all
     /// other variants compile lazily on first draw.
     pub(crate) fn colour(&self, kind: usize, entry: &'static str) -> Pipeline {
-        let pipeline = Pipeline::new(Role::Color, "lit_vertex", &LAYOUT)
+        let mut pipeline = Pipeline::new(Role::Color, "lit_vertex", &LAYOUT)
             .fragment(entry)
             .linear();
+        if let Some((_, hooks)) = &self.local_shadows {
+            pipeline = (hooks.read)(pipeline, self.shadows.map_or(0, |(s, _)| s.cascades));
+        }
         let pipeline = match kind == 0 && entry == "lit_opaque" {
             true => pipeline,
             false => self.lazy(pipeline),
@@ -541,7 +567,7 @@ impl $($generic)* Solids<$mode> {
     fn text(&self) -> String {
         let mut text = WGSL.to_owned();
         if let Some((shadows, parts)) = self.shadows {
-            (parts.text)(&mut text, shadows.cascades);
+            (parts.text)(&mut text, &shadows);
         }
         if let Some(panes) = self.panes {
             (panes.text)(&mut text, self.shadows.is_some());
@@ -554,6 +580,9 @@ impl $($generic)* Solids<$mode> {
         }
         if let Some((lamps, hooks)) = &self.lamps {
             (hooks.text)(lamps, &mut text);
+        }
+        if let Some((local, hooks)) = &self.local_shadows {
+            (hooks.text)(local, self.shadows.map_or(0, |(s, _)| s.cascades), &mut text);
         }
         if let Some(glows) = &self.glows {
             glows.text(&mut text);
@@ -572,151 +601,14 @@ impl $($generic)* Solids<$mode> {
             text = text.replace("3.14159265;", "3.1415926;");
         }
         #[cfg(debug_assertions)]
-        for (fault, from, to) in [
-            (
-                SolidsFault::GlowPhaseIgnored,
-                "let p = f32(k.z) / 256.0;",
-                "let p = 0.0;",
-            ),
-            (SolidsFault::GlowTickLow, "k.x, k.y, p", "k.x, 0u, p"),
-            (
-                SolidsFault::ColourAfterEncoding,
-                "c += lit_direct(n, v, l[0].xyz, l[1].rgb * l[0].w, base, metallic, alpha) * sun;",
-                "c += pow(lit_direct(n, v, l[0].xyz, vec3f(l[0].w), base, metallic, alpha), \
-                 vec3f(1.0 / 2.4)) * l[1].rgb * sun;",
-            ),
-            (
-                SolidsFault::DiffuseWithoutPi,
-                "let diffuse = (1.0 - metallic) * into * base / LIT_PI;",
-                "let diffuse = (1.0 - metallic) * into * base;",
-            ),
-            (
-                SolidsFault::DiffuseUnattenuated,
-                "let diffuse = (1.0 - metallic) * into * base / LIT_PI;",
-                "let diffuse = (1.0 - metallic) * base / LIT_PI;",
-            ),
-            (
-                SolidsFault::DiffuseUnattenuated,
-                "let diffuse = (1.0 - metallic) * (1.0 - ed) * base",
-                "let diffuse = (1.0 - metallic) * base",
-            ),
-            (
-                SolidsFault::GlossyUnfitted,
-                "let ambient = diffuse + glossy * (f0 * ab.x + ab.y);",
-                "let ambient = diffuse + glossy * f0;",
-            ),
-            (
-                SolidsFault::FogPerspectiveOnly,
-                "c = mix(c, l[5].rgb, 1.0 - exp(-optical));",
-                "c = mix(c, l[5].rgb, select(0.0, 1.0 - exp(-optical), e.w > 0.0));",
-            ),
-            (
-                SolidsFault::FogIgnoresHeight,
-                "optical = l[5].w * exp(-l[6].w * (eye.y - l[7].x)) * far * spread;",
-                "optical = l[5].w * far;",
-            ),
-            (
-                SolidsFault::SkyLinear,
-                "return mix(l[5].rgb, l[4].rgb, sqrt(d.y));",
-                "return mix(l[5].rgb, l[4].rgb, d.y);",
-            ),
-            (
-                SolidsFault::MetalAsDielectric,
-                "let f0 = mix(vec3f(0.04), base, metallic);",
-                "let f0 = vec3f(0.04);",
-            ),
-            (
-                SolidsFault::NormalOverScale,
-                "normal * vec3f(s.y * s.z, s.x * s.z, s.x * s.y) * outward",
-                "normal / s",
-            ),
-            (
-                SolidsFault::DeclinedReceives,
-                "if (lit_payloads[in.material].v[2].z != 0.0) {",
-                "if (false) {",
-            ),
-            (
-                SolidsFault::MetalUnread,
-                "if ((flags & 12u) != 0u) {",
-                "if (false) {",
-            ),
-            (
-                SolidsFault::FinestSkipped,
-                "for (var i = 0u; i < LIT_CASCADES; i++) {",
-                "for (var i = 1u; i < LIT_CASCADES; i++) {",
-            ),
-            (
-                SolidsFault::ReceiverUnmoved,
-                "let lean = 1.5 + sqrt(1.0 - cosine * cosine);",
-                "let lean = 0.0;",
-            ),
-            (
-                SolidsFault::FlipInterpolated,
-                "let pose = lit_pose(record.pose);",
-                "let pose = exact_pose(record.pose);",
-            ),
-            (
-                SolidsFault::GrazingFloor,
-                "let nv = max(dot(n, v), 1e-4);",
-                "let nv = max(dot(n, v), 0.1);",
-            ),
-            (
-                SolidsFault::PairClampedApart,
-                "let e = clamp(dot(r, LIT_E * p), 0.0, 1.0);",
-                "let e = dot(r, LIT_E * p);",
-            ),
-            (
-                SolidsFault::PairClampedApart,
-                "let b = clamp(k * k * k * k * k * dot(r, LIT_B * p), 0.0, e);",
-                "let b = max(k * k * k * k * k * dot(r, LIT_B * p), 0.0);",
-            ),
-            (
-                SolidsFault::PairClampedApart,
-                "return vec2f(e - b, b);",
-                "return vec2f(max(e - b, 0.0), b);",
-            ),
-            (
-                SolidsFault::PairToOldEdge,
-                "let e = clamp(dot(r, LIT_E * p), 0.0, 1.0);",
-                "let e = dot(r, LIT_E * p);",
-            ),
-            (
-                SolidsFault::PairToOldEdge,
-                "let b = clamp(k * k * k * k * k * dot(r, LIT_B * p), 0.0, e);",
-                "let b = max(k * k * k * k * k * dot(r, LIT_B * p), 0.0);",
-            ),
-            (
-                SolidsFault::PairToOldEdge,
-                "return vec2f(e - b, b);",
-                "return vec2f(max(e - b, 0.0), b);",
-            ),
-            (
-                SolidsFault::PairToOldEdge,
-                "const LIT_E = mat4x4f(",
-                "const LIT_E = mat4x4f(1.46717, -1.93106, 2.69265, -1.28295, -3.38518, 12.88923, \
-                 -17.44724, 5.78917, 5.48483, -20.65887, 23.68640, -5.97623, -2.53396, 9.03558, \
-                 -5.40193, -2.75730); const LIT_E_FITTED = mat4x4f(",
-            ),
-            (
-                SolidsFault::PairToOldEdge,
-                "const LIT_B = mat4x4f(",
-                "const LIT_B = mat4x4f(1.31251, -4.31749, 5.13868, -2.09535, -1.58067, 9.95377, \
-                 -16.00008, 7.59229, 2.37555, -13.27417, 13.89978, -2.92677, -1.12609, 8.07251, \
-                 -1.85354, -1.19942); const LIT_B_FITTED = mat4x4f(",
-            ),
-            (
-                SolidsFault::FlipWhole,
-                "pose.scale = s1;",
-                "pose.scale = s1; let p = &exact_pose_now; \
-                 pose.translation = vec3f((*p)[i * 10u], (*p)[i * 10u + 1u], (*p)[i * 10u + 2u]); \
-                 pose.rotation = normalize(vec4f((*p)[i * 10u + 3u], (*p)[i * 10u + 4u], \
-                 (*p)[i * 10u + 5u], (*p)[i * 10u + 6u]));",
-            ),
-        ] {
-            if self.fault(fault) {
-                assert!(text.contains(from), "the seed {fault:?} finds its line");
-                text = text.replace(from, to);
-            }
+        faults::apply_shader_faults(self.faults, &mut text);
+        #[cfg(debug_assertions)]
+        if self
+            .shadows
+            .as_ref()
+            .is_some_and(|(s, _)| s.quality == crate::ShadowQuality::High)
+        {
+            text = crate::shadow_quality::apply_high_shadow_fault(text, self.shadow_quality_fault);
         }
         text
     }
@@ -761,6 +653,12 @@ impl $($generic)* Solids<$mode> {
             slots[28] = env.fog.base;
         }
         slots[29] = self.mip_grad_scale;
+        if let Some((shadows, _)) = &self.shadows {
+            if shadows.quality == crate::ShadowQuality::High {
+                slots[30] = shadows.filter_radius;
+                slots[31] = crate::HIGH_CASCADE_BLEND_FRAC;
+            }
+        }
         bytes(&slots)
     }
 
@@ -788,6 +686,9 @@ impl $($generic)* Solids<$mode> {
             own = had.and_then(|had| had.payload).filter(|p| !shared(p));
         }
         let Some(solid) = solid else {
+            if let Some(effects) = &mut self.effects {
+                effects.note_record(out.view(), owner, part, false);
+            }
             if had.is_some() {
                 out.remove(owner, part);
             }
@@ -809,7 +710,12 @@ impl $($generic)* Solids<$mode> {
         self.visits += 1;
         let payload = self.payload(out, (owner, solid), own);
         let (material, shared) = &self.materials[solid.material.0 as usize];
+        let animated = material.pattern == crate::SurfacePattern::Water
+            || material.surface_fx != crate::SurfaceEffect::None;
         let class = class(material);
+        if let Some(effects) = &mut self.effects {
+            effects.note_record(out.view(), owner, part, animated);
+        }
         let index = match owner {
             Owner::Entity(entity) => entity.index,
             Owner::Instance { .. } => u32::MAX,
@@ -843,11 +749,12 @@ impl $($generic)* Solids<$mode> {
         let drawn = self.drawn.as_ref().expect("a registered producer");
         let colour = role == Role::Color;
         let casting = self.fault(SolidsFault::PaneCasts);
+        let shadow_pass = sun == 1 || pass.name() == crate::local_shadows::ATLAS_NAME;
         let mut given = 0;
         for (class, shape) in pairs {
             let blended = class & BLENDED != 0;
             let declined = class & NO_CAST != 0 && !self.fault(SolidsFault::DeclinedCasts);
-            if !colour && (blended && !casting || sun == 1 && declined) {
+            if !colour && (blended && !casting || shadow_pass && declined) {
                 continue;
             }
             let kind = match blended {
@@ -1055,8 +962,8 @@ fn max_tick(
 
 macro_rules! motion_until {
     (rigid) => {
-        fn until(&self, _view: ViewId) -> Option<exact_game_core::Tick> {
-            let a = self.effects.as_ref().and_then(|fx| fx.until());
+        fn until(&self, view: ViewId) -> Option<exact_game_core::Tick> {
+            let a = self.effects.as_ref().and_then(|fx| fx.until(view));
             let b = self.cloud_shadow.as_ref().and_then(|cs| cs.until());
             max_tick(a, b)
         }
@@ -1064,9 +971,23 @@ macro_rules! motion_until {
     (moving) => {
         fn until(&self, view: ViewId) -> Option<exact_game_core::Tick> {
             let a = self.models.as_ref().and_then(|(m, _)| m.until(view));
-            let b = self.effects.as_ref().and_then(|fx| fx.until());
+            let b = self.effects.as_ref().and_then(|fx| fx.until(view));
             let c = self.cloud_shadow.as_ref().and_then(|cs| cs.until());
             max_tick(max_tick(a, b), c)
+        }
+    };
+}
+macro_rules! motion_fit_local {
+    (rigid, $this:ident, $local:ident, $hooks:ident, $lamps:ident, $at:ident, $shadows:ident, $out:ident) => {
+        ($hooks.fit)($local, $lamps, $at, $shadows, None, $out)
+    };
+    (moving, $this:ident, $local:ident, $hooks:ident, $lamps:ident, $at:ident, $shadows:ident, $out:ident) => {
+        if let Some((models, _)) = &$this.models {
+            let mut lookup =
+                |scope, owner: &Owner| models.light(scope, owner, ($at.tick, $at.phase));
+            ($hooks.fit)($local, $lamps, $at, $shadows, Some(&mut lookup), $out);
+        } else {
+            ($hooks.fit)($local, $lamps, $at, $shadows, None, $out);
         }
     };
 }
@@ -1160,6 +1081,15 @@ impl $($generic)* Producer for Solids<$mode> {
             u32::from(self.lamps.is_some()),
         ];
         r.shader_part(1, &chosen);
+        if let Some((s, _)) = &self.shadows {
+            if s.quality == crate::ShadowQuality::High {
+                r.shader_part(17, &[1]);
+            }
+        }
+        #[cfg(debug_assertions)]
+        if let Some(fault) = self.shadow_quality_fault {
+            r.shader_part(18, &[fault as u32]);
+        }
         #[cfg(debug_assertions)]
         if self.faults != 0 {
             r.shader_part(9, &[self.faults as u32, (self.faults >> 32) as u32]);
@@ -1171,6 +1101,13 @@ impl $($generic)* Producer for Solids<$mode> {
         r.payload(PAYLOAD);
         if let Some((_, hooks)) = &self.lamps {
             (hooks.register)(r);
+        }
+        if let Some((local, hooks)) = &self.local_shadows {
+            let filter = match self.fault(SolidsFault::ShadowUnfiltered) {
+                true => Filter::Nearest,
+                false => Filter::Linear,
+            };
+            (hooks.register)(local, r, self.shadows.map(|(s, _)| s), filter);
         }
         if let Some(glows) = &self.glows {
             glows.register(r);
@@ -1276,6 +1213,10 @@ impl $($generic)* Producer for Solids<$mode> {
         if let Some((_, parts)) = self.shadows {
             (parts.fit)(self, at, out);
         }
+        let shadows = self.shadows.map(|(s, _)| s);
+        if let (Some((local, hooks)), Some((lamps, _))) = (&mut self.local_shadows, &mut self.lamps) {
+            motion_fit_local!($kind, self, local, hooks, lamps, at, shadows, out);
+        }
     }
 
     fn frame(&mut self, at: &FrameAt, out: &mut exact_game_render_core::FrameData<'_>) {
@@ -1285,6 +1226,9 @@ impl $($generic)* Producer for Solids<$mode> {
         let splits = self.shadows.map(|s| s.0);
         if let Some((lamps, hooks)) = &mut self.lamps {
             motion_lamps!($kind, self, lamps, hooks, at, out, splits);
+        }
+        if let Some((local, hooks)) = &mut self.local_shadows {
+            (hooks.frame)(local, at, out);
         }
     }
 
@@ -1296,6 +1240,12 @@ impl $($generic)* Producer for Solids<$mode> {
         }
         if let Some((lamps, hooks)) = &mut self.lamps {
             (hooks.forget)(lamps, view);
+        }
+        if let Some((local, hooks)) = &mut self.local_shadows {
+            (hooks.forget)(local, view);
+        }
+        if let Some(effects) = &mut self.effects {
+            effects.forget_view(view);
         }
         if let Some((_, parts)) = self.shadows {
             (parts.forget)(self, view);
@@ -1320,6 +1270,9 @@ impl $($generic)* Producer for Solids<$mode> {
         );
         if let Some((lamps, hooks)) = &mut self.lamps {
             (hooks.sync)(lamps, changes, out);
+        }
+        if let Some((local, hooks)) = &mut self.local_shadows {
+            (hooks.sync)(local, changes, out);
         }
         if let Some(effects) = &mut self.effects {
             effects.sync(changes, out);
@@ -1395,8 +1348,10 @@ impl $($generic)* Producer for Solids<$mode> {
             // Solids draw only into a lit view's float scene.
             return;
         }
-        // In one of the sun's cascades; in a scene pass that reads them.
-        let sun = NAMES.contains(&pass.name()) as usize;
+        // In a shadow pass (sun cascades or local atlas when biased pipelines exist); in a scene pass that reads sun cascades.
+        let sun = (NAMES.contains(&pass.name())
+            || (self.shadows.is_some() && pass.name() == crate::local_shadows::ATLAS_NAME))
+            as usize;
         let lit = (colour && pass.reads(NAMES[0])) as usize;
         if let Some((models, hooks)) = &self.models {
             (hooks.draw)(models, self, role, pass, [sun, lit]);

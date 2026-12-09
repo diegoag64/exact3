@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 mod animate;
+mod arch;
 mod sockets;
 pub use sockets::{list as socket_list, AtJoint};
 mod cascade;
@@ -32,7 +33,7 @@ mod cloud_shadow;
 pub use cloud_shadow::{cloud_shadow_list, CloudShadow, SceneLighting, CLOUD_SHADOW_WGSL};
 mod clusters;
 mod effects;
-pub use effects::{effects_list, Atmosphere, GrowTrack, SurfaceEffect};
+pub use effects::{effects_list, Atmosphere, GrowTrack, SurfaceEffect, SurfacePattern};
 mod glow;
 #[doc(hidden)]
 pub use glow::{drawn as glow_drawn, encode as glow_words};
@@ -43,12 +44,25 @@ mod lamps;
 pub use lamps::{list as lamp_list, Lamp, Spot};
 #[cfg(debug_assertions)]
 pub use lamps::{ClusterFault, ClusterWork};
+mod local_shadows;
+#[cfg(debug_assertions)]
+pub use local_shadows::LocalShadowFault;
+pub use local_shadows::{
+    list as local_shadow_list, LampShadow, LocalShadowWork, LocalShadows, MAX_SPOT_OUTER,
+};
 mod panes;
 mod particles;
+mod presets;
 pub use particles::{
     particles_list, Emitter3D, ParticleBlend, ParticleShape, Particles3D, SpawnShape,
 };
+pub use presets::Lighting;
 mod producer;
+pub mod shadow_quality;
+pub use shadow_quality::{
+    cascade_room, check_cascade_room_invariant, ShadowQualityFault, DEFAULT_HIGH_FILTER_RADIUS,
+    HIGH_CASCADE_BLEND_FRAC, MAX_FILTER_RADIUS, MIN_FILTER_RADIUS, SHADOW_HIGH_CORE_WGSL,
+};
 mod shapes;
 mod text;
 
@@ -143,6 +157,14 @@ pub struct Material {
     pub opacity: f32,
     /// Optional GPU-animated surface effect.
     pub surface_fx: SurfaceEffect,
+    /// Optional procedural world-space PBR surface pattern (requires [`Solids::effects`]).
+    pub pattern: SurfacePattern,
+    /// Feature scale in metres for [`Self::pattern`] (`0.125..=15.875`).
+    pub pattern_scale: f32,
+    /// Blend strength for [`Self::pattern`] (`0.0..=1.0`).
+    pub pattern_strength: f32,
+    /// Backlit foliage subsurface translucency (`0.0..=1.0`, requires [`Solids::translucency`]).
+    pub translucency: f32,
 }
 
 impl Material {
@@ -164,6 +186,10 @@ impl Material {
             sway: 0.0,
             opacity: 1.0,
             surface_fx: SurfaceEffect::None,
+            pattern: SurfacePattern::None,
+            pattern_scale: 1.0,
+            pattern_strength: 0.0,
+            translucency: 0.0,
         }
     }
 
@@ -232,6 +258,24 @@ impl Material {
         self.surface_fx = effect;
         self
     }
+
+    /// World-space procedural PBR surface pattern with triplanar albedo, roughness,
+    /// and analytic bump normal perturbation (requires [`Solids::effects`]).
+    ///
+    /// `scale` is the feature size in metres (`0.125..=15.875`) and `strength` is
+    /// the blend intensity (`0.0..=1.0`).
+    pub fn pattern(mut self, pattern: SurfacePattern, scale: f32, strength: f32) -> Material {
+        self.pattern = pattern;
+        self.pattern_scale = scale;
+        self.pattern_strength = strength;
+        self
+    }
+
+    /// Backlit foliage subsurface translucency (`0.0..=1.0`, requires [`Solids::translucency`]).
+    pub fn translucency(mut self, translucency: f32) -> Material {
+        self.translucency = translucency;
+        self
+    }
 }
 
 /// Parameters one solid draws with in place of its material's: a team's colour.
@@ -265,6 +309,12 @@ impl Solid {
     /// Draws with this base colour and alpha in place of the material's.
     pub fn base(mut self, base: [f32; 4]) -> Solid {
         self.over.base = Some(base);
+        self
+    }
+
+    /// Draws with this linear emission (cd/m²) in place of the material's.
+    pub fn emissive(mut self, emissive: [f32; 3]) -> Solid {
+        self.over.emissive = Some(emissive);
         self
     }
 }
@@ -307,6 +357,17 @@ impl Sun {
     }
 }
 
+/// Directional shadow filtering quality (`LLP 1232.000 D5`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShadowQuality {
+    /// Existing 4-tap `±0.5`-texel PCF, fixed normal lean, `ROOM = 5.0` (byte-identical default, `P9`).
+    #[default]
+    Standard,
+    /// 12-tap IGN-rotated Vogel-disk PCF, uniform-control-flow UV-space RPDB,
+    /// `ROOM = filter_radius + 3.25`, and 10% cascade cross-fading + outer fadeout.
+    High,
+}
+
 /// The sun's cascades: how many (one to three), each's side in texels, and how
 /// far from the camera they reach, in metres. Made by [`Shadows::new`] and its
 /// methods, so it can gain a field.
@@ -316,6 +377,8 @@ pub struct Shadows {
     pub cascades: u32,
     pub size: u32,
     pub distance: f32,
+    pub quality: ShadowQuality,
+    pub filter_radius: f32,
 }
 
 impl Shadows {
@@ -325,6 +388,8 @@ impl Shadows {
             cascades: 3,
             size: 2048,
             distance: 50.0,
+            quality: ShadowQuality::Standard,
+            filter_radius: DEFAULT_HIGH_FILTER_RADIUS,
         }
     }
 
@@ -340,6 +405,19 @@ impl Shadows {
 
     pub fn distance(mut self, distance: f32) -> Shadows {
         self.distance = distance;
+        self
+    }
+
+    /// Selects directional shadow filtering quality (`LLP 1232.000 D5`).
+    pub fn quality(mut self, quality: ShadowQuality) -> Shadows {
+        self.quality = quality;
+        self
+    }
+
+    /// Sets the Vogel-disk filter radius in shadow-map texels for [`ShadowQuality::High`]
+    /// (`0.5..=6.0`, default `2.5`; validated fail-closed on [`Solids::shadows`], `P13`).
+    pub fn filter_radius(mut self, texels: f32) -> Shadows {
+        self.filter_radius = texels;
         self
     }
 }
@@ -367,6 +445,11 @@ impl Fill {
             colour: [1.0; 3],
             illuminance,
         }
+    }
+
+    pub fn colour(mut self, colour: [f32; 3]) -> Fill {
+        self.colour = colour;
+        self
     }
 }
 

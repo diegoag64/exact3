@@ -1,6 +1,7 @@
 // Generated from Rust wire declarations; run the frames generator.
-export function textureUsage(bits,api){let out=0;for(const [bit,name] of [[1,"COPY_SRC"],[2,"COPY_DST"],[4,"TEXTURE_BINDING"],[8,"RENDER_ATTACHMENT"],[16,"TRANSIENT_ATTACHMENT"],[32,"STORAGE_BINDING"]])if(bits&bit){if(!api?.[name])throw Error('unsupported TransientAttachments; fix: use a device granting the capability or remove TRANSIENT');out|=api[name];}return out;}
 export const mipCommands=typeof EXACT_GPU_MIPS==='undefined'||EXACT_GPU_MIPS;
+export const computeCommands=typeof EXACT_GPU_COMPUTE==='undefined'||EXACT_GPU_COMPUTE;
+export function textureUsage(bits,api){let out=0;if(computeCommands&&(bits&32)){if(!api?.STORAGE_BINDING)throw Error('unsupported StorageBinding; fix: use a device supporting STORAGE_BINDING');out|=api.STORAGE_BINDING;}if(!computeCommands&&(bits&32))throw Error('unsupported StorageBinding; fix: enable compute commands');for(const [bit,name] of [[1,"COPY_SRC"],[2,"COPY_DST"],[4,"TEXTURE_BINDING"],[8,"RENDER_ATTACHMENT"],[16,"TRANSIENT_ATTACHMENT"]])if(bits&bit){if(!api?.[name])throw Error('unsupported TransientAttachments; fix: use a device granting the capability or remove TRANSIENT');out|=api[name];}return out;}
 function read0(r){return {index:r.u32(),generation:r.u32()};}
 function read1(r){return {size:r.u64(),usage:r.u32()};}
 function read3(r){return {width:r.u32(),height:r.u32()};}
@@ -333,15 +334,15 @@ if(mipCommands)commandReaders[26]=CreateMipTexture;
 if(mipCommands)commandReaders[27]=WriteTextureMip;
 commandReaders[29]=SetBlendConstant;
 commandReaders[30]=CopyTexture;
-commandReaders[31]=CreateComputePipeline;
-commandReaders[32]=BeginComputePass;
-commandReaders[33]=SetComputePipeline;
-commandReaders[34]=SetComputeBindGroup;
-commandReaders[35]=DispatchWorkgroups;
-commandReaders[36]=DispatchWorkgroupsIndirect;
-commandReaders[37]=EndComputePass;
-commandReaders[38]=ReadBuffer;
-commandReaders[39]=CreateTextureViewMip;
+if(computeCommands)commandReaders[31]=CreateComputePipeline;
+if(computeCommands)commandReaders[32]=BeginComputePass;
+if(computeCommands)commandReaders[33]=SetComputePipeline;
+if(computeCommands)commandReaders[34]=SetComputeBindGroup;
+if(computeCommands)commandReaders[35]=DispatchWorkgroups;
+if(computeCommands)commandReaders[36]=DispatchWorkgroupsIndirect;
+if(computeCommands)commandReaders[37]=EndComputePass;
+if(computeCommands)commandReaders[38]=ReadBuffer;
+if(computeCommands)commandReaders[39]=CreateTextureViewMip;
 commandReaders[40]=CreateAnisotropicSampler;
 Object.freeze(commandReaders);
 export function readCommand(tag,r,s){const read=commandReaders[tag];if(!read)r.fail('unknown wire tag');return read(r,s); }

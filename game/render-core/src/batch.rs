@@ -83,6 +83,8 @@ pub(crate) struct CheckedBatch {
     pub indexed: bool,
     pub range: (u32, u32, i32),
     pub spans: Vec<(u32, u32)>,
+    /// Per-span clip slot (`0` unclipped, `1..=64` live clip); empty when unclipped.
+    pub clips: Vec<u16>,
     pub scope: Scope,
     /// Drawn in the blended phase, not with the batches that are not.
     pub deferred: bool,
@@ -250,7 +252,11 @@ impl Pass<'_> {
                 crate::refusal::batch_sample(name, pass, texture);
             }
         }
-        let spans = self.store.spans(self.scope, &batch.keys);
+        let raw_spans = self.store.spans(self.scope, &batch.keys);
+        let (spans, clips) = match self.store.clip_hooks {
+            Some(hooks) => (hooks.split)(self.store, raw_spans),
+            None => (raw_spans, Vec::new()),
+        };
         *self.draws += spans.len() as u64;
         if let Some(collected) = &mut self.collected {
             collected.push(CheckedBatch {
@@ -259,6 +265,7 @@ impl Pass<'_> {
                 indexed,
                 range: (first, count, batch.base_vertex),
                 spans,
+                clips,
                 scope: self.scope,
                 deferred: pipeline.back_to_front,
             });

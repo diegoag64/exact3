@@ -71,10 +71,18 @@ pub fn bake_vulkan(
         || shader.reflection.entries.is_empty()
     {
         return Err(
-            "Vulkan bake requires vertex or fragment entries; fix: use render shaders".into(),
+            "Vulkan bake requires vertex, fragment, or compute entries; fix: supply valid shader entry points"
+                .into(),
         );
     }
-    vertex_types(&shader.module, layouts)?;
+    let compute_only = shader
+        .reflection
+        .entries
+        .iter()
+        .all(|e| e.stage == exact_gpu_device::Stages::Compute);
+    if !compute_only {
+        vertex_types(&shader.module, layouts)?;
+    }
     let restrict = BoundsCheckPolicy::Restrict;
     let options = spv::Options {
         lang_version: (1, 3),
@@ -99,10 +107,13 @@ pub fn bake_vulkan(
         capabilities: Some(
             [
                 Capability::Shader,
+                Capability::Float16,
                 Capability::ImageQuery,
                 Capability::DerivativeControl,
                 Capability::Sampled1D,
                 Capability::Image1D,
+                Capability::StorageBuffer16BitAccess,
+                Capability::UniformAndStorageBuffer16BitAccess,
             ]
             .into_iter()
             .collect(),
@@ -266,6 +277,101 @@ mod tests {
         vertex_types(&module, &[&layout(VertexFormat::Uint32)]).unwrap();
         let error = vertex_types(&module, &[&layout(VertexFormat::Float32)]).unwrap_err();
         assert!(error.contains("disagrees"), "{error}");
+    }
+
+    #[test]
+    fn vulkan_f16_shader_emits_f16_capabilities_and_passes_manifest_verify() {
+        let wgsl = "enable f16;
+            struct Params { tint: vec4<f16> }
+            @group(0) @binding(0) var<uniform> params: Params;
+            @group(0) @binding(1) var<storage, read> weights: array<vec4<f16>>;
+            @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0., 0., 0., 1.); }
+            @fragment fn fs() -> @location(0) vec4f {
+                let c = params.tint + weights[0];
+                return vec4f(f32(c.x), f32(c.y), f32(c.z), f32(c.w));
+            }";
+        let shader = Shader::parse(wgsl).expect("parse f16 WGSL");
+        let options = spv::Options {
+            lang_version: (1, 3),
+            flags: WriterFlags::FORCE_POINT_SIZE,
+            fake_missing_bindings: false,
+            binding_map: shader
+                .module
+                .global_variables
+                .iter()
+                .filter_map(|(_, v)| {
+                    let b = v.binding?;
+                    Some((
+                        b,
+                        BindingInfo {
+                            descriptor_set: b.group,
+                            binding: b.binding,
+                            binding_array_size: None,
+                        },
+                    ))
+                })
+                .collect(),
+            capabilities: Some(
+                [
+                    Capability::Shader,
+                    Capability::Float16,
+                    Capability::ImageQuery,
+                    Capability::DerivativeControl,
+                    Capability::Sampled1D,
+                    Capability::Image1D,
+                    Capability::StorageBuffer16BitAccess,
+                    Capability::UniformAndStorageBuffer16BitAccess,
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            bounds_check_policies: BoundsCheckPolicies {
+                index: BoundsCheckPolicy::Restrict,
+                buffer: BoundsCheckPolicy::Restrict,
+                image_load: BoundsCheckPolicy::Restrict,
+                binding_array: BoundsCheckPolicy::Restrict,
+            },
+            use_storage_input_output_16: false,
+            ..Default::default()
+        };
+        let modules: Vec<Vec<u32>> = shader
+            .module
+            .entry_points
+            .iter()
+            .map(|entry| {
+                let pipeline = spv::PipelineOptions {
+                    shader_stage: entry.stage,
+                    entry_point: entry.name.clone(),
+                };
+                spv::write_vec(&shader.module, &shader.info, &options, Some(&pipeline))
+                    .expect("translate f16 SPIR-V")
+            })
+            .collect();
+        let mut artifact = BakedVulkanShader {
+            reflection: shader.reflection,
+            vertex_layouts: vec![vertex_layouts_digest(&[])],
+            manifest_sha256: [0; 32],
+            interfaces: interfaces(&shader.module).expect("interfaces"),
+            modules,
+        };
+        artifact.manifest_sha256 = artifact.digest();
+        artifact
+            .verify()
+            .expect("f16 SPIR-V passes manifest verify");
+        assert!(artifact.requires_shader_f16());
+
+        let plain = Shader::parse(SHADER).expect("parse plain WGSL");
+        let plain_words = spv::write_vec(
+            &plain.module,
+            &plain.info,
+            &options,
+            Some(&spv::PipelineOptions {
+                shader_stage: plain.module.entry_points[0].stage,
+                entry_point: plain.module.entry_points[0].name.clone(),
+            }),
+        )
+        .expect("translate plain SPIR-V");
+        assert!(!exact_gpu_manifest::vulkan::spirv_uses_f16(&plain_words));
     }
 
     #[test]

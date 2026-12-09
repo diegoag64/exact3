@@ -5,6 +5,7 @@ pub(super) fn render(
     commands: &[Command],
     r: &Resources,
     no_depth: Option<&ProtocolObject<dyn MTLDepthStencilState>>,
+    sample: Option<(&ProtocolObject<dyn MTLCounterSampleBuffer>, usize, usize)>,
     count: &mut MetalCounters,
 ) -> Result<(), String> {
     let d = ffi::pass_descriptor()?;
@@ -46,6 +47,9 @@ pub(super) fn render(
             DepthLoad::Load => depth.setLoadAction(MTLLoadAction::Load),
         }
         depth.setStoreAction(store(a.store));
+    }
+    if let Some((buf, start, end)) = sample {
+        ffi::attach_pass_timestamps(&d, buf, start, end);
     }
     let enc = scope.open(
         scope

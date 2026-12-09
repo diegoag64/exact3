@@ -28,6 +28,7 @@
 //! A named rectangle is a record's ([`RECT`] bytes), its place in layer pixels.
 //! The rows of named rectangles take them in row order, each after the last.
 
+use crate::model_picture::{Encoding, EncodingSet};
 use crate::record::{cell, product, put_rect, rect_from, sized, u32_at, u64_at};
 use crate::record::{ReadSeed, Rect, Refused, Sampling, Seeded, RECT};
 use crate::Kind;
@@ -36,6 +37,21 @@ pub const MAGIC: [u8; 4] = *b"EXAC";
 pub const VERSION: u8 = 2;
 pub const HEADER: usize = 28;
 pub const ROW: usize = 64;
+/// Optional suffix magic for multi-variant model-picture catalogues (LLP 1232.006 D2).
+/// Absent on single-encoding catalogues so v1 catalogues stay byte-identical and
+/// unprojected `Catalogue::read` refuses raw `EXCV1` bytes via exact length checking.
+pub const VARIANT_MAGIC: [u8; 5] = *b"EXCV1";
+pub const VARIANT_HEADER: usize = 12;
+pub const VARIANT_ROW: usize = 24;
+
+/// An alternate encoding record for a `ModelPicture` entry in a multi-variant catalogue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Variant {
+    pub handle: u64,
+    pub encoding: Encoding,
+    pub digest: u64,
+    pub bytes: u32,
+}
 
 /// Where a picture is placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -94,6 +110,18 @@ pub struct Catalogue<'a> {
 }
 
 impl<'a> Catalogue<'a> {
+    /// Projects a single- or multi-variant (`EXCV1`) catalogue onto `supported`,
+    /// emitting a clean single-encoding v1 catalogue with any `EXCV1` trailer
+    /// stripped (LLP 1232.006 D2).
+    ///
+    /// For each of the 6 `(size_class, srgb)` model-picture pools independently,
+    /// selects the first encoding in [`Encoding::PRIORITY`] that is both present in
+    /// `supported` and available for every `ModelPicture` entry in that pool.
+    /// Returns [`Refused::UnsupportedEncoding`] (`E0839`) if no encoding qualifies.
+    pub fn select_encoding(bytes: &[u8], supported: EncodingSet) -> Result<Vec<u8>, Refused> {
+        select_encoding(bytes, supported)
+    }
+
     /// Reads and checks a catalogue.
     pub fn read(bytes: &'a [u8]) -> Result<Catalogue<'a>, Refused> {
         read(bytes, Seeded::default())
@@ -462,4 +490,248 @@ pub fn write(layer: u32, pools: [u32; 2], entries: &[Entry], rects: &[Rect]) -> 
         panic!("a catalogue the reader refuses: {}", why.code());
     }
     out
+}
+
+/// Writes a catalogue with an optional `EXCV1` multi-variant trailer. When
+/// `variants` is empty, emits the exact single-encoding bytes of [`write`].
+///
+/// # Panics
+/// Where the catalogue or trailer would not validate.
+pub fn write_with_variants(
+    layer: u32,
+    pools: [u32; 2],
+    entries: &[Entry],
+    rects: &[Rect],
+    variants: &[Variant],
+) -> Vec<u8> {
+    let mut out = write(layer, pools, entries, rects);
+    if variants.is_empty() {
+        return out;
+    }
+    out.extend_from_slice(&VARIANT_MAGIC);
+    out.extend_from_slice(&[0; 3]);
+    out.extend_from_slice(&(variants.len() as u32).to_le_bytes());
+    for v in variants {
+        out.extend_from_slice(&v.handle.to_le_bytes());
+        out.extend_from_slice(&v.digest.to_le_bytes());
+        out.extend_from_slice(&v.bytes.to_le_bytes());
+        out.extend_from_slice(&[v.encoding as u8, 0, 0, 0]);
+    }
+    if let Err(why) = select_encoding(&out, EncodingSet::ALL) {
+        panic!(
+            "a multi-variant catalogue the reader refuses: {}",
+            why.code()
+        );
+    }
+    out
+}
+
+/// Every record digest referenced by a single- or multi-variant catalogue
+/// (base rows plus any `EXCV1` variant records), sorted and deduplicated.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn digests(bytes: &[u8]) -> Result<Vec<u64>, Refused> {
+    let base_len = base_len(bytes)?;
+    let cat = Catalogue::read(&bytes[..base_len])?;
+    let (var_count, var_bytes) = variant_slice(&bytes[base_len..])?;
+    // Validate trailer structure before exposing digests.
+    let _ = validate_variants(&cat, var_count, var_bytes)?;
+    let mut out = Vec::with_capacity(cat.len() + var_count);
+    for i in 0..cat.len() {
+        out.push(u64_at(cat.rows, i * ROW + 8));
+    }
+    for k in 0..var_count {
+        out.push(u64_at(var_bytes, k * VARIANT_ROW + 8));
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+fn pool_of_row(row: &[u8]) -> usize {
+    let size = u32_at(row, 48);
+    (size.trailing_zeros() - 8) as usize + if row[32] == 1 { 0 } else { 3 }
+}
+
+fn base_len(bytes: &[u8]) -> Result<usize, Refused> {
+    if bytes.len() < HEADER {
+        return Err(Refused::Short);
+    }
+    if bytes[..4] != MAGIC {
+        return Err(Refused::Magic);
+    }
+    if bytes[4] != VERSION {
+        return Err(Refused::Version);
+    }
+    if bytes[5..8] != [0; 3] {
+        return Err(Refused::Field);
+    }
+    let rows = u32_at(bytes, 8) as u64;
+    let rects = u32_at(bytes, 12) as u64;
+    let row_bytes = rows.checked_mul(ROW as u64).ok_or(Refused::Overflow)?;
+    let rect_bytes = rects.checked_mul(RECT as u64).ok_or(Refused::Overflow)?;
+    let total = (HEADER as u64)
+        .checked_add(row_bytes)
+        .and_then(|n| n.checked_add(rect_bytes))
+        .ok_or(Refused::Overflow)?;
+    let len = usize::try_from(total).map_err(|_| Refused::Overflow)?;
+    if bytes.len() < len {
+        return Err(Refused::Length);
+    }
+    Ok(len)
+}
+
+fn variant_slice(tail: &[u8]) -> Result<(usize, &[u8]), Refused> {
+    if tail.is_empty() {
+        return Ok((0, &[]));
+    }
+    if tail.len() < VARIANT_HEADER {
+        return Err(Refused::Length);
+    }
+    if tail[..5] != VARIANT_MAGIC {
+        return Err(Refused::Magic);
+    }
+    if tail[5..8] != [0; 3] {
+        return Err(Refused::Field);
+    }
+    let count = u32_at(tail, 8) as usize;
+    if count == 0 {
+        return Err(Refused::Empty);
+    }
+    let expected = (VARIANT_HEADER as u64)
+        .checked_add(
+            (count as u64)
+                .checked_mul(VARIANT_ROW as u64)
+                .ok_or(Refused::Overflow)?,
+        )
+        .ok_or(Refused::Overflow)?;
+    if tail.len() as u64 != expected {
+        return Err(Refused::Length);
+    }
+    Ok((count, &tail[VARIANT_HEADER..]))
+}
+
+/// Validates all `EXCV1` variant rows against `cat` in a single `O(rows + variants)` pass,
+/// returning `(pool_has, pool_common)` bitmasks across the 6 `(size_class, srgb)` pools.
+fn validate_variants(
+    cat: &Catalogue<'_>,
+    var_count: usize,
+    var_bytes: &[u8],
+) -> Result<([bool; 6], [u8; 6]), Refused> {
+    let mut pool_has = [false; 6];
+    let mut pool_common = [EncodingSet::ALL.bits(); 6];
+    let mut v_idx = 0usize;
+    let mut prev: Option<(u64, u8)> = None;
+    for i in 0..cat.len() {
+        let row = &cat.rows[i * ROW..(i + 1) * ROW];
+        let handle = u64_at(row, 0);
+        if v_idx < var_count {
+            let vh = u64_at(var_bytes, v_idx * VARIANT_ROW);
+            if vh < handle {
+                let venc_b = var_bytes[v_idx * VARIANT_ROW + 20];
+                return Err(if prev.is_some_and(|p| p >= (vh, venc_b)) {
+                    Refused::Order
+                } else {
+                    Refused::Field
+                });
+            }
+        }
+        if row[28] != 6 {
+            if v_idx < var_count && u64_at(var_bytes, v_idx * VARIANT_ROW) == handle {
+                return Err(Refused::Field);
+            }
+            continue;
+        }
+        let base_enc = Encoding::from_byte(row[33]).ok_or(Refused::Field)?;
+        let size = u32_at(row, 48);
+        let mut mask = base_enc.bit();
+        while v_idx < var_count {
+            let rec = &var_bytes[v_idx * VARIANT_ROW..(v_idx + 1) * VARIANT_ROW];
+            let vh = u64_at(rec, 0);
+            let venc_b = rec[20];
+            if vh < handle {
+                return Err(if prev.is_some_and(|p| p >= (vh, venc_b)) {
+                    Refused::Order
+                } else {
+                    Refused::Field
+                });
+            }
+            if vh > handle {
+                break;
+            }
+            if prev.is_some_and(|p| p >= (vh, venc_b)) {
+                return Err(Refused::Order);
+            }
+            prev = Some((vh, venc_b));
+            if rec[21..24] != [0; 3] {
+                return Err(Refused::Field);
+            }
+            let venc = Encoding::from_byte(venc_b).ok_or(Refused::Field)?;
+            let vlen = u32_at(rec, 16) as usize;
+            if venc == base_enc || vlen != 16 + venc.chain_bytes(size) {
+                return Err(Refused::Field);
+            }
+            mask |= venc.bit();
+            v_idx += 1;
+        }
+        let p = pool_of_row(row);
+        pool_has[p] = true;
+        pool_common[p] &= mask;
+    }
+    if v_idx != var_count {
+        let rec = &var_bytes[v_idx * VARIANT_ROW..(v_idx + 1) * VARIANT_ROW];
+        let vh = u64_at(rec, 0);
+        let venc_b = rec[20];
+        return Err(if prev.is_some_and(|p| p >= (vh, venc_b)) {
+            Refused::Order
+        } else {
+            Refused::Field
+        });
+    }
+    Ok((pool_has, pool_common))
+}
+
+fn select_encoding(bytes: &[u8], supported: EncodingSet) -> Result<Vec<u8>, Refused> {
+    let base_len = base_len(bytes)?;
+    let base = &bytes[..base_len];
+    let cat = Catalogue::read(base)?;
+    let (var_count, var_bytes) = variant_slice(&bytes[base_len..])?;
+    let (pool_has, pool_common) = validate_variants(&cat, var_count, var_bytes)?;
+    let mut chosen = [Encoding::Rgba8; 6];
+    for p in 0..6 {
+        if !pool_has[p] {
+            continue;
+        }
+        let Some(enc) = Encoding::PRIORITY
+            .into_iter()
+            .find(|&e| supported.contains(e) && (pool_common[p] & e.bit()) != 0)
+        else {
+            return Err(Refused::UnsupportedEncoding);
+        };
+        chosen[p] = enc;
+    }
+    let mut out = base.to_vec();
+    if var_count > 0 {
+        let mut v_idx = 0usize;
+        for i in 0..cat.len() {
+            let row_at = HEADER + i * ROW;
+            if out[row_at + 28] != 6 {
+                continue;
+            }
+            let handle = u64_at(&out, row_at);
+            while v_idx < var_count && u64_at(var_bytes, v_idx * VARIANT_ROW) < handle {
+                v_idx += 1;
+            }
+            let target = chosen[pool_of_row(&out[row_at..row_at + ROW])];
+            while v_idx < var_count && u64_at(var_bytes, v_idx * VARIANT_ROW) == handle {
+                let rec = &var_bytes[v_idx * VARIANT_ROW..(v_idx + 1) * VARIANT_ROW];
+                if rec[20] == target as u8 {
+                    out[row_at + 8..row_at + 16].copy_from_slice(&rec[8..16]);
+                    out[row_at + 24..row_at + 28].copy_from_slice(&rec[16..20]);
+                    out[row_at + 33] = rec[20];
+                }
+                v_idx += 1;
+            }
+        }
+    }
+    Ok(out)
 }

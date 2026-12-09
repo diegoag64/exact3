@@ -41,13 +41,17 @@ export async function subscribe(win, open, told = message => console.warn(messag
     hidden = false;
     start();
   });
+  const devShell = Boolean(win.__exactDevMode || /^\/gen-\d+\//.test(win.location?.pathname ?? ''));
+  let staged = new URLSearchParams(win.location?.search ?? '').has('dev-stage');
   const game = await Promise.resolve(win.game).catch(() => null);
-  if (typeof game?.looks !== 'function' && typeof game?.development !== 'function') return void told('this page takes no look part, so it follows no tuning session; fix: list the game\'s look rows so its page is built with them');
-  const f = follower(bytes => game.looks(bytes), told);
+  if (!devShell) {
+    if (typeof game?.looks !== 'function' && typeof game?.development !== 'function') return void told('this page takes no look part, so it follows no tuning session; fix: list the game\'s look rows so its page is built with them');
+  }
+  const f = follower(bytes => game?.looks?.(bytes), told);
   start = () => {
-    if (source || closed || hidden) return;
+    if (source || closed || hidden || staged) return;
     source = open();
-    if (typeof game.looks === 'function') source.addEventListener('message', f.hear);
+    if (typeof game?.looks === 'function') source.addEventListener('message', f.hear);
     source.addEventListener('command', async event => {
       const { id, topic, payload } = JSON.parse(event.data);
       let result;
@@ -144,7 +148,13 @@ export async function subscribe(win, open, told = message => console.warn(messag
       });
     });
   };
-  const close = game.close;
+  if (staged) {
+    win.addEventListener('exact-dev-activate', () => {
+      staged = false;
+      start();
+    }, { once: true });
+  }
+  const close = game?.close;
   if (typeof close === 'function') {
     game.close = (...args) => {
       closed = true;

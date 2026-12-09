@@ -770,6 +770,7 @@ fn sky(read: &Read, present: &mut Present) {
             tick_hz: balance::HZ as f32,
             rim_colour,
             rim_strength,
+            clouds: [0.0; 4],
         });
 
         // Ambient 3D GPU particle stream (rain, snow, storm, night fireflies, golden pollen).

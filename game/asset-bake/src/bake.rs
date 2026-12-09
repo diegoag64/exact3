@@ -483,47 +483,124 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
         memo_out.0.insert(key, made.clone());
         held.push(((*p).to_string(), kind, s, made));
     }
+    let picture_encodings = manifest.model_pictures.resolved();
+    let mut picture_joint_keys: BTreeMap<u64, Vec<(u8, u64)>> = BTreeMap::new();
+    let mut extra_variants: Vec<catalogue::Variant> = Vec::new();
+    let mut extra_records: Vec<(u64, Rc<[u8]>)> = Vec::new();
     for picture in &images {
-        let bytes = assets[picture.path.as_str()].1;
-        let mut key = Hasher::new();
-        key.bytes(b"model-picture-1");
-        key.bytes(&[u8::from(picture.srgb)]);
-        key.bytes(bytes);
-        let key = key.finish();
-        work.hashed += 1;
-        let cached = memo.0.get(&key).filter(|m| {
-            hash(&m.record) == m.digest
-                && exact_game_asset::model_picture::Mips::read(&m.record).is_ok()
-        });
-        let made = match cached {
-            Some(m) => m.clone(),
-            None => {
-                work.decoded += 1;
-                match crate::model_picture::bake(bytes, picture.srgb, seeds) {
-                    Ok(record) => {
-                        let digest = hash(&record);
-                        work.made += 1;
-                        made_now.push(digest);
-                        Made {
-                            digest,
-                            clips: Vec::new(),
-                            record: record.into(),
-                            source: [0, 0],
+        let png_bytes = assets[picture.path.as_str()].1;
+        let mut rgba_chain: Option<(u32, Vec<u8>)> = None;
+        let mut made_variants: Vec<(exact_game_asset::model_picture::Encoding, Made)> =
+            Vec::with_capacity(picture_encodings.len());
+        let mut failed = false;
+        for &enc in &picture_encodings {
+            let sidecar_name = match enc {
+                exact_game_asset::model_picture::Encoding::Rgba8 => None,
+                exact_game_asset::model_picture::Encoding::Astc4x4 => {
+                    Some(format!("{}.astc4x4.ktx2", picture.path))
+                }
+                exact_game_asset::model_picture::Encoding::Astc8x8 => {
+                    Some(format!("{}.astc8x8.ktx2", picture.path))
+                }
+                exact_game_asset::model_picture::Encoding::Bc7 => {
+                    Some(format!("{}.bc7.ktx2", picture.path))
+                }
+            };
+            let ktx2 = sidecar_name
+                .as_deref()
+                .and_then(|name| file(name).map(|b| (name, b)));
+            let src_bytes = ktx2.map_or(png_bytes, |(_, b)| b);
+            let mut key = Hasher::new();
+            key.bytes(b"model-picture-2");
+            key.bytes(&[enc as u8]);
+            key.u64(u64::from(crate::compress::ENCODER_VERSION));
+            key.bytes(&[u8::from(picture.srgb)]);
+            key.bytes(src_bytes);
+            let key = key.finish();
+            work.hashed += 1;
+            let cached = memo.0.get(&key).filter(|m| {
+                !seeds.has(Seed::DecodeAll)
+                    && hash(&m.record) == m.digest
+                    && exact_game_asset::model_picture::Mips::read(&m.record)
+                        .is_ok_and(|r| r.encoding == enc && r.srgb == picture.srgb)
+            });
+            let made = match cached {
+                Some(m) => m.clone(),
+                None => {
+                    let encoded = if let Some((name, ktx2_bytes)) = ktx2 {
+                        work.decoded += 1;
+                        crate::model_picture::bake_encoded(ktx2_bytes, picture.srgb, enc, seeds)
+                            .map_err(|f| f.at(at(name), 0))
+                    } else {
+                        if rgba_chain.is_none() {
+                            work.decoded += 1;
+                            match crate::model_picture::build_rgba_chain(
+                                png_bytes,
+                                picture.srgb,
+                                seeds,
+                            ) {
+                                Ok(chain) => rgba_chain = Some(chain),
+                                Err(f) => {
+                                    refused.push(f.at(at(&picture.path), 0));
+                                    failed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        let (size, all) = rgba_chain.as_ref().expect("decoded RGBA chain");
+                        crate::compress::encode_chain(all, *size, picture.srgb, enc)
+                            .map_err(|f| f.at(at(&picture.path), 0))
+                    };
+                    match encoded {
+                        Ok(record) => {
+                            let digest = hash(&record);
+                            work.made += 1;
+                            made_now.push(digest);
+                            Made {
+                                digest,
+                                clips: Vec::new(),
+                                record: record.into(),
+                                source: [0, 0],
+                            }
+                        }
+                        Err(r) => {
+                            refused.push(r);
+                            failed = true;
+                            break;
                         }
                     }
-                    Err(f) => {
-                        refused.push(f.at(at(&picture.path), 0));
-                        continue;
-                    }
                 }
-            }
-        };
-        memo_out.0.insert(key, made.clone());
+            };
+            memo_out.0.insert(key, made.clone());
+            made_variants.push((enc, made));
+        }
+        if failed || made_variants.is_empty() {
+            continue;
+        }
+        let pic_name = picture.name();
+        let handle = fnv1a(pic_name.as_bytes());
+        let mut joint: Vec<(u8, u64)> = made_variants
+            .iter()
+            .map(|(enc, m)| (*enc as u8, m.digest))
+            .collect();
+        joint.sort_unstable();
+        picture_joint_keys.insert(handle, joint);
+        let mut iter = made_variants.into_iter();
+        let (_, base_made) = iter.next().expect("at least one encoding");
+        for (enc, made) in iter {
+            extra_variants.push(catalogue::Variant {
+                handle,
+                encoding: enc,
+                digest: made.digest,
+                bytes: made.record.len() as u32,
+            });
+            extra_records.push((made.digest, made.record));
+        }
         let settings = Settings {
             group: Some("model-pictures".into()),
             ..Settings::default()
         };
-        held.push((picture.name(), Kind::ModelPicture, settings, made));
+        held.push((pic_name, Kind::ModelPicture, settings, base_made));
     }
     if !refused.is_empty() {
         return Err(refused);
@@ -590,7 +667,7 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
     let mut entries = Vec::new();
     let mut rects_of: BTreeMap<u64, Vec<Rect>> = BTreeMap::new();
     let mut placed = places.iter();
-    let mut model_layers: [Vec<u64>; 6] = std::array::from_fn(|_| Vec::new());
+    let mut model_layers: [Vec<Vec<(u8, u64)>>; 6] = std::array::from_fn(|_| Vec::new());
     for (p, kind, s, m) in &held {
         let handle = fnv1a(p.as_bytes());
         let group = fnv1a(groups[group_of(s)].as_bytes());
@@ -604,10 +681,11 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
                     .position(|n| *n == r.size)
                     .expect("checked class");
                 let layers = &mut model_layers[class + 3 * usize::from(!r.srgb)];
-                let layer = match layers.iter().position(|d| *d == digest) {
+                let joint = &picture_joint_keys[&handle];
+                let layer = match layers.iter().position(|k| k == joint) {
                     Some(i) => i,
                     None => {
-                        layers.push(digest);
+                        layers.push(joint.clone());
                         layers.len() - 1
                     }
                 } as u32;
@@ -634,7 +712,7 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
                     origin: [0, 0],
                     size: [r.size; 2],
                     cells: Cells::Grid([r.levels(), 1]),
-                    keepers: 0,
+                    keepers: r.encoding as u32,
                 }
             }
             (Kind::Model, _, _) => {
@@ -751,7 +829,9 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
     if !refused.is_empty() {
         return Err(refused);
     }
-    let catalogue = catalogue::write(manifest.layer, pools, &entries, &rects);
+    extra_variants.sort_unstable_by_key(|v| (v.handle, v.encoding));
+    let catalogue =
+        catalogue::write_with_variants(manifest.layer, pools, &entries, &rects, &extra_variants);
     let facts = facts(inputs, &held, seeds);
     let mut paths: Vec<String> = held
         .iter()
@@ -766,6 +846,7 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
     let mut records: Vec<(u64, Rc<[u8]>)> = held
         .iter()
         .map(|h| (h.3.digest, h.3.record.clone()))
+        .chain(extra_records)
         .collect();
     records.sort_unstable_by_key(|r| r.0);
     records.dedup_by_key(|r| r.0);

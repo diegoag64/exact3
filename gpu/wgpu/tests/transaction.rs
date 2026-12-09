@@ -84,8 +84,33 @@ fn unavailable_multidraw_is_named() {
     unavailable(Capabilities::MULTI_DRAW_INDIRECT, "MultiDrawIndirect");
 }
 #[test]
-fn unavailable_transient_is_named() {
-    unavailable(Capabilities::TRANSIENT_ATTACHMENTS, "TransientAttachments");
+fn unavailable_framebuffer_fetch_is_named() {
+    unavailable(Capabilities::FRAMEBUFFER_FETCH, "FramebufferFetch");
+}
+#[test]
+fn base_instance_and_transient_attachments_are_granted() {
+    let caps = Capabilities::BASE_INSTANCE | Capabilities::TRANSIENT_ATTACHMENTS;
+    let mut device = pollster::block_on(WgpuDevice::new(caps)).expect("grant base + transient");
+    assert!(device.capabilities().contains(caps));
+    let frame = Frame {
+        commands: vec![Command::CreateTexture(
+            Handle::new(0, 1),
+            TextureDesc {
+                size: Size {
+                    width: 8,
+                    height: 8,
+                },
+                format: Format::Rgba8Unorm,
+                usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT,
+                samples: SampleCount::One,
+                layers: 0,
+            },
+        )],
+        bytes: vec![],
+    };
+    device.submit(SubmissionId(1), &frame);
+    let replies = terminal(&mut device);
+    assert!(replies.iter().any(|r| r.body == ReplyBody::Committed));
 }
 #[test]
 fn timers_capability_is_granted_when_adapter_supports_it_or_named_when_absent() {
@@ -310,7 +335,7 @@ fn undeclared_f16_is_backend_refusal_and_retry_commits() {
 
 #[test]
 fn reference_entry_refuses_experimental_capability_bits() {
-    for bits in [1024, 512, 2048] {
+    for bits in [2048, 4096] {
         match pollster::block_on(WgpuDevice::new(Capabilities(bits))) {
             Err(reason) => assert_eq!(
                 reason,

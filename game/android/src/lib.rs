@@ -52,6 +52,6 @@ pub use save::{AtomicSaveWriter, Mounted, SaveSeq};
 pub use vulkan::WindowOf;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub use vulkan::{
-    detach_surface, DetachDevice, Owner, VulkanSurface, CAPABILITIES, OPTIONAL_CAPABILITIES,
-    SURFACE,
+    detach_surface, select_capabilities, DetachDevice, Owner, VulkanSurface, CAPABILITIES,
+    OPTIONAL_CAPABILITIES, SURFACE,
 };

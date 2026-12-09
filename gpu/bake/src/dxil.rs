@@ -268,6 +268,11 @@ pub fn bake_dxil(
     let shader = Shader::parse(wgsl)?;
     if shader.reflection.entries.len() != shader.module.entry_points.len()
         || shader.reflection.entries.is_empty()
+        || shader
+            .reflection
+            .entries
+            .iter()
+            .any(|e| e.stage == exact_gpu_device::Stages::Compute)
     {
         return Err(
             "DXIL bake requires vertex or fragment entries; fix: use render shaders".into(),
@@ -305,6 +310,16 @@ pub fn bake_dxil(
 /// The HLSL the bake compiles for each entry, for inspection.
 pub fn translate_dxil(wgsl: &str) -> Result<Vec<String>, String> {
     let shader = Shader::parse(wgsl)?;
+    if shader
+        .reflection
+        .entries
+        .iter()
+        .any(|e| e.stage == exact_gpu_device::Stages::Compute)
+    {
+        return Err(
+            "DXIL bake requires vertex or fragment entries; fix: use render shaders".into(),
+        );
+    }
     (0..shader.module.entry_points.len())
         .map(|i| translate(&shader, i).map(|(text, _)| text))
         .collect()

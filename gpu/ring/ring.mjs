@@ -1,5 +1,109 @@
 import { replySchema } from './reply-schema.mjs';
-import { readCommand,frameMagic,frameVersion,textureUsage,mipCommands } from './command-reader.mjs';
+import { readCommand,frameMagic,frameVersion,textureUsage,mipCommands,computeCommands } from './command-reader.mjs';
+
+export const gpuTimestamps=typeof EXACT_GPU_TIMESTAMPS==='undefined'||EXACT_GPU_TIMESTAMPS;
+const FEATURES=[['shader-f16',16],['texture-compression-astc',32],['texture-compression-bc',64],['texture-compression-etc2',128]];
+export function webGpuDeviceDescriptor(adapter,optionalFeatures=[]) {
+  const f=adapter?.features,requiredFeatures=f?.has?optionalFeatures.filter(n=>f.has(n)):[];
+  return requiredFeatures.length?{requiredFeatures}:undefined;
+}
+const capabilitiesOf=raw=>{
+  const f=raw?.features;let bits=0;
+  if(f?.has){for(const [k,v] of FEATURES)if(f.has(k))bits|=v;if(gpuTimestamps&&f.has('timestamp-query'))bits|=256;}
+  return bits;
+};
+/* TIMESTAMPS */
+const MAX_TS_PASSES=2048,MAX_TS_QUERIES=MAX_TS_PASSES*2,MAX_TS_POOL=4;
+const tsPools=gpuTimestamps?new WeakMap():null;
+function tsPool(device){let pool=tsPools.get(device);if(!pool)tsPools.set(device,pool={free:[],live:new Set()});return pool;}
+function tsAcquire(device,raw){
+  const pool=tsPool(device),reused=pool.free.pop();
+  if(reused){reused.passes.length=0;return reused;}
+  const querySet=raw.createQuerySet({type:'timestamp',count:MAX_TS_QUERIES});
+  const resolve=raw.createBuffer({size:MAX_TS_QUERIES*8,usage:516});
+  const staging=raw.createBuffer({size:MAX_TS_QUERIES*8,usage:9});
+  const slot={querySet,resolve,staging,passes:[],dead:false};
+  pool.live.add(slot);return slot;
+}
+function tsRelease(device,slot){
+  if(slot.dead)return;
+  const pool=tsPools.get(device);
+  if(!pool||pool.free.length>=MAX_TS_POOL){
+    slot.dead=true;pool?.live.delete(slot);
+    try{slot.querySet.destroy();}catch{}try{slot.resolve.destroy();}catch{}try{slot.staging.destroy();}catch{}
+    return;
+  }
+  slot.passes.length=0;pool.free.push(slot);
+}
+function tsDrop(device){
+  const pool=tsPools?.get(device);if(!pool)return;
+  tsPools.delete(device);
+  for(const slot of pool.live){
+    slot.dead=true;
+    try{slot.querySet.destroy();}catch{}try{slot.resolve.destroy();}catch{}try{slot.staging.destroy();}catch{}
+  }
+  pool.free.length=0;pool.live.clear();
+}
+function tsEncode(slot,encoder){
+  const count=slot.passes.length;if(!count)return null;
+  const passes=slot.passes.slice();slot.passes.length=0;
+  encoder.resolveQuerySet(slot.querySet,0,count*2,slot.resolve,0);
+  encoder.copyBufferToBuffer(slot.resolve,0,slot.staging,0,count*16);
+  return passes;
+}
+function tsReadback(device,slot,passes,id,live,reply){
+  // WebGPU implementations may quantize GPU timestamps (for example to 100 us) to limit timing side channels.
+  return slot.staging.mapAsync(1).then(()=>{
+    try{
+      if(!slot.dead&&live()){
+        const ticks=new BigUint64Array(slot.staging.getMappedRange(),0,passes.length*2);
+        for(let i=0;i<passes.length;i++){
+          const start=ticks[i*2],end=ticks[i*2+1];
+          reply(id,{name:'PassTime',pass:passes[i],nanos:end>=start?end-start:null});
+        }
+      }
+    }finally{
+      try{slot.staging.unmap();}catch{}
+      tsRelease(device,slot);
+    }
+  },()=>{
+    if(!slot.dead&&live())for(const pass of passes)reply(id,{name:'PassTime',pass,nanos:null});
+    tsRelease(device,slot);
+  });
+}
+/* TIMESTAMPS_END */
+/* COMPUTE */
+function preflightCompute(c,frame,buffers,limits,texture,buffer,arena){
+  if(c.name==='CreateBuffer')buffers.set(c.handle.index,c.desc);
+  if(c.name==='CreateComputePipeline')arena(frame,c.desc.entry);
+  if(c.name==='CreateTextureViewMip') {
+    const d=texture(c.texture),mips=d.mips??1;
+    if(!c.mip_count||c.base_mip+c.mip_count>mips)fail('texture mip view range; fix: keep base_mip + mip_count within texture mip levels with mip_count >= 1');
+  }
+  if(c.name==='DispatchWorkgroups'&&(!c.x||!c.y||!c.z||c.x>65535||c.y>65535||c.z>65535))fail('dispatch workgroups; fix: supply non-zero workgroup counts within 1..=65535');
+  if(c.name==='DispatchWorkgroupsIndirect') {
+    const b=buffer(c.buffer),off=number(c.offset);
+    if(off%4||!(b.usage&64)||off+12>number(b.size))fail('indirect dispatch buffer; fix: align offset to 4 bytes on an INDIRECT buffer with >= 12 bytes');
+  }
+  if(c.name==='ReadBuffer') {
+    const b=buffer(c.buffer),off=number(c.offset),sz=number(c.size);
+    if(!sz||off%4||sz%4||!(b.usage&1)||off+sz>number(b.size)||sz>limits.maxBufferSize)fail('buffer readback; fix: supply positive 4-byte aligned range inside a COPY_SRC buffer within limits');
+  }
+}
+function readBuffer(src,raw,c,id,live,reply,track,work){
+  const offset=number(c.offset),size=number(c.size);
+  const staging=raw.createBuffer({size,usage:9});
+  const encoder=raw.createCommandEncoder();
+  encoder.copyBufferToBuffer(src,offset,staging,0,size);
+  raw.queue.submit([encoder.finish()]);
+  track(staging.mapAsync(1).then(()=>{
+    if(live()){
+      const bytes=new Uint8Array(staging.getMappedRange(0,size)).slice();
+      reply(id,{name:'BufferReadback',id:c.into,bytes});
+    }
+  },e=>{if(live())reply(id,{name:'Fault',command_index:null,reason:`${e}; fix: retry readback`});}).finally(()=>{try{staging.unmap();}catch{}staging.destroy();}),work);
+}
+/* COMPUTE_END */
 
 const visitCommand=readCommand;
 const fail = why => { throw Error(`${why}; fix: validate a complete frame in the current generation`); };
@@ -79,7 +183,7 @@ const blockBytes=name=>blockSize(name)>1?16:name==='R8Unorm'?1:name==='Rgba16Flo
 const scalar=v=>{const b=new ArrayBuffer(4),d=new DataView(b);d.setUint32(0,v,true);return d.getFloat32(0,true);};
 const blend=b=>({srcFactor:choice(b.src),dstFactor:choice(b.dst),operation:choice(b.operation)});
 const stencil=f=>({compare:choice(f.compare),failOp:choice(f.fail),depthFailOp:choice(f.depth_fail),passOp:choice(f.pass)});
-const createKind=c=>mipCommands&&c?.name==='CreateMipTexture'?'Texture':c?.name==='CreateAnisotropicSampler'?'Sampler':c?.name.startsWith('Create')?c.name.slice(6):null;
+const createKind=c=>mipCommands&&c?.name==='CreateMipTexture'?'Texture':computeCommands&&c?.name==='CreateTextureViewMip'?'TextureView':c?.name==='CreateAnisotropicSampler'?'Sampler':c?.name.startsWith('Create')?c.name.slice(6):null;
 
 /** Instantiates a compiled encoder and creates its session. Captured exports read
  * frames in place; draw consumes or owns them before returning to the caller.
@@ -100,7 +204,7 @@ export function bindEncoder(raw,module,options={}) {
  * A direct fault may follow partial execution; browser-refused creations publish nothing.
  */
 export class RingDevice {
-  #raw;#epoch;#validator;#request;#objects;#surfaces;#replies;#waiting;#staged;#tasks;#dead;#closed;#loss;#recovery;#waiters=new Set();
+  #raw;#epoch;#caps;#validator;#request;#objects;#surfaces;#replies;#waiting;#staged;#tasks;#dead;#closed;#loss;#recovery;#waiters=new Set();
   #encoded=new WeakMap();
   #plan;#previous;
   #available=[];
@@ -128,7 +232,8 @@ export class RingDevice {
   submit(id,input){this.submit_bytes(id,input);}
 
   constructor(raw,{generation=1,validator=null,request=null,encoder=null,refused=null}={}) {
-    this.#raw=raw;this.#epoch=generation;this.#validator=validator;this.#request=request;
+    this.#raw=raw;this.#epoch=generation;this.#caps=capabilitiesOf(raw);this.#validator=validator;this.#request=request;
+    this.#validator?.capabilities?.(this.#caps);
     this.#objects=new Map();this.#surfaces=new Map();this.#replies=[];this.#waiting=[];
     this.#staged=null;this.#tasks=new Set();this.#dead=false;this.#watch(raw);
     if(encoder) {
@@ -157,11 +262,13 @@ export class RingDevice {
       const pending=[...(this.#staged?[this.#staged]:[]),...this.#waiting];
       this.#staged=null;this.#waiting=[];this.#validator?.finish(false);
       for(const p of pending)this.#reply(p.id,{name:'Refused',refusal:{command_index:0,reason:'device lost before commit; fix: recover and resubmit'}});
+      if(gpuTimestamps)tsDrop(this);
       this.#dropUploads();this.#objects.clear();this.#reply(0n,{name:'DeviceLost',generation:this.#epoch});
     });
   }
   #live(){if(this.#closed)throw Error('session released; fix: open a new session');}
   generation(){this.#live();return this.#epoch;}
+  capabilities(){this.#live();return this.#caps;}
   adapter(){this.#live();const a=this.#raw.adapterInfo;return Object.fromEntries(['vendor','architecture','device','description','isFallbackAdapter'].map(k=>[k,a[k]]));}
   lost(){this.#live();return this.#loss;}
   pending(){this.#live();return !!(this.#staged||this.#waiting.length||this.#tasks.size||this.#replies.length);}
@@ -210,6 +317,7 @@ export class RingDevice {
       frame.offsets[state.index]=r.at;visitCommand(r.u32(),r,state);
     }
     if(state.pass)fail('unterminated render pass');
+    if(computeCommands&&state.cpass)fail('unterminated compute pass');
     frame.bytes=r.blob(r.length());if(r.at!==r.end)fail('trailing bytes');return frame;
   }
   #encodedFrame(work) {
@@ -242,10 +350,16 @@ export class RingDevice {
     const get=(kind,h)=>s.ref(kind,h.index,h.generation),kind=createKind(c);
     if(kind) {
       if(s.pass)fail('creation inside render pass');
+      if(computeCommands&&s.cpass)fail('creation inside compute pass');
       if(c.handle.generation!==this.#epoch)fail('stale generation');
       if(overlay.get(kind)?.has(c.handle.index)||(this.#objects.get(kind)?.has(c.handle.index)&&!this.#objects.get(kind).get(c.handle.index).retired))fail('occupied handle');
     }
     switch(c.name) {
+      case 'CreateBindGroupLayout':
+        for(const e of c.entries) {
+          if(!(e.visibility.tag<3||(computeCommands&&e.visibility.tag===3)))fail('binding visibility');
+          if(!(e.kind.tag<7||(computeCommands&&e.kind.tag<=12)))fail('binding kind');
+        }break;
       case 'CreateTextureView':get('Texture',c.texture);break;
       case 'CreateBindGroup':
         const layout=get('BindGroupLayout',c.layout).desc;
@@ -253,6 +367,7 @@ export class RingDevice {
           const r=e.resource,entry=get(r.name==='Texture'?'TextureView':r.name,r.view??r.handle);
           const binding=layout.find(x=>x.binding===e.binding)?.kind.tag;
           if(r.name==='Buffer'&&(!r.size||r.offset+r.size>entry.desc.size||(binding<2&&!(entry.desc.usage&(16<<binding)))))fail('buffer binding; fix: supply usage and a positive range');
+          if(computeCommands&&r.name==='Buffer'&&binding===7&&!(entry.desc.usage&32))fail('buffer binding; fix: supply usage and a positive range');
         }break;
       case 'CreatePipelineLayout':for(const h of c.groups)get('BindGroupLayout',h);break;
       case 'CreateRenderPipeline':get('PipelineLayout',c.desc.layout);get('ShaderModule',c.desc.shader);break;
@@ -260,7 +375,7 @@ export class RingDevice {
       case 'WriteBuffer':get('Buffer',c.buffer);number(c.offset);break;
       case 'WriteTexture':case mipCommands&&'WriteTextureMip':get('Texture',c.texture);break;
       case 'BeginRenderPass':
-        if(s.pass)fail('nested render pass');
+        if(s.pass||(computeCommands&&s.cpass))fail('nested render pass');
         for(const a of c.desc.colors){get('TextureView',a.view);if(a.resolve)get('TextureView',a.resolve);}
         if(c.desc.depth)get('TextureView',c.desc.depth.view);
         for(const h of c.desc.reads)get('Texture',h);s.pass=true;s.constant=s.reads=false;break;
@@ -273,14 +388,35 @@ export class RingDevice {
         if(image&&(image.generation!==this.#epoch||!image.producer_completion))fail('completed image; fix: supply generation and completion');
         break;
       }
+      default:if(computeCommands)switch(c.name){
+        case 'CreateTextureViewMip':get('Texture',c.texture);break;
+        case 'CreateComputePipeline':get('PipelineLayout',c.desc.layout);get('ShaderModule',c.desc.shader);break;
+        case 'BeginComputePass':
+          if(s.pass||s.cpass)fail('nested compute pass');
+          for(const h of c.desc.reads)get('TextureView',h);
+          for(const h of c.desc.writes)get('TextureView',h);
+          s.cpass=true;break;
+        case 'SetComputePipeline':if(!s.cpass)fail('pass ordering');get('ComputePipeline',c.handle);break;
+        case 'SetComputeBindGroup':if(!s.cpass)fail('pass ordering');get('BindGroup',c.handle);break;
+        case 'DispatchWorkgroups':if(!s.cpass)fail('pass ordering');break;
+        case 'DispatchWorkgroupsIndirect':if(!s.cpass)fail('pass ordering');get('Buffer',c.buffer);number(c.offset);break;
+        case 'EndComputePass':if(!s.cpass)fail('compute pass absent');s.cpass=false;break;
+        case 'ReadBuffer':get('Buffer',c.buffer);number(c.offset);number(c.size);break;
+      }break;
     }
     if(s.pass&&['Destroy','WriteBuffer','WriteTexture',...(mipCommands?['WriteTextureMip']:[]),'ReadTexture','CopyTexture','Present'].includes(c.name))fail('command inside render pass');
+    if(computeCommands&&s.pass&&c.name==='ReadBuffer')fail('command inside render pass');
+    if(computeCommands&&s.cpass&&['Destroy','WriteBuffer','WriteTexture',...(mipCommands?['WriteTextureMip']:[]),'ReadTexture','ReadBuffer','CopyTexture','Present'].includes(c.name))fail('command inside compute pass');
     if(kind)this.#insert(overlay,kind,c.handle.index,{generation:this.#epoch,desc:c.desc??c.entries});
   }
   #preflight(frame) {
     const textures=new Map(),limits=this.#raw.limits;
     const texture=h=>textures.get(h.index)??this.#lookup('Texture',h).desc;
-    for(const c of frame.commands)if(c)this.#preflightCommand(c,frame,textures,limits,texture);
+    let buffers;if(computeCommands)buffers=new Map();
+    for(const c of frame.commands)if(c){
+      this.#preflightCommand(c,frame,textures,limits,texture);
+      if(computeCommands)preflightCompute(c,frame,buffers,limits,texture,h=>buffers.get(h.index)??this.#lookup('Buffer',h).desc,(f,r)=>this.#arena(f,r));
+    }
   }
   #preflightCommand(c,frame,textures,limits,texture) {
       if(c.bytes)this.#arena(frame,c.bytes);
@@ -344,6 +480,7 @@ export class RingDevice {
       work.objects=staged;work.ready=false;
       if(work.encoded){
         const frame=work.frame=this.#encodedFrame(work);
+        if(!frame.plan)this.#preflightDirect(frame);
         if(frame.plan)work.resume=frame.plan.run;
         work.previous=frame.plan===this.#plan?this.#previous:this.#plan;
         this.#plan=this.#previous=null;this.#finish(work);return;
@@ -365,6 +502,21 @@ export class RingDevice {
       this.#reply(id,{name:'Refused',refusal:{command_index:index,reason:String(e)}});
       work.done=true;this.#recycle(work);
     }
+  }
+  #preflightDirect(frame) {
+    const r=frame.reader,at=r.at,dummy={desc:{targets:[]}};
+    const s={frame,index:0,run:false,direct:false,pass:false,ref:()=>dummy,check:c=>{
+      if(c.name==='BeginRenderPass')s.pass=true;
+      else if(c.name==='EndRenderPass')s.pass=false;
+      else if(c.name==='CreateTexture'||mipCommands&&c.name==='CreateMipTexture')textureUsage(c.desc.usage,globalThis.GPUTextureUsage);
+      else if(c.name==='CreateBindGroupLayout')for(const e of c.entries){
+        if(!(e.visibility.tag<3||(computeCommands&&e.visibility.tag===3)))fail('binding visibility');
+        if(!(e.kind.tag<7||(computeCommands&&e.kind.tag<=12)))fail('binding kind');
+      }
+    }};
+    try {
+      for(;s.index<frame.count;s.index++)this.#visit(r,s);
+    } finally { r.at=at; frame.commands.length=0; }
   }
   #stage(c,frame,staged,scopes,index) {
     this.#raw.pushErrorScope('out-of-memory');this.#raw.pushErrorScope('internal');this.#raw.pushErrorScope('validation');
@@ -420,7 +572,7 @@ export class RingDevice {
       // Only an uninterrupted local stream retains resolved handles. A byte-for-byte
       // header match includes the arena length; payload bytes remain this turn's.
       // Two layouts cover alternating upload ranges without an unbounded cache.
-      if(frame.reader.live&&!frame.staging&&(frame.keep??=!frame.commands.some(c=>c&&['Destroy','ReadTexture'].includes(c.name)))){
+      if(frame.reader.live&&!frame.staging&&(frame.keep??=!frame.commands.some(c=>c&&(computeCommands?['Destroy','ReadTexture','ReadBuffer']:['Destroy','ReadTexture']).includes(c.name)))){
         this.#plan=frame.plan??{header:frame.header.slice(),checksum:frame.checksum,footer:work.bytes.slice(-8),frame,run:work.resume};
         this.#previous=work.previous;
         work.previous=null;
@@ -529,12 +681,21 @@ export class RingDevice {
       case 'CreateAnisotropicSampler':return this.#raw.createSampler({addressModeU:choice(d.address),addressModeV:choice(d.address),addressModeW:choice(d.address),magFilter:choice(d.mag),minFilter:choice(d.min),mipmapFilter:choice(d.mipmap),compare:d.compare?choice(d.compare):undefined,maxAnisotropy:c.anisotropy});
       case 'CreateShaderModule':return this.#raw.createShaderModule({code:text(c.source)});
       case 'CreateBindGroupLayout':return this.#raw.createBindGroupLayout({entries:c.entries.map(e=>{
-        const b={binding:e.binding,visibility:e.visibility.name==='VertexFragment'?3:e.visibility.name==='Vertex'?1:2};
+        const b={binding:e.binding,visibility:e.visibility.name==='VertexFragment'?3:e.visibility.name==='Vertex'?1:e.visibility.name==='Fragment'?2:computeCommands&&e.visibility.name==='Compute'?4:fail('binding visibility')};
         switch(e.kind.name){
           case 'Uniform':b.buffer={type:'uniform'};break;case 'StorageRead':b.buffer={type:'read-only-storage'};break;
           case 'Texture':b.texture={sampleType:'float'};break;case 'DepthTexture':b.texture={sampleType:'depth'};break;case 'TextureArray':b.texture={sampleType:'float',viewDimension:'2d-array'};break;
           case 'Sampler':b.sampler={type:'filtering'};break;case 'ComparisonSampler':b.sampler={type:'comparison'};break;
-          default:fail('binding kind');
+          default:if(computeCommands){
+            if(e.kind.name==='StorageReadWrite')b.buffer={type:'storage'};
+            else if(e.kind.name==='StorageTextureWriteRgba16Float')b.storageTexture={access:'write-only',format:'rgba16float'};
+            else if(e.kind.name==='StorageTextureWriteR32Float')b.storageTexture={access:'write-only',format:'r32float'};
+            else if(e.kind.name==='StorageTextureWriteRgba8Unorm')b.storageTexture={access:'write-only',format:'rgba8unorm'};
+            else if(e.kind.name==='TextureUnfilterable')b.texture={sampleType:'unfilterable-float'};
+            else if(e.kind.name==='TextureUint')b.texture={sampleType:'uint'};
+            else fail('binding kind');
+            break;
+          }fail('binding kind');
         }return b;
       })});
       case 'CreateBindGroup':return this.#raw.createBindGroup({layout:get('BindGroupLayout',c.layout),entries:c.entries.map(e=>{
@@ -548,17 +709,27 @@ export class RingDevice {
         depthStencil:d.depth?{format:format(d.depth.format),depthWriteEnabled:d.depth.write,depthCompare:choice(d.depth.compare),depthBias:d.depth.bias_constant,depthBiasSlopeScale:scalar(d.depth.bias_slope),stencilFront:stencil(d.depth.stencil.front),stencilBack:stencil(d.depth.stencil.back),stencilReadMask:d.depth.stencil.read_mask,stencilWriteMask:d.depth.stencil.write_mask}:undefined,
         primitive:{topology:choice(d.topology),stripIndexFormat:d.strip_index?choice(d.strip_index):undefined,cullMode:choice(d.cull),frontFace:choice(d.front)},multisample:{count:d.samples.tag},
       });
-      default:fail('creation command');
+      default:if(computeCommands){
+        if(c.name==='CreateTextureViewMip'){const t=this.#lookup('Texture',c.texture,staged);return t.value.createView({...(t.desc.layers?{dimension:'2d-array'}:{}),baseMipLevel:c.base_mip,mipLevelCount:c.mip_count});}
+        if(c.name==='CreateComputePipeline')return this.#raw.createComputePipelineAsync({layout:get('PipelineLayout',d.layout),compute:{module:get('ShaderModule',d.shader),entryPoint:text(d.entry)}});
+      }fail('creation command');
     }
   }
   #execute(frame,id,staged=new Map(),scopes=[],work={}) {
-    const get=(kind,h)=>this.#lookup(kind,h,staged).value;let encoder,passId;
+    const get=(kind,h)=>this.#lookup(kind,h,staged).value;let encoder,passId,tsSlot,tsTimed,tsCount=0;
     const overlay=frame.direct?new Map():staged;
     const s={frame,index:0,run:true,pass:null,direct:frame.direct,defer:frame.direct?[]:null,ref:(kind,index,g)=>this.#reference(kind,index,g,overlay)};
     const textures=new Map();
+    let buffers;if(computeCommands)buffers=new Map();
     const submitted=[null],uploads=[];
-    const flush=()=>{if(encoder){submitted[0]=encoder.finish();this.#raw.queue.submit(submitted);work.submitted=(work.submitted??0)+1;encoder=undefined;for(const slot of uploads){slot.used=false;this.#mapUpload(slot);}uploads.length=0;}};
-    const abandon=()=>{if(s.pass&&typeof s.pass.end==='function')try{s.pass.end();}catch{}s.pass=null;encoder=undefined;for(const slot of uploads){slot.used=false;this.#mapUpload(slot);}uploads.length=0;};
+    const flush=()=>{if(encoder){
+      let tsDone;
+      if(gpuTimestamps&&tsSlot){const slot=tsSlot;tsSlot=null;const passes=tsEncode(slot,encoder);if(passes)tsDone=[slot,passes];else tsRelease(this,slot);}
+      submitted[0]=encoder.finish();this.#raw.queue.submit(submitted);work.submitted=(work.submitted??0)+1;encoder=undefined;
+      for(const slot of uploads){slot.used=false;this.#mapUpload(slot);}uploads.length=0;
+      if(gpuTimestamps&&tsDone){const [slot,passes]=tsDone,raw=this.#raw,epoch=this.#epoch;this.#track(tsReadback(this,slot,passes,id,()=>raw===this.#raw&&!this.#dead&&!this.#closed&&epoch===this.#epoch,(sub,body)=>this.#reply(sub,body)),work);}
+    }};
+    const abandon=()=>{if(s.pass&&typeof s.pass.end==='function')try{s.pass.end();}catch{}s.pass=null;encoder=undefined;for(const slot of uploads){slot.used=false;this.#mapUpload(slot);}uploads.length=0;if(computeCommands){if(s.cpass&&typeof s.cpass.end==='function')try{s.cpass.end();}catch{}s.cpass=null;}if(gpuTimestamps&&tsSlot){tsRelease(this,tsSlot);tsSlot=null;}};
     const commandEncoder=()=>encoder??=this.#raw.createCommandEncoder();
     const command=c=>{
       if(createKind(c))return;
@@ -583,10 +754,19 @@ export class RingDevice {
         case 'WriteTexture':case mipCommands&&'WriteTextureMip':{flush();const t=this.#lookup('Texture',c.texture,staged),bs=blockSize(t.desc.format.name),w=Math.ceil(c.region.width/bs)*bs,h=Math.ceil(c.region.height/bs)*bs;this.#raw.queue.writeTexture({texture:t.value,...(mipCommands?{mipLevel:c.mip??0}:{}),origin:{x:c.region.x,y:c.region.y,z:c.layer}},this.#arena(frame,c.bytes),{bytesPerRow:c.bytes_per_row,rowsPerImage:Math.ceil(c.region.height/bs)},{width:w,height:h});work.written=(work.written??0)+c.bytes.length;break;}
         case 'BeginRenderPass':{
           const d=c.desc;passId=d.pass;
-          s.pass=commandEncoder().beginRenderPass(c.resolved ??= {colorAttachments:d.colors.map(a=>({view:get('TextureView',a.view),resolveTarget:a.resolve?get('TextureView',a.resolve):undefined,loadOp:choice(a.load),storeOp:choice(a.store),clearValue:a.load.value?.map(scalar)})),depthStencilAttachment:d.depth?{view:get('TextureView',d.depth.view),depthLoadOp:choice(d.depth.load),depthStoreOp:choice(d.depth.store),depthClearValue:d.depth.load.value===undefined?undefined:scalar(d.depth.load.value)}:undefined});
+          const desc=c.resolved ??= {colorAttachments:d.colors.map(a=>({view:get('TextureView',a.view),resolveTarget:a.resolve?get('TextureView',a.resolve):undefined,loadOp:choice(a.load),storeOp:choice(a.store),clearValue:a.load.value?.map(scalar)})),depthStencilAttachment:d.depth?{view:get('TextureView',d.depth.view),depthLoadOp:choice(d.depth.load),depthStoreOp:choice(d.depth.store),depthClearValue:d.depth.load.value===undefined?undefined:scalar(d.depth.load.value)}:undefined};
+          if(gpuTimestamps){
+            tsTimed=false;
+            if((this.#caps&256)&&tsCount<MAX_TS_PASSES){
+              const slot=tsSlot??=tsAcquire(this,this.#raw);
+              const idx=slot.passes.length;slot.passes.push(passId);tsCount++;tsTimed=true;
+              desc.timestampWrites={querySet:slot.querySet,beginningOfPassWriteIndex:idx*2,endOfPassWriteIndex:idx*2+1};
+            }else if(desc.timestampWrites)desc.timestampWrites=undefined;
+          }
+          s.pass=commandEncoder().beginRenderPass(desc);
           break;
         }
-        case 'EndRenderPass':s.pass.end();s.pass=null;this.#reply(id,{name:'PassTime',pass:passId,nanos:null});break;
+        case 'EndRenderPass':s.pass.end();s.pass=null;if(!gpuTimestamps||!tsTimed)this.#reply(id,{name:'PassTime',pass:passId,nanos:null});break;
         case 'ReadTexture':flush();this.#readback(c,id,staged);work.submitted=(work.submitted??0)+1;break;
         case 'CopyTexture':commandEncoder().copyTextureToTexture({texture:get('Texture',c.source),origin:{x:c.region.x,y:c.region.y}},{texture:get('Texture',c.target),origin:{x:c.x,y:c.y}},{width:c.region.width,height:c.region.height});break;
         case 'Present':{
@@ -602,18 +782,44 @@ export class RingDevice {
             commandEncoder().copyTextureToTexture(p.source,p.target,p.size);
           }break;
         }
-        default:fail('unimplemented command');
+        default:if(computeCommands)switch(c.name){
+          case 'BeginComputePass':{
+            const desc={};
+            if(gpuTimestamps&&(this.#caps&256)){
+              if(tsCount<MAX_TS_PASSES){
+                const slot=tsSlot??=tsAcquire(this,this.#raw);
+                const idx=slot.passes.length;slot.passes.push(c.desc.pass);tsCount++;
+                desc.timestampWrites={querySet:slot.querySet,beginningOfPassWriteIndex:idx*2,endOfPassWriteIndex:idx*2+1};
+              }else this.#reply(id,{name:'PassTime',pass:c.desc.pass,nanos:null});
+            }
+            s.cpass=commandEncoder().beginComputePass(desc);break;
+          }
+          case 'SetComputePipeline':s.cpass.setPipeline(get('ComputePipeline',c.handle));break;
+          case 'SetComputeBindGroup':s.cpass.setBindGroup(c.index,get('BindGroup',c.handle));break;
+          case 'DispatchWorkgroups':s.cpass.dispatchWorkgroups(c.x,c.y,c.z);break;
+          case 'DispatchWorkgroupsIndirect':s.cpass.dispatchWorkgroupsIndirect(get('Buffer',c.buffer),number(c.offset));break;
+          case 'EndComputePass':s.cpass.end();s.cpass=null;break;
+          case 'ReadBuffer':{
+            flush();const raw=this.#raw,epoch=this.#epoch;
+            readBuffer(get('Buffer',c.buffer),raw,c,id,()=>raw===this.#raw&&!this.#dead&&!this.#closed&&epoch===this.#epoch,(sub,body)=>this.#reply(sub,body),(p,w)=>this.#track(p,w),work);
+            work.submitted=(work.submitted??0)+1;break;
+          }
+          default:fail('unimplemented command');
+        }else fail('unimplemented command');
       }
     };
     s.command=c=>{
       if(!s.direct)return command(c);
-      const pass=s.pass;this.#checkCommand(c,s,overlay);s.pass=pass;
-      this.#preflightCommand(c,frame,textures,this.#raw.limits,h=>textures.get(h.index)??this.#lookup('Texture',h,staged).desc);
+      const pass=s.pass;let cpass;if(computeCommands)cpass=s.cpass;
+      this.#checkCommand(c,s,overlay);s.pass=pass;if(computeCommands)s.cpass=cpass;
+      const texture=h=>textures.get(h.index)??this.#lookup('Texture',h,staged).desc;
+      this.#preflightCommand(c,frame,textures,this.#raw.limits,texture);
+      if(computeCommands)preflightCompute(c,frame,buffers,this.#raw.limits,texture,h=>buffers.get(h.index)??this.#lookup('Buffer',h,staged).desc,(f,r)=>this.#arena(f,r));
       if(createKind(c)) {
         if(!frame.staging)fail('encoder creation metadata');
         this.#stage(c,frame,staged,scopes,s.index);this.#insert(overlay,createKind(c),c.handle.index,staged.get(createKind(c)).get(c.handle.index));return;
       }
-      if(s.defer){s.defer.push(()=>command(c));if(c.name==='BeginRenderPass')s.pass=true;if(c.name==='EndRenderPass')s.pass=null;}
+      if(s.defer){s.defer.push(()=>command(c));if(c.name==='BeginRenderPass')s.pass=true;if(c.name==='EndRenderPass')s.pass=null;if(computeCommands){if(c.name==='BeginComputePass')s.cpass=true;if(c.name==='EndComputePass')s.cpass=null;}}
       else command(c);
     };
     const r=frame.reader;
@@ -621,8 +827,9 @@ export class RingDevice {
       for(;s.index<frame.count;s.index++)this.#visit(r,s);
       if(r.at!==r.end)fail('trailing command bytes');
       if(s.pass)fail('unterminated render pass');
+      if(computeCommands&&s.cpass)fail('unterminated compute pass');
       return (bytes=frame.bytes,next=id,nextWork=work)=>{
-        frame.bytes=bytes;id=next;work=nextWork;
+        frame.bytes=bytes;id=next;work=nextWork;if(gpuTimestamps)tsCount=0;
         try{for(const action of s.defer)action();flush();}catch(e){abandon();throw e;}
       };
     }
@@ -662,11 +869,14 @@ export class RingDevice {
     try {
       raw=await this.#request();
       this.#live();if(this.#recovery!==attempt)throw Error('recovery cancelled; fix: recover the live session');
+      if((capabilitiesOf(raw)&this.#caps)!==this.#caps)throw Error('recovered device lacks granted capabilities; fix: open a new session');
       for(const s of this.#surfaces.values())this.#configure(raw,s.canvas);
       this.#validator?.reset(this.#epoch+1,[...this.#surfaces.keys()]);
+      this.#validator?.capabilities?.(this.#caps);
+      if(gpuTimestamps)tsDrop(this);
       this.#epoch++;this.#raw=raw;this.#dead=false;this.#objects.clear();this.#watch(raw);
     }catch(e){raw?.destroy();throw e;}
     finally{if(this.#recovery===attempt)this.#recovery=null;}
   }
-  free(){if(this.#closed)return;this.#closed=true;this.#recovery=null;this.#plan=this.#previous=null;this.#encoded=new WeakMap();this.#dropUploads();this.#raw.destroy();this.#validator?.free();this.#validator=null;this.#objects.clear();this.#waiting=[];this.#staged=null;}
+  free(){if(this.#closed)return;this.#closed=true;this.#recovery=null;this.#plan=this.#previous=null;this.#encoded=new WeakMap();if(gpuTimestamps)tsDrop(this);this.#dropUploads();this.#raw.destroy();this.#validator?.free();this.#validator=null;this.#objects.clear();this.#waiting=[];this.#staged=null;}
 }

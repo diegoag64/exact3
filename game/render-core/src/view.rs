@@ -221,6 +221,16 @@ impl ViewMath {
         ViewMath::new::<0>(camera, None, pixels, 1.0)
     }
 
+    /// Logical-point screen-space projection for `"post.hud"` reporting (`LLP 1232.005 D2`).
+    pub(crate) fn screen(pixels: [u32; 2], scale: f32, phase: f32) -> ViewMath {
+        ViewMath {
+            matrix: crate::schedule::screen_matrix(pixels, scale),
+            pixels,
+            phase,
+            pixel: None,
+        }
+    }
+
     /// The same view upside down (a seeded fault).
     pub(crate) fn mirrored(mut self, mirrored: bool) -> ViewMath {
         for column in 0..4 {

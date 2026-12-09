@@ -58,7 +58,9 @@
 mod adding;
 mod arrival;
 mod batch;
+mod clip;
 mod counted;
+mod depth_fit;
 mod faults;
 mod frame;
 mod gpu;
@@ -80,6 +82,7 @@ mod registrar_samplers;
 mod renderer;
 mod report;
 mod rows;
+mod schedule;
 mod shader;
 mod snippet;
 mod spatial;
@@ -89,11 +92,10 @@ mod view;
 
 pub use adding::Adding;
 pub use arrival::RetainedDraw;
+pub use clip::{ClipId, MAX_CLIPS};
+pub use depth_fit::{Fitted, FrameAt};
 pub use exact_gpu_device::{Filter, SampleCount, VertexFormat};
-pub use frame::{
-    EffectReport, LookReport, ParameterReport, PassCamera, PassTarget, ScheduledPass, Totals,
-    SCHEDULE,
-};
+pub use frame::{EffectReport, LookReport, ParameterReport, Totals};
 pub use gpu::buffers::{FrameData, FramePosePair};
 pub use gpu::{HANDLE_BASE, LINEAR_FORMAT, MAX_READS, TARGET_FORMAT};
 #[cfg(not(target_arch = "wasm32"))]
@@ -103,13 +105,13 @@ pub use keys::text_key;
 pub use keys::{text_digest, Row, Selection, ShaderKeys, TableBuilder, PIXEL_CLEAR};
 pub use looks::{list, Place};
 pub use producer::{
-    Batch, Blend, Changes, Draw, Fitted, FrameAt, GeometryId, OrderedChange, Pass, PayloadId,
-    Pipeline, PipelineId, PixelView, Placed, PoseRange, Posed, Producer, Records, Registrar,
-    Rejected, Reported, Role, Sampled, Seen, StepPipeline, StepPipelines, INPUT_GROUP,
-    PRODUCER_GROUP,
+    Batch, Blend, Changes, Draw, GeometryId, OrderedChange, Pass, PayloadId, Pipeline, PipelineId,
+    PixelView, Placed, PoseRange, Posed, Producer, Records, Registrar, Rejected, Reported, Role,
+    Sampled, Seen, StepPipeline, StepPipelines, INPUT_GROUP, PRODUCER_GROUP,
 };
 pub use records::Record;
 pub use renderer::{RenderCounters, RenderFault, Renderer};
+pub use schedule::{PassCamera, PassTarget, ScheduledPass, SCHEDULE};
 pub use shader::Shader;
 pub use snippet::{FieldBlend, ShaderSnippet, SnippetField, SnippetValue};
 pub use view::{ViewMath, ORTHOGRAPHIC_DEPTH};

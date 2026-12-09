@@ -426,3 +426,281 @@ fn seeded_stand_in_off_one_crops_look_is_refused() {
         "{refused}"
     );
 }
+
+#[test]
+fn plant_life_multi_variant_compressed_bake_projects_and_falls_back_on_host_path() {
+    use exact_game_asset::model_picture::{Encoding, Mips};
+    use exact_game_asset_bake::{bake, Inputs, Memo, Seeds};
+    use exact_gpu_device::{validate, Capabilities, Command, Format, ResourceTable};
+
+    // Generate Plant Life's real art files into a temp dir, then bake with multi-variant manifest.
+    let dir = std::env::temp_dir().join(format!("plant-life-compressed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let art_dir = dir.join("art");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let run = std::process::Command::new("bun")
+        .arg(fixture.join("art/art.mjs"))
+        .arg(&art_dir)
+        .output()
+        .expect("bun generates plant-life art");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fn walk_dir(root: &std::path::Path, cur: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(cur)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                walk_dir(root, &p, out);
+            } else {
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    let mut base_files = Vec::new();
+    walk_dir(&dir, &art_dir, &mut base_files);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let declared: Vec<_> = art::paths()
+        .into_iter()
+        .enumerate()
+        .map(|(line, path)| exact_game_core::authoring::Asset {
+            name: path.into(),
+            kind: 5,
+            code: false,
+            path: path.into(),
+            facts: vec![],
+            file: "src/art.rs".into(),
+            line: line as u32 + 1,
+        })
+        .collect();
+
+    let mut multi_files = base_files.clone();
+    multi_files.push((
+        "manifest".into(),
+        b"pictures astc4x4 astc8x8 bc7 rgba8\n".to_vec(),
+    ));
+    let multi = bake(
+        &Inputs {
+            root: "assets".into(),
+            files: multi_files,
+            declared: declared.clone(),
+            named: vec![],
+            hz: exact_game_plant_life::balance::HZ,
+        },
+        &Memo::default(),
+        Seeds::default(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+
+    // Raw EXCV1 catalogue must be refused by unprojected Catalogue::read.
+    assert!(exact_game_asset::Catalogue::read(&multi.catalogue).is_err());
+
+    // Verify all 3 capability profiles through the real Plant Life host path (`Session::shelve_with`).
+    for (caps, expected_enc, expected_fmt) in [
+        (
+            Capabilities::TEXTURE_COMPRESSION_ASTC | Capabilities::TEXTURE_COMPRESSION_BC,
+            Encoding::Astc4x4,
+            Format::Astc4x4UnormSrgb,
+        ),
+        (
+            Capabilities::TEXTURE_COMPRESSION_BC,
+            Encoding::Bc7,
+            Format::Bc7RgbaUnormSrgb,
+        ),
+        (
+            Capabilities::default(),
+            Encoding::Rgba8,
+            Format::Rgba8UnormSrgb,
+        ),
+    ] {
+        let mut s = Session::new(1, 1);
+        s.set_capabilities(caps);
+        s.install_look_rows(support::look_rows()).unwrap();
+        let args = data::encode(&Args::default());
+        let origin = || Ok(Origin::of::<Drawn>(IDENTITY, args, SEED, host::producers));
+        s.make(origin).unwrap();
+        s.shelve_with(multi.catalogue.clone(), art::add_to)
+            .expect("multi-variant catalogue projects and shelves");
+        s.attach(ViewId(0), [640.0, 400.0], 1.0).unwrap();
+
+        let wanted = s.arrives(|m: &mut art::Models| m.wanted()).unwrap();
+        let mut pic_records = 0usize;
+        for digest in wanted {
+            let bytes = multi
+                .records
+                .iter()
+                .find(|r| r.0 == digest)
+                .expect("selected variant record exists")
+                .1
+                .to_vec();
+            if let Ok(mips) = Mips::read(&bytes) {
+                assert_eq!(
+                    mips.encoding, expected_enc,
+                    "host must fetch ONLY {expected_enc:?} records under {caps:?}"
+                );
+                pic_records += 1;
+            }
+            s.arrives(|m: &mut art::Models| m.record(digest, bytes))
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(pic_records, 7, "Plant Life has 7 shared model textures");
+
+        let mut table = ResourceTable::new(1, caps);
+        let mut saw_expected_pool = false;
+        while !s.arrived() {
+            s.advance(0).unwrap();
+            let frame = s.upload().unwrap();
+            if !frame.commands.is_empty() {
+                for cmd in &frame.commands {
+                    if let Command::CreateMipTexture(_, desc, _) = cmd {
+                        if desc.format == expected_fmt && desc.layers == 7 {
+                            saw_expected_pool = true;
+                        }
+                    }
+                }
+                let changes = validate(&frame, &table).expect("upload frame passes validator");
+                table.commit(changes);
+            }
+        }
+        assert!(
+            saw_expected_pool,
+            "expected 7-layer {expected_fmt:?} mip pool under {caps:?}"
+        );
+        let missing = s.arrives(|m: &mut art::Models| m.unarrived()).unwrap();
+        assert!(missing.is_empty());
+        s.frame(ViewId(0), 1.0)
+            .expect("first frame renders cleanly");
+    }
+
+    // Also test native window `art::arrive_all` with multi-variant catalogue under ASTC caps.
+    let records_vec: Vec<(u64, Vec<u8>)> = multi
+        .records
+        .iter()
+        .map(|(d, r)| (*d, r.to_vec()))
+        .collect();
+    let mut r = Renderer::new(Capabilities::TEXTURE_COMPRESSION_ASTC, 1, 1);
+    host::producers(&mut r);
+    art::arrive_all(&mut r, &multi.catalogue, &records_vec)
+        .expect("native arrive_all projects EXCV1");
+
+    // Compressed-only bake (no RGBA8 fallback) must fail closed with E0839 under default caps.
+    let mut astc_only_files = base_files;
+    astc_only_files.push(("manifest".into(), b"pictures astc4x4\n".to_vec()));
+    let astc_only = bake(
+        &Inputs {
+            root: "assets".into(),
+            files: astc_only_files,
+            declared,
+            named: vec![],
+            hz: exact_game_plant_life::balance::HZ,
+        },
+        &Memo::default(),
+        Seeds::default(),
+    )
+    .unwrap();
+    let mut s = Session::new(1, 1);
+    s.install_look_rows(support::look_rows()).unwrap();
+    let args = data::encode(&Args::default());
+    let origin = || Ok(Origin::of::<Drawn>(IDENTITY, args, SEED, host::producers));
+    s.make(origin).unwrap();
+    let err = String::from(s.shelve_with(astc_only.catalogue, art::add_to).unwrap_err());
+    assert!(err.contains("E0839"), "expected E0839, got: {err}");
+}
+
+/// Exact block-rounded mip-chain VRAM bytes and Brotli transfer bytes vs PNG and RGBA8
+/// across Plant Life's 7 shared model textures (`LLP 1232.006 D3`).
+#[test]
+#[ignore = "a reading, not a check"]
+fn plant_life_compressed_texture_vram_and_brotli_reading() {
+    use exact_game_asset::model_picture::{Encoding, Mips};
+    use exact_game_asset_bake::{model_picture, Seeds};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = std::env::temp_dir().join(format!("plant-life-measure-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let art_dir = dir.join("art");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let run = Command::new("bun")
+        .arg(fixture.join("art/art.mjs"))
+        .arg(&art_dir)
+        .output()
+        .expect("bun generates plant-life art");
+    assert!(run.status.success());
+
+    let brotli_len = |data: &[u8]| -> usize {
+        let mut child = Command::new("bun")
+            .args([
+                "-e",
+                "import { brotliCompressSync } from 'node:zlib'; const b = Buffer.from(await Bun.stdin.arrayBuffer()); console.log(brotliCompressSync(b).length);",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("bun brotli");
+        child.stdin.take().unwrap().write_all(data).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+
+    let tex_dir = art_dir.join("textures");
+    let mut names: Vec<_> = std::fs::read_dir(&tex_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+
+    let mut png_raw = 0usize;
+    let mut png_br = 0usize;
+    let mut totals = [(0usize, 0usize, 0usize); 4]; // (vram, raw_exar, brotli_exar)
+    let encs = [
+        Encoding::Rgba8,
+        Encoding::Astc4x4,
+        Encoding::Astc8x8,
+        Encoding::Bc7,
+    ];
+
+    for name in &names {
+        let png = std::fs::read(tex_dir.join(name)).unwrap();
+        png_raw += png.len();
+        png_br += brotli_len(&png);
+        for (i, &enc) in encs.iter().enumerate() {
+            let rec = model_picture::bake_encoded(&png, true, enc, Seeds::default()).unwrap();
+            let mips = Mips::read(&rec).unwrap();
+            let vram = enc.chain_bytes(mips.size);
+            let br = brotli_len(&rec);
+            totals[i].0 += vram;
+            totals[i].1 += rec.len();
+            totals[i].2 += br;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    println!("Plant Life 7 shared textures ({:?}):", names);
+    println!("  PNG source : raw = {png_raw} B, brotli = {png_br} B");
+    for (i, &enc) in encs.iter().enumerate() {
+        let (vram, raw, br) = totals[i];
+        let vram_ratio = totals[0].0 as f64 / vram as f64;
+        let br_ratio = totals[0].2 as f64 / br as f64;
+        println!(
+            "  {enc:?}: VRAM = {vram} B ({vram_ratio:.2}x vs RGBA8), raw EXAR = {raw} B, brotli = {br} B ({br_ratio:.2}x vs RGBA8 brotli)"
+        );
+    }
+}

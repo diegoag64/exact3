@@ -6,7 +6,7 @@ export async function open(canvas, options = {}) {
   // The page's HTML starts the worker as it is parsed (`build.mjs` writes that script). The first `open` takes it when
   // it runs the script this module would, and ends it otherwise.
   const url = new URL('./worker.mjs', import.meta.url).href, early = document.querySelector('script[data-worker]');
-  let worker = early?.worker; if (early) delete early.worker;
+  let worker = early?.worker; if (early) { early.end?.(); delete early.worker; }
   if (worker?.url !== url) { worker?.terminate(); worker = new Worker(url, { type: 'module' }); }
   const pending = new Map(), held = new Set(), contacts = new Map(), abort = new AbortController();
   const buttons = BRIDGE && new Set();

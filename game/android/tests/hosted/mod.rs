@@ -100,8 +100,18 @@ pub fn vulkan() -> Result<(Executor, PacedVulkanDevice), String> {
 
 /// `vulkan`, on `display`.
 pub fn vulkan_with(display: Display) -> Result<(Executor, PacedVulkanDevice), String> {
-    let mut executor =
-        VulkanFrameExecutor::with_source(display, exact_game_android::CAPABILITIES, false, None);
+    let supported = exact_gpu_vulkan::VulkanAdapter::select(
+        exact_gpu_device::Capabilities::BASE_INSTANCE,
+        None,
+    )
+    .map(|a| a.supported_capabilities())
+    .unwrap_or(exact_gpu_device::Capabilities::BASE_INSTANCE);
+    let mut executor = VulkanFrameExecutor::with_source(
+        display,
+        exact_game_android::select_capabilities(supported),
+        false,
+        None,
+    );
     let device = exact_game_mount::FrameExecutor::recover(&mut executor, None, 1)?;
     Ok((executor, device))
 }

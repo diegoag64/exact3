@@ -322,6 +322,8 @@ pub(crate) fn no_wgsl_payload(bytes: &[u8]) -> Result<()> {
     for needle in [
         b"@vertex" as &[u8],
         b"@fragment",
+        b"@compute",
+        b"@workgroup_size",
         b"fn vs_main",
         b"fn fs_main",
     ] {

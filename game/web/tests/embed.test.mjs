@@ -23,7 +23,8 @@ test('the host and shipped script source stay within their ceilings', async () =
   // Cross-thread event.timeStamp capture, clock-origin rebasing, and exact_game_host::place live-input clamping (LLP 1221.000 D3.2) add 2 host/worker lines and 3 shipped lines.
   // One contact at a time on a keys page, and capture asked only by a mouse's click, add 2 host lines and 6 shipped lines.
   // Compile-time gated Web Gamepad polling (`game/web/gamepad.mjs`, 0 B when `GAMEPAD=false`, LLP 1226.002 D3) adds 1 host line and 69 shipped lines.
-  const ceiling = { host: 488 + 2 + 5 + 17 + 2 + 2 + 1, shipped: 1314 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 33 + 17 + 3 + 6 + 69 };
+  // WebGPU feature negotiation and WASM capability threading (LLP 1232.001 D3) add 2 worker lines.
+  const ceiling = { host: 488 + 2 + 5 + 17 + 2 + 2 + 1 + 2, shipped: 1314 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 33 + 17 + 3 + 6 + 69 + 2 };
   const accept = (host, shipped) => assert(host <= ceiling.host && shipped <= ceiling.shipped, `host ${host}/${ceiling.host}; shipped ${shipped}/${ceiling.shipped}`);
   accept(host, shipped);
   assert.throws(() => accept(ceiling.host + 1, shipped), /host/);

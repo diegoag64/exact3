@@ -425,15 +425,17 @@ mod calls {
 
 #[test]
 fn texture_capabilities_match_the_device_formats() {
-    for caps in [
-        Capabilities::TEXTURE_COMPRESSION_ASTC,
-        Capabilities::TEXTURE_COMPRESSION_BC,
-    ] {
-        assert!(MetalDevice::new(caps).is_err());
-    }
-    use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
-    let four = MTLCreateSystemDefaultDevice()
-        .unwrap()
-        .supportsTextureSampleCount(4);
+    use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily};
+    let raw = MTLCreateSystemDefaultDevice().unwrap();
+    let four = raw.supportsTextureSampleCount(4);
     assert_eq!(MetalDevice::new(Capabilities::default()).is_ok(), four);
+    assert_eq!(
+        MetalDevice::new(Capabilities::TEXTURE_COMPRESSION_ASTC).is_ok(),
+        four && raw.supportsFamily(MTLGPUFamily::Apple2)
+    );
+    assert_eq!(
+        MetalDevice::new(Capabilities::TEXTURE_COMPRESSION_BC).is_ok(),
+        four && raw.supportsBCTextureCompression()
+    );
+    assert!(MetalDevice::new(Capabilities::TEXTURE_COMPRESSION_ETC2).is_err());
 }

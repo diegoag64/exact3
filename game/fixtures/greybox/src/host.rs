@@ -125,18 +125,44 @@ pub fn solids() -> Solids {
     solids
 }
 
+/// Opt-in organic landscape solids built from deterministic boulder, canopy, and
+/// ribbon shapes (`LLP 1232.007` D3) without altering the default greybox scene
+/// or its web delivery bytes.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn organic_landscape_solids() -> Solids {
+    let mut solids = solids();
+    solids.shape(Shape::boulder(1.2, 2, 11));
+    solids.shape(Shape::canopy(1.75, 2.4, 5, 29));
+    solids.shape(Shape::ribbon(
+        &[
+            Vec3::new(-4.0, 0.05, -3.0),
+            Vec3::new(0.0, 0.05, -1.0),
+            Vec3::new(4.0, 0.05, -2.5),
+        ],
+        0.45,
+        0.08,
+    ));
+    solids
+}
+
 /// The field's producers: its solids and the lit post that exposes and
 /// tone-maps them; both hosts attach the field's view as view 0.
 pub fn producers(renderer: &mut Renderer) {
     renderer.add(solids());
     renderer.add(exact_game_post::post!(lit; builtins));
+    #[cfg(feature = "screen-hud")]
+    renderer.add(exact_game_2d::Sprites::screen_hud());
     renderer.light(ViewId(0));
 }
 
 #[cfg(not(target_os = "android"))]
 impl exact_game_web::WebGame for crate::Greybox {
-    fn renderer(generation: u32, lifetime: u64) -> exact_game_web::Renderer {
-        exact_game_web::Renderer::for_post(Default::default(), generation, lifetime)
+    fn renderer(
+        capabilities: exact_game_web::Capabilities,
+        generation: u32,
+        lifetime: u64,
+    ) -> exact_game_web::Renderer {
+        exact_game_web::Renderer::for_post(capabilities, generation, lifetime)
     }
     fn producers(renderer: &mut exact_game_web::Renderer) {
         producers(renderer);

@@ -197,7 +197,7 @@ pub(crate) fn features_inner(
     }
     for cap in [
         d::Capability::MultiDrawIndirect,
-        d::Capability::TransientAttachments,
+        d::Capability::FramebufferFetch,
     ] {
         if c.has(cap) {
             return Err(format!(
@@ -205,7 +205,8 @@ pub(crate) fn features_inner(
             ));
         }
     }
-    if c.0 & !511 != 0 {
+    const KNOWN: u32 = 511 | d::Capabilities::BASE_INSTANCE.0;
+    if c.0 & !KNOWN != 0 {
         return Err("unknown capability; fix: request listed capabilities".into());
     }
     let mut out = wgpu::Features::empty();

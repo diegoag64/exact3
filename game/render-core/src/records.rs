@@ -36,7 +36,8 @@ pub struct Record {
     pub poses: Option<PoseRange>,
     /// Records are drawn in the order of their keys, lowest first.
     pub sort: u64,
-    /// Zero: not clipped. No clip table exists yet, so nothing else is accepted.
+    /// Zero: not clipped. Non-zero (`1..=64`): producer-owned clip slot from
+    /// [`crate::Records::alloc_clip`] when [`crate::Registrar::clipping`] is installed.
     pub clip: u32,
     /// Counted repetitions, kept on the CPU and never uploaded.
     pub count: Option<u32>,
@@ -565,6 +566,8 @@ pub(crate) struct Store {
     pub records: Mirror,
     pub order: Mirror,
     pub payloads: Payloads,
+    pub(crate) clips: Option<Box<crate::clip::ClipTable>>,
+    pub(crate) clip_hooks: Option<&'static crate::clip::ClipHooks>,
     pub tie_by_slot: bool,
     pub track_poses: bool,
     pub owner_changes: Vec<OwnerChange>,
@@ -609,6 +612,8 @@ impl Store {
             records: Mirror::new(&[0; RECORD_BYTES]),
             order: Mirror::new(&[0; 4]),
             payloads: Payloads::new(payload),
+            clips: None,
+            clip_hooks: None,
             tie_by_slot: false,
             track_poses: false,
             owner_changes: Vec::new(),
@@ -743,6 +748,16 @@ impl Store {
             let row = self.rows[index as usize].as_ref().expect("an ordered row");
             (&row.owner, &row.record)
         })
+    }
+
+    /// The clip slot encoded on the record at draw-order position `at`.
+    pub(crate) fn order_clip(&self, at: u32) -> u32 {
+        let index = u32::from_le_bytes(self.order.get(at).try_into().expect("an order entry"));
+        self.rows[index as usize]
+            .as_ref()
+            .expect("an ordered row")
+            .record
+            .clip
     }
 
     /// The pose slot of the record instance `at` of the draw order draws, which
@@ -1001,6 +1016,10 @@ impl Store {
         if renames {
             self.name(&record, poses, key.0, true);
         }
+        if let Some(hooks) = self.clip_hooks {
+            let old_clip = was.map_or(0, |(_, r)| r.clip);
+            (hooks.on_change)(self, key.0, old_clip, record.clip);
+        }
         if let Some(seams) = &mut self.seams {
             seams.set(
                 (index, pose),
@@ -1205,6 +1224,9 @@ impl Store {
             ));
         }
         self.name(&row.record, poses, key.0, false);
+        if let Some(hooks) = self.clip_hooks {
+            (hooks.on_change)(self, key.0, row.record.clip, 0);
+        }
         if matches!(row.owner, Owner::Instance { .. }) {
             poses.release(&(row.scope, row.owner));
         }

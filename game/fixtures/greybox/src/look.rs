@@ -102,4 +102,38 @@ pub fn view(read: &Read, view: &mut ViewTick) {
     view.post(ToneMap {
         curve: ToneCurve::Filmic,
     });
+    #[cfg(feature = "screen-hud")]
+    view_hud(read, view);
+}
+
+#[cfg(feature = "screen-hud")]
+pub fn view_hud(read: &Read, view: &mut ViewTick) {
+    use exact_game_2d::{Alignment, HudAnchor, HudNumber, HudRect, HudText};
+    use exact_game_core::math::Vec2;
+    let size = view.size_points();
+    let safe = view.safe_area();
+    let panel = Vec2::new(152.0, 32.0);
+    let at = HudAnchor::TopLeft.place(size, safe, panel, Vec2::new(12.0, 12.0));
+    let lit = read.resource::<Lit>().beacons;
+    view.instance("hud.panel")
+        .look(HudRect::new(at, panel, [16, 20, 28, 210]).layer(0));
+    view.instance("hud.label").look(
+        HudText::new(
+            "BEACONS",
+            at + Vec2::new(10.0, 8.0),
+            16.0,
+            [230, 236, 245, 255],
+        )
+        .layer(1),
+    );
+    view.instance("hud.count").look(
+        HudNumber::new(
+            i64::from(lit),
+            at + Vec2::new(panel.x - 10.0, 8.0),
+            16.0,
+            [255, 224, 120, 255],
+        )
+        .alignment(Alignment::End)
+        .layer(1),
+    );
 }

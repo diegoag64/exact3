@@ -3,7 +3,7 @@
 //! world-space grid, clearcoat, Fresnel rim, linear fog, and dusk horizon glow.
 
 use exact_game_core::data::{find, Replaced};
-use exact_game_core::{components, Owner, Tick};
+use exact_game_core::{components, Owner, Tick, ViewId};
 use exact_game_render_core::{Changes, PayloadId, Records, Registrar};
 
 /// World atmosphere parameters evaluated in the GPU shader when
@@ -24,6 +24,9 @@ pub struct Atmosphere {
     pub rim_colour: [f32; 3],
     /// Global Fresnel rim strength (`0.0` disables global rim).
     pub rim_strength: f32,
+    /// Procedural sunlit sky clouds: `[coverage (0..1), softness, drift_speed, scale]`.
+    /// `coverage <= 0.0` disables clouds (default `0.0`).
+    pub clouds: [f32; 4],
 }
 
 impl Default for Atmosphere {
@@ -36,8 +39,33 @@ impl Default for Atmosphere {
             tick_hz: 60.0,
             rim_colour: [5_000.0, 4_600.0, 3_800.0],
             rim_strength: 0.0,
+            clouds: [0.0, 0.45, 0.015, 0.45],
         }
     }
+}
+
+/// World-space triplanar procedural PBR surface pattern evaluated on the GPU
+/// when [`crate::Solids::effects`] is enabled — zero external texture files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SurfacePattern {
+    #[default]
+    None = 0,
+    /// Coursed ashlar masonry blocks with mortar joints and bevel bump.
+    Stone = 1,
+    /// Running-bond clay brickwork with recessed mortar and tonal breakup.
+    Brick = 2,
+    /// Timber floorboards / siding with wood grain and plank grooves.
+    Planks = 3,
+    /// Overlapping pitched roof shingles / clay tiles with shadow steps.
+    Shingles = 4,
+    /// Organic troweled plaster / stucco micro-variation and bump.
+    Stucco = 5,
+    /// Rounded cobblestone pavers with earthy mortar crevices.
+    Cobble = 6,
+    /// Dappled meadow turf and directional grass-blade breakup.
+    Grass = 7,
+    /// Animated dual-scroll reflective water ripples, depth tint, and sun sparkle.
+    Water = 8,
 }
 
 /// GPU-animated procedural surface effect (zero per-tick CPU cost).
@@ -89,7 +117,8 @@ const WGSL: &str = crate::text::shader!("effects.wgsl");
 pub(crate) struct Effects {
     atmo: Option<PayloadId>,
     held: Option<(Owner, Atmosphere)>,
-    deadline: Option<Tick>,
+    deadlines: Vec<(Option<ViewId>, Owner, Tick)>,
+    animated_records: Vec<(Option<ViewId>, Owner, u32)>,
     translucency: bool,
     no_dither_discard: bool,
 }
@@ -172,7 +201,8 @@ impl Effects {
             }
         }
 
-        // Hook lit_shade: dithered opacity, grid, animated surface FX, clearcoat, rim, linear fog.
+        // Hook lit_shade: dithered opacity, procedural PBR patterns, bump normals,
+        // grid, animated surface FX, clearcoat, rim, clouds in reflections, and linear fog.
         let over_expr = if has_models { "in.over" } else { "0u" };
         let base_anchor = if has_models {
             "let base = m[0].rgb * in.colour.rgb * model_picture(in).rgb;"
@@ -184,24 +214,44 @@ impl Effects {
         } else {
             "var base = m[0].rgb * in.colour.rgb;"
         };
+        let normal_anchor = if has_models {
+            "let n = model_normal(in, front, m[5].x, m[6].x);"
+        } else {
+            "let n = lit_normal(in, front);"
+        };
+        let normal_geom = if has_models {
+            "let fx_n_geom = model_normal(in, front, m[5].x, m[6].x);"
+        } else {
+            "let fx_n_geom = lit_normal(in, front);"
+        };
         *text = text
             .replaced(base_anchor, base_var)
-            .replaced("let metallic = m[1].w;", "var metallic = m[1].w;");
-        let rough_line = "let rough = clamp(m[2].x, 0.045, 1.0);";
-        let rough_idx = find(text, rough_line).expect("lit_shade rough line");
+            .replaced("let metallic = m[1].w;", "var metallic = m[1].w;")
+            .replaced(
+                "let rough = clamp(m[2].x, 0.045, 1.0);",
+                "var rough = clamp(m[2].x, 0.045, 1.0);",
+            )
+            .replaced("let alpha = rough * rough;", "");
         let dither_line = if self.no_dither_discard {
             String::new()
         } else {
             format!(
-                "if (fx_dither_discard(in.position.xy, in.world, m, {over_expr})) {{ discard; }}\n"
+                "if (fx_dither_discard(in.position.xy, in.world, m, {over_expr})) {{ discard; }}\n    "
             )
         };
-        let after_base = format!(
-            "{dither_line}let fx_s = fx_eval_surface(in.world, m, base, m[1].rgb, metallic, clamp(m[2].x, 0.045, 1.0), {over_expr});\nbase = fx_s.base;\nmetallic = fx_s.metallic;\nlet rough = clamp(fx_s.roughness, 0.045, 1.0);"
+        let after_normal = format!(
+            "{normal_geom}\n    {dither_line}let fx_s = fx_eval_surface(in.world, fx_n_geom, m, base, m[1].rgb, metallic, rough, {over_expr});\n    base = fx_s.base;\n    metallic = fx_s.metallic;\n    rough = clamp(fx_s.roughness, 0.045, 1.0);\n    let alpha = rough * rough;\n    let n = fx_s.normal;"
         );
-        text.replace_range(rough_idx..rough_idx + rough_line.len(), &after_base);
-
         *text = text
+            .replaced(normal_anchor, &after_normal)
+            .replaced(
+                "let ab = lit_env(rough, nv);",
+                "let ab = lit_env(rough, nv);\n    let fx_glossy = glossy + fx_sky_clouds(r) * (1.0 - rough);",
+            )
+            .replaced(
+                "let ambient = diffuse + glossy * (f0 * ab.x + ab.y);",
+                "let ambient = diffuse + fx_glossy * (f0 * ab.x + ab.y);",
+            )
             .replaced(
                 "c = mix(c, l[5].rgb, 1.0 - exp(-optical));",
                 if self.translucency {
@@ -212,13 +262,16 @@ impl Effects {
             )
             .replaced(
                 "var c = lit_sky(d);",
-                "var c = lit_sky(d) + fx_sky_dusk(d);",
+                "var c = lit_sky(d) + fx_sky_dusk(d) + fx_sky_clouds(d);",
             );
         if self.translucency {
             text.push_str(TRANSLUCENCY_WGSL);
             *text = text
                 .replaced("rim: f32,\n}", "rim: f32,\ntranslucency: f32,\n}")
-                .replaced("s.rim = m[7].w;", "s.rim = m[7].w;\ns.translucency = 0.0;")
+                .replaced(
+                    "s.rim = m[7].w;",
+                    "s.rim = m[7].w;\ns.translucency = f32((fx_packed >> 19u) & 31u) / 31.0;",
+                )
                 .replaced(
                     "if ((flags & 512u) != 0u) {\ns.rim = o[3].z;\n}",
                     "if ((flags & 512u) != 0u) {\ns.rim = o[3].z;\n}\nif ((flags & 1024u) != 0u && (o[2].w < 0.0 || m[2].w == o[2].w)) {\ns.translucency = o[6].w;\n}",
@@ -227,52 +280,89 @@ impl Effects {
     }
 
     pub(crate) fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
-        if out.view().is_some() {
-            return;
-        }
-        let mut changed = false;
-        for (owner, value) in changes.of::<Atmosphere>() {
-            match value {
-                Some(atmo) => {
-                    self.held = Some((owner.clone(), *atmo));
-                    changed = true;
+        let view = out.view();
+        if view.is_none() {
+            let mut changed = false;
+            for (owner, value) in changes.of::<Atmosphere>() {
+                match value {
+                    Some(atmo) => {
+                        self.held = Some((owner.clone(), *atmo));
+                        changed = true;
+                    }
+                    None if self.held.as_ref().is_some_and(|(o, _)| o == owner) => {
+                        self.held = None;
+                        changed = true;
+                    }
+                    None => {}
                 }
-                None if self.held.as_ref().is_some_and(|(o, _)| o == owner) => {
-                    self.held = None;
-                    changed = true;
+            }
+            if changed {
+                if let Some(id) = self.atmo {
+                    let atmo = self
+                        .held
+                        .as_ref()
+                        .map_or_else(Atmosphere::default, |(_, a)| *a);
+                    out.update_payload(id, &encode(&atmo));
                 }
-                None => {}
             }
         }
-        if changed {
-            if let Some(id) = self.atmo {
-                let atmo = self
-                    .held
-                    .as_ref()
-                    .map_or_else(Atmosphere::default, |(_, a)| *a);
-                out.update_payload(id, &encode(&atmo));
-            }
-        }
-        for (_, look) in changes.of::<crate::ModelLook>() {
+        for (owner, look) in changes.of::<crate::ModelLook>() {
+            self.deadlines
+                .retain(|(v, o, _)| !(*v == view && o == owner));
             if let Some(end) = look.and_then(|l| l.grow_end()) {
-                self.note_grow_deadline(end);
+                self.deadlines.push((view, owner.clone(), end));
             }
+            self.note_record(
+                view,
+                owner,
+                u32::MAX,
+                look.is_some_and(|l| l.animated_surface()),
+            );
         }
     }
 
-    pub(crate) fn note_grow_deadline(&mut self, end: Tick) {
-        self.deadline = Some(match self.deadline {
-            Some(cur) if cur.0 >= end.0 => cur,
-            _ => end,
-        });
+    pub(crate) fn note_record(
+        &mut self,
+        view: Option<ViewId>,
+        owner: &Owner,
+        part: u32,
+        animated: bool,
+    ) {
+        let pos = self
+            .animated_records
+            .iter()
+            .position(|(v, o, p)| *v == view && o == owner && *p == part);
+        match (animated, pos) {
+            (true, None) => self.animated_records.push((view, owner.clone(), part)),
+            (false, Some(i)) => {
+                self.animated_records.swap_remove(i);
+            }
+            _ => {}
+        }
     }
 
-    pub(crate) fn until(&self) -> Option<Tick> {
-        let wind_active = self.held.as_ref().is_some_and(|(_, a)| a.wind[2] > 0.0);
-        if wind_active {
+    pub(crate) fn forget_view(&mut self, view: ViewId) {
+        self.deadlines.retain(|(v, _, _)| *v != Some(view));
+        self.animated_records.retain(|(v, _, _)| *v != Some(view));
+    }
+
+    pub(crate) fn until(&self, view: ViewId) -> Option<Tick> {
+        let atmo_animated = self
+            .held
+            .as_ref()
+            .is_some_and(|(_, a)| a.wind[2] > 0.0 || (a.clouds[0] > 0.0 && a.clouds[2] > 0.0));
+        let surface_animated = self
+            .animated_records
+            .iter()
+            .any(|(v, _, _)| v.is_none() || *v == Some(view));
+        if atmo_animated || surface_animated {
             Some(Tick(u64::MAX))
         } else {
-            self.deadline
+            self.deadlines
+                .iter()
+                .filter(|(v, _, _)| v.is_none() || *v == Some(view))
+                .map(|(_, _, t)| *t)
+                .max_by_key(|t| t.0)
         }
     }
 }
@@ -286,9 +376,72 @@ fn encode(a: &Atmosphere) -> [u8; 128] {
     slots[11] = a.tick_hz.max(1.0);
     slots[12..15].copy_from_slice(&a.rim_colour);
     slots[15] = a.rim_strength;
+    slots[16..20].copy_from_slice(&a.clouds);
     let mut out = [0u8; 128];
     for (at, float) in slots.iter().enumerate() {
         out[at * 4..at * 4 + 4].copy_from_slice(&float.to_le_bytes());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Material, Solids};
+
+    #[test]
+    fn pack_fx_and_pattern_round_trips_and_preserves_legacy_surface_fx() {
+        // Legacy surface FX without pattern/translucency encodes identically to 0..=3.
+        for (fx, expected) in [
+            (SurfaceEffect::None, 0.0f32),
+            (SurfaceEffect::Rainbow, 1.0),
+            (SurfaceEffect::Gold, 2.0),
+            (SurfaceEffect::Shocked, 3.0),
+        ] {
+            let m = Material::new([0.5; 3]).surface_fx(fx);
+            assert_eq!(
+                crate::producer::encode_mod::pack_fx_and_pattern(&m),
+                expected
+            );
+        }
+
+        // Packed 24-bit integer round-trips losslessly through f32 for every pattern + translucency.
+        for pat in [
+            SurfacePattern::Stone,
+            SurfacePattern::Brick,
+            SurfacePattern::Planks,
+            SurfacePattern::Shingles,
+            SurfacePattern::Stucco,
+            SurfacePattern::Cobble,
+            SurfacePattern::Grass,
+            SurfacePattern::Water,
+        ] {
+            let m = Material::new([0.5; 3])
+                .surface_fx(SurfaceEffect::Gold)
+                .pattern(pat, 1.5, 0.75)
+                .translucency(0.6);
+            let packed = crate::producer::encode_mod::pack_fx_and_pattern(&m);
+            assert_eq!(packed.fract(), 0.0, "packed bits must stay exact in f32");
+            let bits = packed as u32;
+            assert_eq!(bits & 7, SurfaceEffect::Gold as u32);
+            assert_eq!((bits >> 3) & 15, pat as u32);
+            assert_eq!((bits >> 7) & 127, 12); // 1.5 * 8 = 12
+            assert!(((bits >> 14) & 31) >= 22);
+            assert!(((bits >> 19) & 31) >= 18);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "pattern_scale")]
+    fn seeded_zero_pattern_scale_is_refused() {
+        let mut solids = Solids::new();
+        solids.material(Material::new([0.5; 3]).pattern(SurfacePattern::Stone, 0.0, 0.5));
+    }
+
+    #[test]
+    #[should_panic(expected = "translucency")]
+    fn seeded_out_of_range_translucency_is_refused() {
+        let mut solids = Solids::new();
+        solids.material(Material::new([0.5; 3]).translucency(1.5));
+    }
 }

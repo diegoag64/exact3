@@ -107,28 +107,33 @@ impl RegisteredSteps {
 
     fn register(
         &mut self,
+        name: &'static str,
+        depth: bool,
+        drop_single_depth: bool,
         r: &mut Registrar<'_>,
         table: &mut StepPipelines,
-        depth: bool,
     ) -> [PipelineId; 6] {
         let d = self.declaration;
         self.pipelines.clear();
         self.pipelines.reserve_exact(d.steps.len());
         for step in d.steps {
-            self.pipelines.push(variants(r, table, d.vertex, step));
+            self.pipelines
+                .push(variants(r, table, name, depth, d.vertex, step));
         }
-        let single_reads = if depth {
+        let single_reads: [&[&str]; 3] = if depth && !drop_single_depth {
             [
-                &["post.scene", "post.depth"][..],
+                &["post.scene", "post.depth"],
                 &["post.a", "post.depth"],
                 &["post.b", "post.depth"],
             ]
         } else {
-            [&["post.scene"][..], &["post.a"], &["post.b"]]
+            [&["post.scene"], &["post.a"], &["post.b"]]
         };
         variants(
             r,
             table,
+            name,
+            depth,
             d.vertex,
             &EffectStep {
                 fragment: d.single,
@@ -145,6 +150,8 @@ impl RegisteredSteps {
 fn variants(
     r: &mut Registrar<'_>,
     table: &mut StepPipelines,
+    name: &'static str,
+    depth: bool,
     vertex: &'static str,
     step: &EffectStep,
 ) -> [PipelineId; 6] {
@@ -166,13 +173,25 @@ fn variants(
             .fragment(step.fragment)
             .depth_write(false)
             .blend(step.blend);
-        let mut color_slot = 0usize;
+        let mut color_slots = COLOR_BINDINGS.into_iter();
+        let mut has_depth = false;
         for &texture in reads {
             if texture == "post.depth" {
+                assert!(
+                    depth,
+                    "effect `{name}` reads post.depth without DEPTH = true"
+                );
+                assert!(
+                    !has_depth,
+                    "effect `{name}` binds post.depth more than once in one step"
+                );
+                has_depth = true;
                 p = p.samples(1, texture, Sampled::Depth);
             } else {
-                p = p.samples(COLOR_BINDINGS[color_slot], texture, Sampled::Color);
-                color_slot += 1;
+                let binding = color_slots
+                    .next()
+                    .expect("an effect step reads at most four colour textures");
+                p = p.samples(binding, texture, Sampled::Color);
             }
         }
         if scratch || n % 2 == 1 {
@@ -196,6 +215,7 @@ fn variants(
 pub(super) fn register(
     entries: &mut [Entry],
     #[cfg(not(exact_baked_shaders))] source: &mut String,
+    drop_single_depth: bool,
     r: &mut Registrar<'_>,
     table: &mut StepPipelines,
 ) {
@@ -203,13 +223,14 @@ pub(super) fn register(
         if let Some(steps) = &mut entry.steps {
             #[cfg(not(exact_baked_shaders))]
             source.push_str(entry.snippet.source());
-            entry.pipelines = Some(steps.register(r, table, entry.depth));
+            entry.pipelines =
+                Some(steps.register(entry.name, entry.depth, drop_single_depth, r, table));
         }
     }
 }
 
 pub(super) fn expand(state: &ViewState, entries: &[Entry], passes: &mut Vec<ScheduledPass>) {
-    let (_, size, _, _) = state.scheduled.unwrap();
+    let (_, size, _, _, _) = state.scheduled.unwrap();
     let old = std::mem::take(passes);
     passes.reserve(old.len());
     for pass in old {

@@ -142,6 +142,8 @@ pub(crate) struct Seat {
     /// The tick the view was last read at.
     pub tick: Option<Tick>,
     pub pixels: [u32; 2],
+    pub scale: f32,
+    pub safe_area: exact_game_core::Insets,
     pub has_pixel: bool,
     /// The view's camera at the tick it was read at, and at the tick before.
     pub camera: Option<Camera>,
@@ -569,6 +571,10 @@ impl Renderer {
             self.deadlines.push((self.slots.len(), deadline));
         }
         let mut store = Store::new(registered.payload);
+        if let Some(hooks) = registered.clipping {
+            store.clip_hooks = Some(hooks);
+            store.clips = Some(Box::default());
+        }
         if let Some(initial) = registered.initial.take() {
             if let Some(payloads) = initial.payloads {
                 self.counters.bytes_uploaded +=

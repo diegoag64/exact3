@@ -460,6 +460,11 @@ impl View {
         [pixels(self.size.width), pixels(self.size.height)]
     }
 
+    /// Pixels a point.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
     pub fn with_safe_area(mut self, safe_area: Insets) -> View {
         self.set_safe_area(safe_area);
         self

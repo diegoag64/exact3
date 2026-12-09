@@ -8,7 +8,7 @@ use crate::Refused;
 pub const CLASSES: [u32; 3] = [256, 512, 1024];
 
 /// Pixel or block encoding carried in a model picture's mip chain.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Encoding {
     /// Uncompressed 8-bit RGBA (`4` bytes per texel).
@@ -23,6 +23,10 @@ pub enum Encoding {
 }
 
 impl Encoding {
+    /// Deterministic per-pool selection order (LLP 1232.006 D2): highest-density
+    /// hardware format supported by the target first, falling back to `Rgba8`.
+    pub const PRIORITY: [Self; 4] = [Self::Astc4x4, Self::Astc8x8, Self::Bc7, Self::Rgba8];
+
     pub const fn from_byte(b: u8) -> Option<Self> {
         match b {
             0 => Some(Self::Rgba8),
@@ -31,6 +35,10 @@ impl Encoding {
             3 => Some(Self::Bc7),
             _ => None,
         }
+    }
+
+    pub const fn bit(self) -> u8 {
+        1u8 << (self as u8)
     }
 
     pub const fn block_size(self) -> u32 {
@@ -61,6 +69,45 @@ impl Encoding {
             side >>= 1;
         }
         total
+    }
+}
+
+/// Compact bitmask of supported model-picture [`Encoding`] formats (`P9`: keeps
+/// `exact-game-asset` free of any GPU-device dependency).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct EncodingSet(u8);
+
+impl EncodingSet {
+    pub const EMPTY: Self = Self(0);
+    pub const RGBA8: Self = Self(Encoding::Rgba8.bit());
+    pub const ASTC_4X4: Self = Self(Encoding::Astc4x4.bit());
+    pub const ASTC_8X8: Self = Self(Encoding::Astc8x8.bit());
+    pub const BC7: Self = Self(Encoding::Bc7.bit());
+    pub const ALL: Self = Self(
+        Encoding::Rgba8.bit()
+            | Encoding::Astc4x4.bit()
+            | Encoding::Astc8x8.bit()
+            | Encoding::Bc7.bit(),
+    );
+
+    pub const fn of(encoding: Encoding) -> Self {
+        Self(encoding.bit())
+    }
+
+    pub const fn with(self, encoding: Encoding) -> Self {
+        Self(self.0 | encoding.bit())
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn contains(self, encoding: Encoding) -> bool {
+        (self.0 & encoding.bit()) != 0
+    }
+
+    pub const fn bits(self) -> u8 {
+        self.0
     }
 }
 

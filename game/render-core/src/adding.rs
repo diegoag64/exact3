@@ -51,4 +51,10 @@ impl<'a> Adding<'a> {
     pub fn add<P: Producer>(&mut self, producer: P) {
         self.0.add(producer);
     }
+
+    /// The GPU capabilities granted to this renderer (`Renderer::capabilities`).
+    #[inline]
+    pub fn capabilities(&self) -> exact_gpu_device::Capabilities {
+        self.0.capabilities()
+    }
 }

@@ -147,10 +147,11 @@ fn forgetting_a_view_leaves_no_zombie_view_state() {
             pixels: [u32; 2],
             reversed: bool,
             skipped: bool,
+            has_hud: bool,
         ) -> Option<Vec<ScheduledPass>> {
             self.0
                 .borrow_mut()
-                .schedule(view, pixels, reversed, skipped)
+                .schedule(view, pixels, reversed, skipped, has_hud)
         }
         fn view_moving(&self, view: ViewId) -> bool {
             self.0.borrow().view_moving(view)

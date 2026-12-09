@@ -135,3 +135,74 @@ fn a_stage_pair_is_refused_where_its_interface_or_a_limit_disagrees() {
     };
     assert!(wide.pair(None, limits, 0).unwrap_err().contains("exceeds"));
 }
+
+#[test]
+fn f16_spirv_capabilities_are_admitted_and_detected() {
+    assert!(!base().requires_shader_f16());
+    for cap in F16_CAPABILITIES {
+        let mut a = base();
+        a.modules[0].extend([2 << 16 | 17, cap]);
+        a.manifest_sha256 = a.digest();
+        a.verify().expect("f16 capability admitted");
+        assert!(a.requires_shader_f16(), "cap {cap} must be detected");
+    }
+}
+
+#[test]
+fn compute_spirv_glcompute_and_empty_layouts_are_verified() {
+    // OpCapability Shader; OpEntryPoint GLCompute %1 "cs"; OpExecutionMode %1 LocalSize 8 4 2.
+    let compute_words = vec![
+        MAGIC,
+        VERSION,
+        0,
+        2,
+        0,
+        2 << 16 | 17,
+        1,
+        4 << 16 | 15,
+        5,
+        1,
+        0x7363,
+        6 << 16 | 16,
+        1,
+        17,
+        8,
+        4,
+        2,
+    ];
+    let compute = BakedVulkanShader {
+        reflection: ShaderReflection {
+            key: ShaderKey([1; 32]),
+            entries: vec![exact_gpu_device::ShaderEntryReflection {
+                name: "cs".into(),
+                stage: Stages::Compute,
+                vertex_inputs: vec![],
+                bindings: vec![],
+            }],
+        },
+        vertex_layouts: vec![],
+        modules: vec![compute_words.clone()],
+        manifest_sha256: [0; 32],
+        interfaces: vec![StageInterface::default()],
+    };
+    sealed(compute).expect("compute-only module admits empty vertex_layouts");
+    assert_eq!(spirv_compute_local_size(&compute_words).unwrap(), [8, 4, 2]);
+
+    // Non-compute module with empty vertex_layouts is still refused.
+    let mut render_empty = base();
+    render_empty.vertex_layouts.clear();
+    assert!(
+        sealed(render_empty)
+            .unwrap_err()
+            .contains("unordered or empty")
+    );
+
+    // Zero LocalSize axis is refused by spirv_compute_local_size.
+    let mut bad_local = compute_words;
+    bad_local[15] = 0;
+    assert!(
+        spirv_compute_local_size(&bad_local)
+            .unwrap_err()
+            .contains("LocalSize")
+    );
+}

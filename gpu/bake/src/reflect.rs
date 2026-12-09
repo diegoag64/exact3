@@ -4,11 +4,11 @@ use exact_gpu_device::{
 };
 use naga::{
     AddressSpace, Binding, ImageClass, ImageDimension, Module, ScalarKind, ShaderStage,
-    StorageAccess, TypeInner,
+    StorageAccess, StorageFormat, TypeInner,
     proc::Layouter,
     valid::{Capabilities, ModuleInfo, ValidationFlags, Validator},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const TRANSLATOR: &str = exact_gpu_manifest::SHADER_TRANSLATOR;
 
@@ -16,6 +16,7 @@ pub(crate) struct Shader {
     pub module: Module,
     pub info: ModuleInfo,
     pub reflection: ShaderReflection,
+    pub workgroup_sizes: Vec<[u32; 3]>,
 }
 
 impl Shader {
@@ -33,27 +34,43 @@ impl Shader {
         let mut layout = Layouter::default();
         layout.update(module.to_ctx()).map_err(|e| e.to_string())?;
         let mut entries = Vec::new();
+        let mut workgroup_sizes = Vec::new();
         for (i, ep) in module.entry_points.iter().enumerate() {
-            let stage = match ep.stage {
-                ShaderStage::Vertex => Stages::Vertex,
-                ShaderStage::Fragment => Stages::Fragment,
+            let (stage, workgroup_size) = match ep.stage {
+                ShaderStage::Vertex => (Stages::Vertex, [0, 0, 0]),
+                ShaderStage::Fragment => (Stages::Fragment, [0, 0, 0]),
+                ShaderStage::Compute => {
+                    if ep.workgroup_size.contains(&0) {
+                        return Err(format!(
+                            "{}: compute workgroup_size {:?} has a zero component; fix: supply positive x, y, z",
+                            ep.name, ep.workgroup_size
+                        ));
+                    }
+                    (Stages::Compute, ep.workgroup_size)
+                }
                 _ => continue,
             };
             let usage = info.get_entry_point(i);
+            let filtered = filtered_texture_globals(&module, &ep.function);
             let mut bindings = Vec::new();
             for (h, var) in module.global_variables.iter() {
                 let Some(br) = var.binding else { continue };
                 if usage[h].is_empty() {
                     continue;
                 }
-                let (kind, min_binding_size) =
-                    binding_kind(var.space, &module.types[var.ty].inner, layout[var.ty].size)
-                        .ok_or_else(|| {
-                            format!(
-                                "{}: unsupported resource at group {} binding {}: {:?} {:?}; use a manifest binding kind",
-                                ep.name, br.group, br.binding, var.space, module.types[var.ty].inner
-                            )
-                        })?;
+                let (kind, min_binding_size) = binding_kind(
+                    var.space,
+                    &module.types[var.ty].inner,
+                    layout[var.ty].size,
+                    filtered.contains(&h),
+                )
+                .map_err(|reason| match reason {
+                    Some(msg) => format!("{}: group {} binding {}: {msg}", ep.name, br.group, br.binding),
+                    None => format!(
+                        "{}: unsupported resource at group {} binding {}: {:?} {:?}; use a manifest binding kind",
+                        ep.name, br.group, br.binding, var.space, module.types[var.ty].inner
+                    ),
+                })?;
                 bindings.push(ShaderBindingReflection {
                     group: br.group,
                     binding: br.binding,
@@ -87,26 +104,131 @@ impl Shader {
                 bindings,
                 vertex_inputs,
             });
+            workgroup_sizes.push(workgroup_size);
         }
         let key = exact_gpu_manifest::shader_text_key(wgsl);
         Ok(Self {
             module,
             info,
             reflection: ShaderReflection { key, entries },
+            workgroup_sizes,
         })
     }
+}
+
+fn resolve_image_global(
+    func: &naga::Function,
+    expr: naga::Handle<naga::Expression>,
+    arg_globals: &[Option<naga::Handle<naga::GlobalVariable>>],
+) -> Option<naga::Handle<naga::GlobalVariable>> {
+    match func.expressions[expr] {
+        naga::Expression::GlobalVariable(gv) => Some(gv),
+        naga::Expression::FunctionArgument(idx) => arg_globals.get(idx as usize).copied().flatten(),
+        naga::Expression::Load { pointer } => resolve_image_global(func, pointer, arg_globals),
+        _ => None,
+    }
+}
+
+type CallVisitKey = (
+    naga::Handle<naga::Function>,
+    Vec<Option<naga::Handle<naga::GlobalVariable>>>,
+);
+
+fn walk_block_for_calls(
+    module: &Module,
+    func: &naga::Function,
+    block: &naga::Block,
+    arg_globals: &[Option<naga::Handle<naga::GlobalVariable>>],
+    visited: &mut BTreeSet<CallVisitKey>,
+    filtered: &mut BTreeSet<naga::Handle<naga::GlobalVariable>>,
+) {
+    for stmt in block.iter() {
+        match stmt {
+            naga::Statement::Block(b) => {
+                walk_block_for_calls(module, func, b, arg_globals, visited, filtered);
+            }
+            naga::Statement::If { accept, reject, .. } => {
+                walk_block_for_calls(module, func, accept, arg_globals, visited, filtered);
+                walk_block_for_calls(module, func, reject, arg_globals, visited, filtered);
+            }
+            naga::Statement::Switch { cases, .. } => {
+                for case in cases {
+                    walk_block_for_calls(module, func, &case.body, arg_globals, visited, filtered);
+                }
+            }
+            naga::Statement::Loop {
+                body, continuing, ..
+            } => {
+                walk_block_for_calls(module, func, body, arg_globals, visited, filtered);
+                walk_block_for_calls(module, func, continuing, arg_globals, visited, filtered);
+            }
+            naga::Statement::Call {
+                function,
+                arguments,
+                ..
+            } => {
+                let callee_args: Vec<_> = arguments
+                    .iter()
+                    .map(|&arg| resolve_image_global(func, arg, arg_globals))
+                    .collect();
+                if visited.insert((*function, callee_args.clone())) {
+                    walk_function_for_sampling(
+                        module,
+                        &module.functions[*function],
+                        &callee_args,
+                        visited,
+                        filtered,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn walk_function_for_sampling(
+    module: &Module,
+    func: &naga::Function,
+    arg_globals: &[Option<naga::Handle<naga::GlobalVariable>>],
+    visited: &mut BTreeSet<CallVisitKey>,
+    filtered: &mut BTreeSet<naga::Handle<naga::GlobalVariable>>,
+) {
+    for (_, expr) in func.expressions.iter() {
+        if let naga::Expression::ImageSample { image, .. } = expr
+            && let Some(gv) = resolve_image_global(func, *image, arg_globals)
+        {
+            filtered.insert(gv);
+        }
+    }
+    walk_block_for_calls(module, func, &func.body, arg_globals, visited, filtered);
+}
+
+fn filtered_texture_globals(
+    module: &Module,
+    entry: &naga::Function,
+) -> BTreeSet<naga::Handle<naga::GlobalVariable>> {
+    let mut filtered = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    walk_function_for_sampling(module, entry, &[], &mut visited, &mut filtered);
+    filtered
 }
 
 pub(crate) fn binding_kind(
     space: AddressSpace,
     ty: &TypeInner,
     size: u32,
-) -> Option<(BindingKind, u64)> {
+    filtered: bool,
+) -> Result<(BindingKind, u64), Option<&'static str>> {
     use BindingKind::*;
-    Some(match (space, ty) {
+    Ok(match (space, ty) {
         (AddressSpace::Uniform, _) => (Uniform, size.into()),
         (AddressSpace::Storage { access }, _) if access == StorageAccess::LOAD => {
             (StorageRead, size.into())
+        }
+        (AddressSpace::Storage { access }, _)
+            if access == (StorageAccess::LOAD | StorageAccess::STORE) =>
+        {
+            (StorageReadWrite, size.into())
         }
         (
             AddressSpace::Handle,
@@ -119,7 +241,28 @@ pub(crate) fn binding_kind(
                         multi: false,
                     },
             },
-        ) => (if *arrayed { TextureArray } else { Texture }, 0),
+        ) => (
+            if *arrayed {
+                TextureArray
+            } else if filtered {
+                Texture
+            } else {
+                TextureUnfilterable
+            },
+            0,
+        ),
+        (
+            AddressSpace::Handle,
+            TypeInner::Image {
+                dim: ImageDimension::D2,
+                arrayed: false,
+                class:
+                    ImageClass::Sampled {
+                        kind: ScalarKind::Uint,
+                        multi: false,
+                    },
+            },
+        ) => (TextureUint, 0),
         (
             AddressSpace::Handle,
             TypeInner::Image {
@@ -128,6 +271,30 @@ pub(crate) fn binding_kind(
                 class: ImageClass::Depth { multi: false },
             },
         ) => (DepthTexture, 0),
+        (
+            AddressSpace::Handle,
+            TypeInner::Image {
+                dim: ImageDimension::D2,
+                arrayed: false,
+                class: ImageClass::Storage { format, access },
+            },
+        ) => {
+            if access.contains(StorageAccess::LOAD) {
+                return Err(Some(
+                    "read-write storage texture is unsupported; use write-only storage texture",
+                ));
+            }
+            if *access != StorageAccess::STORE {
+                return Err(None);
+            }
+            let kind = match format {
+                StorageFormat::Rgba16Float => StorageTextureWriteRgba16Float,
+                StorageFormat::R32Float => StorageTextureWriteR32Float,
+                StorageFormat::Rgba8Unorm => StorageTextureWriteRgba8Unorm,
+                _ => return Err(None),
+            };
+            (kind, 0)
+        }
         (AddressSpace::Handle, TypeInner::Sampler { comparison }) => (
             if *comparison {
                 ComparisonSampler
@@ -136,7 +303,7 @@ pub(crate) fn binding_kind(
             },
             0,
         ),
-        _ => return None,
+        _ => return Err(None),
     })
 }
 

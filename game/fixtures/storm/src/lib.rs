@@ -76,6 +76,7 @@ pub fn scene_lighting() -> SceneLighting {
             tick_hz: 60.0,
             rim_colour: [14_000.0, 10_000.0, 5_000.0],
             rim_strength: 0.0,
+            clouds: Default::default(),
         },
         cloud_shadow: CloudShadow {
             origin_xz: [-1.0, -12.0],

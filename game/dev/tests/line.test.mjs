@@ -315,7 +315,7 @@ describe('the launcher and the engine command', () => {
     const { engine, game } = fresh();
     const guide = launch(game, 'guide');
     assert.deepEqual([guide.code, guide.err, guide.out], [0, '', read(engine, 'game/GUIDE.md')]);
-    assert.deepEqual(launch(game, 'play'), { code: 2, out: '', err: 'refused: game has no command "play"; fix: usage: game new <dir> [--starter <kind>] [--member] | game [--dir <game>] test [filter] | prove | ship | dev | guide | engine --at <path> | engine <commit>\n' });
+    assert.deepEqual(launch(game, 'play'), { code: 2, out: '', err: 'refused: game has no command "play"; fix: usage: game new <dir> [--starter <kind>] [--member] | game [--dir <game>] test [filter] | prove | inspect | ship | dev | guide | engine --at <path> | engine <commit>\n' });
     const dev = launch(game, 'dev', '--unknown-flag');
     assert.equal(dev.code, 2);
     assert.match(dev.err, /^refused: game dev has no option "--unknown-flag"; fix: game dev \[--window\] \[--port N\] \[--once\]\n$/);

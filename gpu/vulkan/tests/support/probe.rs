@@ -529,7 +529,7 @@ fn probe_pipelines_on_this_executor() {
                 n if n == entries => files,
                 n => panic!("{n} SPIR-V files for {entries} entries"),
             };
-            let modules = shader
+            let modules: Vec<_> = shader
                 .modules
                 .iter()
                 .map(|words| {
@@ -538,8 +538,16 @@ fn probe_pipelines_on_this_executor() {
                 })
                 .collect();
             let key = shader.reflection.key;
+            let local_sizes = vec![None; modules.len()];
             let artifact = shader;
-            d.shaders.insert(key, Rc::new(Shader { artifact, modules }));
+            d.shaders.insert(
+                key,
+                Rc::new(Shader {
+                    artifact,
+                    modules,
+                    local_sizes,
+                }),
+            );
             eprintln!("{}: modules made from {list}", probe.name);
         } else {
             d.register(vec![shader]).unwrap();

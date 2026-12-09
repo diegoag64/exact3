@@ -68,7 +68,7 @@ export function gameWorker(source, options = {}) {
     return 0;
   }); } });
   const device = {
-    generation: () => { if (freed) throw Error('released device'); return generation; }, lost: () => loss.promise,
+    generation: () => { if (freed) throw Error('released device'); return generation; }, capabilities: () => 0, lost: () => loss.promise,
     hold() {}, attach: async () => { if (options.earlyLoss) { options.earlyLoss = false; dead = true; loss.resolve(); } }, resize: async () => {},
     submit_bytes() { submits++; uploads++; uploaded = true; if (delayed) waiting = begin('upload'); },
     free() { raw.destroy(); }, pending: () => !!waiting || dead,
@@ -98,6 +98,7 @@ export function gameWorker(source, options = {}) {
     decodeReport: bytes => JSON.parse(new TextDecoder().decode(bytes)), encode: () => new Uint8Array(), input: {}, argumentsShape: {}, seed: 1n, tickRate: 60, OMITTED_PUBLICATIONS: [],
     crypto: { subtle: { digest: async () => new ArrayBuffer(32) } },
     encodeWire() {}, decodeRefusal: () => 'E0112: invalid phase; fix: use 0 through 1', decodeReplies: bytes => bytes, recordedFrame: bytes => bytes,
+    gpuTimestamps: false, webGpuDeviceDescriptor: () => undefined,
     bindEncoder: (raw, module, encoderOptions) => (factory = encoderOptions.request, { wasm, pointer: 1, device, draw(id, view, phase) {
       access('frame'); if ((options.losses && submits < options.losses) || options.failDraw?.()) { submits++; dead = true; loss.resolve(); }
       if (dead) { lostDraws++; throw Error('device lost; fix: recover'); }

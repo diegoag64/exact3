@@ -86,7 +86,12 @@ struct GraphicsQueue<M: Mode> {
     passes: (),
     belt: (),
     present_drawer: Option<()>,
+    timestamps: Option<Timestamps>,
     launch: Launch,
+}
+struct Timestamps;
+impl Timestamps {
+    fn clear(&mut self) {}
 }
 /// The model keeps no compile thread and warms none.
 struct Launch;
@@ -121,6 +126,7 @@ impl<M: Mode> GraphicsQueue<M> {
             passes: (),
             belt: (),
             present_drawer: None,
+            timestamps: None,
             launch: Launch,
         }
     }

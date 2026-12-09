@@ -21,11 +21,15 @@ mod aerial;
 mod agx;
 mod ao;
 mod bloom;
+mod contact_shadows;
+mod presets;
 mod steps;
 pub use aerial::{aerial_list, AerialPerspective};
 pub use agx::{agx_list, AgX};
 pub use ao::{ao_list, AmbientOcclusion};
 pub use bloom::{bloom_list, Bloom};
+pub use contact_shadows::{contact_shadows_list, ContactShadows};
+pub use presets::LookPreset;
 pub use steps::{EffectStep, EffectSteps};
 
 const SLOTS: usize = 8;
@@ -56,6 +60,8 @@ pub enum PostSeed {
     PayloadCopied,
     /// Active TIME effects omit their frame-liveness deadline.
     TimeDeadlineDropped,
+    /// Synthesized `single` fallback drops its depth binding on depth-reading step effects.
+    SingleFallbackDropsDepth,
 }
 
 /// The values an effect function reads. Calls append fields in the record's
@@ -76,6 +82,10 @@ impl Parameters {
 
     pub fn f32(&mut self, value: f32) {
         self.push([value, 0.0, 0.0, 0.0]);
+    }
+
+    pub fn vec3(&mut self, value: [f32; 3]) {
+        self.push([value[0], value[1], value[2], 0.0]);
     }
 
     pub fn colour(&mut self, value: [u8; 4]) {
@@ -609,7 +619,7 @@ struct ViewState {
     retiring: bool,
     tick: Tick,
     active: Vec<Active>,
-    scheduled: Option<(usize, [u32; 2], bool, bool)>,
+    scheduled: Option<(usize, [u32; 2], bool, bool, bool)>,
 }
 
 type BoxPost = fn(Post) -> Box<dyn Producer>;
@@ -913,6 +923,10 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
 }
 "#,
         );
+        #[cfg(not(exact_baked_shaders))]
+        if MULTI {
+            source.push_str("@group(2) @binding(2) var post_extra_0: texture_2d<f32>;\n");
+        }
         let seed = self.seeded_with(PostSeed::Unscoped);
         let copied = self.seeded_with(PostSeed::PayloadCopied);
         // The shader's selection: whether it is lit and which seeds it holds, then
@@ -944,11 +958,13 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
             );
         }
         if MULTI {
+            let drop_single_depth = self.seeded_with(PostSeed::SingleFallbackDropsDepth);
             let pipelines = self.multi.as_mut().unwrap();
             steps::register(
                 &mut self.entries,
                 #[cfg(not(exact_baked_shaders))]
                 &mut source,
+                drop_single_depth,
                 r,
                 pipelines,
             );
@@ -967,11 +983,12 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
         pixels: [u32; 2],
         reversed: bool,
         skipped: bool,
+        has_hud: bool,
     ) -> Option<Vec<ScheduledPass>> {
         let narrow = self.seeded_with(PostSeed::NarrowTargets);
         let producer_depth = self.seeded_with(PostSeed::ProducerChoosesDepth);
         let state = self.views.get_mut(view.0)?;
-        let next = (state.active.len(), pixels, reversed, skipped);
+        let next = (state.active.len(), pixels, reversed, skipped, has_hud);
         if state.scheduled == Some(next) {
             return None;
         }
@@ -986,6 +1003,7 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
                 narrow,
                 false,
                 true,
+                has_hud,
             ),
         };
         if MULTI {
@@ -1070,9 +1088,10 @@ impl<const MULTI: bool, const LIT: bool> Producer for RegisteredPost<MULTI, LIT>
         pixels: [u32; 2],
         reversed: bool,
         skipped: bool,
+        has_hud: bool,
     ) -> Option<Vec<ScheduledPass>> {
         self.0
-            .schedule_with::<MULTI, LIT>(view, pixels, reversed, skipped)
+            .schedule_with::<MULTI, LIT>(view, pixels, reversed, skipped, has_hud)
     }
     fn draw(&self, role: Role, pass: &mut Pass<'_>) {
         self.0.draw_with::<MULTI, LIT>(role, pass);
@@ -1104,11 +1123,12 @@ impl Producer for Post {
         pixels: [u32; 2],
         reversed: bool,
         skipped: bool,
+        has_hud: bool,
     ) -> Option<Vec<ScheduledPass>> {
         if self.multi.is_some() {
-            self.schedule_with::<true, true>(view, pixels, reversed, skipped)
+            self.schedule_with::<true, true>(view, pixels, reversed, skipped, has_hud)
         } else {
-            self.schedule_with::<false, true>(view, pixels, reversed, skipped)
+            self.schedule_with::<false, true>(view, pixels, reversed, skipped, has_hud)
         }
     }
     fn draw(&self, role: Role, pass: &mut Pass<'_>) {
@@ -1150,6 +1170,15 @@ impl Producer for Post {
     }
 }
 
+fn hud_pass() -> ScheduledPass {
+    ScheduledPass::color()
+        .named("post.hud")
+        .screen()
+        .color_only()
+        .clear(None, false)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn post_schedule<const LIT: bool>(
     count: u32,
     pixels: [u32; 2],
@@ -1158,6 +1187,7 @@ fn post_schedule<const LIT: bool>(
     narrow: bool,
     linear: bool,
     depth: bool,
+    has_hud: bool,
 ) -> Vec<ScheduledPass> {
     const READS: [&[&str]; 3] = [
         &["post.scene", "post.depth"],
@@ -1165,9 +1195,13 @@ fn post_schedule<const LIT: bool>(
         &["post.b", "post.depth"],
     ];
     if count == 0 || skipped {
-        return Vec::new();
+        return if has_hud {
+            vec![ScheduledPass::color(), hud_pass()]
+        } else {
+            Vec::new()
+        };
     }
-    let mut passes = Vec::with_capacity(count as usize + 2);
+    let mut passes = Vec::with_capacity(count as usize + 3 + usize::from(has_hud));
     if !LIT || depth {
         passes.push(
             ScheduledPass::depth_only()
@@ -1214,6 +1248,9 @@ fn post_schedule<const LIT: bool>(
                 .clear(None, false)
                 .depth_from(scene),
         );
+    }
+    if has_hud {
+        passes.push(hud_pass());
     }
     passes
 }
@@ -1291,7 +1328,7 @@ const LIT: LitHooks = LitHooks {
         }
     },
     schedule: |state, entries, narrow, producer_depth| {
-        let (_, pixels, reversed, skipped) = state.scheduled.unwrap();
+        let (_, pixels, reversed, skipped, has_hud) = state.scheduled.unwrap();
         post_schedule::<true>(
             state.active.len() as u32,
             pixels,
@@ -1301,6 +1338,7 @@ const LIT: LitHooks = LitHooks {
             state.linear,
             !(state.linear || producer_depth)
                 || state.active.iter().any(|a| entries[a.entry].depth),
+            has_hud,
         )
     },
 };
@@ -1312,7 +1350,11 @@ impl Entry {
 
     fn selection_kind(&self, multi: bool, lit: bool) -> u32 {
         if multi && self.steps.is_some() {
-            3 // Complete module, appended after the namespaced effects.
+            if self.depth {
+                5 // Depth-reading multi-pass module, appended after the namespaced effects.
+            } else {
+                3 // Colour-only multi-pass module, appended after the namespaced effects.
+            }
         } else if lit && !self.has_colour_only_entry() {
             4 // No colour-only fragment for this effect in a lit view.
         } else {

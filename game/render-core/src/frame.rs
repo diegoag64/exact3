@@ -6,12 +6,14 @@ use crate::mirror::Mirror;
 use crate::poses::{Scope, ScopeKey, ViewKey};
 use crate::producer::{CheckedBatch, Pass, Reported, Role, Sampled, Seen};
 use crate::renderer::{RenderFault, Renderer, Seat};
+use crate::schedule::validate_tile_rect;
+pub use crate::schedule::{PassCamera, PassTarget, ScheduledPass, SCHEDULE};
 use crate::view::ViewMath;
 use exact_game_core::{Camera, Sim, Tick, View, ViewId};
 use exact_gpu_device::{
     Binding, BindingResource, Buffer, ByteRange, ColorAttachment, ColorLoad, Command,
-    DepthAttachment, DepthLoad, Format, Frame, Handle, Kind, PassDesc, PresentTarget, SampleCount,
-    Scalar, Store as Keep, Texture,
+    DepthAttachment, DepthLoad, Format, Frame, Handle, Kind, PassDesc, PresentTarget, Rect,
+    SampleCount, Scalar, Store as Keep, Texture, Viewport,
 };
 
 /// A frame being written.
@@ -92,236 +94,6 @@ impl Gpu {
         }
     }
 }
-
-/// The camera a pass is drawn from.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub enum PassCamera {
-    /// The view's, between its last two ticks at the frame's phase.
-    View,
-    /// A matrix the schedule gives: world to clip space, column by column, with
-    /// depth reversed ([`ViewMath::matrix`] of a camera is one).
-    Matrix([f32; 16]),
-}
-
-impl PassCamera {
-    pub(crate) fn resolve<'a>(&'a self, view: &'a [f32; 16]) -> &'a [f32; 16] {
-        match self {
-            Self::View => view,
-            Self::Matrix(matrix) => matrix,
-        }
-    }
-}
-
-/// What a pass draws into.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum PassTarget {
-    /// The view's target, and the depth texture of its size.
-    View,
-    /// A depth texture the schedule names, of a size in pixels. The renderer
-    /// makes it; a later pass may read it.
-    Depth(&'static str, [u32; 2]),
-    /// A colour texture the schedule names, in the renderer's encoded target
-    /// format and a size in pixels, with its own depth texture. A later pass
-    /// may read the colour.
-    Color(&'static str, [u32; 2]),
-    /// A colour texture of [`crate::LINEAR_FORMAT`], otherwise as `Color`: it
-    /// carries linear light from one pass to the next, drawn by pipelines made
-    /// with [`crate::Pipeline::linear`].
-    Linear(&'static str, [u32; 2]),
-}
-
-impl PassTarget {
-    pub(crate) fn extent(self, pixels: [u32; 2]) -> [u32; 2] {
-        match self {
-            Self::View => pixels,
-            Self::Depth(_, size) | Self::Color(_, size) | Self::Linear(_, size) => size,
-        }
-    }
-
-    pub(crate) fn color_format(self, encoded: Format) -> Format {
-        match self {
-            Self::Linear(..) => crate::LINEAR_FORMAT,
-            _ => encoded,
-        }
-    }
-}
-
-/// The ordinary tag is one. Higher tags select registered pipelines, leaving the
-/// effect ordinal intact, including the automatic effect at the end of a chain.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[repr(C)]
-pub(crate) struct PostDraw {
-    pipeline: std::num::NonZeroU32,
-    ordinal: u32,
-}
-
-/// One pass of a schedule. It is made by [`ScheduledPass::color`] or
-/// [`ScheduledPass::depth_only`] and their methods, so it can gain a field:
-///
-/// ```compile_fail,E0639
-/// use exact_game_render_core::*;
-///
-/// let pass = ScheduledPass { clear_depth: false, ..ScheduledPass::color() };
-/// ```
-///
-/// ```no_run
-/// use exact_game_render_core::*;
-///
-/// let pass = ScheduledPass::color().clear(None, false).reads(&["shade"]);
-/// assert_eq!((pass.name, pass.clear_depth, pass.reads), ("color", false, &["shade"][..]));
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct ScheduledPass {
-    /// What producers know the pass by: one that named its passes
-    /// ([`crate::Registrar::passes`]) is drawn in those of the names it gave.
-    pub name: &'static str,
-    pub role: Role,
-    pub camera: PassCamera,
-    pub target: PassTarget,
-    /// The colour the pass clears its target to before it draws; `None` keeps
-    /// what is there.
-    pub clear_color: Option<[f32; 4]>,
-    /// Whether the pass clears depth before it draws, or keeps what the pass
-    /// before it into the same target wrote. Depth does not outlive a frame: the
-    /// first pass of a frame into a target draws over a cleared depth either way.
-    /// The clear depth is fixed at zero. Scheduled passes have no stencil attachment.
-    pub clear_depth: bool,
-    pub(crate) color_only: bool,
-    /// The textures of earlier passes it samples, by name: at most
-    /// [`crate::MAX_READS`]. Its uniforms carry the matrix each was drawn through,
-    /// in this order.
-    pub reads: &'static [&'static str],
-    pub(crate) post: Option<PostDraw>,
-    /// An earlier target whose depth this pass loads and preserves.
-    pub depth_from: Option<PassTarget>,
-    /// Draws encoded producers after the chain, excluding producers whose
-    /// linear variant already drew the scene.
-    pub encoded_only: bool,
-}
-
-impl ScheduledPass {
-    /// A colour pass named `color`, from the view's camera into the view's
-    /// target, over black and a cleared depth buffer.
-    pub const fn color() -> ScheduledPass {
-        ScheduledPass {
-            name: "color",
-            role: Role::Color,
-            camera: PassCamera::View,
-            target: PassTarget::View,
-            clear_color: Some([0.0, 0.0, 0.0, 1.0]),
-            clear_depth: true,
-            color_only: false,
-            reads: &[],
-            post: None,
-            depth_from: None,
-            encoded_only: false,
-        }
-    }
-
-    /// A pass named `depth` that writes depth alone, from the view's camera into
-    /// the view's depth buffer, cleared.
-    pub const fn depth_only() -> ScheduledPass {
-        ScheduledPass {
-            name: "depth",
-            role: Role::DepthOnly,
-            clear_color: None,
-            ..ScheduledPass::color()
-        }
-    }
-
-    /// Gives the pass the name producers register for participation.
-    pub const fn named(mut self, name: &'static str) -> ScheduledPass {
-        self.name = name;
-        self
-    }
-
-    pub const fn camera(mut self, matrix: [f32; 16]) -> ScheduledPass {
-        self.camera = PassCamera::Matrix(matrix);
-        self
-    }
-
-    pub const fn target(mut self, target: PassTarget) -> ScheduledPass {
-        self.target = target;
-        self
-    }
-
-    /// Draws into a named colour target without allocating or binding depth.
-    pub const fn color_only(mut self) -> Self {
-        self.color_only = true;
-        self
-    }
-
-    /// Uses the depth attachment of an earlier target of the same size.
-    pub const fn depth_from(mut self, target: PassTarget) -> Self {
-        self.depth_from = Some(target);
-        self.clear_depth = false;
-        self
-    }
-
-    /// Draws the encoded producers left after the linear scene and its effects.
-    pub const fn encoded_only(mut self) -> Self {
-        self.encoded_only = true;
-        self
-    }
-
-    pub const fn clear(mut self, color: Option<[f32; 4]>, depth: bool) -> ScheduledPass {
-        (self.clear_color, self.clear_depth) = (color, depth);
-        self
-    }
-
-    pub const fn reads(mut self, reads: &'static [&'static str]) -> ScheduledPass {
-        self.reads = reads;
-        self
-    }
-
-    /// Selects the registered pipeline of a step of this effect.
-    pub const fn step(mut self, pipeline: crate::PipelineId) -> Self {
-        let draw = self
-            .post
-            .as_mut()
-            .expect("select an effect before its step");
-        let tag = pipeline
-            .0
-            .checked_add(2)
-            .expect("a step pipeline fits its tag");
-        draw.pipeline = std::num::NonZeroU32::new(tag).unwrap();
-        self
-    }
-
-    /// The effect declaration this pass draws.
-    pub fn effect_ordinal(&self) -> Option<u32> {
-        self.post.map(|draw| draw.ordinal)
-    }
-
-    /// Makes this the full-screen pass for one effect declaration ordinal.
-    #[doc(hidden)]
-    pub const fn effect(mut self, ordinal: u32) -> ScheduledPass {
-        self.post = Some(PostDraw {
-            ordinal,
-            pipeline: std::num::NonZeroU32::MIN,
-        });
-        self
-    }
-}
-
-impl Pass<'_> {
-    /// The pipeline selected by a multi-pass effect's cached schedule.
-    pub fn step(&self) -> Option<crate::PipelineId> {
-        self.pass
-            .post?
-            .pipeline
-            .get()
-            .checked_sub(2)
-            .map(crate::PipelineId)
-    }
-}
-
-/// The schedule [`Renderer::frame`] runs: one colour pass over a cleared, reversed
-/// depth buffer.
-pub const SCHEDULE: [ScheduledPass; 1] = [ScheduledPass::color()];
 
 fn depth_ops(
     passes: &[ScheduledPass],
@@ -474,6 +246,7 @@ pub struct Totals {
 /// A view as a frame or a report draws it.
 pub(crate) struct Facts {
     pixels: [u32; 2],
+    scale: f32,
     pixel: Option<crate::producer::PixelView>,
     camera: Camera,
     before: Option<Camera>,
@@ -561,6 +334,7 @@ impl Renderer {
         }
         let facts = Facts {
             pixels: seat.pixels,
+            scale: seat.scale,
             pixel: self
                 .pixel
                 .as_ref()
@@ -582,6 +356,15 @@ impl Renderer {
         lit: bool,
     ) -> Vec<Vec<Plan>> {
         let passes = if FIXED { &SCHEDULE } else { passes };
+        if let Some(slot) = self
+            .slots
+            .iter()
+            .find(|slot| slot.registered.passes.as_slice() == ["post.hud"])
+        {
+            if !passes.iter().any(|pass| pass.name == "post.hud") {
+                crate::refusal::hud_pass_missing(slot.registered.name);
+            }
+        }
         if !FIXED {
             check_depth(passes, pixels);
         }
@@ -600,6 +383,11 @@ impl Renderer {
             }
             if !FIXED && pass.color_only && pass.role == Role::DepthOnly {
                 crate::refusal::pass_role_target(name, name);
+            }
+            if !FIXED {
+                if let Some(rect) = pass.tile {
+                    validate_tile_rect(name, pass.target.extent(pixels), rect);
+                }
             }
             let own = match pass.target {
                 PassTarget::View => None,
@@ -656,6 +444,10 @@ impl Renderer {
         let mut planned = Vec::new();
         for pass in passes {
             let mut drawing = Vec::new();
+            if !FIXED && pass.clear_only {
+                planned.push(drawing);
+                continue;
+            }
             for (producer, slot) in self.slots.iter().enumerate() {
                 if !slot
                     .registered
@@ -687,6 +479,7 @@ impl Renderer {
                     let wrong_color = pipeline.role == Role::Color
                         && pipeline.linear != matches!(pass.target, PassTarget::Linear(..));
                     let wrong_depth = MULTI
+                        && !(pass.color_only && matches!(pass.target, PassTarget::View))
                         && crate::StepPipelines::get(
                             slot.producer.step_pipelines(),
                             batch.pipeline,
@@ -825,6 +618,10 @@ impl Renderer {
         let (id, (seat, facts)) = (self.id(view), self.seat(sim, view));
         let arena = seat.arena;
         let math = self.view_math(&facts, phase);
+        let screen_matrix = passes
+            .iter()
+            .any(|pass| matches!(pass.camera, PassCamera::Screen))
+            .then(|| crate::schedule::screen_matrix(facts.pixels, facts.scale));
         let mut w = self.writer(arena);
         let reserved = w.bytes.capacity();
         if self.fault(RenderFault::PrepareBeforeCheck) {
@@ -932,20 +729,37 @@ impl Renderer {
         // Each texture a pass of this frame drew, and the matrix it drew through.
         let mut drawn: Vec<(&'static str, [f32; 16])> = Vec::new();
         for (n, pass) in passes.iter().enumerate() {
-            let matrix = if self.fault(RenderFault::PassFromViewCamera) {
+            let screen = screen_matrix.as_ref().unwrap_or(math.matrix());
+            let matrix = if self.fault(RenderFault::PassFromViewCamera)
+                || (matches!(pass.camera, PassCamera::Screen)
+                    && self.fault(RenderFault::HudUsesViewCamera))
+            {
                 *math.matrix()
             } else {
-                *pass.camera.resolve(math.matrix())
+                *pass.camera.resolve(math.matrix(), screen)
             };
             let depth_only = pass.role == Role::DepthOnly;
-            let source = depth_source(n, pass);
-            let depth_ops = depth_ops(
-                passes,
-                n,
-                source,
-                depth_source,
-                self.fault(RenderFault::SharedDepth),
-            );
+            let hud_depth_fault = pass.name == "post.hud" && self.fault(RenderFault::HudTestsDepth);
+            let source = if hud_depth_fault {
+                passes[..n]
+                    .iter()
+                    .rposition(|p| p.name == "post.scene" && !p.color_only)
+                    .map(|i| passes[i].target)
+                    .unwrap_or(PassTarget::View)
+            } else {
+                depth_source(n, pass)
+            };
+            let depth_ops = if hud_depth_fault {
+                Some((DepthLoad::Load, Keep::Store))
+            } else {
+                depth_ops(
+                    passes,
+                    n,
+                    source,
+                    depth_source,
+                    self.fault(RenderFault::SharedDepth) || self.fault(RenderFault::HudTestsDepth),
+                )
+            };
             let mut clear = pass.clear_color;
             if let Some((pixel, grid)) = self.pixel.as_ref().zip(integer_grid) {
                 pixel.adjust_clear(grid, passes, n, &mut clear);
@@ -966,7 +780,11 @@ impl Renderer {
             } else {
                 SampleCount::One
             };
-            let selection = (samples, !FIXED && !MULTI && pass.color_only);
+            let without_depth = !FIXED
+                && pass.color_only
+                && !hud_depth_fault
+                && (!MULTI || matches!(pass.target, PassTarget::View));
+            let selection = (samples, without_depth);
             let alternate = (!FIXED && (configured_samples != SampleCount::One || selection.1))
                 .then(|| crate::producer::variant_index(selection));
             let size = pass.target.extent(facts.pixels);
@@ -1002,6 +820,8 @@ impl Renderer {
             }
             let globals_size = if pass.post.is_some() {
                 facts.pixels
+            } else if matches!(pass.camera, PassCamera::Screen) {
+                size
             } else if let Some(pixel) = self.pixel.as_ref().filter(|_| facts.pixel.is_some()) {
                 // The grid's raster decision, so a depth pass snaps its vertices
                 // as the pass that loads its depth does.
@@ -1147,7 +967,25 @@ impl Renderer {
                 reads,
                 pass: n as u32,
             };
-            if let Some((pixel, grid)) = self.pixel.as_mut().zip(integer_grid) {
+            if let Some([x, y, width, height]) = pass.tile.filter(|_| !FIXED) {
+                w.push(Command::BeginRenderPass(desc));
+                if !self.fault(RenderFault::TileViewportSkipped) {
+                    w.push(Command::SetViewport(Viewport {
+                        x: Scalar::new(x as f32),
+                        y: Scalar::new(y as f32),
+                        width: Scalar::new(width as f32),
+                        height: Scalar::new(height as f32),
+                        min_depth: Scalar::new(0.0),
+                        max_depth: Scalar::new(1.0),
+                    }));
+                    w.push(Command::SetScissor(Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    }));
+                }
+            } else if let Some((pixel, grid)) = self.pixel.as_mut().zip(integer_grid) {
                 pixel.begin_pass(
                     grid,
                     &mut self.gpu,
@@ -1161,7 +999,15 @@ impl Renderer {
             }
             // A blended phase is a scheduled frame's: an ordinary frame draws
             // every batch in its order.
-            if let Some(draw) = self.blended.as_ref().filter(|_| LIT && lit).map(|b| b.0) {
+            let has_clips = planned[n]
+                .iter()
+                .any(|plan| plan.batches.iter().any(|batch| !batch.clips.is_empty()));
+            if let Some(draw) = self
+                .blended
+                .as_ref()
+                .filter(|_| LIT && lit && !has_clips && !matches!(pass.camera, PassCamera::Screen))
+                .map(|b| b.0)
+            {
                 draw(
                     self,
                     &mut w,
@@ -1170,17 +1016,58 @@ impl Renderer {
                     &planned[n],
                 );
             } else {
+                let bounds = pass.tile.unwrap_or([0, 0, size[0], size[1]]);
+                let full = Rect {
+                    x: bounds[0],
+                    y: bounds[1],
+                    width: bounds[2],
+                    height: bounds[3],
+                };
+                let ignore_clip = self.fault(RenderFault::HudIgnoresClip);
                 for plan in &planned[n] {
+                    let store = &self.slots[plan.producer].store;
+                    let clip_hooks = store.clip_hooks;
                     let mut emit = self.gpu.emit(&mut w, id.0, plan.producer, now, alternate);
+                    let mut current_clip = 0u16;
                     for batch in &plan.batches {
-                        emit.batch::<FIXED>(
-                            batch.pipeline,
-                            batch.geometry,
-                            batch.indexed,
-                            batch.range,
-                            &batch.spans,
-                        );
-                        self.counters.draws += batch.spans.len() as u64;
+                        if let Some(hooks) = clip_hooks.filter(|_| !batch.clips.is_empty()) {
+                            let draw = if FIXED {
+                                hooks.draw_fixed
+                            } else {
+                                hooks.draw_dynamic
+                            };
+                            let drawn = draw(
+                                &mut emit,
+                                store,
+                                batch,
+                                bounds,
+                                facts.scale,
+                                &full,
+                                &mut current_clip,
+                                ignore_clip,
+                            );
+                            self.counters.draws += drawn;
+                        } else {
+                            if current_clip != 0 {
+                                if let Some(hooks) = clip_hooks {
+                                    (hooks.reset_scissor)(&mut emit, &full);
+                                }
+                                current_clip = 0;
+                            }
+                            emit.batch::<FIXED>(
+                                batch.pipeline,
+                                batch.geometry,
+                                batch.indexed,
+                                batch.range,
+                                &batch.spans,
+                            );
+                            self.counters.draws += batch.spans.len() as u64;
+                        }
+                    }
+                    if current_clip != 0 {
+                        if let Some(hooks) = clip_hooks {
+                            (hooks.reset_scissor)(&mut emit, &full);
+                        }
                     }
                 }
             }
@@ -1391,7 +1278,12 @@ impl Renderer {
                     rejected: &mut report.rejected,
                     effects: &mut report.effects,
                 };
-                slot.producer.report(&math, &mut reported);
+                let report_math = if slot.registered.passes.as_slice() == ["post.hud"] {
+                    ViewMath::screen(facts.pixels, facts.scale, phase)
+                } else {
+                    math
+                };
+                slot.producer.report(&report_math, &mut reported);
             }
         }
         report

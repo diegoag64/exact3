@@ -1224,20 +1224,15 @@ pub(crate) struct Emit<'a> {
 }
 
 impl Emit<'_> {
-    /// Draws `range` of a geometry (a first element, a count and a base vertex)
-    /// through a pipeline, once for each span of instances. The batch was checked.
-    #[inline(never)]
-    pub fn batch<const FIXED: bool>(
+    pub fn set_scissor(&mut self, rect: &Rect) {
+        self.w.push(Command::SetScissor(rect.clone()));
+    }
+
+    fn bind_batch<const FIXED: bool>(
         &mut self,
         pipeline: u32,
         geometry: u32,
-        indexed: bool,
-        (first, count, base): (u32, u32, i32),
-        spans: &[(u32, u32)],
-    ) {
-        if spans.is_empty() {
-            return;
-        }
+    ) -> [Handle<BindGroup>; 2] {
         let (core, mut own) = self.made.groups.expect("prepared");
         if let Some(extra) = &self.made.extra {
             own = (extra.pick)(extra, self.view);
@@ -1280,41 +1275,114 @@ impl Emit<'_> {
                 Some(geometry)
             },
         );
-        for &(span_start, span_end) in spans {
-            let instances = if span_start > 0 {
-                if let Some(group) = self.zero_base.find(self.producer, span_start, span_end) {
-                    self.w.push(Command::SetBindGroup(0, group));
-                    self.bound_zero = true;
-                    Span {
-                        start: 0,
-                        end: span_end - span_start,
-                    }
-                } else {
-                    Span {
-                        start: span_start,
-                        end: span_end,
-                    }
+        core
+    }
+
+    fn draw_span(
+        &mut self,
+        core: [Handle<BindGroup>; 2],
+        indexed: bool,
+        (first, count, base): (u32, u32, i32),
+        (span_start, span_end): (u32, u32),
+    ) {
+        let instances = if span_start > 0 {
+            if let Some(group) = self.zero_base.find(self.producer, span_start, span_end) {
+                self.w.push(Command::SetBindGroup(0, group));
+                self.bound_zero = true;
+                Span {
+                    start: 0,
+                    end: span_end - span_start,
                 }
             } else {
-                if self.bound_zero {
-                    self.w.push(Command::SetBindGroup(0, core[self.now]));
-                    self.bound_zero = false;
-                }
                 Span {
                     start: span_start,
                     end: span_end,
                 }
-            };
-            let (start, end) = (first, first + count);
-            self.w.commands.push(match indexed {
-                true => Command::DrawIndexed(Span { start, end }, base, instances),
-                false => {
-                    let from = |vertex: u32| (vertex as i64 + base as i64) as u32;
-                    let (start, end) = (from(start), from(end));
-                    Command::Draw(Span { start, end }, instances)
-                }
-            });
+            }
+        } else {
+            if self.bound_zero {
+                self.w.push(Command::SetBindGroup(0, core[self.now]));
+                self.bound_zero = false;
+            }
+            Span {
+                start: span_start,
+                end: span_end,
+            }
+        };
+        let (start, end) = (first, first + count);
+        self.w.commands.push(match indexed {
+            true => Command::DrawIndexed(Span { start, end }, base, instances),
+            false => {
+                let from = |vertex: u32| (vertex as i64 + base as i64) as u32;
+                let (start, end) = (from(start), from(end));
+                Command::Draw(Span { start, end }, instances)
+            }
+        });
+    }
+
+    /// Draws `range` of a geometry (a first element, a count and a base vertex)
+    /// through a pipeline, once for each span of instances. The batch was checked.
+    #[inline(never)]
+    pub fn batch<const FIXED: bool>(
+        &mut self,
+        pipeline: u32,
+        geometry: u32,
+        indexed: bool,
+        range: (u32, u32, i32),
+        spans: &[(u32, u32)],
+    ) {
+        if spans.is_empty() {
+            return;
         }
+        let core = self.bind_batch::<FIXED>(pipeline, geometry);
+        for &span in spans {
+            self.draw_span(core, indexed, range, span);
+        }
+    }
+
+    /// Draws clip-split spans, emitting `SetScissor` on clip transitions and
+    /// skipping spans whose scissor intersection is empty.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub fn batch_clipped<const FIXED: bool>(
+        &mut self,
+        pipeline: u32,
+        geometry: u32,
+        indexed: bool,
+        range: (u32, u32, i32),
+        spans: &[(u32, u32)],
+        clips: &[u16],
+        scissor: impl Fn(u16) -> Option<Rect>,
+        full: &Rect,
+        current_clip: &mut u16,
+        ignore_clip: bool,
+    ) -> u64 {
+        if spans.is_empty() {
+            return 0;
+        }
+        let core = self.bind_batch::<FIXED>(pipeline, geometry);
+        let mut draws = 0u64;
+        for (&span, &clip) in spans.iter().zip(clips) {
+            if !ignore_clip {
+                if clip == 0 {
+                    if *current_clip != 0 {
+                        self.w.push(Command::SetScissor(full.clone()));
+                        *current_clip = 0;
+                    }
+                } else {
+                    let Some(rect) = scissor(clip) else {
+                        continue;
+                    };
+                    if *current_clip != clip {
+                        self.w.push(Command::SetScissor(rect));
+                        *current_clip = clip;
+                    }
+                }
+            }
+            self.draw_span(core, indexed, range, span);
+            draws += 1;
+        }
+        draws
     }
 }
 

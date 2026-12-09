@@ -36,11 +36,25 @@ pub(super) struct Span {
     len: usize,
 }
 
-pub(super) struct Read {
-    pub slice: Span,
-    pub id: ReadbackId,
-    pub size: Size,
-    pub format: Format,
+pub(super) enum Read {
+    Texture {
+        slice: Span,
+        id: ReadbackId,
+        size: Size,
+        format: Format,
+    },
+    Buffer {
+        slice: Span,
+        id: ReadbackId,
+    },
+}
+
+impl Read {
+    fn slice(&self) -> Span {
+        match self {
+            Self::Texture { slice, .. } | Self::Buffer { slice, .. } => *slice,
+        }
+    }
 }
 
 impl Belt {
@@ -48,17 +62,31 @@ impl Belt {
         let replies = transfers
             .reads
             .drain(..)
-            .map(|r| {
-                let bytes = transfers.chunks[r.slice.chunk]
-                    .buffer
-                    .read(r.slice.offset, r.slice.len)
-                    .to_vec();
-                ReplyBody::Readback {
-                    id: r.id,
-                    width: r.size.width,
-                    height: r.size.height,
-                    format: r.format,
-                    bytes,
+            .map(|r| match r {
+                Read::Texture {
+                    slice,
+                    id,
+                    size,
+                    format,
+                } => {
+                    let bytes = transfers.chunks[slice.chunk]
+                        .buffer
+                        .read(slice.offset, slice.len)
+                        .to_vec();
+                    ReplyBody::Readback {
+                        id,
+                        width: size.width,
+                        height: size.height,
+                        format,
+                        bytes,
+                    }
+                }
+                Read::Buffer { slice, id } => {
+                    let bytes = transfers.chunks[slice.chunk]
+                        .buffer
+                        .read(slice.offset, slice.len)
+                        .to_vec();
+                    ReplyBody::BufferReadback { id, bytes }
                 }
             })
             .collect();
@@ -173,7 +201,7 @@ impl Transfers {
 
     /// The chunks that readbacks copy into, once each.
     pub fn read_chunks(&self) -> impl Iterator<Item = &ffi::Buffer> {
-        let mut chunks: Vec<_> = self.reads.iter().map(|r| r.slice.chunk).collect();
+        let mut chunks: Vec<_> = self.reads.iter().map(|r| r.slice().chunk).collect();
         chunks.sort_unstable();
         chunks.dedup();
         chunks.into_iter().map(|c| &self.chunks[c].buffer)

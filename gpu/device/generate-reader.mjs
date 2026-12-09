@@ -51,7 +51,7 @@ const actions={
   DrawIndirect:"s.pass.drawIndirect(@Buffer:buffer,$offset)",
   DrawIndexedIndirect:"s.pass.drawIndexedIndirect(@Buffer:buffer,$offset)",
 };
-const optional={CreateMipTexture:'mipCommands',WriteTextureMip:'mipCommands'};
+const optional={CreateMipTexture:'mipCommands',WriteTextureMip:'mipCommands',CreateComputePipeline:'computeCommands',BeginComputePass:'computeCommands',SetComputePipeline:'computeCommands',SetComputeBindGroup:'computeCommands',DispatchWorkgroups:'computeCommands',DispatchWorkgroupsIndirect:'computeCommands',EndComputePass:'computeCommands',ReadBuffer:'computeCommands',CreateTextureViewMip:'computeCommands'};
 const functions=rows.map(([tag,name,fields])=>{
   let body;
   if(actions[name]) {
@@ -86,8 +86,11 @@ const conversion=await readFile(new URL('../wgpu/src/convert.rs',import.meta.url
 const flags=Object.fromEntries([...types.match(/flags!\(TextureUsage \{([^}]+)\}/)[1].matchAll(/(\w+)=(\d+)/g)].map(([,name,value])=>[name,Number(value)]));
 const usageRows=[...conversion.matchAll(/d::TextureUsage::(\w+),\s*wgpu::TextureUsages::(\w+)/g)].map(([,name,target])=>[flags[name],target]);
 assert.equal(usageRows.length,Object.keys(flags).length,'every texture usage has one conversion');
-const usage=`export function textureUsage(bits,api){let out=0;for(const [bit,name] of ${JSON.stringify(usageRows)})if(bits&bit){if(!api?.[name])throw Error('unsupported TransientAttachments; fix: use a device granting the capability or remove TRANSIENT');out|=api[name];}return out;}\n`;
-const output=`// Generated from Rust wire declarations; run the frames generator.\n${usage}export const mipCommands=typeof EXACT_GPU_MIPS==='undefined'||EXACT_GPU_MIPS;\n${helpers.join('\n')}\n${functions.join('\n')}\nconst commandReaders=[];\n${rows.map(([tag,name])=>`${optional[name] ? `if(${optional[name]})` : ''}commandReaders[${tag}]=${name};`).join('\n')}\nObject.freeze(commandReaders);\nexport function readCommand(tag,r,s){const read=commandReaders[tag];if(!read)r.fail('unknown wire tag');return read(r,s); }\nexport const frameMagic=${JSON.stringify(frameSchema.magic)},frameVersion=${frameSchema.version};\n`;
+const baseUsageRows=usageRows.filter(([bit])=>bit!==32);
+const storageRow=usageRows.find(([bit])=>bit===32);
+assert(storageRow,'StorageBinding usage conversion');
+const usage=`export const mipCommands=typeof EXACT_GPU_MIPS==='undefined'||EXACT_GPU_MIPS;\nexport const computeCommands=typeof EXACT_GPU_COMPUTE==='undefined'||EXACT_GPU_COMPUTE;\nexport function textureUsage(bits,api){let out=0;if(computeCommands&&(bits&32)){if(!api?.${storageRow[1]})throw Error('unsupported StorageBinding; fix: use a device supporting STORAGE_BINDING');out|=api.${storageRow[1]};}if(!computeCommands&&(bits&32))throw Error('unsupported StorageBinding; fix: enable compute commands');for(const [bit,name] of ${JSON.stringify(baseUsageRows)})if(bits&bit){if(!api?.[name])throw Error('unsupported TransientAttachments; fix: use a device granting the capability or remove TRANSIENT');out|=api[name];}return out;}\n`;
+const output=`// Generated from Rust wire declarations; run the frames generator.\n${usage}${helpers.join('\n')}\n${functions.join('\n')}\nconst commandReaders=[];\n${rows.map(([tag,name])=>`${optional[name] ? `if(${optional[name]})` : ''}commandReaders[${tag}]=${name};`).join('\n')}\nObject.freeze(commandReaders);\nexport function readCommand(tag,r,s){const read=commandReaders[tag];if(!read)r.fail('unknown wire tag');return read(r,s); }\nexport const frameMagic=${JSON.stringify(frameSchema.magic)},frameVersion=${frameSchema.version};\n`;
 const path=new URL('../ring/command-reader.mjs',import.meta.url);
 if(process.argv.includes('--check')) {
   const current=await readFile(path,'utf8'),check=value=>assert.equal(value,output,'stale reader; fix: run the frames generator');check(current);

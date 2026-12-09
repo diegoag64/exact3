@@ -347,8 +347,16 @@ impl Renderer {
         });
         let reset = reset || breaks;
         seat.presentation = view.presentation_generation().cloned();
-        let was = (seat.pixels, seat.camera, seat.before);
+        let was = (
+            seat.pixels,
+            seat.scale.to_bits(),
+            seat.safe_area,
+            seat.camera,
+            seat.before,
+        );
         seat.pixels = view.size_pixels();
+        seat.scale = view.scale();
+        seat.safe_area = view.safe_area();
         let moved = self.slots.iter().any(|s| {
             s.moved.binary_search_by_key(&Some(id), |m| m.0).is_ok()
                 || s.store
@@ -390,7 +398,14 @@ impl Renderer {
             (hooks.schedule)(self, id, seat);
         }
         if (self.counters != before && (changed || moved))
-            || was != (seat.pixels, seat.camera, seat.before)
+            || was
+                != (
+                    seat.pixels,
+                    seat.scale.to_bits(),
+                    seat.safe_area,
+                    seat.camera,
+                    seat.before,
+                )
         {
             seat.epoch += 1;
         }

@@ -61,6 +61,14 @@ convert!(binding, BindingKind, DescriptorType,
 convert!(store, Store, AttachmentStoreOp, Store => STORE, Discard => DONT_CARE);
 
 pub(super) fn texture_usage(d: &TextureDesc, presentation: bool) -> vk::ImageUsageFlags {
+    if d.usage.contains(TextureUsage::TRANSIENT) {
+        let attachment = if d.format == Format::Depth32Float {
+            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+        } else {
+            vk::ImageUsageFlags::COLOR_ATTACHMENT
+        };
+        return attachment | vk::ImageUsageFlags::TRANSIENT_ATTACHMENT;
+    }
     let mut flags = vk::ImageUsageFlags::TRANSFER_DST;
     if matches!(d.format, Format::Bgra8Unorm | Format::Rgba8Unorm) && d.samples == SampleCount::One
     {
@@ -73,6 +81,7 @@ pub(super) fn texture_usage(d: &TextureDesc, presentation: bool) -> vk::ImageUsa
     for (ex, vk) in [
         (TextureUsage::COPY_SRC, vk::ImageUsageFlags::TRANSFER_SRC),
         (TextureUsage::TEXTURE_BINDING, vk::ImageUsageFlags::SAMPLED),
+        (TextureUsage::STORAGE_BINDING, vk::ImageUsageFlags::STORAGE),
         (
             TextureUsage::RENDER_ATTACHMENT,
             if d.format == Format::Depth32Float {

@@ -16,6 +16,8 @@ fn every_test_file_is_registered() {
 mod bloom;
 #[path = "cinematic_post.rs"]
 mod cinematic_post;
+#[path = "contact_shadows.rs"]
+mod contact_shadows;
 #[path = "declaration.rs"]
 mod declaration;
 #[path = "linear.rs"]
@@ -28,6 +30,8 @@ mod lit_cost;
 mod lit_cull;
 #[path = "lit_regressions.rs"]
 mod lit_regressions;
+#[path = "multipass_depth.rs"]
+mod multipass_depth;
 #[path = "no_naga_or_wgsl.rs"]
 mod no_naga_or_wgsl;
 #[path = "scratch.rs"]

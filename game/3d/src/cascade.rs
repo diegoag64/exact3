@@ -14,15 +14,10 @@
 //! shadows what is inside.
 
 use crate::producer::{Solids, SolidsFault};
-use crate::Shadows;
+use crate::{ShadowQuality, Shadows};
 use exact_game_core::math::{powf, tan, Vec3};
 use exact_game_core::{Camera, Lens, ViewId};
 use exact_game_render_core::{Filter, Fitted, FrameAt, Pipeline, PipelineId, Registrar, Sampled};
-
-/// How many texels a point read against a cascade may move toward its box's
-/// edge, at most: the filter's margin of two (`lit_sunlit`), the receiver's
-/// move of up to two and a half along its normal, and the snap's half.
-const ROOM: f32 = 5.0;
 
 /// The depth passes' names, of which a producer declares its count.
 /// The sun shadow cascade pass names declared by [`crate::Solids::shadows`].
@@ -135,7 +130,7 @@ type Declare<M> = fn(&Solids<M>, &mut Registrar<'_>, (&Shadows, Filter), &mut Ve
 /// read the cascades and depth pipelines that draw them, by kind; what makes a
 /// colour pipeline read them; its fit, and what drops a view's.
 pub(crate) struct Parts<M: crate::producer::models::Mode> {
-    pub text: fn(&mut String, u32),
+    pub text: fn(&mut String, &Shadows),
     pub declare: Declare<M>,
     pub read: fn(Pipeline, &Shadows) -> Pipeline,
     pub fit: fn(&mut Solids<M>, &FrameAt, &mut Fitted<'_>),
@@ -146,7 +141,9 @@ pub(crate) static PARTS: Parts<()> = Parts {
     text,
     declare: |solids, r, (shadows, filter), pipelines| {
         let names = &NAMES[..shadows.cascades as usize];
-        r.depth_passes(names, [shadows.size; 2]);
+        if solids.local_shadows.is_none() {
+            r.depth_passes(names, [shadows.size; 2]);
+        }
         r.comparison_sampler(1, filter);
         for kind in 0..4 {
             let entry = ["lit_opaque_sun", "lit_cutout_sun"][kind / 2];
@@ -176,7 +173,9 @@ impl<M: crate::producer::models::Moving> Parts<M> {
         text,
         declare: |solids, r, (shadows, filter), pipelines| {
             let names = &NAMES[..shadows.cascades as usize];
-            r.depth_passes(names, [shadows.size; 2]);
+            if solids.local_shadows.is_none() {
+                r.depth_passes(names, [shadows.size; 2]);
+            }
             r.comparison_sampler(1, filter);
             for kind in 0..4 {
                 let entry = ["lit_opaque_sun", "lit_cutout_sun"][kind / 2];
@@ -206,8 +205,9 @@ impl<M: crate::producer::models::Moving> Parts<M> {
 /// The shader text of `n` cascades: each one's depth at its binding of the
 /// input group, the comparison sampler at the producer's group's binding 1,
 /// the text that reads them, and their count.
-fn text(out: &mut String, n: u32) {
+fn text(out: &mut String, shadows: &Shadows) {
     use exact_game_core::data::{decimal, replace};
+    let n = shadows.cascades;
     // A line once for each cascade, its `I` the cascade's one digit (`NAMES` bounds them).
     let each = |out: &mut String, line: &str| {
         (0..n).for_each(|i| out.push_str(&replace(line, "I", &decimal(i.into()))))
@@ -225,7 +225,13 @@ fn text(out: &mut String, n: u32) {
     out.push_str("default: { return 1.0; }\n}\n}\nconst LIT_CASCADES: u32 = ");
     out.push_str(&decimal(n.into()));
     out.push_str("u;\n");
-    out.push_str(crate::text::shader!("shadow.wgsl"));
+    match shadows.quality {
+        ShadowQuality::Standard => out.push_str(crate::text::shader!("shadow.wgsl")),
+        ShadowQuality::High => {
+            out.push_str(crate::shadow_quality::SHADOW_HIGH_CORE_WGSL);
+            out.push_str(crate::text::shader!("shadow_high.wgsl"));
+        }
+    }
 }
 
 /// Each cascade's matrix, world to clip column by column with depth reversed,
@@ -237,7 +243,25 @@ pub(crate) fn fit(
     aspect: f32,
     toward: Vec3,
     shadows: &Shadows,
+    flags: (bool, bool, bool),
+) -> Option<[[f32; 16]; 3]> {
+    fit_with_room(
+        camera,
+        aspect,
+        toward,
+        shadows,
+        flags,
+        crate::shadow_quality::cascade_room(shadows),
+    )
+}
+
+pub(crate) fn fit_with_room(
+    camera: &Camera,
+    aspect: f32,
+    toward: Vec3,
+    shadows: &Shadows,
     (snap, reach, room): (bool, bool, bool),
+    room_texels: f32,
 ) -> Option<[[f32; 16]; 3]> {
     let n = shadows.cascades as usize;
     let far = shadows.distance;
@@ -293,9 +317,9 @@ pub(crate) fn fit(
         let corners = corners.iter().flatten().flatten();
         let centre = corners.clone().fold(Vec3::ZERO, |sum, c| sum + *c) * 0.125;
         let radius = corners.fold(0.0f32, |r, c| r.max((*c - centre).length()));
-        // Half the box's side w holds the radius and ROOM texels of 2w / size.
+        // Half the box's side w holds the radius and `room_texels` texels of 2w / size.
         let pad = match room {
-            true => 1.0 / (1.0 - 2.0 * ROOM / shadows.size as f32),
+            true => 1.0 / (1.0 - 2.0 * room_texels / shadows.size as f32),
             false => 1.005,
         };
         let radius = (radius * pad * 16.0).ceil() / 16.0;

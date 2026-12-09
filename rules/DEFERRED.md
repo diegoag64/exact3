@@ -96,7 +96,7 @@ Without one of the two, a reviewer refuses the change.
   waiver. A package directory that is a schema and a reducer double with no native code is not a
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
-## Recorded beta waivers (2026-12-04, amended 2026-12-07)
+## Recorded beta waivers (2026-12-04, amended 2026-12-08)
 
 - **Minimal release fault capture and offline sidecar symbolication**
   ([LLP 1209.004](../llp/1209.004-fault-capture-symbolication-and-telemetry.rfc.md) D1): one
@@ -124,6 +124,15 @@ Without one of the two, a reviewer refuses the change.
   0 B in UI-only apps, designed ahead of `scene/tables/scene.json` freeze with measured
   `surfaceDestroyed` UI-thread teardown pause while keeping Wave 1 standalone Vulkan game readings
   unblocked).
+- **Cross-executor GPU compute, read-write storage, mip views, `ReadBuffer`, and baked compute shaders**
+  ([LLP 1232.002](../llp/1232.002-cross-executor-compute-storage-mip-views-and-read-buffer.rfc.md)
+  D1–D6; owner waiver 2026-12-08): closes the verified `LLP 1232` G4 compute gap across
+  `gpu/manifest`, `gpu/bake`, `game/bake`, `gpu/metal`, `gpu/vulkan`, `gpu/ring`, and mobile
+  release WGSL scanners with an opt-in baked compute diagnostics/histogram consumer in
+  `game/fixtures/plant-life` (`0 B` when unconfigured, `EXACT_GPU_COMPUTE = false` verified `0 B`
+  delta on non-compute web deliveries, Direct3D 12 compute kept deferred per §Platforms, and
+  unlinked raw-WGSL crates `game/upscale` and `game/clusters` kept frozen until migrated to baked
+  shader keys).
 
 ## Named debt carried past M2
 

@@ -1,9 +1,8 @@
 # GPU runtime
 
-`gpu/` is a standalone workspace. It knows nothing of games, except `census`: a
-test-only crate, depended on by nothing, that reads `game/` sources and runs the game
-workspace's fixtures under that workspace's lock (into `game/target` and a temporary
-directory). It takes no game crate as a dependency and writes nothing else under `game/`.
+`gpu/` is a standalone workspace. It knows nothing of games; the shader census and
+cross-executor frame parity tests live under `game/tools/gpu-census` (a test-only
+package under the game workspace that runs fixtures under that workspace's lock).
 `device` holds plain commands, the codec, validation, the surface lifecycle and the interface a frame thread drives an executor's clock through (`FrameExecutor`, `gpu/device/src/pacing.rs`).
 `wgpu` executes those commands on wgpu; presentation uses attached browser canvases or native offscreen textures.
 The design is LLP 1183 D0 to D2. LLP 1177.010 governs fresh code.

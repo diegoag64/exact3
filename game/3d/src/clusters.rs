@@ -2,7 +2,7 @@
 #[cfg(debug_assertions)]
 use crate::ClusterWork;
 use crate::Lamp;
-use exact_game_core::math::{powf, sqrt, tan, Pose, Vec3};
+use exact_game_core::math::{Pose, Vec3, powf, sqrt, tan};
 use exact_game_core::{Camera, Lens};
 use exact_game_render_core::{FrameAt, FrameData, ORTHOGRAPHIC_DEPTH};
 pub(crate) const CELLS: usize = 16 * 9 * 24;
@@ -327,7 +327,7 @@ impl Grid {
         }
         #[cfg(debug_assertions)]
         let mut overflow = 0;
-        self.touched.sort_unstable();
+        exact_game_core::data::shared_sort_by(&mut self.touched, Ord::cmp);
         let mut scores = [0.0; 256];
         self.upload.clear();
         let mut first = 0;
@@ -354,12 +354,7 @@ impl Grid {
                         local[i as usize].1,
                     );
                 }
-                indices[..len].select_nth_unstable_by(14, |a, b| {
-                    scores[*b as usize]
-                        .total_cmp(&scores[*a as usize])
-                        .then(a.cmp(b))
-                });
-                indices[..15].sort_unstable_by(|a, b| {
+                exact_game_core::data::shared_sort_by(&mut indices[..len], |a, b| {
                     scores[*b as usize]
                         .total_cmp(&scores[*a as usize])
                         .then(a.cmp(b))

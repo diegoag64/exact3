@@ -54,7 +54,7 @@ const headSeed = (html, seed) => {
   if (seed === 'head-pattern') return startEarly(html, undefined, patternPlace);
   if (seed === 'early-before-base' && html.includes('<base href="../">')) return startEarly(html.replace('<base href="../">', '')).replace('<title>', '<base href="../"><title>');
   const head = startEarly(html);
-  const ended = ";addEventListener('pagehide',()=>{s.worker?.terminate();delete s.worker})";
+  const ended = ";const h=()=>{s.worker?.terminate();delete s.worker};s.end=()=>removeEventListener('pagehide',h);addEventListener('pagehide',h)";
   if (seed === 'early-unended') assert(head.includes(ended), 'seed source missing: early-unended');
   return seed === 'early-unended' ? head.replace(ended, '') : head;
 };

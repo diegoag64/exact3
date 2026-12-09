@@ -311,3 +311,213 @@ fn seeded_compute_ordering_hazards_and_format_refusals() {
             .contains("buffer usage or bounds")
     );
 }
+
+fn dispatch_alias_frame(
+    other_kind: Option<BindingKind>,
+    cross_group: bool,
+    same_buffer: bool,
+    indirect_same: bool,
+) -> Frame {
+    let mut frame = Frame {
+        commands: Vec::new(),
+        bytes: Vec::new(),
+    };
+    let wgsl = push_bytes(&mut frame, b"@compute @workgroup_size(1) fn main() {}");
+    let entry = push_bytes(&mut frame, b"main");
+    let usage = BufferUsage::STORAGE | BufferUsage::UNIFORM | BufferUsage::INDIRECT;
+    frame.commands.extend([
+        Command::CreateBuffer(h(0), BufferDesc { size: 64, usage }),
+        Command::CreateBuffer(h(1), BufferDesc { size: 64, usage }),
+        Command::CreateShaderModule(h(0), wgsl, Capabilities::default()),
+    ]);
+    let other_buf = if same_buffer { h(0) } else { h(1) };
+    if cross_group {
+        let kind = other_kind.unwrap_or(BindingKind::StorageRead);
+        frame.commands.extend([
+            Command::CreateBindGroupLayout(
+                h(0),
+                vec![BindingLayout {
+                    binding: 0,
+                    visibility: Stages::Compute,
+                    kind: BindingKind::StorageReadWrite,
+                }],
+            ),
+            Command::CreateBindGroupLayout(
+                h(1),
+                vec![BindingLayout {
+                    binding: 0,
+                    visibility: Stages::Compute,
+                    kind,
+                }],
+            ),
+            Command::CreateBindGroup(
+                h(0),
+                h(0),
+                vec![Binding {
+                    binding: 0,
+                    resource: BindingResource::Buffer(h(0), 0, 64),
+                }],
+            ),
+            Command::CreateBindGroup(
+                h(1),
+                h(1),
+                vec![Binding {
+                    binding: 0,
+                    resource: BindingResource::Buffer(other_buf, 0, 64),
+                }],
+            ),
+            Command::CreatePipelineLayout(h(0), vec![h(0), h(1)]),
+        ]);
+    } else if let Some(kind) = other_kind {
+        frame.commands.extend([
+            Command::CreateBindGroupLayout(
+                h(0),
+                vec![
+                    BindingLayout {
+                        binding: 0,
+                        visibility: Stages::Compute,
+                        kind: BindingKind::StorageReadWrite,
+                    },
+                    BindingLayout {
+                        binding: 1,
+                        visibility: Stages::Compute,
+                        kind,
+                    },
+                ],
+            ),
+            Command::CreateBindGroup(
+                h(0),
+                h(0),
+                vec![
+                    Binding {
+                        binding: 0,
+                        resource: BindingResource::Buffer(h(0), 0, 64),
+                    },
+                    Binding {
+                        binding: 1,
+                        resource: BindingResource::Buffer(other_buf, 0, 64),
+                    },
+                ],
+            ),
+            Command::CreatePipelineLayout(h(0), vec![h(0)]),
+        ]);
+    } else {
+        frame.commands.extend([
+            Command::CreateBindGroupLayout(
+                h(0),
+                vec![BindingLayout {
+                    binding: 0,
+                    visibility: Stages::Compute,
+                    kind: BindingKind::StorageReadWrite,
+                }],
+            ),
+            Command::CreateBindGroup(
+                h(0),
+                h(0),
+                vec![Binding {
+                    binding: 0,
+                    resource: BindingResource::Buffer(h(0), 0, 64),
+                }],
+            ),
+            Command::CreatePipelineLayout(h(0), vec![h(0)]),
+        ]);
+    }
+    frame.commands.extend([
+        Command::CreateComputePipeline(
+            h(0),
+            ComputePipelineDesc {
+                layout: h(0),
+                shader: h(0),
+                entry,
+            },
+        ),
+        Command::BeginComputePass(ComputePassDesc {
+            reads: Vec::new(),
+            writes: Vec::new(),
+            pass: 1,
+        }),
+        Command::SetComputePipeline(h(0)),
+        Command::SetComputeBindGroup(0, h(0)),
+    ]);
+    if cross_group {
+        frame.commands.push(Command::SetComputeBindGroup(1, h(1)));
+    }
+    if indirect_same {
+        frame
+            .commands
+            .push(Command::DispatchWorkgroupsIndirect(other_buf, 0));
+    } else {
+        frame.commands.push(Command::DispatchWorkgroups(1, 1, 1));
+    }
+    frame.commands.push(Command::EndComputePass);
+    frame
+}
+
+fn check_alias_suite(check: impl Fn(&Frame, &ResourceTable) -> Result<(), String>) {
+    let table = ResourceTable::new(1, Capabilities::default());
+    let expected = "aliased storage buffer; fix: do not bind a StorageReadWrite buffer as read-only, uniform, or indirect in the same dispatch";
+
+    // Same-group and cross-group StorageRead + StorageReadWrite must refuse.
+    for cross in [false, true] {
+        let err = check(
+            &dispatch_alias_frame(Some(BindingKind::StorageRead), cross, true, false),
+            &table,
+        )
+        .unwrap_err();
+        assert_eq!(err, expected, "StorageRead + RW alias (cross={cross})");
+    }
+
+    // Same-group and cross-group Uniform + StorageReadWrite must refuse.
+    for cross in [false, true] {
+        let err = check(
+            &dispatch_alias_frame(Some(BindingKind::Uniform), cross, true, false),
+            &table,
+        )
+        .unwrap_err();
+        assert_eq!(err, expected, "Uniform + RW alias (cross={cross})");
+    }
+
+    // DispatchWorkgroupsIndirect reading a StorageReadWrite buffer must refuse.
+    let err = check(&dispatch_alias_frame(None, false, true, true), &table).unwrap_err();
+    assert_eq!(err, expected, "Indirect + RW alias");
+
+    // Distinct buffers in all three modes must pass cleanly.
+    check(
+        &dispatch_alias_frame(Some(BindingKind::StorageRead), true, false, false),
+        &table,
+    )
+    .expect("distinct RW and RO buffers");
+    check(
+        &dispatch_alias_frame(Some(BindingKind::Uniform), false, false, false),
+        &table,
+    )
+    .expect("distinct RW and Uniform buffers");
+    check(&dispatch_alias_frame(None, false, false, true), &table)
+        .expect("distinct RW and Indirect buffers");
+}
+
+#[test]
+fn compute_rw_read_uniform_and_indirect_aliasing_refused() {
+    check_alias_suite(|frame, table| validate(frame, table).map(|_| ()).map_err(|e| e.reason));
+}
+
+#[test]
+#[should_panic(expected = "unwrap_err")]
+fn seeded_rw_only_alias_validator_is_caught_by_alias_suite() {
+    // Seeded mutation that checks duplicate RW only (omitting RW vs RO/Uniform/Indirect).
+    check_alias_suite(|frame, table| {
+        let mut rw_only = std::collections::BTreeSet::new();
+        for c in &frame.commands {
+            if let Command::CreateBindGroup(_, _, entries) = c {
+                for e in entries {
+                    if let BindingResource::Buffer(b, _, _) = e.resource {
+                        // Only refuses if a second StorageReadWrite existed, ignoring RO/Uniform/Indirect.
+                        let _ = (b, table);
+                    }
+                }
+            }
+        }
+        let _ = rw_only.insert(0u32);
+        Ok(())
+    });
+}

@@ -3,7 +3,7 @@
 use crate::world::{Display, Event, Shown, Time, World, VIEW};
 use crate::{Command, Options, Run, Seed};
 use exact_game_core::Tick;
-use exact_game_core::{data, Game, InputEvent, InputKind, Player, PointerPhase as Phase};
+use exact_game_core::{data, Game, InputEvent, InputKind, Owner, Player, PointerPhase as Phase};
 use exact_game_input::PointerButton;
 use exact_game_render_core::LookReport;
 use exact_game_session::{GamepadAxis as Axis, GamepadButton as PadButton, Pad};
@@ -389,8 +389,58 @@ pub(crate) fn run_on_by<G: Game>(
     Ok((world, drawn))
 }
 
-/// The report as JSON: the tick, the hash, each frame's digest, the pixels of
-/// each colour drawn, and each record's rectangle, colour and depth.
+const MAX_REPORT_SEEN: usize = 4096;
+
+fn json_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_f32(v: f32) -> String {
+    if v.is_finite() {
+        format!("{v}")
+    } else {
+        "0.0".to_owned()
+    }
+}
+
+fn format_owner(owner: &Owner) -> String {
+    match owner {
+        Owner::Entity(e) => format!("entity:{}:{}", e.index, e.generation),
+        Owner::Instance { scope, key } => {
+            if key.len() >= 4 {
+                let len = u32::from_le_bytes([key[0], key[1], key[2], key[3]]) as usize;
+                if len == key.len() - 4 {
+                    if let Ok(name) = std::str::from_utf8(&key[4..]) {
+                        return format!("instance:{}:{}:{name}", scope.0, scope.1);
+                    }
+                }
+            }
+            let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+            format!("instance:{}:{}:0x{hex}", scope.0, scope.1)
+        }
+    }
+}
+
+/// The report as JSON: preserves `tick`, `hash`, `pixels`, `frames`, `colours`, and `records`,
+/// and adds `phase`, `view_id`, `total_entries`, `truncated` (capped at 4096 entries), and `seen`.
+///
+/// Each `seen` entry's `on_screen` is CPU-projected `LookReport` screen-bounds overlap with the
+/// view `[0..width, 0..height]` (NOT GPU pixel occlusion), and producers returning `None` from
+/// `Reported::each` are omitted.
 pub fn json(drawn: &Drawn) -> String {
     let mut counts = BTreeMap::new();
     for p in drawn.picture.iter().flat_map(|p| p.chunks_exact(4)) {
@@ -398,18 +448,60 @@ pub fn json(drawn: &Drawn) -> String {
     }
     let join = |items: Vec<String>| items.join(",");
     let frames = drawn.frames.iter().map(|(tick, phase, digest)| {
-        format!("{{\"tick\":{tick},\"phase\":{phase},\"digest\":\"{digest:016x}\"}}")
+        format!(
+            "{{\"tick\":{tick},\"phase\":{},\"digest\":\"{digest:016x}\"}}",
+            json_f32(*phase)
+        )
     });
     let colour = |(rgba, n)| format!("{{\"rgba\":{rgba:?},\"drawn\":{n}}}");
     let colours = counts.iter().map(colour);
     let records = drawn.report.seen.iter().map(|s| {
         let (rect, rgba, depth) = (s.placed.rect, s.placed.tint, s.placed.depth);
-        format!("{{\"rect\":{rect:?},\"rgba\":{rgba:?},\"depth\":{depth}}}")
+        format!(
+            "{{\"rect\":[{},{},{},{}],\"rgba\":{rgba:?},\"depth\":{}}}",
+            json_f32(rect[0]),
+            json_f32(rect[1]),
+            json_f32(rect[2]),
+            json_f32(rect[3]),
+            json_f32(depth)
+        )
     });
     let (tick, hash, pixels) = (drawn.report.tick.0, drawn.hash, drawn.report.pixels);
+    let phase = json_f32(drawn.report.phase);
+    let view_id = VIEW.0;
+    let total_entries = drawn.report.seen.len();
+    let truncated = total_entries > MAX_REPORT_SEEN;
+    let [vw, vh] = [pixels[0] as f32, pixels[1] as f32];
+    let mut parts: BTreeMap<(&str, String), u32> = BTreeMap::new();
+    let seen = drawn.report.seen.iter().take(MAX_REPORT_SEEN).map(|s| {
+        let owner = format_owner(&s.owner);
+        let entry = parts.entry((s.producer, owner.clone())).or_insert(0);
+        let part = *entry;
+        *entry += 1;
+        let [l, t, r, b] = s.placed.rect;
+        let on_screen = l.is_finite()
+            && t.is_finite()
+            && r.is_finite()
+            && b.is_finite()
+            && r > l
+            && b > t
+            && r > 0.0
+            && b > 0.0
+            && l < vw
+            && t < vh;
+        format!(
+            "{{\"producer\":{},\"owner\":{},\"part\":{part},\"screen_bounds\":[{},{},{},{}],\"on_screen\":{on_screen}}}",
+            json_escape(s.producer),
+            json_escape(&owner),
+            json_f32(l),
+            json_f32(t),
+            json_f32(r),
+            json_f32(b),
+        )
+    });
     let head = format!("\"tick\":{tick},\"hash\":\"{hash:016x}\",\"pixels\":{pixels:?}");
     let (frames, colours) = (join(frames.collect()), join(colours.collect()));
-    let records = join(records.collect());
+    let (records, seen) = (join(records.collect()), join(seen.collect()));
     let metrics = drawn.picture.as_deref().map_or_else(String::new, |pic| {
         let m = frame_metrics(pic, pixels[0], pixels[1]);
         format!(
@@ -418,7 +510,7 @@ pub fn json(drawn: &Drawn) -> String {
         )
     });
     format!(
-        "{{{head},\"frames\":[{frames}],\"colours\":[{colours}],\"records\":[{records}]{metrics}}}"
+        "{{{head},\"phase\":{phase},\"view_id\":{view_id},\"total_entries\":{total_entries},\"truncated\":{truncated},\"seen\":[{seen}],\"frames\":[{frames}],\"colours\":[{colours}],\"records\":[{records}]{metrics}}}"
     )
 }
 /// Display-referred RGBA frame luminance and clipping diagnostics computed from
@@ -639,7 +731,16 @@ mod metrics_tests {
 
 #[cfg(test)]
 mod kept_tests {
-    use super::{kept_parts, KEPT};
+    use super::{json, kept_parts, Drawn, KEPT, MAX_REPORT_SEEN};
+    use crate::{Command, Options, Start};
+    use exact_game_core::{
+        data,
+        math::{Pose, Vec2, Vec3},
+        Camera, Game, Identity, Input, Lens, Present, Read, Registration, Settings, ViewTick,
+        World,
+    };
+    use exact_game_render_core::{Place, Renderer};
+    use std::time::Instant;
 
     #[test]
     fn an_envelope_length_that_overflows_is_malformed() {
@@ -648,5 +749,115 @@ mod kept_tests {
         assert!(kept_parts(&bytes)
             .unwrap_err()
             .contains("durable save is cut short"));
+    }
+
+    struct MiniReportGame;
+
+    impl Game for MiniReportGame {
+        type Args = ();
+        fn registration() -> Registration {
+            Registration::new()
+                .list(exact_game_2d::list())
+                .list(exact_game_render_core::list())
+        }
+        fn setup(_: &mut World, _: &()) {}
+        fn tick(_: &mut World, _: &Input, _: &()) {}
+        fn present(_: &Read, p: &mut Present, _: &Settings) {
+            p.global(|out| {
+                // On-screen sprite with quote in instance name (tests JSON escaping + on_screen=true).
+                out.instance("hero\"a")
+                    .look(Place(Pose::IDENTITY))
+                    .look(exact_game_2d::Sprite::cell(0, Vec2::splat(2.0)));
+                // Off-screen sprite well outside the orthographic view.
+                out.instance("far")
+                    .look(Place(Pose {
+                        translation: Vec3::new(100.0, 100.0, 0.0),
+                        ..Pose::IDENTITY
+                    }))
+                    .look(exact_game_2d::Sprite::cell(0, Vec2::splat(2.0)));
+            });
+        }
+        fn view(_: &Read, v: &mut ViewTick) {
+            v.camera(Camera::new(Pose::IDENTITY, Lens::orthographic(10.0)));
+        }
+    }
+
+    fn mini_options() -> Options<MiniReportGame> {
+        let atlas = exact_game_2d::Atlas::new([1, 1], [1, 1], vec![255, 255, 255, 255]);
+        Options {
+            title: "mini",
+            start: Start::new(Identity::default(), ()).seed(1).producers(
+                move |r: &mut Renderer| {
+                    r.add(exact_game_2d::Sprites::new(atlas.clone()));
+                },
+            ),
+            bindings: None,
+            size: [64.0, 64.0],
+        }
+    }
+
+    #[test]
+    fn json_preserves_legacy_fields_and_adds_bounded_seen_entries() {
+        let cmd = Command::parse(["--held", "--ticks", "2"].map(String::from)).unwrap();
+        let (_world, drawn) = super::run_on_by(
+            &mini_options(),
+            &cmd,
+            None,
+            &mut Instant::now(),
+            &mut |_| Ok(Box::new(())),
+        )
+        .unwrap();
+        let text = json(&drawn);
+        for key in [
+            "\"tick\":2",
+            "\"hash\":\"",
+            "\"pixels\":[64, 64]",
+            "\"phase\":1",
+            "\"view_id\":0",
+            "\"total_entries\":2",
+            "\"truncated\":false",
+            "\"seen\":[",
+            "\"frames\":[",
+            "\"colours\":[",
+            "\"records\":[",
+        ] {
+            assert!(text.contains(key), "missing {key} in {text}");
+        }
+        assert!(
+            text.contains("\"owner\":\"instance:0:4294967295:hero\\\"a\""),
+            "owner must escape quotes cleanly: {text}"
+        );
+        assert!(
+            text.contains("\"on_screen\":true") && text.contains("\"on_screen\":false"),
+            "must distinguish on-screen and off-screen look entries: {text}"
+        );
+
+        // Verify truncation cap at 4096 entries.
+        let mut big = Drawn {
+            frames: drawn.frames,
+            picture: drawn.picture,
+            report: drawn.report,
+            hash: drawn.hash,
+            sound: None,
+        };
+        let sample = big.report.seen[0].clone();
+        while big.report.seen.len() < MAX_REPORT_SEEN + 4 {
+            big.report.seen.push(sample.clone());
+        }
+        let big_json = json(&big);
+        assert!(
+            big_json.contains(&format!("\"total_entries\":{}", MAX_REPORT_SEEN + 4)),
+            "must report total_entries before cap"
+        );
+        assert!(big_json.contains("\"truncated\":true"));
+        let seen_part = big_json
+            .split("\"seen\":[")
+            .nth(1)
+            .unwrap()
+            .split("],\"frames\":[")
+            .next()
+            .unwrap();
+        assert_eq!(seen_part.matches("\"producer\":").count(), MAX_REPORT_SEEN);
+        let _ = data::encode(&0u32);
     }
 }

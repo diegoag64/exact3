@@ -113,7 +113,8 @@ function lawOne(engine, starterDir, dirs, commit) {
   return found;
 }
 
-const made = (name, under = 'games') => scaffold({ engine: ENGINE, dir: join(root.dir, under, name), state }).dir;
+const made = (name, under = 'games', kind = '2d') => scaffold({ engine: ENGINE, dir: join(root.dir, under, name), kind, state }).dir;
+const STARTER_3D = join(ENGINE, 'game/starter/3d');
 const edit = (file, from, to) => { const text = read(file); assert(typeof from === 'string' ? text.includes(from) : from.test(text), `${file} holds ${from}`); writeFileSync(file, text.replace(from, to)); };
 const { commit } = state(ENGINE);
 
@@ -126,6 +127,18 @@ describe('law 1: a scaffold is its starter', () => {
     assert.equal(stated(skiff).logic, logicOf('skiff'), 'the number is made from the name');
     assert.equal(stated(made('skiff', 'again')).logic, stated(skiff).logic, 'and is the same wherever a game of that name is made');
     assert.equal(titleOf('night-heron'), 'Night Heron');
+  });
+
+  test('two 3d games under two names differ from the 3d starter and from each other only in the list', async () => {
+    const lantern = made('lantern', 'games-3d', '3d'), terrace = made('sun-terrace', 'games-3d', '3d');
+    assert.deepEqual(lawOne(ENGINE, STARTER_3D, [lantern, terrace], commit), []);
+    assert.deepEqual([stated(lantern).title, stated(terrace).title, stated(terrace).crate], ['Lantern', 'Sun Terrace', 'sun_terrace']);
+    assert.equal(stated(lantern).logic, logicOf('lantern'));
+    for (const dir of [lantern, terrace]) {
+      const page = await selectGame(['--game', dir]), game = readGame(dir);
+      assert.deepEqual([page.name, page.package, page.own, page.tier, page.seed], [basename(dir), basename(dir), true, 'capabilities', 1]);
+      assert.deepEqual([game.own, game.line, game.engine], [true, commit, join(dir, 'engine')]);
+    }
   });
 
   test('new touches no file of the engine, and the build reads each copy as a game of its own', async () => {
@@ -250,7 +263,7 @@ describe('new refuses before it writes, and a refusal leaves nothing behind', ()
     refused({ dir: join(ENGINE, 'game/not-made') }, /is inside the engine's workspace; fix: pass --member, or name a directory outside the engine checkout/);
     assert(!existsSync(join(ENGINE, 'game/not-made')));
     refused({ dir: join(root.dir, 'refused', 'skiff'), member: true }, /a member is a directory under .*game, and .* is not; fix: name one there, or leave --member out/);
-    refused({ dir: join(root.dir, 'refused', 'skiff'), kind: '3d' }, /the engine has no starter "3d"; fix: name one of 2d with --starter/);
+    refused({ dir: join(root.dir, 'refused', 'skiff'), kind: '4d' }, /the engine has no starter "4d"; fix: name one of 2d, 3d with --starter/);
     assert(!existsSync(join(root.dir, 'refused')));
   });
 

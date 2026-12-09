@@ -38,6 +38,7 @@ async function buildCase({ fault, removedGuard, record, allowance } = {}) {
     await copyFile('game/web/fixture/Cargo.toml', join(dir, 'Cargo.toml'));
     let page = (await readFile('game/web/fixture/page.mjs', 'utf8'))
       .replace("name: 'drift'", "name: 'guard-page'")
+      .replace("  html: 'index.html',\n", '')
       .replace("record: { nightly: 'nightly', stable: 'stable' }", `record: { nightly: 'nightly', stable: '${key}' }`)
       .replace("keys: { ArrowRight: 'right', KeyD: 'right', ArrowLeft: 'left', KeyA: 'left', Space: 'gust' }", "keys: { KeyS: 'SOUND', KeyA: 'ASSETS', KeyE: 'EMBED', KeyB: 'BRIDGE' }")
       .replace('!!options.rest', '!!options.SOUND');

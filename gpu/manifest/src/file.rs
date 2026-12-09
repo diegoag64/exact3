@@ -6,7 +6,7 @@ use exact_gpu_device::{
 };
 
 const MAGIC: [u8; 8] = *b"EXMTLMNF";
-const FILE_VERSION: u32 = 3;
+const FILE_VERSION: u32 = 4;
 type Read<T> = Result<T, &'static str>;
 
 #[derive(Default)]
@@ -106,6 +106,17 @@ impl<const N: usize> Field for [u8; N] {
     }
     fn get(r: &mut Reader<'_>) -> Read<Self> {
         Ok(r.take(N)?.try_into().expect("checked fixed width"))
+    }
+}
+impl Field for [u32; 3] {
+    const MIN: usize = 12;
+    fn put(&self, w: &mut Writer) {
+        for v in self {
+            v.put(w);
+        }
+    }
+    fn get(r: &mut Reader<'_>) -> Read<Self> {
+        Ok([u32::get(r)?, u32::get(r)?, u32::get(r)?])
     }
 }
 impl Field for (u8, u8) {
@@ -275,7 +286,8 @@ fields!(MetalStageSlots {
     has_vertex_pulling,
     max_buffer_slot,
     max_texture_slot,
-    max_sampler_slot
+    max_sampler_slot,
+    workgroup_size
 });
 fields!(MetalBindingSlot {
     group,

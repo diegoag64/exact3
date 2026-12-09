@@ -169,7 +169,8 @@ fn added(
     for path in PROP_PATHS {
         held(path)?;
     }
-    let assets = ModelAssets::new(shelf.clone(), catalogue).map_err(refused)?;
+    let assets = ModelAssets::with_capabilities(shelf.clone(), catalogue, renderer.capabilities())
+        .map_err(refused)?;
     let mut solids = crate::look::solids();
     solids.cull();
     solids.lamps();
@@ -303,25 +304,36 @@ impl exact_game_session::Arrives for Models {
 pub type Baked = (Vec<u8>, Vec<(u64, Vec<u8>)>);
 
 /// The catalogue and records the bake wrote under `dir` (`catalogue`,
-/// `records/<digest>`), each record the catalogue names.
+/// `records/<digest>`), each record the catalogue (or its `EXCV1` variants) names.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn baked(dir: &std::path::Path) -> Result<Baked, String> {
     let read = |p: std::path::PathBuf| {
         std::fs::read(&p).map_err(|e| format!("{}: {e}; fix: {MADE_BY}", p.display()))
     };
     let catalogue = read(dir.join("catalogue"))?;
-    let c = Catalogue::read(&catalogue).map_err(|e| format!("{}: fix: {MADE_BY}", e.code()))?;
-    let mut digests: Vec<u64> = (0..c.len())
-        .filter_map(|i| c.entry(i))
-        .map(|e| e.digest)
-        .collect();
-    digests.sort_unstable();
-    digests.dedup();
+    let digests = exact_game_asset::catalogue::digests(&catalogue)
+        .map_err(|e| format!("{}: fix: {MADE_BY}", e.code()))?;
     let records = digests
         .into_iter()
         .map(|d| Ok((d, read(dir.join("records").join(format!("{d:016x}")))?)))
         .collect::<Result<_, String>>()?;
     Ok((catalogue, records))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn supported_encodings(
+    caps: exact_gpu_device::Capabilities,
+) -> exact_game_asset::model_picture::EncodingSet {
+    use exact_game_asset::model_picture::{Encoding, EncodingSet};
+    use exact_gpu_device::Capabilities;
+    let mut set = EncodingSet::RGBA8;
+    if caps.contains(Capabilities::TEXTURE_COMPRESSION_ASTC) {
+        set = set.with(Encoding::Astc4x4).with(Encoding::Astc8x8);
+    }
+    if caps.contains(Capabilities::TEXTURE_COMPRESSION_BC) {
+        set = set.with(Encoding::Bc7);
+    }
+    set
 }
 
 /// Adds the garden's solids and writes every group of its models into them at
@@ -333,10 +345,14 @@ pub fn arrive_all(
     records: &[(u64, Vec<u8>)],
 ) -> Result<(), String> {
     use exact_game_session::Arrives;
+    // Project any multi-variant `EXCV1` catalogue onto this renderer's capabilities.
+    let projected =
+        Catalogue::select_encoding(catalogue, supported_encodings(renderer.capabilities()))
+            .map_err(|e| format!("{}: {}", e.code(), e.fix()))?;
     // Every record is in hand: the first frame writes all their layers, not a mebibyte of them.
     renderer.layer_bound(u32::MAX);
     let refused = |(why, handle): Missed| format!("{} for {handle:#018x}", why.code());
-    let models = add(renderer, &Shelf::default(), catalogue);
+    let models = add(renderer, &Shelf::default(), &projected);
     let mut models = models.map_err(String::from)?;
     for (digest, bytes) in records {
         models.record(*digest, bytes.clone()).map_err(refused)?;

@@ -63,8 +63,9 @@ impl Producer for Observed {
         size: [u32; 2],
         r: bool,
         s: bool,
+        has_hud: bool,
     ) -> Option<Vec<ScheduledPass>> {
-        let mut passes = self.post.schedule(v, size, r, s)?;
+        let mut passes = self.post.schedule(v, size, r, s, has_hud)?;
         if let Some(clear) = self.clear {
             passes
                 .iter_mut()

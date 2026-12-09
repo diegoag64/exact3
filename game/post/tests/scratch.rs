@@ -146,8 +146,8 @@ fn post_entries_keep_nothing_in_scratch_memory() {
         ("builtins", text(post!(Vignette, Grade, ToneMap, Outline))),
         ("vignette and bloom", text(post!(Vignette, Bloom))),
         (
-            "lit, bloom and occlusion",
-            text(post!(lit; builtins, Bloom, AmbientOcclusion)),
+            "lit, bloom, occlusion and contact shadows",
+            text(post!(lit; builtins, Bloom, AmbientOcclusion, ContactShadows)),
         ),
         (
             "lit, agx and aerial perspective",

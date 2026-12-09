@@ -83,16 +83,40 @@ resources! {
     BindGroup(group, Group),
     PipelineLayout(pipeline_layout, PipelineLayout),
     RenderPipeline(pipeline, Pipeline),
+    ComputePipeline(compute_pipeline, ComputeState),
 }
 
 pub(super) struct Shader {
     pub artifact: BakedVulkanShader,
     /// The module of each reflected entry, in the reflection's order.
     pub modules: Vec<ffi::Owned<vk::ShaderModule>>,
+    /// `OpExecutionMode LocalSize` for each `Stages::Compute` entry, `None` for other stages.
+    pub local_sizes: Vec<Option<[u32; 3]>>,
+}
+
+pub(super) enum TextureImage {
+    Allocated(ffi::Image),
+    Transient(ffi::transient::TransientImage),
+}
+
+impl TextureImage {
+    pub fn raw(&self) -> vk::Image {
+        match self {
+            Self::Allocated(image) => image.raw(),
+            Self::Transient(image) => image.raw(),
+        }
+    }
+
+    pub fn allocated(&self) -> &ffi::Image {
+        match self {
+            Self::Allocated(image) => image,
+            Self::Transient(_) => unreachable!("transfer on transient attachment"),
+        }
+    }
 }
 
 pub(super) struct Texture {
-    pub raw: ffi::Image,
+    pub raw: TextureImage,
     pub desc: TextureDesc,
     pub levels: u32,
 }
@@ -132,8 +156,13 @@ impl Texture {
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let raw = if desc.usage.contains(TextureUsage::TRANSIENT) {
+            TextureImage::Transient(cx.transient_image(&info)?)
+        } else {
+            TextureImage::Allocated(cx.image(&info)?)
+        };
         Ok(Self {
-            raw: cx.image(&info)?,
+            raw,
             desc: desc.clone(),
             levels,
         })
@@ -155,6 +184,8 @@ pub(super) struct View {
     sampled: Option<ffi::Owned<vk::ImageView>>,
     attachment: Option<ffi::Owned<vk::ImageView>>,
     pub desc: TextureDesc,
+    pub base_mip: u32,
+    pub mip_count: u32,
     #[cfg(all(test, feature = "surface-tests"))]
     _retained: Option<Rc<Texture>>,
     pub texture_index: u32,
@@ -184,19 +215,57 @@ impl View {
             counters.views(1);
             Ok::<_, ffi::Error>(view)
         };
-        let sampled = usage
-            .contains(TextureUsage::TEXTURE_BINDING)
-            .then(|| create(texture.levels, counters))
-            .transpose()?;
+        let sampled = (usage.contains(TextureUsage::TEXTURE_BINDING)
+            || usage.contains(TextureUsage::STORAGE_BINDING))
+        .then(|| create(texture.levels, counters))
+        .transpose()?;
         let attachment = (usage.contains(TextureUsage::RENDER_ATTACHMENT)
             && (sampled.is_none() || texture.levels > 1))
             .then(|| create(1, counters))
             .transpose()?;
+        let mip_count = texture.levels;
         Ok(Self {
             id,
             sampled,
             attachment,
             desc: texture.desc.clone(),
+            base_mip: 0,
+            mip_count,
+            #[cfg(all(test, feature = "surface-tests"))]
+            _retained: (cx.trace.borrow().seed == crate::trace::Seed::RetainTexture)
+                .then_some(texture),
+            texture_index,
+        })
+    }
+
+    fn new_mip(
+        cx: &Rc<ffi::Context>,
+        texture: Rc<Texture>,
+        texture_index: u32,
+        base_mip: u32,
+        mip_count: u32,
+        id: legacy::ViewId,
+        counters: &mut Counters,
+    ) -> Result<Self, ffi::Error> {
+        let layers = texture.desc.layers;
+        let info = vk::ImageViewCreateInfo::default()
+            .view_type(if layers == 0 {
+                vk::ImageViewType::TYPE_2D
+            } else {
+                vk::ImageViewType::TYPE_2D_ARRAY
+            })
+            .image(texture.raw.raw())
+            .format(cv::format(texture.desc.format))
+            .subresource_range(texture.range(base_mip, mip_count, 0, layers.max(1)));
+        let view = cx.view(&info)?;
+        counters.views(1);
+        Ok(Self {
+            id,
+            sampled: Some(view),
+            attachment: None,
+            desc: texture.desc.clone(),
+            base_mip,
+            mip_count,
             #[cfg(all(test, feature = "surface-tests"))]
             _retained: (cx.trace.borrow().seed == crate::trace::Seed::RetainTexture)
                 .then_some(texture),
@@ -278,6 +347,9 @@ impl GroupLayout {
 
 pub(super) struct SampledImage {
     pub texture: u32,
+    pub base_mip: u32,
+    pub mip_count: u32,
+    pub storage: bool,
     pub stages: Stage,
     #[cfg(test)]
     pub format: Format,
@@ -288,7 +360,7 @@ pub(super) struct SampledImage {
 pub(super) struct Group {
     _pool: ffi::Owned<vk::DescriptorPool>,
     pub set: vk::DescriptorSet,
-    pub buffers: Vec<(u32, Scope)>,
+    pub buffers: Vec<(u32, Scope, bool)>,
     pub images: Vec<SampledImage>,
     #[cfg(test)]
     pub linear_sampler: bool,
@@ -324,12 +396,15 @@ impl Group {
                         .buffer(b.raw())
                         .offset(offset)
                         .range(size);
-                    let access = if kind == BindingKind::Uniform {
-                        Access::UNIFORM_READ
-                    } else {
-                        Access::SHADER_STORAGE_READ
+                    let (access, write) = match kind {
+                        BindingKind::Uniform => (Access::UNIFORM_READ, false),
+                        BindingKind::StorageReadWrite => (
+                            Access::SHADER_STORAGE_READ | Access::SHADER_STORAGE_WRITE,
+                            true,
+                        ),
+                        _ => (Access::SHADER_STORAGE_READ, false),
                     };
-                    buffers.push((h.index, Scope(stages, access)));
+                    buffers.push((h.index, Scope(stages, access), write));
                     #[cfg(all(test, feature = "surface-tests"))]
                     if cx.trace.borrow().seed == crate::trace::Seed::RetainBinding {
                         retained_buffers.push(b.clone());
@@ -338,11 +413,25 @@ impl Group {
                 }
                 BindingResource::Texture(h) => {
                     let view = r.view(h.index);
+                    let storage = matches!(
+                        kind,
+                        BindingKind::StorageTextureWriteRgba16Float
+                            | BindingKind::StorageTextureWriteR32Float
+                            | BindingKind::StorageTextureWriteRgba8Unorm
+                    );
+                    let image_layout = if storage {
+                        vk::ImageLayout::GENERAL
+                    } else {
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+                    };
                     let info = vk::DescriptorImageInfo::default()
-                        .image_view(view.sampled.as_ref().expect("validated sampled view").raw)
-                        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                        .image_view(view.sampled.as_ref().expect("validated image view").raw)
+                        .image_layout(image_layout);
                     images.push(SampledImage {
                         texture: view.texture_index,
+                        base_mip: view.base_mip,
+                        mip_count: view.mip_count,
+                        storage,
                         stages,
                         #[cfg(test)]
                         format: view.desc.format,
@@ -419,6 +508,18 @@ pub(super) struct Pipeline {
 }
 
 impl Pipeline {
+    pub fn groups(&self) -> usize {
+        self.layout.groups.len()
+    }
+}
+
+pub(super) struct ComputeState {
+    pub raw: ffi::Owned<vk::Pipeline>,
+    pub layout: Rc<PipelineLayout>,
+    pub minimums: BTreeMap<(u32, u32), u64>,
+}
+
+impl ComputeState {
     pub fn groups(&self) -> usize {
         self.layout.groups.len()
     }
@@ -783,6 +884,25 @@ impl<M: Mode> GraphicsQueue<M> {
                     let view = View::new(cx, texture, h.index, self.view_ids, &mut self.counters);
                     Object::TextureView(Rc::new(view.map_err(fail)?))
                 }
+                CreateTextureViewMip {
+                    texture: h,
+                    base_mip,
+                    mip_count,
+                    ..
+                } => {
+                    self.view_ids += 1;
+                    let texture = r.texture(h.index).clone();
+                    let view = View::new_mip(
+                        cx,
+                        texture,
+                        h.index,
+                        *base_mip,
+                        *mip_count,
+                        self.view_ids,
+                        &mut self.counters,
+                    );
+                    Object::TextureView(Rc::new(view.map_err(fail)?))
+                }
                 CreateSampler(_, d) => {
                     Object::Sampler(Rc::new(Sampler::new(cx, d, 1).map_err(fail)?))
                 }
@@ -862,6 +982,32 @@ impl<M: Mode> GraphicsQueue<M> {
                         )?;
                     }
                     continue;
+                }
+                CreateComputePipeline(_, d) => {
+                    let layout = r.pipeline_layout(d.layout.index).clone();
+                    let shader = r.shader(d.shader.index);
+                    let name = arena(frame, d.entry).map_err(|e| fail(e.into()))?;
+                    let reflected = &shader.artifact.reflection.entries;
+                    let idx = reflected
+                        .iter()
+                        .position(|e| e.stage == Stages::Compute && e.name.as_bytes() == name)
+                        .expect("preflight matched compute entry");
+                    let cname = CString::new(name).expect("preflight refused a null byte");
+                    let stage = vk::PipelineShaderStageCreateInfo::default()
+                        .stage(vk::ShaderStageFlags::COMPUTE)
+                        .module(shader.modules[idx].raw)
+                        .name(&cname);
+                    let info = vk::ComputePipelineCreateInfo::default()
+                        .stage(stage)
+                        .layout(layout.raw.raw);
+                    let raw = cx.compute_pipeline(&info).map_err(|e| fail(e.into()))?;
+                    self.counters.pipelines(1);
+                    let minimums = crate::preflight::minimums(&[&reflected[idx]]);
+                    Object::ComputePipeline(Rc::new(ComputeState {
+                        raw,
+                        layout,
+                        minimums,
+                    }))
                 }
                 _ => unreachable!("only creation commands have a key"),
             };

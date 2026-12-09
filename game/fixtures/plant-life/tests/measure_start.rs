@@ -15,7 +15,7 @@ fn measure_start() {
     let runs: Vec<String> = (0..9)
         .map(|_| {
             let started = Instant::now();
-            let mut renderer = Drawn::renderer(1, 1);
+            let mut renderer = Drawn::renderer(Default::default(), 1, 1);
             host::producers(&mut renderer);
             let shelf = exact_game_asset::Shelf::default();
             let adding = &mut exact_game_session::Adding::new(&mut renderer);

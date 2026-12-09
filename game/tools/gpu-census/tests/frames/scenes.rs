@@ -2,10 +2,14 @@
 //! tiles and text, and a spatial one with solids, the sun's shadows and a post
 //! effect.
 use exact_game_2d::{Atlas, Shape as Drawn, Sprite, Sprites, Text};
-use exact_game_3d::{Material, MaterialId, Shadows, Shape, ShapeId, Solid, Solids, Sun};
+use exact_game_3d::{
+    Material, MaterialId, ShadowQuality, Shadows, Shape, ShapeId, Solid, Solids, Sun,
+};
 use exact_game_core::math::{Pose, Quat, Vec2, Vec3};
 use exact_game_core::*;
-use exact_game_post::{Grade, Post, ToneCurve, ToneMap, ViewPost, Vignette};
+use exact_game_post::{
+    AmbientOcclusion, ContactShadows, Grade, Post, ToneCurve, ToneMap, ViewPost, Vignette,
+};
 use exact_game_render_core::{Renderer, TARGET_FORMAT};
 use exact_game_tiles::{Cell, Layer, SOLID, TileLayer, Tiles};
 use exact_gpu_device::{
@@ -245,6 +249,114 @@ pub fn spatial() -> Scene {
             ("the sun's shadow", spatial_make::<SHADOW>),
             ("the vignette", spatial_make::<VIGNETTE>),
             ("the moving solids", spatial_make::<MOVERS>),
+        ],
+    }
+}
+
+const HIGH_SHADOW: u8 = 1;
+const HIGH_AO: u8 = 2;
+const HIGH_CONTACT: u8 = 4;
+
+struct SpatialHigh<const HIDE: u8>;
+
+impl<const HIDE: u8> Game for SpatialHigh<HIDE> {
+    type Args = ();
+    fn registration() -> Registration {
+        Registration::new()
+            .list(exact_game_3d::list())
+            .list(exact_game_post::list())
+            .list(exact_game_post::ao_list())
+            .list(exact_game_post::contact_shadows_list())
+            .list(exact_game_post::grade_list())
+            .list(exact_game_post::tone_map_list())
+            .list(exact_game_render_core::list())
+            .list(list())
+    }
+    fn setup(w: &mut World, _: &()) {
+        w.spawn(Transform(Pose::IDENTITY));
+        spawn_movers(w, 3, 2.2);
+    }
+    fn tick(w: &mut World, _: &Input, _: &()) {
+        step_movers(w);
+    }
+    fn present(w: &Read, p: &mut Present, _: &Settings) {
+        p.global(|out| {
+            let sun = Sun::new(Vec3::new(0.8, -1.2, 0.5), 1000.0).shadows(HIDE & HIGH_SHADOW == 0);
+            out.instance("sun").look(sun);
+            out.instance("ground")
+                .look(Solid::new(ShapeId(0), MaterialId(0)));
+        });
+        p.each::<Mover>(w, |_, mover, out| {
+            out.look(Solid::new(ShapeId(1), MaterialId(1 + mover.0 % 2)));
+        });
+    }
+    fn view(_: &Read, v: &mut ViewTick) {
+        let pose = Pose {
+            translation: Vec3::new(0.0, 5.5, 6.0),
+            rotation: Quat::from_axis_angle(Vec3::X, -0.72),
+            ..Pose::IDENTITY
+        };
+        v.camera(Camera::new(pose, Lens::perspective(0.8, 0.1)));
+        if HIDE & HIGH_AO == 0 {
+            v.post(AmbientOcclusion::medium());
+        }
+        if HIDE & HIGH_CONTACT == 0 {
+            v.post(
+                ContactShadows::sun([0.8, -1.2, 0.5])
+                    .max_distance(1.2)
+                    .strength(0.8),
+            );
+        }
+        v.post(Grade {
+            exposure: -10.0,
+            ..Grade::default()
+        });
+        v.post(ToneMap {
+            curve: ToneCurve::Filmic,
+        });
+    }
+}
+
+fn spatial_high_make<const HIDE: u8>() -> (Sim, View, Renderer) {
+    let sim = Sim::new::<SpatialHigh<HIDE>>((), 1, Identity::default()).unwrap();
+    let view = View::new(ViewId(0), square(), 1.0).lit();
+    let mut renderer = Renderer::new(Default::default(), 1, 1);
+    renderer.record_selections().unwrap();
+    let mut solids = Solids::new();
+    solids.shape(Shape::plane(20.0, 20.0));
+    solids.shape(Shape::cuboid(Vec3::splat(0.65)));
+    solids.material(Material::new([0.9; 3]).roughness(1.0));
+    solids.material(Material::new([0.8, 0.25, 0.15]).roughness(0.55));
+    solids.material(Material::new([0.2, 0.45, 0.9]).roughness(0.4));
+    solids.shadows(
+        Shadows::new()
+            .cascades(2)
+            .size(256)
+            .distance(24.0)
+            .quality(ShadowQuality::High)
+            .filter_radius(1.5),
+    );
+    renderer.add(solids);
+    renderer.add(
+        Post::new()
+            .effect::<AmbientOcclusion>()
+            .effect::<ContactShadows>()
+            .effect::<Grade>()
+            .effect::<ToneMap>()
+            .lit(),
+    );
+    renderer.light(ViewId(0));
+    (sim, view, renderer)
+}
+
+pub fn spatial_high() -> Scene {
+    Scene {
+        name: "spatial-high",
+        make: spatial_high_make::<0>,
+        features: vec![
+            ("high-quality sun shadow", spatial_high_make::<HIGH_SHADOW>),
+            ("ambient occlusion", spatial_high_make::<HIGH_AO>),
+            ("contact shadows", spatial_high_make::<HIGH_CONTACT>),
         ],
     }
 }

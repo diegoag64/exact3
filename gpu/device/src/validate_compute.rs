@@ -232,7 +232,7 @@ impl<'a> Validator<'a> {
                 self.compute_groups.insert(*slot, *h);
             }
             DispatchWorkgroups(x, y, z) => {
-                self.validate_compute_dispatch()?;
+                self.validate_compute_dispatch(None)?;
                 require(
                     *x > 0
                         && *y > 0
@@ -244,7 +244,7 @@ impl<'a> Validator<'a> {
                 )?;
             }
             DispatchWorkgroupsIndirect(buf, offset) => {
-                self.validate_compute_dispatch()?;
+                self.validate_compute_dispatch(Some(*buf))?;
                 require(
                     *offset % 4 == 0,
                     "indirect dispatch alignment; fix: align offset to 4 bytes",
@@ -276,7 +276,10 @@ impl<'a> Validator<'a> {
         Ok(())
     }
 
-    fn validate_compute_dispatch(&self) -> Result<(), String> {
+    fn validate_compute_dispatch(
+        &self,
+        indirect_buffer: Option<Handle<Buffer>>,
+    ) -> Result<(), String> {
         let Some(p) = self.compute_pipeline.as_ref() else {
             return Err(
                 "dispatch with no compute pipeline; fix: SetComputePipeline before dispatching"
@@ -301,8 +304,13 @@ impl<'a> Validator<'a> {
                 "compute bind group layout mismatch; fix: bind a group matching the compute pipeline layout",
             )?;
         }
-        // Check that no live RW storage buffer is aliased across bindings in the same dispatch.
+        // Check that no live RW storage buffer is duplicated or aliased with any
+        // read-only storage, uniform, or indirect dispatch buffer in one dispatch.
         let mut rw_buffers: BTreeMap<Handle<Buffer>, ()> = BTreeMap::new();
+        let mut ro_buffers: BTreeMap<Handle<Buffer>, ()> = BTreeMap::new();
+        if let Some(buf) = indirect_buffer {
+            ro_buffers.insert(buf, ());
+        }
         for slot in 0..expected.len() {
             let group = self.compute_groups[&(slot as u32)];
             let Live::Group(layout, entries) = self.table.get(Kind::BindGroup, &group)? else {
@@ -312,15 +320,27 @@ impl<'a> Validator<'a> {
                 unreachable!()
             };
             for e in entries {
-                if let BindingResource::Buffer(b, _, _) = &e.resource
-                    && kinds[&e.binding] == BindingKind::StorageReadWrite
-                {
-                    require(
-                        rw_buffers.insert(*b, ()).is_none(),
-                        "aliased read-write storage buffer; fix: bind each StorageReadWrite buffer at most once",
-                    )?;
+                if let BindingResource::Buffer(b, _, _) = &e.resource {
+                    match kinds[&e.binding] {
+                        BindingKind::StorageReadWrite => {
+                            require(
+                                rw_buffers.insert(*b, ()).is_none(),
+                                "aliased read-write storage buffer; fix: bind each StorageReadWrite buffer at most once",
+                            )?;
+                        }
+                        BindingKind::StorageRead | BindingKind::Uniform => {
+                            ro_buffers.insert(*b, ());
+                        }
+                        _ => {}
+                    }
                 }
             }
+        }
+        for b in rw_buffers.keys() {
+            require(
+                !ro_buffers.contains_key(b),
+                "aliased storage buffer; fix: do not bind a StorageReadWrite buffer as read-only, uniform, or indirect in the same dispatch",
+            )?;
         }
         Ok(())
     }

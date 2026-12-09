@@ -17,6 +17,25 @@ pub const SURFACE: SurfaceId = SurfaceId(1);
 /// instances from a nonzero first instance.
 pub const CAPABILITIES: Capabilities = Capabilities::BASE_INSTANCE;
 
+/// Selects the Vulkan capabilities to request at device open from `supported`:
+/// always requires `BASE_INSTANCE`, enables `TRANSIENT_ATTACHMENTS` when the
+/// adapter exposes a `LAZILY_ALLOCATED` memory type, and admits supported
+/// block-compressed texture formats (`ASTC`, `ETC2`, `BC`).
+pub fn select_capabilities(supported: Capabilities) -> Capabilities {
+    let mut selected = Capabilities::BASE_INSTANCE;
+    for optional in [
+        Capabilities::TRANSIENT_ATTACHMENTS,
+        Capabilities::TEXTURE_COMPRESSION_ASTC,
+        Capabilities::TEXTURE_COMPRESSION_ETC2,
+        Capabilities::TEXTURE_COMPRESSION_BC,
+    ] {
+        if supported.contains(optional) {
+            selected = selected | optional;
+        }
+    }
+    selected
+}
+
 /// Optional GPU capabilities negotiated at Android Vulkan device creation with
 /// clean fallback to [`CAPABILITIES`] when unsupported (LLP 1226.001 D1, Z3).
 pub const OPTIONAL_CAPABILITIES: Capabilities = Capabilities::TEXTURE_COMPRESSION_ASTC;
@@ -235,5 +254,24 @@ mod tests {
     fn seeded_a_detach_that_refuses_a_loss_inside_it_is_refused() {
         let why = check(seeded_refuses_any_failure).unwrap_err();
         assert!(why.contains("Some(true) answered None"), "{why}");
+    }
+
+    #[test]
+    fn select_capabilities_keeps_base_instance_and_admits_supported_optional_bits() {
+        assert_eq!(
+            select_capabilities(Capabilities::default()),
+            Capabilities::BASE_INSTANCE
+        );
+        let tile_gpu = Capabilities::BASE_INSTANCE
+            | Capabilities::TRANSIENT_ATTACHMENTS
+            | Capabilities::TEXTURE_COMPRESSION_ASTC
+            | Capabilities::TEXTURE_COMPRESSION_ETC2;
+        assert_eq!(select_capabilities(tile_gpu), tile_gpu);
+        // Unimplemented or opt-in-only bits are not requested blindly.
+        let with_extra = tile_gpu
+            | Capabilities::MULTI_DRAW_INDIRECT
+            | Capabilities::FRAMEBUFFER_FETCH
+            | Capabilities::TIMESTAMP_QUERIES;
+        assert_eq!(select_capabilities(with_extra), tile_gpu);
     }
 }

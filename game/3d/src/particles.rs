@@ -4,11 +4,11 @@
 //! particle motion, turbulence, velocity-aligned streaks, and colour/size ramps
 //! on the GPU from the renderer's displayed tick — zero per-frame CPU stepping.
 
-use exact_game_core::math::Vec3;
+use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::{components, Owner, Tick, ViewId};
 use exact_game_render_core::{
-    Batch, Blend, Changes, Draw, Pass, PassTarget, PayloadId, Pipeline, PipelineId, Producer,
-    Records, Registrar, Reported, Role, ViewMath,
+    Batch, Blend, Changes, Draw, Pass, PassTarget, PayloadId, Pipeline, PipelineId, Placed,
+    Producer, Records, Registrar, Reported, Role, ViewMath,
 };
 
 const PAYLOAD: usize = 160;
@@ -176,15 +176,60 @@ components! {
 }
 pub use self::list as particles_list;
 
+struct LiveEmitter {
+    view: Option<ViewId>,
+    owner: Owner,
+    payload: PayloadId,
+    blend: usize,
+    looping: bool,
+    end_tick: Option<Tick>,
+}
+
 /// Producer that draws [`Emitter3D`] looks in linear HDR views with depth testing.
+///
+/// Alpha-blended emitters are ordered back-to-front per view by emitter origin
+/// (not per individual particle within one emitter); additive emitters are
+/// order-independent.
 #[derive(Default)]
 pub struct Particles3D {
     pipelines: Option<[PipelineId; 3]>,
     dummy: Option<exact_game_render_core::GeometryId>,
     counts: [u32; 2],
-    looping_count: u32,
-    deadline: Option<Tick>,
-    live: Vec<(Owner, PayloadId, usize, bool)>,
+    live: Vec<LiveEmitter>,
+}
+
+fn keep_key(key: u64, _pose: &Pose) -> u64 {
+    key
+}
+
+fn burst_end_tick(emitter: &Emitter3D) -> Option<Tick> {
+    assert!(
+        emitter.life[0].is_finite()
+            && emitter.life[0] >= 0.0
+            && emitter.life[1].is_finite()
+            && emitter.life[1] >= emitter.life[0],
+        "A-particle-emitter: life [{}, {}] must be finite, non-negative, and ordered (life[1] >= life[0])",
+        emitter.life[0],
+        emitter.life[1]
+    );
+    assert!(
+        emitter.tick_hz.is_finite() && emitter.tick_hz >= 0.0,
+        "A-particle-emitter: tick_hz {} must be finite and non-negative",
+        emitter.tick_hz
+    );
+    if emitter.looping {
+        return None;
+    }
+    // Match `particles.wgsl` clamps: effective rate >= 1.0 Hz, effective life >= 0.05 s.
+    let eff_hz = emitter.tick_hz.max(1.0);
+    let eff_life = emitter.life[1].max(emitter.life[0]).max(0.05);
+    let raw_ticks = eff_life * eff_hz;
+    assert!(
+        raw_ticks.is_finite(),
+        "A-particle-emitter: effective duration ({eff_life} * {eff_hz}) overflowed f32"
+    );
+    let dur = (raw_ticks.ceil() as u64).saturating_add(2);
+    Some(Tick(emitter.start_tick.saturating_add(dur)))
 }
 
 impl Particles3D {
@@ -200,6 +245,8 @@ impl Producer for Particles3D {
         r.displayed_tick();
         r.deadline();
         r.payload(PAYLOAD);
+        r.back_to_front();
+        r.pose_order(keep_key);
         r.shader_part(1, &[1]);
         #[cfg(not(exact_baked_shaders))]
         r.shader(WGSL);
@@ -215,6 +262,7 @@ impl Producer for Particles3D {
                 .procedural()
                 .fragment("p3d_fragment")
                 .blend(Blend::Alpha)
+                .back_to_front()
                 .depth_write(false)
                 .linear(),
         );
@@ -239,68 +287,106 @@ impl Producer for Particles3D {
         self.pipelines = Some([alpha, add, base]);
     }
 
-    fn until(&self, _view: ViewId) -> Option<Tick> {
-        if self.looping_count > 0 {
-            Some(Tick(u64::MAX))
-        } else {
-            self.deadline
+    fn until(&self, view: ViewId) -> Option<Tick> {
+        let mut max_end: Option<Tick> = None;
+        for e in &self.live {
+            if e.view.is_some() && e.view != Some(view) {
+                continue;
+            }
+            if e.looping {
+                return Some(Tick(u64::MAX));
+            }
+            if let Some(end) = e.end_tick {
+                max_end = Some(match max_end {
+                    Some(cur) if cur.0 >= end.0 => cur,
+                    _ => end,
+                });
+            }
+        }
+        max_end
+    }
+
+    fn forget_view(&mut self, view: ViewId) {
+        let mut i = 0;
+        while i < self.live.len() {
+            if self.live[i].view == Some(view) {
+                let removed = self.live.swap_remove(i);
+                self.counts[removed.blend] -= 1;
+            } else {
+                i += 1;
+            }
         }
     }
 
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
+        // Validate every incoming emitter BEFORE mutating state (`P13`).
+        for (_, value) in changes.of::<Emitter3D>() {
+            if let Some(emitter) = value {
+                let _ = burst_end_tick(emitter);
+            }
+        }
+        let view = out.view();
         for (owner, value) in changes.of::<Emitter3D>() {
-            let existing = self.live.iter().position(|(o, ..)| o == owner);
+            let existing = self
+                .live
+                .iter()
+                .position(|e| e.view == view && &e.owner == owner);
             let Some(emitter) = value else {
                 if let Some(at) = existing {
-                    let (_, payload, blend, looping) = self.live.swap_remove(at);
-                    self.counts[blend] -= 1;
-                    if looping {
-                        self.looping_count -= 1;
+                    let removed = self.live.swap_remove(at);
+                    self.counts[removed.blend] -= 1;
+                }
+                if let Some(rec) = out.remove(owner, 0) {
+                    if let Some(payload) = rec.payload {
+                        out.free_payload(payload);
                     }
-                    out.remove(owner, 0);
-                    out.free_payload(payload);
                 }
                 continue;
             };
+            let end_tick = burst_end_tick(emitter);
             let origin = changes.pose(owner).translation;
             let count = emitter.count.clamp(1, 4096);
             let bytes = encode(emitter, origin, count);
             let blend = usize::from(emitter.blend == ParticleBlend::Additive);
             let key = (blend as u64) << 60;
+            let ordered = blend == 0;
             if let Some(at) = existing {
-                let (_, payload, old_blend, old_loop) = &mut self.live[at];
-                if *old_blend != blend {
-                    self.counts[*old_blend] -= 1;
+                let entry = &mut self.live[at];
+                if entry.blend != blend {
+                    self.counts[entry.blend] -= 1;
                     self.counts[blend] += 1;
-                    *old_blend = blend;
+                    entry.blend = blend;
                 }
-                if *old_loop != emitter.looping {
-                    if emitter.looping {
-                        self.looping_count += 1;
-                    } else {
-                        self.looping_count -= 1;
-                    }
-                    *old_loop = emitter.looping;
-                }
-                out.update_payload(*payload, &bytes);
-                out.set(owner, 0, Draw::new(key).payload(*payload).count(count));
+                entry.looping = emitter.looping;
+                entry.end_tick = end_tick;
+                out.update_payload(entry.payload, &bytes);
+                out.set(
+                    owner,
+                    0,
+                    Draw::new(key)
+                        .payload(entry.payload)
+                        .count(count)
+                        .ordered_by_pose(ordered),
+                );
             } else {
                 let payload = out.payload(&bytes);
                 self.counts[blend] += 1;
-                if emitter.looping {
-                    self.looping_count += 1;
-                }
-                self.live
-                    .push((owner.clone(), payload, blend, emitter.looping));
-                out.set(owner, 0, Draw::new(key).payload(payload).count(count));
-            }
-            if !emitter.looping {
-                let dur = (emitter.life[1] * emitter.tick_hz).ceil() as u64 + 2;
-                let end = Tick(emitter.start_tick.saturating_add(dur));
-                self.deadline = Some(match self.deadline {
-                    Some(cur) if cur.0 >= end.0 => cur,
-                    _ => end,
+                self.live.push(LiveEmitter {
+                    view,
+                    owner: owner.clone(),
+                    payload,
+                    blend,
+                    looping: emitter.looping,
+                    end_tick,
                 });
+                out.set(
+                    owner,
+                    0,
+                    Draw::new(key)
+                        .payload(payload)
+                        .count(count)
+                        .ordered_by_pose(ordered),
+                );
             }
         }
     }
@@ -326,7 +412,41 @@ impl Producer for Particles3D {
         }
     }
 
-    fn report(&self, _view: &ViewMath, _out: &mut Reported<'_>) {}
+    fn report(&self, view: &ViewMath, out: &mut Reported<'_>) {
+        out.each(|posed| {
+            let p = posed.payload;
+            if p.len() < PAYLOAD {
+                return None;
+            }
+            let read_f32 = |slot: usize| {
+                let at = slot * 4;
+                f32::from_le_bytes([p[at], p[at + 1], p[at + 2], p[at + 3]])
+            };
+            let ext = Vec3::new(read_f32(0).abs(), read_f32(1).abs(), read_f32(2).abs());
+            let radius = read_f32(20).abs().max(read_f32(21).abs()).max(0.05);
+            let half = Vec3::new(ext.x.max(radius), ext.y.max(radius), ext.z.max(radius));
+            let center = posed.pose.translation;
+            let [cx, cy, depth] = view.project(center)?;
+            let mut rect = [cx, cy, cx, cy];
+            for corner in 0..8 {
+                let sign = |bit: u32| if corner >> bit & 1 == 0 { -1.0 } else { 1.0 };
+                let at = center + Vec3::new(sign(0) * half.x, sign(1) * half.y, sign(2) * half.z);
+                if let Some([x, y, _]) = view.project(at) {
+                    rect = [
+                        rect[0].min(x),
+                        rect[1].min(y),
+                        rect[2].max(x),
+                        rect[3].max(y),
+                    ];
+                }
+            }
+            let tint = [0, 1, 2, 3].map(|c| {
+                let v = read_f32(12 + c).clamp(0.0, 1.0);
+                (v * 255.0 + 0.5) as u8
+            });
+            Some(Placed::new(rect, depth).tint(tint))
+        });
+    }
 }
 
 fn encode(e: &Emitter3D, origin: Vec3, count: u32) -> [u8; PAYLOAD] {

@@ -1,7 +1,7 @@
 //! Submission-local changes to the image and buffer access records (LLP 1187 D2).
 use crate::{Counters, ffi, resources::Texture};
 use ash::vk;
-use exact_gpu_device::Stages;
+use exact_gpu_device::{Stages, TextureUsage};
 use std::collections::BTreeMap;
 
 pub(super) type Stage = vk::PipelineStageFlags2;
@@ -14,12 +14,13 @@ pub(super) struct Scope(pub Stage, pub Access);
 
 /// The stages an access record distinguishes. Visibility is kept per stage, so a barrier that
 /// reached one (stage, access) pair is never taken to cover another.
-const STAGES: [Stage; 10] = [
+const STAGES: [Stage; 11] = [
     Stage::VERTEX_ATTRIBUTE_INPUT,
     Stage::INDEX_INPUT,
     Stage::DRAW_INDIRECT,
     Stage::VERTEX_SHADER,
     Stage::FRAGMENT_SHADER,
+    Stage::COMPUTE_SHADER,
     Stage::EARLY_FRAGMENT_TESTS,
     Stage::LATE_FRAGMENT_TESTS,
     Stage::COLOR_ATTACHMENT_OUTPUT,
@@ -157,6 +158,15 @@ impl<'a> Accesses<'a> {
         entry(&self.old.images, &mut self.changes.images, key)
     }
 
+    pub fn initialize_transient_image(&mut self, id: u32, texture: &Texture) {
+        let range = texture.range(0, texture.levels, 0, texture.desc.layers.max(1));
+        for (mip, layer) in subresources(range) {
+            self.changes
+                .images
+                .insert((id, mip, layer), State::default());
+        }
+    }
+
     pub fn initialize_image(&mut self, id: u32, texture: &Texture, scope: Scope) {
         let range = texture.range(0, texture.levels, 0, texture.desc.layers.max(1));
         for (mip, layer) in subresources(range) {
@@ -254,6 +264,9 @@ impl<'a> Accesses<'a> {
         texture: &Texture,
         range: vk::ImageSubresourceRange,
     ) {
+        if texture.desc.usage.contains(TextureUsage::TRANSIENT) {
+            return;
+        }
         for (mip, layer) in subresources(range) {
             #[cfg(test)]
             if encoder.cx.trace.borrow().seed == crate::trace::Seed::KeepDiscarded {
@@ -270,7 +283,7 @@ impl<'a> Accesses<'a> {
                     true,
                 );
                 self.flush(encoder, count);
-                encoder.zero_image(&texture.raw, one);
+                encoder.zero_image(texture.raw.allocated(), one);
                 self.state((id, mip, layer)).undefined = false;
             }
         }
@@ -278,6 +291,9 @@ impl<'a> Accesses<'a> {
 
     /// Records whether a pass's store left the attachment's contents defined.
     pub fn stored(&mut self, id: u32, texture: &Texture, kept: bool) {
+        if texture.desc.usage.contains(TextureUsage::TRANSIENT) {
+            return;
+        }
         for (mip, layer) in subresources(texture.range(0, 1, 0, 1)) {
             self.state((id, mip, layer)).undefined = !kept;
         }
@@ -343,6 +359,14 @@ pub(super) const HOST_READ: Scope = Scope(Stage::HOST, Access::HOST_READ);
 pub(super) const SHADER_STAGES: Stage =
     Stage::from_raw(Stage::VERTEX_SHADER.as_raw() | Stage::FRAGMENT_SHADER.as_raw());
 pub(super) const SAMPLED: Scope = Scope(SHADER_STAGES, Access::SHADER_SAMPLED_READ);
+pub(super) const COMPUTE_SAMPLED: Scope = Scope(Stage::COMPUTE_SHADER, Access::SHADER_SAMPLED_READ);
+pub(super) const COMPUTE_STORAGE_WRITE: Scope =
+    Scope(Stage::COMPUTE_SHADER, Access::SHADER_STORAGE_WRITE);
+#[cfg(test)]
+pub(super) const COMPUTE_STORAGE_RW: Scope = Scope(
+    Stage::COMPUTE_SHADER,
+    Access::from_raw(Access::SHADER_STORAGE_READ.as_raw() | Access::SHADER_STORAGE_WRITE.as_raw()),
+);
 
 pub(super) fn shader_stages(stages: Stages) -> Stage {
     match stages {

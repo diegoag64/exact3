@@ -13,6 +13,8 @@ exact-game-math.workspace = true
 exact-game-render-core.workspace = true
 
 [dev-dependencies]
+exact-game-3d.workspace = true
+exact-game-post.workspace = true
 exact-game-replay.workspace = true
 exact-game-lantern-field.workspace = true
 exact-game-web.workspace = true

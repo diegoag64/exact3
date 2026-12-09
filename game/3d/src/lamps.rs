@@ -46,7 +46,7 @@ impl Spot {
 }
 components! { looks: [Lamp, Spot] }
 pub(crate) const CLASS: u64 = 127;
-type RowKey = (Option<ViewId>, Owner, u32);
+pub(crate) type RowKey = (Option<ViewId>, Owner, u32);
 type RowVal = (Lamp, [f32; 2], FramePosePair);
 #[derive(Default)]
 #[doc(hidden)]
@@ -55,6 +55,7 @@ pub struct Lamps {
     by_key: Vec<(RowKey, usize)>,
     live: usize,
     views: Vec<(ViewId, Grid)>,
+    pub(crate) shadow_tiles: Vec<(RowKey, [f32; 2])>,
     #[cfg(debug_assertions)]
     pub work: ClusterWork,
     #[cfg(debug_assertions)]
@@ -255,7 +256,19 @@ macro_rules! lamp_frame {
                         pose = now;
                     }
                     let _ = &mut pose;
-                    lights.push(frame_light!(Light::new(*lamp, *cone, pose) $(, $socket, *scope, owner)?));
+                    let mut light = frame_light!(Light::new(*lamp, *cone, pose) $(, $socket, *scope, owner)?);
+                    if !self.shadow_tiles.is_empty() {
+                        if let Ok(pos) = self.shadow_tiles.binary_search_by(|(k, _)| {
+                            k.0.cmp(scope)
+                                .then_with(|| k.1.cmp(owner))
+                                .then_with(|| k.2.cmp(part))
+                        }) {
+                            let [base, count] = self.shadow_tiles[pos].1;
+                            light.data[13] = base;
+                            light.data[14] = count;
+                        }
+                    }
+                    lights.push(light);
                 }
             }
             if lights.len() > 256 {

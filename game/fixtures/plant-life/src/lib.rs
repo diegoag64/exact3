@@ -14,6 +14,8 @@ pub mod balance;
 pub mod contract_hud;
 #[cfg(any(debug_assertions, exact_game_development))]
 pub mod development_commands;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod diagnostics;
 pub mod drawn;
 pub mod farm;
 #[development_only]

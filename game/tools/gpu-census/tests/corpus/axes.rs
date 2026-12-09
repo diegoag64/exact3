@@ -18,6 +18,7 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
         "2d",
         &[
             ("new", "swept"),
+            ("screen_hud", "swept"),
             ("shapes", "swept"),
             ("numbers", "swept"),
             ("text", "swept"),
@@ -90,11 +91,19 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
         &[
             ("new", "swept"),
             ("lamps", "swept"),
+            ("local_shadows", "swept"),
             ("shadows", "probed"),
             ("panes", "swept"),
             ("glows", "swept"),
             // The selections family registers both choices across the other solids axes.
             ("effects", "swept"),
+            ("no_sky", "data"),
+            ("cloud_shadow", "swept"),
+            ("translucency", "swept"),
+            ("dither_discard", "swept"),
+            ("ibl", "swept"),
+            ("mip_lod_bias", "swept"),
+            ("anisotropy", "data"),
             ("models", "swept"),
             // The selections family sweeps animation with and without sockets.
             ("animated_models", "swept"),
@@ -108,10 +117,13 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             ("fitted", "query"),
             ("kept", "query"),
             ("visits", "query"),
+            ("local_shadow_work", "query"),
             ("cluster_work", "development"),
             ("clear_cluster_work", "development"),
             ("cluster_seed", "development"),
+            ("local_shadow_seed", "development"),
             ("inject", "development"),
+            ("inject_shadow_quality", "development"),
         ],
     ),
     ("Particles3D", "3d", &[("new", "native-plant-life")]),
@@ -123,6 +135,8 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             ("cascades", "probed"),
             ("size", "data"),
             ("distance", "data"),
+            ("filter_radius", "data"),
+            ("quality", "swept"),
         ],
     ),
     (
@@ -130,6 +144,7 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
         "3d",
         &[
             ("new", "probed"),
+            ("with_capabilities", "data"),
             ("work", "query"),
             ("ready", "query"),
             ("group", "query"),

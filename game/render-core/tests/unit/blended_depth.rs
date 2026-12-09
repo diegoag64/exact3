@@ -44,6 +44,7 @@ fn signed_zero_order(admit: bool) -> Vec<(u32, u32)> {
         indexed: false,
         range: (0, 3, 0),
         spans: r.slots[0].store.spans(None, &(0..1)),
+        clips: Vec::new(),
         scope: None,
         deferred: true,
     };

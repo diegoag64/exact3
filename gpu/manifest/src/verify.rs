@@ -77,6 +77,13 @@ impl MetalStageSlots {
         {
             return Err("recorded Metal slot maxima disagree with bindings".into());
         }
+        if self.stage == Stages::Compute {
+            if self.workgroup_size.contains(&0) {
+                return Err("compute Metal stage requires non-zero workgroup_size".into());
+            }
+        } else if self.workgroup_size != [0, 0, 0] {
+            return Err("non-compute Metal stage must have zero workgroup_size".into());
+        }
         Ok(())
     }
 }
@@ -114,7 +121,7 @@ impl BakedMetalVariant {
             if entry.stage == Stages::VertexFragment {
                 return Err("combined Metal shader entry stage".into());
             }
-            if !identities.insert((entry.stage == Stages::Vertex, &entry.name)) {
+            if !identities.insert((entry.stage as u8, &entry.name)) {
                 return Err("duplicate Metal shader entry".into());
             }
         }

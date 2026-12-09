@@ -44,6 +44,7 @@ pub fn drift_spec() -> BakeSpec {
         frames: 8,
         period_ns: PERIOD,
         probes: &[],
+        compute_shaders: None,
     }
 }
 
@@ -64,6 +65,7 @@ pub fn greybox_spec() -> BakeSpec {
         frames: 8,
         period_ns: PERIOD,
         probes: &[],
+        compute_shaders: None,
     }
 }
 

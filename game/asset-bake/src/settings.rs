@@ -4,7 +4,54 @@
 //! unknown setting is refused with the nearest known one.
 
 use crate::Fault;
+use exact_game_asset::model_picture::Encoding;
 use exact_game_asset::Sampling;
+
+/// Model-picture encodings emitted by the bake (LLP 1232.006 D1).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PictureEncodings {
+    /// Default: version-1 uncompressed RGBA8 only (byte-identical to v1 catalogues).
+    #[default]
+    Rgba8,
+    /// One encoding for every model picture (no `EXCV1` trailer).
+    Single(Encoding),
+    /// Multi-variant encoding set emitted with an `EXCV1` catalogue trailer.
+    Variants(Vec<Encoding>),
+}
+
+impl PictureEncodings {
+    /// Returns the non-empty deduplicated list of encodings to bake, with the
+    /// base catalogue encoding at index `0` (`Rgba8` when present, else the first
+    /// listed encoding) and remaining variants in canonical `Encoding` order.
+    pub fn resolved(&self) -> Vec<Encoding> {
+        match self {
+            Self::Rgba8 => vec![Encoding::Rgba8],
+            Self::Single(enc) => vec![*enc],
+            Self::Variants(list) => {
+                let mut unique = Vec::new();
+                for &enc in list {
+                    if !unique.contains(&enc) {
+                        unique.push(enc);
+                    }
+                }
+                if unique.is_empty() {
+                    return vec![Encoding::Rgba8];
+                }
+                let base = if unique.contains(&Encoding::Rgba8) {
+                    Encoding::Rgba8
+                } else {
+                    unique[0]
+                };
+                let mut rest: Vec<Encoding> = unique.into_iter().filter(|&e| e != base).collect();
+                rest.sort_unstable();
+                let mut out = Vec::with_capacity(1 + rest.len());
+                out.push(base);
+                out.extend(rest);
+                out
+            }
+        }
+    }
+}
 
 /// What a picture's or a sound's settings say; what they leave unsaid takes
 /// the kind's and the manifest's default.
@@ -37,9 +84,10 @@ pub struct Manifest {
     pub limit: u32,
     pub delivered: Option<u64>,
     pub groups: Vec<(String, u64)>,
+    pub model_pictures: PictureEncodings,
 }
 
-pub const MANIFEST: [&str; 5] = ["layer", "filter", "pool", "limit", "delivered"];
+pub const MANIFEST: [&str; 6] = ["layer", "filter", "pool", "limit", "delivered", "pictures"];
 
 impl Default for Manifest {
     /// A 1,024-pixel layer, linear sampling, and 256 layers: the layer limit
@@ -52,6 +100,7 @@ impl Default for Manifest {
             limit: 256,
             delivered: None,
             groups: Vec::new(),
+            model_pictures: PictureEncodings::Rgba8,
         }
     }
 }
@@ -157,6 +206,40 @@ fn filter(line: &[Tok]) -> Result<Sampling, Fault> {
     }
 }
 
+fn picture_encodings(line: &[Tok]) -> Result<PictureEncodings, Fault> {
+    let wrong = || {
+        Fault::new(
+            "A-setting",
+            "`pictures` takes one or more of `rgba8`, `astc4x4`, `astc8x8`, `bc7`".into(),
+            "write e.g. `pictures astc4x4 bc7 rgba8`",
+        )
+    };
+    if line.is_empty() {
+        return Err(wrong());
+    }
+    let mut list = Vec::with_capacity(line.len());
+    for tok in line {
+        let Tok::Word(w) = tok else {
+            return Err(wrong());
+        };
+        let enc = match w.as_str() {
+            "rgba8" => Encoding::Rgba8,
+            "astc4x4" => Encoding::Astc4x4,
+            "astc8x8" => Encoding::Astc8x8,
+            "bc7" => Encoding::Bc7,
+            _ => return Err(wrong()),
+        };
+        if !list.contains(&enc) {
+            list.push(enc);
+        }
+    }
+    Ok(match list.as_slice() {
+        [Encoding::Rgba8] => PictureEncodings::Rgba8,
+        [single] => PictureEncodings::Single(*single),
+        _ => PictureEncodings::Variants(list),
+    })
+}
+
 /// An asset's settings, or each line's refusal.
 pub fn settings(text: &str) -> Result<Settings, Vec<(u32, Fault)>> {
     let mut s = Settings::default();
@@ -255,6 +338,9 @@ pub fn manifest(text: &str) -> Result<Manifest, Vec<(u32, Fault)>> {
                 rest => args(rest, "delivered BYTES", &[1])
                     .map(|a| m.delivered = Some(a[0].max(0) as u64)),
             },
+            Tok::Word(w) if w == "pictures" => {
+                picture_encodings(&line[1..]).map(|p| m.model_pictures = p)
+            }
             Tok::Word(w) => Err(unknown(w, &MANIFEST)),
             Tok::Str(_) => Err(syntax("a string")),
         };

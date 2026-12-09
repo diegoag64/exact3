@@ -110,3 +110,153 @@ pub enum SolidsFault {
     /// Pipelines are created eagerly on the first frame instead of lazily on first draw.
     EagerPipelines,
 }
+
+#[cfg(debug_assertions)]
+pub(crate) fn apply_shader_faults(faults: u64, text: &mut String) {
+    for (fault, from, to) in [
+        (
+            SolidsFault::GlowPhaseIgnored,
+            "let p = f32(k.z) / 256.0;",
+            "let p = 0.0;",
+        ),
+        (SolidsFault::GlowTickLow, "k.x, k.y, p", "k.x, 0u, p"),
+        (
+            SolidsFault::ColourAfterEncoding,
+            "c += lit_direct(n, v, l[0].xyz, l[1].rgb * l[0].w, base, metallic, alpha) * sun;",
+            "c += pow(lit_direct(n, v, l[0].xyz, vec3f(l[0].w), base, metallic, alpha), \
+             vec3f(1.0 / 2.4)) * l[1].rgb * sun;",
+        ),
+        (
+            SolidsFault::DiffuseWithoutPi,
+            "let diffuse = (1.0 - metallic) * into * base / LIT_PI;",
+            "let diffuse = (1.0 - metallic) * into * base;",
+        ),
+        (
+            SolidsFault::DiffuseUnattenuated,
+            "let diffuse = (1.0 - metallic) * into * base / LIT_PI;",
+            "let diffuse = (1.0 - metallic) * base / LIT_PI;",
+        ),
+        (
+            SolidsFault::DiffuseUnattenuated,
+            "let diffuse = (1.0 - metallic) * (1.0 - ed) * base",
+            "let diffuse = (1.0 - metallic) * base",
+        ),
+        (
+            SolidsFault::GlossyUnfitted,
+            "let ambient = diffuse + glossy * (f0 * ab.x + ab.y);",
+            "let ambient = diffuse + glossy * f0;",
+        ),
+        (
+            SolidsFault::FogPerspectiveOnly,
+            "c = mix(c, l[5].rgb, 1.0 - exp(-optical));",
+            "c = mix(c, l[5].rgb, select(0.0, 1.0 - exp(-optical), e.w > 0.0));",
+        ),
+        (
+            SolidsFault::FogIgnoresHeight,
+            "optical = l[5].w * exp(-l[6].w * (eye.y - l[7].x)) * far * spread;",
+            "optical = l[5].w * far;",
+        ),
+        (
+            SolidsFault::SkyLinear,
+            "return mix(l[5].rgb, l[4].rgb, sqrt(d.y));",
+            "return mix(l[5].rgb, l[4].rgb, d.y);",
+        ),
+        (
+            SolidsFault::MetalAsDielectric,
+            "let f0 = mix(vec3f(0.04), base, metallic);",
+            "let f0 = vec3f(0.04);",
+        ),
+        (
+            SolidsFault::NormalOverScale,
+            "normal * vec3f(s.y * s.z, s.x * s.z, s.x * s.y) * outward",
+            "normal / s",
+        ),
+        (
+            SolidsFault::DeclinedReceives,
+            "if (lit_payloads[in.material].v[2].z != 0.0) {",
+            "if (false) {",
+        ),
+        (
+            SolidsFault::MetalUnread,
+            "if ((flags & 12u) != 0u) {",
+            "if (false) {",
+        ),
+        (
+            SolidsFault::FinestSkipped,
+            "for (var i = 0u; i < LIT_CASCADES; i++) {",
+            "for (var i = 1u; i < LIT_CASCADES; i++) {",
+        ),
+        (
+            SolidsFault::ReceiverUnmoved,
+            "let lean = 1.5 + sqrt(1.0 - cosine * cosine);",
+            "let lean = 0.0;",
+        ),
+        (
+            SolidsFault::FlipInterpolated,
+            "let pose = lit_pose(record.pose);",
+            "let pose = exact_pose(record.pose);",
+        ),
+        (
+            SolidsFault::GrazingFloor,
+            "let nv = max(dot(n, v), 1e-4);",
+            "let nv = max(dot(n, v), 0.1);",
+        ),
+        (
+            SolidsFault::PairClampedApart,
+            "let e = clamp(dot(r, LIT_E * p), 0.0, 1.0);",
+            "let e = dot(r, LIT_E * p);",
+        ),
+        (
+            SolidsFault::PairClampedApart,
+            "let b = clamp(k * k * k * k * k * dot(r, LIT_B * p), 0.0, e);",
+            "let b = max(k * k * k * k * k * dot(r, LIT_B * p), 0.0);",
+        ),
+        (
+            SolidsFault::PairClampedApart,
+            "return vec2f(e - b, b);",
+            "return vec2f(max(e - b, 0.0), b);",
+        ),
+        (
+            SolidsFault::PairToOldEdge,
+            "let e = clamp(dot(r, LIT_E * p), 0.0, 1.0);",
+            "let e = dot(r, LIT_E * p);",
+        ),
+        (
+            SolidsFault::PairToOldEdge,
+            "let b = clamp(k * k * k * k * k * dot(r, LIT_B * p), 0.0, e);",
+            "let b = max(k * k * k * k * k * dot(r, LIT_B * p), 0.0);",
+        ),
+        (
+            SolidsFault::PairToOldEdge,
+            "return vec2f(e - b, b);",
+            "return vec2f(max(e - b, 0.0), b);",
+        ),
+        (
+            SolidsFault::PairToOldEdge,
+            "const LIT_E = mat4x4f(",
+            "const LIT_E = mat4x4f(1.46717, -1.93106, 2.69265, -1.28295, -3.38518, 12.88923, \
+             -17.44724, 5.78917, 5.48483, -20.65887, 23.68640, -5.97623, -2.53396, 9.03558, \
+             -5.40193, -2.75730); const LIT_E_FITTED = mat4x4f(",
+        ),
+        (
+            SolidsFault::PairToOldEdge,
+            "const LIT_B = mat4x4f(",
+            "const LIT_B = mat4x4f(1.31251, -4.31749, 5.13868, -2.09535, -1.58067, 9.95377, \
+             -16.00008, 7.59229, 2.37555, -13.27417, 13.89978, -2.92677, -1.12609, 8.07251, \
+             -1.85354, -1.19942); const LIT_B_FITTED = mat4x4f(",
+        ),
+        (
+            SolidsFault::FlipWhole,
+            "pose.scale = s1;",
+            "pose.scale = s1; let p = &exact_pose_now; \
+             pose.translation = vec3f((*p)[i * 10u], (*p)[i * 10u + 1u], (*p)[i * 10u + 2u]); \
+             pose.rotation = normalize(vec4f((*p)[i * 10u + 3u], (*p)[i * 10u + 4u], \
+             (*p)[i * 10u + 5u], (*p)[i * 10u + 6u]));",
+        ),
+    ] {
+        if faults & (1 << fault as u64) != 0 {
+            assert!(text.contains(from), "the seed {fault:?} finds its line");
+            *text = text.replace(from, to);
+        }
+    }
+}

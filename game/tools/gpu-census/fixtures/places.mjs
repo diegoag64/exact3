@@ -44,6 +44,8 @@ export const places = {
   // The starter registers the one producer the bridge's case registers, on its page and in its window.
   'starter/2d cdylib': { 'starter-2d': 'bridge' },
   'starter/2d bin:exact-game-starter-2d': { 'native-starter-2d': 'bridge' },
+  'starter/3d cdylib': { 'starter-3d': 'starter-3d' },
+  'starter/3d bin:exact-game-starter-3d': { 'native-starter-3d': 'starter-3d' },
   'web/fixture cdylib': { 'web-fixture': 'web-fixture' },
   'web/sounding cdylib': { 'web-sounding': 'web-sounding' },
   'trials/compare bin:exact-game-compare': { 'compare-cubes': 'compare-cubes',
@@ -74,6 +76,7 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
   'fixtures/greybox example:architecture_hash', 'fixtures/greybox example:motion_hash',
   'fixtures/greybox example:schema', 'fixtures/greybox example:sounds',
   'starter/2d example:drive', 'starter/2d example:schema',
+  'starter/3d example:drive', 'starter/3d example:schema',
   'web cdylib', 'web/fixture example:kept', 'web/fixture example:refusal_probes',
   'web/fixture example:schema', 'web/sounding example:kept', 'web/sounding example:rollback',
   'web/sounding example:schema', 'web/sounding example:sounds',

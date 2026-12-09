@@ -42,6 +42,7 @@ pub(super) fn formats(cx: &ffi::Context) -> Formats {
     let usages = [
         (U::TRANSFER_SRC, F::TRANSFER_SRC),
         (U::SAMPLED, F::SAMPLED_IMAGE),
+        (U::STORAGE, F::STORAGE_IMAGE),
         (U::COLOR_ATTACHMENT, F::COLOR_ATTACHMENT),
         (U::DEPTH_STENCIL_ATTACHMENT, F::DEPTH_STENCIL_ATTACHMENT),
     ];
@@ -83,8 +84,87 @@ pub(super) fn formats(cx: &ffi::Context) -> Formats {
                 formats.images.insert((format, usage), limits);
             }
         }
+        for (att_usage, att_feat) in [
+            (U::COLOR_ATTACHMENT, F::COLOR_ATTACHMENT),
+            (U::DEPTH_STENCIL_ATTACHMENT, F::DEPTH_STENCIL_ATTACHMENT),
+        ] {
+            let transient_usage = att_usage | U::TRANSIENT_ATTACHMENT;
+            if features.contains(att_feat)
+                && let Ok(limits) = cx.image_limits(format, transient_usage)
+            {
+                formats.images.insert((format, transient_usage), limits);
+            }
+        }
     }
     formats
+}
+
+/// Refuses loading a SPIR-V shader declaring F16/16-bit capabilities when
+/// `Capabilities::SHADER_F16` was not granted on this device (`P13`).
+pub(super) fn check_shader_capabilities(
+    artifact: &BakedVulkanShader,
+    caps: Capabilities,
+) -> Result<(), String> {
+    if artifact.requires_shader_f16() && !caps.contains(Capabilities::SHADER_F16) {
+        return Err(
+            "Vulkan shader declares F16/16-bit SPIR-V capability without granted ShaderF16; fix: request Capabilities::SHADER_F16 or bake without f16"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Refuses compute pipelines whose SPIR-V `OpExecutionMode LocalSize` exceeds the device's
+/// `maxComputeWorkGroupInvocations` or per-axis `maxComputeWorkGroupSize` (`LLP 1232.002` D4).
+pub(super) fn check_compute_workgroup_size(
+    local_size: [u32; 3],
+    limits: &vk::PhysicalDeviceLimits,
+) -> Result<(), String> {
+    let [x, y, z] = local_size;
+    let total = u64::from(x)
+        .saturating_mul(u64::from(y))
+        .saturating_mul(u64::from(z));
+    if x == 0
+        || y == 0
+        || z == 0
+        || x > limits.max_compute_work_group_size[0]
+        || y > limits.max_compute_work_group_size[1]
+        || z > limits.max_compute_work_group_size[2]
+        || total > u64::from(limits.max_compute_work_group_invocations)
+    {
+        return Err(format!(
+            "Vulkan compute workgroup_size {local_size:?} exceeds device limits (max invocations {}, max size {:?}); fix: reduce the shader workgroup size",
+            limits.max_compute_work_group_invocations, limits.max_compute_work_group_size
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses incompatible usages, mip chains, arrays, or missing lazy heap on transient attachments.
+pub(super) fn check_transient_texture(
+    d: &TextureDesc,
+    levels: u32,
+    has_lazy_heap: bool,
+) -> Result<(), String> {
+    if !d.usage.contains(TextureUsage::TRANSIENT) {
+        return Ok(());
+    }
+    if d.usage != (TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT)
+        || levels != 1
+        || d.layers != 0
+    {
+        return Err(
+            "Vulkan transient attachment refuses copy, sampling, mip or array usage; fix: use only RENDER_ATTACHMENT and TRANSIENT with one mip and no array"
+                .into(),
+        );
+    }
+    if !has_lazy_heap {
+        return Err(
+            "Vulkan transient attachment requires a LAZILY_ALLOCATED memory type; fix: drop TRANSIENT or request TransientAttachments on a supporting device"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -133,6 +213,10 @@ pub(super) struct Preflight<'a> {
     /// This frame's samplers: comparison, and linear filtering at any level.
     samplers: BTreeMap<u32, (bool, bool)>,
     minimums: BTreeMap<u32, Minimums>,
+    compute_minimums: BTreeMap<u32, Minimums>,
+    compute_pipeline: Option<u32>,
+    compute_groups: Slots<(u32, u32)>,
+    compute_checked: bool,
     pass: Pass,
 }
 
@@ -183,9 +267,9 @@ pub(super) fn layout_totals(
     if sets.len() > limits.max_bound_descriptor_sets as usize {
         return Err("Vulkan pipeline set limit; fix: reduce the number of bind groups".into());
     }
-    // Uniform buffers, storage buffers, sampled images, samplers.
-    let mut stages = [[0u32; 4]; 2];
-    let mut layout = [0u32; 4];
+    // Uniform buffers, storage buffers, sampled images, storage images, samplers.
+    let mut stages = [[0u32; 5]; 3];
+    let mut layout = [0u32; 5];
     for entry in sets.iter().flat_map(|s| s.iter()) {
         let class = match entry.kind {
             BindingKind::Uniform => 0,
@@ -194,18 +278,21 @@ pub(super) fn layout_totals(
             | BindingKind::DepthTexture
             | BindingKind::TextureArray
             | BindingKind::TextureUnfilterable
-            | BindingKind::TextureUint
-            | BindingKind::StorageTextureWriteRgba16Float
+            | BindingKind::TextureUint => 2,
+            BindingKind::StorageTextureWriteRgba16Float
             | BindingKind::StorageTextureWriteR32Float
-            | BindingKind::StorageTextureWriteRgba8Unorm => 2,
-            BindingKind::Sampler | BindingKind::ComparisonSampler => 3,
+            | BindingKind::StorageTextureWriteRgba8Unorm => 3,
+            BindingKind::Sampler | BindingKind::ComparisonSampler => 4,
         };
         layout[class] += 1;
-        for (stage, counts) in [Stages::Vertex, Stages::Fragment]
+        for (stage, counts) in [Stages::Vertex, Stages::Fragment, Stages::Compute]
             .into_iter()
             .zip(&mut stages)
         {
-            if entry.visibility == stage || entry.visibility == Stages::VertexFragment {
+            if entry.visibility == stage
+                || (entry.visibility == Stages::VertexFragment
+                    && matches!(stage, Stages::Vertex | Stages::Fragment))
+            {
                 counts[class] += 1;
             }
         }
@@ -214,12 +301,14 @@ pub(super) fn layout_totals(
         limits.max_per_stage_descriptor_uniform_buffers,
         limits.max_per_stage_descriptor_storage_buffers,
         limits.max_per_stage_descriptor_sampled_images,
+        limits.max_per_stage_descriptor_storage_images,
         limits.max_per_stage_descriptor_samplers,
     ];
     let per_layout = [
         limits.max_descriptor_set_uniform_buffers,
         limits.max_descriptor_set_storage_buffers,
         limits.max_descriptor_set_sampled_images,
+        limits.max_descriptor_set_storage_images,
         limits.max_descriptor_set_samplers,
     ];
     let over_stage = stages.iter().any(|counts| {
@@ -275,6 +364,10 @@ impl<'a> Preflight<'a> {
             modules: BTreeMap::new(),
             samplers: BTreeMap::new(),
             minimums: BTreeMap::new(),
+            compute_minimums: BTreeMap::new(),
+            compute_pipeline: None,
+            compute_groups: Slots::default(),
+            compute_checked: false,
             buffer_sizes: BTreeMap::new(),
             pass: Pass::default(),
         }
@@ -325,6 +418,17 @@ impl<'a> Preflight<'a> {
         }
     }
 
+    fn compute_pipeline_minimums(&self, index: u32) -> Option<&Minimums> {
+        match (
+            self.compute_minimums.get(&index),
+            self.live(Kind::ComputePipeline, index),
+        ) {
+            (Some(m), _) => Some(m),
+            (None, Some(Object::ComputePipeline(p))) => Some(&p.minimums),
+            _ => None,
+        }
+    }
+
     /// The native check of one command. A bind group and a draw, which a run of draws
     /// repeats, are answered here, where the caller's loop takes them in; `other` answers
     /// the rest.
@@ -358,47 +462,60 @@ impl<'a> Preflight<'a> {
         use Command::*;
         let limits = &self.cx.properties.limits;
         match c {
-            CreateComputePipeline(..)
-            | BeginComputePass(..)
-            | SetComputePipeline(..)
-            | SetComputeBindGroup(..)
-            | DispatchWorkgroups(..)
-            | DispatchWorkgroupsIndirect(..)
-            | EndComputePass
-            | ReadBuffer { .. }
-            | CreateTextureViewMip { .. } => {
-                return Err(
-                    "Vulkan compute/mip-view/buffer-readback is not yet enabled; fix: use exact-gpu-wgpu"
-                        .into(),
-                );
+            CreateComputePipeline(h, d) => {
+                let mins = self.compute_pipeline(d, &view)?;
+                self.compute_minimums.insert(h.index, mins);
             }
-            CreateTexture(_, d) | CreateMipTexture(_, d, _)
-                if d.usage.contains(TextureUsage::STORAGE_BINDING) =>
-            {
-                return Err(
-                    "Vulkan STORAGE_BINDING texture is not yet enabled; fix: use exact-gpu-wgpu"
-                        .into(),
-                );
+            BeginComputePass(_) => {
+                self.compute_pipeline = None;
+                self.compute_groups = Slots::default();
+                self.compute_checked = false;
             }
-            CreateBindGroupLayout(_, entries)
-                if entries.iter().any(|e| {
-                    e.visibility == Stages::Compute
-                        || matches!(
-                            e.kind,
-                            BindingKind::StorageReadWrite
-                                | BindingKind::StorageTextureWriteRgba16Float
-                                | BindingKind::StorageTextureWriteR32Float
-                                | BindingKind::StorageTextureWriteRgba8Unorm
-                                | BindingKind::TextureUnfilterable
-                                | BindingKind::TextureUint
-                        )
-                }) =>
-            {
-                return Err(
-                    "Vulkan compute binding layout is not yet enabled; fix: use exact-gpu-wgpu"
-                        .into(),
-                );
+            SetComputePipeline(h) => {
+                if self.compute_pipeline.replace(h.index) != Some(h.index) {
+                    self.compute_checked = false;
+                }
             }
+            SetComputeBindGroup(slot, h) => {
+                if *slot >= limits.max_bound_descriptor_sets {
+                    return Err(
+                        "Vulkan compute bind group slot limit; fix: use a slot inside the device limit"
+                            .into(),
+                    );
+                }
+                if self.compute_groups.set(*slot, (h.index, h.generation)) {
+                    self.compute_checked = false;
+                }
+            }
+            DispatchWorkgroups(x, y, z) => {
+                if *x > limits.max_compute_work_group_count[0]
+                    || *y > limits.max_compute_work_group_count[1]
+                    || *z > limits.max_compute_work_group_count[2]
+                {
+                    return Err(
+                        "Vulkan dispatch workgroup count exceeds device maxComputeWorkGroupCount; fix: lower dispatch dimensions"
+                            .into(),
+                    );
+                }
+                self.check_compute_dispatch(&view)?;
+            }
+            DispatchWorkgroupsIndirect(..) => {
+                self.check_compute_dispatch(&view)?;
+            }
+            EndComputePass => {
+                self.compute_pipeline = None;
+                self.compute_groups = Slots::default();
+                self.compute_checked = false;
+            }
+            ReadBuffer { size, .. } => {
+                if *size > self.cx.max_buffer_size {
+                    return Err(
+                        "Vulkan buffer readback exceeds maxBufferSize; fix: reduce readback size"
+                            .into(),
+                    );
+                }
+            }
+            CreateTextureViewMip { .. } => {}
             CreateShaderModule(..) => {
                 return Err("Vulkan source shader refused; fix: run the Vulkan shader bake".into());
             }
@@ -434,9 +551,10 @@ impl<'a> Preflight<'a> {
                 );
             }
             CreateBakedShaderModule(h, key, _) => {
-                if !self.shaders.contains_key(key) {
-                    return Err("unknown Vulkan shader key; fix: register the baked shader before creating its module".into());
-                }
+                let shader = self.shaders.get(key).ok_or(
+                    "unknown Vulkan shader key; fix: register the baked shader before creating its module",
+                )?;
+                check_shader_capabilities(&shader.artifact, self.caps)?;
                 self.modules.insert(h.index, *key);
             }
             CreateBuffer(h, d) => {
@@ -588,6 +706,7 @@ impl<'a> Preflight<'a> {
     }
 
     fn texture(&self, d: &TextureDesc, levels: u32) -> Result<(), String> {
+        check_transient_texture(d, levels, self.cx.profile.transient_attachments)?;
         let usage = cv::texture_usage(d, self.cx.platform().is_some());
         let format = cv::format(d.format);
         let limits = self.formats.images.get(&(format, usage)).ok_or(
@@ -754,7 +873,7 @@ impl<'a> Preflight<'a> {
                     None => None,
                 };
                 if !found.is_some_and(|e| {
-                    e.kind == b.kind
+                    exact_gpu_manifest::binding_kind_compatible(e.kind, b.kind)
                         && (e.visibility == stage || e.visibility == Stages::VertexFragment)
                 }) {
                     return Err("Vulkan shader binding mismatch; fix: match the reflected slot, type and stage".into());
@@ -793,6 +912,74 @@ impl<'a> Preflight<'a> {
             );
         }
         Ok(minimums(&entries))
+    }
+
+    fn compute_pipeline(
+        &self,
+        desc: &ComputePipelineDesc,
+        view: &ValidationView<'_, '_>,
+    ) -> Result<Minimums, String> {
+        let limits = &self.cx.properties.limits;
+        let shader = self
+            .shader(desc.shader.index)
+            .ok_or("unknown Vulkan shader module; fix: create it from a registered shader")?;
+        let name = arena(self.frame, desc.entry)?;
+        if name.contains(&0) {
+            return Err("Vulkan compute entry contains a null byte".into());
+        }
+        let reflected = &shader.artifact.reflection.entries;
+        let position = reflected
+            .iter()
+            .position(|e| e.stage == Stages::Compute && e.name.as_bytes() == name)
+            .ok_or("Vulkan compute shader entry mismatch; fix: name a baked compute entry")?;
+        let local_size = shader.local_sizes.get(position).copied().flatten().ok_or(
+            "Vulkan compute shader missing OpExecutionMode LocalSize; fix: rebake compute shader",
+        )?;
+        check_compute_workgroup_size(local_size, limits)?;
+        let entry = &reflected[position];
+        let groups = view.layout(&desc.layout)?;
+        for b in &entry.bindings {
+            let found = match groups.get(b.group as usize) {
+                Some(g) => view.bindings(g)?.iter().find(|e| e.binding == b.binding),
+                None => None,
+            };
+            if !found.is_some_and(|e| {
+                exact_gpu_manifest::binding_kind_compatible(e.kind, b.kind)
+                    && e.visibility == Stages::Compute
+            }) {
+                return Err(
+                    "Vulkan compute shader binding mismatch; fix: match the reflected slot, kind and Compute stage"
+                        .into(),
+                );
+            }
+        }
+        Ok(minimums(&[entry]))
+    }
+
+    fn check_compute_dispatch(&mut self, view: &ValidationView<'_, '_>) -> Result<(), String> {
+        if self.compute_checked {
+            return Ok(());
+        }
+        let index = self.compute_pipeline.ok_or("validated compute pipeline")?;
+        for (&(group, slot), &minimum) in
+            self.compute_pipeline_minimums(index).into_iter().flatten()
+        {
+            let size = view
+                .compute_group(group)?
+                .iter()
+                .find_map(|b| match b.resource {
+                    BindingResource::Buffer(_, _, size) if b.binding == slot => Some(size),
+                    _ => None,
+                });
+            if size.is_none_or(|size| size < minimum) {
+                return Err(
+                    "Vulkan compute shader buffer binding too small; fix: bind the reflected minimum bytes"
+                        .into(),
+                );
+            }
+        }
+        self.compute_checked = true;
+        Ok(())
     }
 
     /// The checks a draw shares with every other draw of the same pipeline, groups and vertex
@@ -1014,3 +1201,135 @@ pub(super) use tests::held_to_the_whole_check;
 #[cfg(test)]
 #[path = "../tests/support/preflight_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod capability_preflight_tests {
+    use super::*;
+    use exact_gpu_manifest::vulkan::StageInterface;
+
+    fn f16_artifact() -> BakedVulkanShader {
+        let mut a = BakedVulkanShader {
+            reflection: ShaderReflection {
+                key: ShaderKey([0; 32]),
+                entries: vec![ShaderEntryReflection {
+                    name: "vs".into(),
+                    stage: Stages::Vertex,
+                    vertex_inputs: vec![],
+                    bindings: vec![],
+                }],
+            },
+            vertex_layouts: vec![[0; 32]],
+            manifest_sha256: [0; 32],
+            modules: vec![vec![
+                0x0723_0203,
+                0x0001_0300,
+                0,
+                2,
+                0,
+                2 << 16 | 17,
+                1,
+                2 << 16 | 17,
+                9,
+                4 << 16 | 15,
+                0,
+                1,
+                0x7376,
+            ]],
+            interfaces: vec![StageInterface::default()],
+        };
+        a.manifest_sha256 = a.digest();
+        a
+    }
+
+    #[test]
+    fn seeded_f16_spirv_is_refused_without_shader_f16_capability() {
+        let artifact = f16_artifact();
+        artifact.verify().expect("valid f16 manifest");
+        assert!(check_shader_capabilities(&artifact, Capabilities::SHADER_F16).is_ok());
+        let err = check_shader_capabilities(&artifact, Capabilities::BASE_INSTANCE)
+            .expect_err("F16 SPIR-V must be refused when ShaderF16 is absent");
+        assert!(err.contains("ShaderF16"), "{err}");
+    }
+
+    #[test]
+    fn seeded_transient_attachment_usage_and_missing_heap_are_refused() {
+        let ok = TextureDesc {
+            size: Size {
+                width: 64,
+                height: 64,
+            },
+            format: Format::Rgba8Unorm,
+            usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT,
+            samples: SampleCount::Four,
+            layers: 0,
+        };
+        assert!(check_transient_texture(&ok, 1, true).is_ok());
+        let usage = cv::texture_usage(&ok, true);
+        assert!(usage.contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT));
+        assert!(!usage.contains(vk::ImageUsageFlags::TRANSFER_DST));
+        assert!(!usage.contains(vk::ImageUsageFlags::TRANSFER_SRC));
+
+        assert!(check_transient_texture(&ok, 1, false).is_err());
+        let bad_copy = TextureDesc {
+            usage: ok.usage | TextureUsage::COPY_SRC,
+            ..ok.clone()
+        };
+        assert!(check_transient_texture(&bad_copy, 1, true).is_err());
+        let bad_sample = TextureDesc {
+            usage: ok.usage | TextureUsage::TEXTURE_BINDING,
+            ..ok
+        };
+        assert!(check_transient_texture(&bad_sample, 1, true).is_err());
+    }
+
+    #[test]
+    fn seeded_compute_workgroup_size_limits_are_refused() {
+        let limits = vk::PhysicalDeviceLimits {
+            max_compute_work_group_invocations: 256,
+            max_compute_work_group_size: [128, 128, 64],
+            ..Default::default()
+        };
+
+        // Within limits passes.
+        assert!(check_compute_workgroup_size([16, 16, 1], &limits).is_ok());
+
+        // Seed 1: product exceeds max_compute_work_group_invocations (16 * 16 * 2 = 512 > 256).
+        let err = check_compute_workgroup_size([16, 16, 2], &limits).unwrap_err();
+        assert!(err.contains("workgroup_size"), "{err}");
+
+        // Seed 2: individual axis exceeds max_compute_work_group_size[0] (256 > 128).
+        let err = check_compute_workgroup_size([256, 1, 1], &limits).unwrap_err();
+        assert!(err.contains("workgroup_size"), "{err}");
+
+        // Seed 3: z axis exceeds max_compute_work_group_size[2] (65 > 64).
+        let err = check_compute_workgroup_size([1, 1, 65], &limits).unwrap_err();
+        assert!(err.contains("workgroup_size"), "{err}");
+
+        // Seed 4: zero component refused.
+        assert!(check_compute_workgroup_size([0, 1, 1], &limits).is_err());
+
+        // End-to-end extraction from SPIR-V compute words + limit check.
+        let spirv_words = vec![
+            0x0723_0203,
+            0x0001_0300,
+            0,
+            2,
+            0,
+            2 << 16 | 17,
+            1,
+            4 << 16 | 15,
+            5,
+            1,
+            0x7363,
+            6 << 16 | 16,
+            1,
+            17,
+            32,
+            16,
+            1,
+        ];
+        let extracted = exact_gpu_manifest::vulkan::spirv_compute_local_size(&spirv_words).unwrap();
+        assert_eq!(extracted, [32, 16, 1]);
+        assert!(check_compute_workgroup_size(extracted, &limits).is_err());
+    }
+}

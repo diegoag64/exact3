@@ -14,6 +14,7 @@
 
 pub mod astc;
 mod bake;
+pub mod compress;
 mod disk;
 pub mod facts;
 pub mod gltf;

@@ -135,7 +135,7 @@ fn every_depth(s: LayerDepthSeed) {
 }
 
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
-pub const READS: [ReadSeed; 24] = {
+pub const READS: [ReadSeed; 25] = {
     use ReadSeed::*;
     [
         WrappingSize,
@@ -162,6 +162,7 @@ pub const READS: [ReadSeed; 24] = {
         PlaceholderSampled,
         KeepersUnchecked,
         WarnUnarrived,
+        CapabilitiesUnchecked,
     ]
 };
 
@@ -169,12 +170,31 @@ pub const READS: [ReadSeed; 24] = {
 fn every_read(s: ReadSeed) {
     use ReadSeed::*;
     match s {
-        WrappingSize | DecodedSizeUnchecked | RectsUnchecked | LengthUnchecked
-        | ChannelsUnchecked | VersionUnchecked | OrderUnchecked | PlaceUnchecked
-        | PaletteUnchecked | IndexUnchecked | LinearScan | DigestUnchecked | WrittenWhole
-        | CheckedEachStep | FrameUnchecked | OwnSkipped | SecondRegistration | FirstOwnerOnly
-        | OwnAsArray | PivotEveryPicture | GlyphIndexEachVertex | PlaceholderSampled
-        | KeepersUnchecked | WarnUnarrived => (),
+        WrappingSize
+        | DecodedSizeUnchecked
+        | RectsUnchecked
+        | LengthUnchecked
+        | ChannelsUnchecked
+        | VersionUnchecked
+        | OrderUnchecked
+        | PlaceUnchecked
+        | PaletteUnchecked
+        | IndexUnchecked
+        | LinearScan
+        | DigestUnchecked
+        | WrittenWhole
+        | CheckedEachStep
+        | FrameUnchecked
+        | OwnSkipped
+        | SecondRegistration
+        | FirstOwnerOnly
+        | OwnAsArray
+        | PivotEveryPicture
+        | GlyphIndexEachVertex
+        | PlaceholderSampled
+        | KeepersUnchecked
+        | WarnUnarrived
+        | CapabilitiesUnchecked => (),
     }
 }
 
@@ -265,6 +285,10 @@ pub fn family_of(groups: &mut Groups, bases: usize) {
         let name = case("sprites", p);
         let p = p.clone();
         groups.register(&name, move |r| add(r, &p));
+    });
+    groups.register("sprites.screen_hud", |r| r.add(Sprites::screen_hud()));
+    groups.register("sprites.screen_hud.atlas", |r| {
+        r.add(Sprites::screen_hud().atlas(Atlas::flat(2, 2, &[[255; 4], [12, 34, 56, 255]])));
     });
 }
 

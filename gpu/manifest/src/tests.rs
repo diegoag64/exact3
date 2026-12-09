@@ -100,6 +100,7 @@ pub(super) fn variant() -> BakedMetalVariant {
             max_buffer_slot: 30,
             max_texture_slot: 0,
             max_sampler_slot: 0,
+            workgroup_size: [0, 0, 0],
         }],
         vec![data],
     )
@@ -328,4 +329,60 @@ fn seeded_library_entry_maps_are_held_to_the_reflection() {
         verify(&stale).unwrap_err(),
         "Metal vertex layouts disagree with their digest"
     );
+}
+
+#[test]
+fn compute_stage_workgroup_size_and_binding_compatibility() {
+    let mut compute = variant();
+    compute.reflection.entries[0].stage = Stages::Compute;
+    compute.reflection.entries[0].bindings[0].visibility = Stages::Compute;
+    compute.reflection.entries[0].bindings[0].kind = BindingKind::StorageReadWrite;
+    compute.stages[0].stage = Stages::Compute;
+    compute.stages[0].bindings[0].stage = Stages::Compute;
+    compute.stages[0].vertex_buffer_slots.clear();
+    compute.stages[0].has_vertex_pulling = false;
+    compute.stages[0].sizes_buffer_fields = vec![Some(0)];
+    compute.stages[0].workgroup_size = [8, 8, 1];
+    compute.libraries = vec![crate::library::tests::listing(&[("test_", 2)])];
+    let sealed = reseal(compute.clone(), vec![]);
+    verify(&sealed).unwrap();
+
+    let mut zero_axis = sealed.clone();
+    zero_axis.stages[0].workgroup_size = [8, 0, 1];
+    let zero_axis = reseal(zero_axis, vec![]);
+    assert!(
+        verify(&zero_axis)
+            .unwrap_err()
+            .contains("non-zero workgroup_size")
+    );
+
+    let mut non_compute = variant();
+    non_compute.stages[0].workgroup_size = [1, 1, 1];
+    let non_compute = reseal(non_compute, vec![]);
+    assert!(
+        verify(&non_compute)
+            .unwrap_err()
+            .contains("zero workgroup_size")
+    );
+
+    assert!(binding_kind_compatible(
+        BindingKind::Texture,
+        BindingKind::Texture
+    ));
+    assert!(binding_kind_compatible(
+        BindingKind::Texture,
+        BindingKind::TextureUnfilterable
+    ));
+    assert!(binding_kind_compatible(
+        BindingKind::TextureUnfilterable,
+        BindingKind::TextureUnfilterable
+    ));
+    assert!(!binding_kind_compatible(
+        BindingKind::TextureUnfilterable,
+        BindingKind::Texture
+    ));
+    assert!(!binding_kind_compatible(
+        BindingKind::TextureUint,
+        BindingKind::Texture
+    ));
 }

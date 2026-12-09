@@ -12,13 +12,14 @@ use crate::pump::{Lease, Pump};
 #[cfg(debug_assertions)]
 use crate::readings::DevelopmentReadings;
 use crate::save::AtomicSaveWriter;
-use crate::vulkan::{Owner, VulkanSurface, CAPABILITIES, OPTIONAL_CAPABILITIES};
+use crate::vulkan::{select_capabilities, Owner, VulkanSurface, CAPABILITIES};
 use exact_android_shell::android::{Boot, NativeWindow, Product};
 use exact_android_shell::FrameHandle;
 use exact_game_host::{AudioPull, MobileAudioStream, Refusal};
 use exact_game_hosted::DeviceEvent;
 use exact_game_mount::{channel, FrameExecutor, Launch, Mount};
-use exact_gpu_vulkan::{AndroidWindow, VulkanFrameExecutor};
+use exact_gpu_device::Capabilities;
+use exact_gpu_vulkan::{AndroidWindow, SurfacePlatform, VulkanAdapter, VulkanFrameExecutor};
 use std::ffi::CString;
 use std::io::Read;
 use std::marker::PhantomData;
@@ -94,8 +95,13 @@ fn run<L: Library>(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result<
         None
     };
     let (saves, mounted) = AtomicSaveWriter::open_mount(&boot.files_dir, game.name)?;
+    let supported =
+        VulkanAdapter::select(CAPABILITIES, Some(SurfacePlatform::Android))
+            .map(|a| a.supported_capabilities())
+            .unwrap_or(CAPABILITIES);
+    let optional = select_capabilities(supported);
     let ((executor, device), granted_caps) =
-        exact_game_host::negotiate_capabilities(CAPABILITIES, OPTIONAL_CAPABILITIES, |caps| {
+        exact_game_host::negotiate_capabilities(CAPABILITIES, optional, |caps| {
             let mut executor = VulkanFrameExecutor::android(caps, false);
             let device = executor.recover(None, 1)?;
             Ok((executor, device))

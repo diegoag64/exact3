@@ -1,7 +1,8 @@
 //! LLP 1187 D7. Count the executor, its build and all its test sources.
 use std::{fs, path::Path};
 
-const CEILING: usize = 109;
+// Base Vulkan FFI (96) + LLP 1226.002 present drawer (13) + LLP 1232.001 timestamps/transients/adapter (11) + LLP 1232.002 compute FFI (5).
+const CEILING: usize = 125;
 
 fn blocks(path: &Path, source: &str) -> Result<usize, String> {
     let ffi = path == Path::new("src/ffi.rs") || path.starts_with("src/ffi");

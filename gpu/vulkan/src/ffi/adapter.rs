@@ -1,6 +1,13 @@
 use super::*;
 use crate::profile::{Features, Path, Profile};
-use exact_gpu_device::Capabilities;
+use exact_gpu_device::{Capabilities, Capability};
+
+impl VulkanAdapter {
+    /// The capabilities this selected physical device supports.
+    pub fn supported_capabilities(&self) -> Capabilities {
+        self.adapter.profile.supported_capabilities()
+    }
+}
 
 pub(super) struct Adapter {
     pub physical: vk::PhysicalDevice,
@@ -56,11 +63,17 @@ impl Adapter {
             if api < vk::API_VERSION_1_1 {
                 return Err("adapter API below Vulkan 1.1".into());
             }
-            let family = driver
-                .get_physical_device_queue_family_properties(physical)
+            let queue_families = driver.get_physical_device_queue_family_properties(physical);
+            let (family, timestamp_valid_bits) = queue_families
                 .iter()
-                .position(|q| q.queue_count > 0 && q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
-                .ok_or("no graphics queue")? as u32;
+                .enumerate()
+                .find(|(_, q)| {
+                    q.queue_count > 0
+                        && q.queue_flags
+                            .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
+                })
+                .map(|(i, q)| (i as u32, q.timestamp_valid_bits))
+                .ok_or("no graphics+compute queue")?;
             let extensions = driver
                 .enumerate_device_extension_properties(physical)
                 .map_err(|e| format!("enumerate Vulkan device extensions: {e:?}"))?;
@@ -100,11 +113,20 @@ impl Adapter {
             if has(ext::robustness2::NAME) {
                 query = query.push_next(&mut features.robustness);
             }
+            if api >= vk::API_VERSION_1_2 || has(khr::shader_float16_int8::NAME) {
+                query = query.push_next(&mut features.float16_int8);
+            }
+            if api >= vk::API_VERSION_1_2 || has(khr::_16bit_storage::NAME) {
+                query = query.push_next(&mut features.storage16);
+            }
             if instance.maintenance && has(ext::swapchain_maintenance1::NAME) {
                 query = query.push_next(&mut maintenance1);
             }
             driver.get_physical_device_features2(physical, &mut query);
             features.core = query.features;
+            features.timestamp_valid_bits = timestamp_valid_bits;
+            features.has_lazily_allocated_heap =
+                transient::has_lazily_allocated_memory(driver, physical);
             #[cfg(test)]
             let properties = crate::model::adapter(properties, &mut features.core);
             let mut profile =
@@ -210,7 +232,17 @@ impl Adapter {
             vk::PhysicalDeviceMaintenance5FeaturesKHR::default().maintenance5(true);
         let mut robustness =
             vk::PhysicalDeviceRobustness2FeaturesEXT::default().robust_buffer_access2(true);
+        let mut float16_int8 =
+            vk::PhysicalDeviceShaderFloat16Int8Features::default().shader_float16(true);
+        let mut storage16 = vk::PhysicalDevice16BitStorageFeatures::default()
+            .storage_buffer16_bit_access(true)
+            .uniform_and_storage_buffer16_bit_access(true);
         let mut extensions = p.extensions::<M>();
+        let enable_f16 = requested.has(Capability::ShaderF16);
+        if enable_f16 && p.api_version < vk::API_VERSION_1_2 {
+            extensions.push(khr::shader_float16_int8::NAME.as_ptr());
+            extensions.push(khr::_16bit_storage::NAME.as_ptr());
+        }
         let mut maintenance1 = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default()
             .swapchain_maintenance1(true);
         if instance.platform.is_some() {
@@ -224,10 +256,16 @@ impl Adapter {
             .independent_blend(p.independent_blend)
             .draw_indirect_first_instance(p.indirect_first_instance)
             .sampler_anisotropy(p.sampler_anisotropy)
+            .full_draw_index_uint32(p.full_draw_index)
             .texture_compression_astc_ldr(
-                p.astc_ldr && requested.has(exact_gpu_device::Capability::TextureCompressionAstc),
+                p.texture_compression_astc && requested.has(Capability::TextureCompressionAstc),
             )
-            .full_draw_index_uint32(p.full_draw_index);
+            .texture_compression_bc(
+                p.texture_compression_bc && requested.has(Capability::TextureCompressionBc),
+            )
+            .texture_compression_etc2(
+                p.texture_compression_etc2 && requested.has(Capability::TextureCompressionEtc2),
+            );
         #[cfg(test)]
         let matched = crate::model::matched();
         #[cfg(test)]
@@ -283,6 +321,9 @@ impl Adapter {
         }
         if p.robustness2 {
             info = info.push_next(&mut robustness);
+        }
+        if enable_f16 {
+            info = info.push_next(&mut float16_int8).push_next(&mut storage16);
         }
         // SAFETY: All requested features, extensions and the queue were reported by this adapter.
         let made = unsafe {

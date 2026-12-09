@@ -12,10 +12,11 @@
 #[cfg(not(target_arch = "wasm32"))]
 use crate::panicked;
 use crate::{refusal, Refusal, Session};
-use exact_game_asset::{Arrival, Missed, Shelf};
+use exact_game_asset::model_picture::{Encoding, EncodingSet};
+use exact_game_asset::{Arrival, Catalogue, Missed, Shelf};
 use exact_game_core::View;
 use exact_game_render_core::{Adding, Renderer};
-use exact_gpu_device::Frame;
+use exact_gpu_device::{Capabilities, Frame};
 use std::any::Any;
 #[cfg(not(target_arch = "wasm32"))]
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -32,6 +33,17 @@ struct Arriving {
     arrive: Arrive,
     /// Every row of `start` is in the producers.
     written: bool,
+}
+
+fn supported_encodings(caps: Capabilities) -> EncodingSet {
+    let mut set = EncodingSet::RGBA8;
+    if caps.contains(Capabilities::TEXTURE_COMPRESSION_ASTC) {
+        set = set.with(Encoding::Astc4x4).with(Encoding::Astc8x8);
+    }
+    if caps.contains(Capabilities::TEXTURE_COMPRESSION_BC) {
+        set = set.with(Encoding::Bc7);
+    }
+    set
 }
 
 fn missed((why, handle): Missed) -> Refusal {
@@ -83,6 +95,9 @@ impl<V: crate::ViewStorage> Session<V> {
     ) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
+            let caps = s.renderer.as_ref().expect("checked ready").capabilities();
+            let catalogue = Catalogue::select_encoding(&catalogue, supported_encodings(caps))
+                .map_err(|why| refusal::catalogue(why.code(), why.fix()))?;
             let shelf = Shelf::default();
             let arrival = Arrival::begin(&shelf, catalogue, begun(s));
             #[cfg_attr(not(debug_assertions), allow(unused_mut))]
@@ -314,6 +329,12 @@ impl<V: crate::ViewStorage> Session<V> {
             s.ready()?;
             let default = s.seeded(crate::Seed::ShelfBoundDefault);
             let renderer = s.renderer.as_mut().expect("checked ready");
+            let catalogue = if catalogue.starts_with(&exact_game_asset::catalogue::MAGIC) {
+                Catalogue::select_encoding(&catalogue, supported_encodings(renderer.capabilities()))
+                    .map_err(|why| refusal::catalogue(why.code(), why.fix()))?
+            } else {
+                catalogue
+            };
             let bound = [renderer.layer_bound_now(), BOUND][usize::from(default)];
             let arrives = add(&mut Adding::new(renderer), &Shelf::default(), &catalogue)?;
             stated(renderer, &s.views, s.seed)?;

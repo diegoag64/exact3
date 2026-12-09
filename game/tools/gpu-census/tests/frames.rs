@@ -300,7 +300,7 @@ fn hex(bytes: &[u8]) -> String {
 #[test]
 #[ignore = "bakes two scenes' native shaders and draws them on this machine's GPU"]
 fn game_frames_on_both_executors() {
-    let failures = [scenes::planar(), scenes::spatial()]
+    let failures = [scenes::planar(), scenes::spatial(), scenes::spatial_high()]
         .iter()
         .filter_map(|scene| run(scene).err())
         .collect::<Vec<_>>();

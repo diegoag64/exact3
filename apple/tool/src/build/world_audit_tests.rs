@@ -179,6 +179,21 @@ fn seeded_audit_object_bytes_catches_wgsl_and_dev_markers_outside_verified_shade
         .to_string()
         .contains("@vertex"));
 
+    // Compute-only WGSL markers outside verified shader range are refused (LLP 1232.002 D2).
+    let mut with_compute = clean_obj.clone();
+    with_compute.extend_from_slice(b"@compute fn hist()");
+    assert!(audit_object_bytes(&with_compute, &excluded, &[])
+        .unwrap_err()
+        .to_string()
+        .contains("@compute"));
+
+    let mut with_wg = clean_obj.clone();
+    with_wg.extend_from_slice(b"@workgroup_size(8, 8, 1) fn k()");
+    assert!(audit_object_bytes(&with_wg, &excluded, &[])
+        .unwrap_err()
+        .to_string()
+        .contains("@workgroup_size"));
+
     // Planted development command marker is refused.
     let mut with_dev_marker = clean_obj.clone();
     with_dev_marker.extend_from_slice(b"exact.dev/spawn");

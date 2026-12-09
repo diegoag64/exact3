@@ -462,3 +462,84 @@ fn seeded_picture_shelf_begun_at_the_default_bound_is_refused() {
         assert!(refused.contains("over 256, before true"), "{refused}");
     }
 }
+
+#[test]
+fn shelve_projects_multi_variant_catalogue_and_refuses_unsupported_encoding() {
+    use exact_game_asset::catalogue::{self, Cells, Entry, Place, Variant};
+    use exact_game_asset::model_picture::Encoding;
+    use exact_game_asset::record::Sampling;
+    use exact_gpu_device::Capabilities;
+
+    let base_entry = Entry {
+        handle: 10,
+        digest: 0x1000,
+        group: 1,
+        bytes: (16 + Encoding::Rgba8.chain_bytes(256)) as u32,
+        kind: exact_game_asset::Kind::ModelPicture,
+        place: Place::Unplaced,
+        sampling: Sampling::Linear,
+        border: 1,
+        keepers: Encoding::Rgba8 as u32,
+        layer: 0,
+        origin: [0, 0],
+        size: [256, 256],
+        cells: Cells::Grid([9, 1]),
+    };
+    let multi = catalogue::write_with_variants(
+        256,
+        [0, 0],
+        &[base_entry],
+        &[],
+        &[
+            Variant {
+                handle: 10,
+                encoding: Encoding::Astc4x4,
+                digest: 0x1001,
+                bytes: (16 + Encoding::Astc4x4.chain_bytes(256)) as u32,
+            },
+            Variant {
+                handle: 10,
+                encoding: Encoding::Bc7,
+                digest: 0x1003,
+                bytes: (16 + Encoding::Bc7.chain_bytes(256)) as u32,
+            },
+        ],
+    );
+
+    // Session::shelve projects multi-variant EXCV1 cleanly under ASTC, BC7, and default caps.
+    for caps in [
+        Capabilities::TEXTURE_COMPRESSION_ASTC,
+        Capabilities::TEXTURE_COMPRESSION_BC,
+        Capabilities::default(),
+    ] {
+        let mut s = Session::new(1, 1);
+        s.set_capabilities(caps);
+        let origin = || {
+            Ok(Origin::of::<Still>(
+                Identity::default(),
+                data::encode(&()),
+                1,
+                |_| {},
+            ))
+        };
+        s.make(origin).unwrap();
+        s.shelve(multi.clone(), |_, _| {}, |_, _| Ok(true))
+            .expect("Session::shelve must project multi-variant EXCV1 before Arrival::begin");
+    }
+
+    // Compressed-only catalogue without RGBA8 fallback is refused with E0839 under default caps.
+    let astc_only = catalogue::write(
+        256,
+        [0, 0],
+        &[Entry {
+            digest: 0x1001,
+            bytes: (16 + Encoding::Astc4x4.chain_bytes(256)) as u32,
+            keepers: Encoding::Astc4x4 as u32,
+            ..base_entry
+        }],
+        &[],
+    );
+    let mut s = made(None).unwrap();
+    let refused = String::from(s.shelve(astc_only, |_, _| {}, |_, _| Ok(true)).unwrap_err());
+    assert!(refused.contains("E0839"), "expected E0839, got: {refused}");
+}

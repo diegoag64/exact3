@@ -6,8 +6,71 @@ pub const VULKAN_SHADER_ABI: &str = "vulkan-1.1/spirv-1.3/one-entry-point-module
 
 const MAGIC: u32 = 0x0723_0203;
 const VERSION: u32 = 0x0001_0300;
+/// SPIR-V capability IDs that require `Capabilities::SHADER_F16` (`Float16`,
+/// `StorageBuffer16BitAccess`, `UniformAndStorageBuffer16BitAccess`).
+pub const F16_CAPABILITIES: [u32; 3] = [9, 4433, 4434];
 /// The capabilities the bake lets the translator declare.
-const CAPABILITIES: [u32; 5] = [1, 43, 44, 50, 51];
+const CAPABILITIES: [u32; 8] = [1, 9, 43, 44, 50, 51, 4433, 4434];
+
+/// Returns `true` when `words` declares any F16 or 16-bit storage SPIR-V capability.
+pub fn spirv_uses_f16(words: &[u32]) -> bool {
+    let mut i = 5;
+    while i < words.len() {
+        let count = (words[i] >> 16) as usize;
+        let opcode = words[i] & 0xffff;
+        if count == 0 || count > words.len() - i {
+            break;
+        }
+        if opcode == 17
+            && words
+                .get(i + 1)
+                .is_some_and(|cap| F16_CAPABILITIES.contains(cap))
+        {
+            return true;
+        }
+        i += count;
+    }
+    false
+}
+
+/// Extracts `OpExecutionMode LocalSize` `[x, y, z]` for the `GLCompute` entry point in a
+/// validated SPIR-V module, refusing modules without a non-zero local size.
+pub fn spirv_compute_local_size(words: &[u32]) -> Result<[u32; 3], String> {
+    if words.len() < 5 || words[..2] != [MAGIC, VERSION] {
+        return Err("malformed SPIR-V header; fix: run the Vulkan bake".into());
+    }
+    let mut compute_id = None;
+    let mut local_size = None;
+    let mut i = 5;
+    while i < words.len() {
+        let count = (words[i] >> 16) as usize;
+        let opcode = words[i] & 0xffff;
+        if count == 0 || count > words.len() - i {
+            return Err("malformed SPIR-V instruction word count; fix: run the Vulkan bake".into());
+        }
+        let operands = &words[i + 1..i + count];
+        match opcode {
+            15 if operands.len() >= 3 && operands[0] == 5 => {
+                compute_id = Some(operands[1]);
+            }
+            16 if operands.len() == 5 && operands[1] == 17 => {
+                local_size = Some((operands[0], [operands[2], operands[3], operands[4]]));
+            }
+            _ => {}
+        }
+        i += count;
+    }
+    let entry_id = compute_id.ok_or_else(|| {
+        "SPIR-V compute module missing GLCompute entry point; fix: bake a compute entry".to_string()
+    })?;
+    match local_size {
+        Some((id, size)) if id == entry_id && !size.contains(&0) => Ok(size),
+        _ => Err(
+            "SPIR-V compute module missing non-zero OpExecutionMode LocalSize; fix: rebake compute shader"
+                .into(),
+        ),
+    }
+}
 
 /// Checks the shape of a SPIR-V module before any driver sees it: the header, that every
 /// instruction's word count is positive and within the module, that it declares only the
@@ -44,7 +107,7 @@ fn instructions(words: &[u32], entry: &ShaderEntryReflection) -> Result<(), Stri
             11 if operands.len() < 2 || text(&operands[1..]).as_deref() != Some("GLSL.std.450") => {
                 return malformed("extended instruction set");
             }
-            15 if operands.len() < 3 || ![0, 4].contains(&operands[0]) => {
+            15 if operands.len() < 3 || ![0, 4, 5].contains(&operands[0]) => {
                 return malformed("entry point");
             }
             15 => entries.push((operands[0], text(&operands[2..]))),
@@ -52,8 +115,13 @@ fn instructions(words: &[u32], entry: &ShaderEntryReflection) -> Result<(), Stri
         }
         i += count;
     }
-    // Execution models: vertex 0, fragment 4.
-    let model = if entry.stage == Stages::Vertex { 0 } else { 4 };
+    // Execution models: vertex 0, fragment 4, compute 5.
+    let model = match entry.stage {
+        Stages::Vertex => 0,
+        Stages::Fragment => 4,
+        Stages::Compute => 5,
+        Stages::VertexFragment => return malformed("combined entry stage"),
+    };
     if entries.len() > 1 {
         return malformed("more than one entry point in a module");
     }
@@ -147,6 +215,11 @@ impl StageInterface {
 }
 
 impl BakedVulkanShader {
+    /// Returns `true` when any SPIR-V module in this artifact declares an F16/16-bit capability.
+    pub fn requires_shader_f16(&self) -> bool {
+        self.modules.iter().any(|words| spirv_uses_f16(words))
+    }
+
     pub fn digest(&self) -> [u8; 32] {
         let mut record = b"exact-vulkan-shader-v3\0".to_vec();
         let put_count =
@@ -209,6 +282,8 @@ impl BakedVulkanShader {
                     !ordered(&i.inputs)
                         || !ordered(&i.outputs)
                         || (e.stage == Stages::Vertex && !i.inputs.is_empty())
+                        || (e.stage == Stages::Compute
+                            && (!i.inputs.is_empty() || !i.outputs.is_empty()))
                 })
         {
             return Err("invalid Vulkan stage interface; fix: rebake".into());
@@ -221,7 +296,13 @@ impl BakedVulkanShader {
         for (words, entry) in self.modules.iter().zip(&self.reflection.entries) {
             instructions(words, entry)?;
         }
-        if self.vertex_layouts.is_empty()
+        let compute_only = !self.reflection.entries.is_empty()
+            && self
+                .reflection
+                .entries
+                .iter()
+                .all(|e| e.stage == Stages::Compute);
+        if (!compute_only && self.vertex_layouts.is_empty())
             || !self.vertex_layouts.windows(2).all(|pair| pair[0] < pair[1])
         {
             return Err("unordered or empty Vulkan vertex layouts; fix: rebake".into());

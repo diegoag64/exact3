@@ -45,7 +45,7 @@ fn measure_start() {
     let runs: Vec<String> = (0..9)
         .map(|_| {
             let started = Instant::now();
-            let mut renderer = LanternField::renderer(1, 1);
+            let mut renderer = LanternField::renderer(Default::default(), 1, 1);
             LanternField::producers(&mut renderer);
             let ns = started.elapsed().as_nanos();
             drop(std::hint::black_box(renderer));

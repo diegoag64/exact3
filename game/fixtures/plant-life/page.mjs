@@ -21,8 +21,8 @@ export default {
   // Names its delivery holds until their owners change: the engine's hand-written shapes and the looks it declares by type name;
   // stable also keeps panic messages' type names. Each only falls.
   namesHeld: {
-    nightly: ['Args', 'Entity', 'Environment', 'Fill', 'Fruit', 'Grade', 'ModelLook', 'Pose', 'Quat', 'Rain', 'Solid', 'ToneMap', 'Vec3', 'Water'].filter(name => seed !== 'unlit-post' || !['Grade', 'ToneMap'].includes(name)),
-    stable: ['Args', 'Census', 'Clock', 'Entity', 'Environment', 'Farm', 'Fill', 'Fruit', 'GardenClock', 'Grade', 'ModelLook', 'None', 'Plots', 'Pose', 'Quat', 'Rain', 'Rules', 'Schedule', 'Shop', 'Solid', 'ToneMap', 'Vec3', 'Water', 'Weather', 'World', 'WorldPose'].filter(name => seed !== 'unlit-post' || !['Grade', 'ToneMap'].includes(name)),
+    nightly: ['Args', 'Atmosphere', 'Emitter3D', 'Entity', 'Environment', 'Fill', 'Fruit', 'Grade', 'Lamp', 'ModelLook', 'Outline', 'Pose', 'Quat', 'Rain', 'Solid', 'Spot', 'ToneMap', 'Vec3', 'Water'].filter(name => seed !== 'unlit-post' || !['Grade', 'ToneMap'].includes(name)),
+    stable: ['Args', 'Atmosphere', 'Census', 'Clock', 'Emitter3D', 'Entity', 'Environment', 'Farm', 'Fill', 'Fruit', 'GardenClock', 'Grade', 'Lamp', 'ModelLook', 'None', 'Outline', 'Plots', 'Pose', 'Quat', 'Rain', 'Rules', 'Schedule', 'Shop', 'Solid', 'Spot', 'ToneMap', 'Vec3', 'Water', 'Weather', 'World', 'WorldPose'].filter(name => seed !== 'unlit-post' || !['Grade', 'ToneMap'].includes(name)),
   },
   // Stable keeps what the engine's crates link and nightly's rebuilt library drops: slice sorts, and floats formatted in panic messages.
   allowances: { stable: { sort: 13_629, float: 18_787 } },

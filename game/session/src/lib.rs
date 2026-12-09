@@ -118,6 +118,7 @@ pub struct Session<V: ViewStorage = IndexedViews> {
     targets: u32,
     generation: u32,
     lifetime: u64,
+    capabilities: Capabilities,
     origin: Option<Origin>,
     clock: Clock,
     nudged: bool,
@@ -265,6 +266,7 @@ impl<V: ViewStorage> Session<V> {
             targets: 0,
             generation,
             lifetime,
+            capabilities: Capabilities::default(),
             origin: None,
             clock: Clock::default(),
             nudged: false,
@@ -341,13 +343,26 @@ impl<V: ViewStorage> Session<V> {
         self.sim.as_mut().expect("checked ready")
     }
 
+    /// Records the GPU capabilities the host granted before `make` creates the renderer.
+    #[inline]
+    pub fn set_capabilities(&mut self, capabilities: Capabilities) {
+        self.capabilities = capabilities;
+    }
+
+    /// The GPU capabilities the host granted for this session.
+    #[inline]
+    pub fn capabilities(&self) -> Capabilities {
+        self.capabilities
+    }
+
     /// Makes the world the origin `of` gives, which it calls under the session's
     /// guard, as it calls everything of the game's; refuses a second world, or
     /// what `of` or the core refuses.
     #[inline]
     pub fn make(&mut self, of: impl FnOnce() -> Result<Origin, Refusal>) -> Result<(), Refusal> {
+        let capabilities = self.capabilities;
         self.make_with(of, |generation, lifetime| {
-            Renderer::new(Capabilities::default(), generation, lifetime)
+            Renderer::new(capabilities, generation, lifetime)
         })
     }
 

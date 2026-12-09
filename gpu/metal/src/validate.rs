@@ -7,12 +7,18 @@ pub(super) struct Checks<'a, F> {
     existing: &'a Map,
     /// A registered variant of a key: for these vertex layouts, or any when `None`.
     variants: F,
+    max_threads: [u32; 3],
+    max_total_threads: u64,
     modules: BTreeMap<u32, ShaderKey>,
     pub minimums: BTreeMap<u32, BindingSizes>,
+    pub compute_minimums: BTreeMap<u32, BindingSizes>,
     pipeline: Option<u32>,
     last_group: Option<(u32, u32)>,
     draw_state_checked: bool,
     draw_bounds_checked: Option<(bool, u32, u32)>,
+    compute_pipeline: Option<u32>,
+    compute_last_group: Option<(u32, u32)>,
+    compute_state_checked: bool,
     extent: Option<Size>,
     vertices: [Option<u64>; 16],
     indexed: Option<(IndexFormat, u64)>,
@@ -45,12 +51,18 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             frame,
             existing,
             variants,
+            max_threads: [1024, 1024, 1024],
+            max_total_threads: 1024,
             modules: BTreeMap::new(),
             minimums: BTreeMap::new(),
+            compute_minimums: BTreeMap::new(),
             pipeline: None,
             last_group: None,
             draw_state_checked: false,
             draw_bounds_checked: None,
+            compute_pipeline: None,
+            compute_last_group: None,
+            compute_state_checked: false,
             extent: None,
             vertices: [None; 16],
             indexed: None,
@@ -61,56 +73,65 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
         }
     }
 
+    pub fn with_compute_limits(mut self, max_threads: [u32; 3], max_total_threads: u64) -> Self {
+        self.max_threads = max_threads;
+        self.max_total_threads = max_total_threads;
+        self
+    }
+
     pub fn command(&mut self, c: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
         match c {
-            CreateComputePipeline(..)
-            | BeginComputePass(..)
-            | SetComputePipeline(..)
-            | SetComputeBindGroup(..)
-            | DispatchWorkgroups(..)
-            | DispatchWorkgroupsIndirect(..)
-            | EndComputePass
-            | ReadBuffer { .. }
-            | CreateTextureViewMip { .. } => {
-                return Err(
-                    "Metal compute/mip-view/buffer-readback is not yet enabled; fix: use exact-gpu-wgpu"
-                        .into(),
-                );
-            }
-            CreateTexture(_, d) | CreateMipTexture(_, d, _)
-                if d.usage.contains(TextureUsage::STORAGE_BINDING) =>
-            {
-                return Err(
-                    "Metal STORAGE_BINDING texture is not yet enabled; fix: use exact-gpu-wgpu"
-                        .into(),
-                );
-            }
-            CreateBindGroupLayout(_, entries)
-                if entries.iter().any(|e| {
-                    e.visibility == Stages::Compute
-                        || matches!(
-                            e.kind,
-                            BindingKind::StorageReadWrite
-                                | BindingKind::StorageTextureWriteRgba16Float
-                                | BindingKind::StorageTextureWriteR32Float
-                                | BindingKind::StorageTextureWriteRgba8Unorm
-                                | BindingKind::TextureUnfilterable
-                                | BindingKind::TextureUint
-                        )
-                }) =>
-            {
-                return Err(
-                    "Metal compute binding layout is not yet enabled; fix: use exact-gpu-wgpu"
-                        .into(),
-                );
-            }
             CreateBakedShaderModule(h, key, _) => {
                 require(
                     (self.variants)(*key, None).is_some(),
                     "unknown baked shader key; fix: register_shaders before creating module",
                 )?;
                 self.modules.insert(h.index, *key);
+            }
+            CreateComputePipeline(h, d) => {
+                let key = self.modules.get(&d.shader.index).copied().or_else(|| {
+                    match self
+                        .existing
+                        .get(&(Kind::ShaderModule as u32, d.shader.index))
+                    {
+                        Some(Object::Shader(key)) => Some(*key),
+                        _ => None,
+                    }
+                });
+                if let Some(key) = key {
+                    let empty_layouts = vertex_layouts_digest(&[]);
+                    let variant = (self.variants)(key, Some(&empty_layouts))
+                        .or_else(|| (self.variants)(key, None))
+                        .ok_or_else(|| {
+                            format!(
+                                "missing Metal compute variant {:?}; fix: bake this compute shader",
+                                key
+                            )
+                        })?;
+                    let entry = std::str::from_utf8(arena(self.frame, d.entry)?)
+                        .map_err(|_| "invalid UTF-8; fix: supply WGSL entry name".to_string())?;
+                    let minimums = self.reflect_compute_pipeline(view, d, variant, entry)?;
+                    if !minimums.is_empty() {
+                        self.compute_minimums.insert(h.index, minimums);
+                    }
+                }
+            }
+            BeginComputePass(_) => {
+                self.compute_pipeline = None;
+                self.compute_last_group = None;
+                self.compute_state_checked = false;
+            }
+            SetComputePipeline(h) if self.compute_pipeline != Some(h.index) => {
+                self.compute_pipeline = Some(h.index);
+                self.compute_state_checked = false;
+            }
+            SetComputeBindGroup(slot, h) if self.compute_last_group != Some((*slot, h.index)) => {
+                self.compute_last_group = Some((*slot, h.index));
+                self.compute_state_checked = false;
+            }
+            DispatchWorkgroups(..) | DispatchWorkgroupsIndirect(..) => {
+                self.check_compute_state(&view)?;
             }
             CreateRenderPipeline(h, d) => {
                 let key = self.modules.get(&d.shader.index).copied().or_else(|| {
@@ -278,6 +299,90 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
         Ok(())
     }
 
+    fn check_compute_state(&mut self, view: &ValidationView<'_, '_>) -> Result<(), String> {
+        if self.compute_state_checked {
+            return Ok(());
+        }
+        let id = self
+            .compute_pipeline
+            .expect("shared compute dispatch check");
+        let minimums = self.compute_minimums.get(&id).or_else(|| {
+            match self.existing.get(&(Kind::ComputePipeline as u32, id)) {
+                Some(Object::ComputePipeline(pipeline)) => Some(&pipeline.minimums),
+                _ => None,
+            }
+        });
+        if let Some(minimums) = minimums {
+            let mut previous = None;
+            let mut entries = &[][..];
+            for (&(group, binding), &minimum) in minimums {
+                if previous != Some(group) {
+                    entries = view.compute_group(group)?;
+                    previous = Some(group);
+                }
+                require(
+                    entries.iter().any(|entry| {
+                        entry.binding == binding
+                            && matches!(entry.resource, BindingResource::Buffer(_, _, size) if size >= minimum)
+                    }),
+                    "compute shader binding too small; fix: bind the reflected minimum byte size",
+                )?;
+            }
+        }
+        self.compute_state_checked = true;
+        Ok(())
+    }
+
+    fn reflect_compute_pipeline(
+        &self,
+        view: ValidationView<'_, '_>,
+        desc: &ComputePipelineDesc,
+        variant: &BakedMetalVariant,
+        entry_name: &str,
+    ) -> Result<BindingSizes, String> {
+        let held = variant
+            .stage(entry_name.as_bytes(), Stages::Compute)
+            .ok_or_else(|| {
+                "baked shader compute entry; fix: choose a reflected compute entry".to_string()
+            })?;
+        let [wx, wy, wz] = held.slots.workgroup_size;
+        let total = u64::from(wx)
+            .saturating_mul(u64::from(wy))
+            .saturating_mul(u64::from(wz));
+        require(
+            wx > 0
+                && wy > 0
+                && wz > 0
+                && wx <= self.max_threads[0]
+                && wy <= self.max_threads[1]
+                && wz <= self.max_threads[2]
+                && total <= self.max_total_threads,
+            "Metal compute workgroup_size exceeds device maxTotalThreadsPerThreadgroup or per-axis limit; fix: reduce the shader workgroup size",
+        )?;
+        let groups = view.layout(&desc.layout)?;
+        let mut minimums = BindingSizes::new();
+        for binding in &held.entry.bindings {
+            if binding.min_binding_size > 0 {
+                let size = minimums
+                    .entry((binding.group, binding.binding))
+                    .or_default();
+                *size = (*size).max(binding.min_binding_size);
+            }
+            let reason = "baked compute shader binding; fix: match reflected group, binding, kind and Compute visibility";
+            let group = groups.get(binding.group as usize).ok_or(reason)?;
+            let layout = view.bindings(group)?;
+            require(
+                layout.iter().any(|e| {
+                    e.binding == binding.binding
+                        && binding_kind_compatible(e.kind, binding.kind)
+                        && e.visibility == Stages::Compute
+                }),
+                reason,
+            )?;
+        }
+        Ok(minimums)
+    }
+
     /// Resolves both stages in the variant the pipeline's layouts name, as the executor will
     /// take them, before any command of the frame reaches the driver.
     fn reflect_pipeline(
@@ -334,7 +439,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             require(
                 layout.iter().any(|e| {
                     e.binding == binding.binding
-                        && e.kind == binding.kind
+                        && binding_kind_compatible(e.kind, binding.kind)
                         && (e.visibility == binding.visibility
                             || e.visibility == Stages::VertexFragment)
                 }),

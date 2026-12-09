@@ -156,6 +156,9 @@ struct PixelClear {
 }
 
 fn pixel_scene(pass: &ScheduledPass) -> bool {
+    if matches!(pass.camera, crate::PassCamera::Screen) {
+        return false;
+    }
     matches!(pass.name, "post.scene" | "post.depth")
         || (pass.post.is_none()
             && pass.role == Role::Color
@@ -164,6 +167,9 @@ fn pixel_scene(pass: &ScheduledPass) -> bool {
 
 fn pixel_raster(passes: &[ScheduledPass], n: usize, view_matrix: &[f32; 16]) -> bool {
     let pass = &passes[n];
+    if pass.tile.is_some() || matches!(pass.camera, crate::PassCamera::Screen) {
+        return false;
+    }
     if pixel_scene(pass) {
         return true;
     }
@@ -178,8 +184,9 @@ fn pixel_raster(passes: &[ScheduledPass], n: usize, view_matrix: &[f32; 16]) -> 
         .iter()
         .take_while(|other| other.color_only || !other.clear_depth || source(other) != depth)
         .any(|scene| {
-            scene.camera.resolve(view_matrix) == pass.camera.resolve(view_matrix)
-                && pixel_scene(scene)
+            pixel_scene(scene)
+                && scene.camera.resolve(view_matrix, view_matrix)
+                    == pass.camera.resolve(view_matrix, view_matrix)
                 && !scene.color_only
                 && !scene.clear_depth
                 && source(scene) == depth

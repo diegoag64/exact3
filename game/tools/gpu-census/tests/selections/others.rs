@@ -133,7 +133,7 @@ fn pipeline_options_that_leave_the_text_alone_keep_its_selection() {
 }
 
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
-pub const POST_SEEDS: [PostSeed; 6] = {
+pub const POST_SEEDS: [PostSeed; 9] = {
     use PostSeed::*;
     [
         TransfersDropped,
@@ -142,6 +142,9 @@ pub const POST_SEEDS: [PostSeed; 6] = {
         DepthRequirementIgnored,
         ProducerChoosesDepth,
         PayloadFreeSkipped,
+        PayloadCopied,
+        TimeDeadlineDropped,
+        SingleFallbackDropsDepth,
     ]
 };
 
@@ -154,7 +157,10 @@ fn every_post_seed(s: PostSeed) {
         | Unscoped
         | DepthRequirementIgnored
         | ProducerChoosesDepth
-        | PayloadFreeSkipped => (),
+        | PayloadFreeSkipped
+        | PayloadCopied
+        | TimeDeadlineDropped
+        | SingleFallbackDropsDepth => (),
     }
 }
 

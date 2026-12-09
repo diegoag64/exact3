@@ -215,6 +215,8 @@ impl Game for Greybox {
             .list(exact_game_render_core::list())
             .list(exact_game_post::grade_list())
             .list(exact_game_post::tone_map_list());
+        #[cfg(feature = "screen-hud")]
+        let registration = registration.list(exact_game_2d::hud_list());
         kinematic::register::<Limits>(collide::register::<Field>(registration))
             .capability(None, |_| Box::<touch::Held>::default())
     }
