@@ -34,7 +34,7 @@ exact-canvas = { path = "../../canvas", optional = true }
 exact-engine-api = { path = "../api", features = ["kernel"] }
 exact-scene = { path = "../../scene", features = ["kernel"] }
 exact-image-api = { path = "../api/images" }
-exact-textflow = { path = "../../textflow" }
+exact-text = { path = "../../text/engine" }
 exact-kernel = { path = "../../kernel" }
 
 [target.'cfg(all(not(exact_core_no_std), not(exact_core_product)))'.dependencies]

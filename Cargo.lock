@@ -1475,7 +1475,7 @@ dependencies = [
  "exact-route",
  "exact-scene",
  "exact-schema",
- "exact-textflow",
+ "exact-text",
  "flate2",
  "libm",
  "serde",

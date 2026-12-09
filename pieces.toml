@@ -1123,6 +1123,7 @@ grow = [
   [1496, "Generalize fast line paint to multi-run LTR and pure-RTL, accelerate glyphless walk and LineJob scanning, add bounded single-scalar and certified word shaping caches with script-wide cmap coalescing, and add W1 differential checks (LLP 1186.003)."],
   [930, "Add exact-text-android shaper crate and raw JNI bridge, weighted CoreText emphasized faces and reset_session_caches, and no_std exact-text-balance support (P12, W1, LLP 1186.003)."],
   [89, "Resolve portable generic font families and italic faces (including direct metrics lookups) in text/coretext and text/android without adding unsafe blocks (LLP 1186.003)."],
+  [81, "Add no_std CSS normal whitespace collapsing exact-text::whitespace::collapse_normal so engine/core-engine drops its direct exact-textflow dependency (LLP 1233.000 D2.1)."],
 ]
 
 [[piece]]
