@@ -207,6 +207,11 @@ pub struct CoreEngine<
     /// The plan as construction admitted it under `links`, which open boots.
     admitted: Admitted<DATA, SELECT>,
     measure: exact_core::layout_seam::MeasurePoints,
+    #[cfg(exact_tier2_text)]
+    layout_driver_override:
+        Option<Box<dyn FnMut() -> Box<dyn exact_core::layout_seam::LayoutDriver>>>,
+    #[cfg(exact_tier2_text)]
+    tier2_host_handle: Option<Box<dyn core::any::Any>>,
     /// The kernel text-style table column the host selected.
     column: usize,
     session: Option<Session<DATA, SELECT>>,
@@ -419,6 +424,10 @@ where
             body: sample.1,
             links,
             measure: viewport::measure_points(host.platform),
+            #[cfg(exact_tier2_text)]
+            layout_driver_override: None,
+            #[cfg(exact_tier2_text)]
+            tier2_host_handle: None,
             column,
             session: None,
             closed: None,
@@ -481,22 +490,6 @@ where
     fn restyle(&mut self, styles: &'static exact_core_plan::StyleUnit) {
         self.links.styles = Some(styles);
         self.admitted = Admitted::new(self.plan.clone(), self.links).expect("the plan is admitted");
-    }
-
-    /// The work counted at the loops that can grow with a table: zero in a release build
-    /// and before boot.
-    pub fn table_work(&self) -> Option<exact_core::table_work::TableCounters> {
-        Some(self.session.as_ref()?.core().table_work().read())
-    }
-
-    /// The session's development work counters: zero in a release build and before boot.
-    pub fn work(&self) -> Option<Counters> {
-        let core = self.session.as_ref()?.core();
-        Some((
-            core.counters(),
-            core.layout_counters(),
-            core.demand_counters(),
-        ))
     }
 
     fn enqueue(&mut self, event: Event, secure: bool, _captured: bool) -> Verdict {
@@ -990,6 +983,10 @@ where
         inputs.body = self.body;
         inputs.viewport_points = self.viewport_points;
         inputs.insets = self.insets;
+        #[cfg(exact_tier2_text)]
+        if let Some(make) = self.layout_driver_override.as_mut() {
+            inputs.driver_instance = Some(make());
+        }
         let launch_rooted = (ROUTES && self.rooted).then_some(exact_core_plan::LAUNCH_ROOTED);
         let split_geom = routing::viewport_geometry(self.viewport, self.dual_screen, self.hinge);
         let opened = self.admitted.boot_with_options(
