@@ -1672,9 +1672,11 @@ dependencies = [
  "exact-auth-door",
  "exact-auth-oauth",
  "exact-auth-test-idp",
+ "exact-data-actor-api",
  "exact-engine-api",
  "exact-engine-carrier",
  "exact-engine-origin",
+ "exact-engine-wire",
  "exact-js-api",
  "exact-js-ibex",
  "exact-js-ibex-compile",
@@ -1752,16 +1754,7 @@ dependencies = [
 name = "exact-engine-wire"
 version = "0.1.0"
 dependencies = [
- "contract",
- "exact-core-engine",
- "exact-engine-api",
- "exact-engine-carrier",
- "exact-kernel",
- "exact-plan",
- "exact-runner",
- "quote",
  "serde_json",
- "syn 2.0.119",
  "toml 0.8.23",
 ]
 
