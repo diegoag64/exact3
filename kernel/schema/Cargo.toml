@@ -12,8 +12,6 @@ name = "exact_schema"
 crate-type = ["rlib"]
 
 [dependencies]
-
-[target.'cfg(not(exact_core_no_std))'.dependencies]
 exact-num = { path = "../../num" }
 
 [build-dependencies]
