@@ -1415,3 +1415,4 @@
 {"command":"cargo test -p exact-linux","seconds":0.872,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p panel-monitor","seconds":0.544,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-tui-stub","seconds":3.094,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-text-android","seconds":0.167,"build_seconds":0.0,"evidence":"apportioned"}
