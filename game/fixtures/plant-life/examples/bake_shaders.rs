@@ -49,7 +49,32 @@ fn bake_assets(out: &std::path::Path) {
         eprintln!("plant-life authoring describe failed: {e}");
         std::process::exit(1);
     });
-    let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let existing = fixture.join("assets");
+    let (assets_dir, temp_dir) = if existing.join("art").is_dir() {
+        (existing, None)
+    } else {
+        let dir =
+            std::env::temp_dir().join(format!("plant-life-bake-assets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = std::process::Command::new("bun")
+            .arg(fixture.join("art/art.mjs"))
+            .arg(dir.join("art"))
+            .output()
+            .unwrap_or_else(|e| {
+                eprintln!("plant-life art generator failed to start: {e}");
+                std::process::exit(1);
+            });
+        if !run.status.success() {
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!(
+                "plant-life art generator failed: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            std::process::exit(1);
+        }
+        (dir.clone(), Some(dir))
+    };
     let no_memo = assets_dir.join(".no-memo");
     let prepared = exact_game_asset_bake::prepare_dir(
         &assets_dir,
@@ -58,8 +83,11 @@ fn bake_assets(out: &std::path::Path) {
         Vec::new(),
         described.hz,
         exact_game_asset_bake::Seeds::default(),
-    )
-    .unwrap_or_else(|errs| {
+    );
+    if let Some(dir) = temp_dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let prepared = prepared.unwrap_or_else(|errs| {
         for e in errs {
             eprintln!("plant-life asset bake refused: {e}");
         }
