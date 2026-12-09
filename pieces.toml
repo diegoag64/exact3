@@ -764,8 +764,8 @@ grow = [
 
 [[piece]]
 path = "game"
-check = "cargo test --manifest-path game/core/Cargo.toml"
-seeded = "cargo test --manifest-path game/core/Cargo.toml seeded_"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-tiles"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-tiles seeded_"
 interface = "game/Cargo.toml"
 ceiling = 155300
 grow = [
@@ -841,7 +841,87 @@ grow = [
     [213, "Add compile-time baked-shader gating (shader_baked_or!, Registrar::shader/PRELUDE/time cfg), close 2d/3d/sky/terrain/foliage WGSL leaks, and wire host-only RenderShaderDecl into game/bake (LLP 1233.000 D1)."],
     [125, "Account for mod/use submodule headers from splitting 9 game/ render hub files strictly below 1,100 lines (LLP 1233.000 D3.1)."],
     [153, "Account for mod/use submodule headers from splitting 14 game/ core/store/session/physics/scenario/playtest hub files and HeightfieldError wasm zero-format separation (LLP 1233.000 D3.1, D4.1)."],
+    [-18840, "Extract game/core into its own pieces.toml row (LLP 1233.000 D3.2)."],
+    [-7446, "Extract game/store into its own pieces.toml row (LLP 1233.000 D3.2)."],
+    [-15101, "Extract game/render-core into its own pieces.toml row (LLP 1233.000 D3.2)."],
+    [-6377, "Extract game/2d into its own pieces.toml row (LLP 1233.000 D3.2)."],
+    [-11736, "Extract game/3d into its own pieces.toml row (LLP 1233.000 D3.2)."],
+    [-2395, "Extract game/post into its own pieces.toml row (LLP 1233.000 D3.2)."],
+    [-5164, "Extract game/session into its own pieces.toml row (LLP 1233.000 D3.2)."],
+    [-3373, "Extract game/asset into its own pieces.toml row (LLP 1233.000 D3.2)."],
+    [-6663, "Extract game/asset-bake into its own pieces.toml row (LLP 1233.000 D3.2)."],
+    [-5097, "Extract game/web into its own pieces.toml row (LLP 1233.000 D3.2)."],
 ]
+
+[[piece]]
+path = "game/core"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-core"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-core seeded_"
+interface = "game/core/src/lib.rs"
+ceiling = 18840
+
+[[piece]]
+path = "game/store"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-store"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-store seeded_"
+interface = "game/store/src/lib.rs"
+ceiling = 7446
+
+[[piece]]
+path = "game/render-core"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-render-core --lib"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-render-core --lib seeded_"
+interface = "game/render-core/src/lib.rs"
+ceiling = 15101
+
+[[piece]]
+path = "game/2d"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-2d --lib"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-2d --lib seeded_"
+interface = "game/2d/src/lib.rs"
+ceiling = 6377
+
+[[piece]]
+path = "game/3d"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-3d --lib"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-3d --lib seeded_"
+interface = "game/3d/src/lib.rs"
+ceiling = 11736
+
+[[piece]]
+path = "game/post"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-post --lib"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-post --lib seeded_"
+interface = "game/post/src/lib.rs"
+ceiling = 2395
+
+[[piece]]
+path = "game/session"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-session --lib"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-session --lib seeded_"
+interface = "game/session/src/lib.rs"
+ceiling = 5164
+
+[[piece]]
+path = "game/asset"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-asset"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-asset seeded_"
+interface = "game/asset/src/lib.rs"
+ceiling = 3373
+
+[[piece]]
+path = "game/asset-bake"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-asset-bake"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-asset-bake seeded_"
+interface = "game/asset-bake/src/lib.rs"
+ceiling = 6663
+
+[[piece]]
+path = "game/web"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-web -p exact-game-web-sounding -p exact-game-web-fixture"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-web -p exact-game-web-sounding -p exact-game-web-fixture seeded_"
+interface = "game/web/src/lib.rs"
+ceiling = 5097
 
 [[piece]]
 path = "game/hosted"
