@@ -792,6 +792,7 @@ grow = [
     [1393, "LLP 1232.006 D1-D3: host-only deterministic ASTC 4x4/8x8 and BC7 Mode 6 block encoders and bounded KTX2 ingest in game/asset-bake/src/compress.rs, EXCV1 multi-variant catalogue projection with EncodingSet and E0839 in game/asset and game/session, and ModelAssets::with_capabilities admission across game/3d and game/fixtures/plant-life."],
     [315, "LLP 1232.002 D2/D5/D6: compute shader capture and EXGSKEY1 verification in game/bake, EXACT_GPU_COMPUTE detection and feature-absent gate in game/web/build.mjs, and opt-in host baked compute luminance histogram diagnostics in game/fixtures/plant-life."],
     [-1821, "Reconcile LLP 1232 with origin/main: prune superseded 1232.007 D1 dev loop (satisfied by LLP 1229) and deduplicate shared post steps."],
+    [6, "Gate Held::back for release wasm32 and fix gpu-census screen HUD fixture capture."],
 ]
 
 [[piece]]

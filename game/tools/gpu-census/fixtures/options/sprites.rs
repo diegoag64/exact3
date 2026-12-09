@@ -1,12 +1,12 @@
-use super::{Census, text};
+use super::{text, Census};
 use exact_game_2d::{
     Atlas, Glyph, GlyphSet, GlyphSetId, ParticleOptions, PixelArt, Sprite, Sprites,
 };
 use exact_game_asset::{
-    Arrival, Cells, Entry, Kind, Place, START, Sampling, Shelf, Texture, catalogue,
+    catalogue, Arrival, Cells, Entry, Kind, Place, Sampling, Shelf, Texture, START,
 };
-use exact_game_core::ViewId;
 use exact_game_core::math::Vec2;
+use exact_game_core::ViewId;
 use exact_game_render_core::{
     Changes, Filter, Pass, Producer, Records, Registrar, Reported, Role, ViewMath,
 };
@@ -121,15 +121,7 @@ pub fn enumerate(census: &mut Census) {
         "tile-kept",
         exact_game_tiles::Tiles::of(&kept_shelf(), Texture(1)),
     );
-    census.register(
-        "sprites-screen-hud",
-        |r| {
-            r.add(exact_game_post::Post::new());
-            r.add(Sprites::screen_hud());
-        },
-        false,
-        false,
-    );
+    census.producer("sprites-screen-hud", Sprites::screen_hud());
     let pixel = PixelArt::new([4; 2]).integer_scale([0; 4]);
     // Each kind the engine lists, applied by its builder method.
     let kind = |sprites: Sprites, (name, method): (&str, &str)| match method {

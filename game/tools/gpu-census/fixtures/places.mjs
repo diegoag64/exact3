@@ -57,7 +57,7 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
   'fixtures/belfry example:rollback', 'fixtures/belfry example:save_fixture',
   'fixtures/belfry example:schema', 'fixtures/belfry example:sounds',
   'fixtures/belfry example:wasm_drive', 'fixtures/bridge example:schema',
-  'fixtures/drift example:hash', 'fixtures/easel example:description',
+  'fixtures/drift example:hash', 'fixtures/drift example:playtest', 'fixtures/easel example:description',
   'fixtures/easel example:hostile', 'fixtures/easel example:schema',
   'fixtures/lantern-isle example:isle_save', 'fixtures/lantern-isle example:schema',
   'fixtures/lantern-field example:architecture_hash',
@@ -68,7 +68,7 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
   'fixtures/plant-life example:architecture_hash', 'fixtures/plant-life example:bake_shaders',
   'fixtures/plant-life example:delivery_probe',
   'fixtures/plant-life example:description', 'fixtures/plant-life example:development_save',
-  'fixtures/plant-life example:schema', 'fixtures/plant-life example:session',
+  'fixtures/plant-life example:playtest', 'fixtures/plant-life example:schema', 'fixtures/plant-life example:session',
   'fixtures/plant-life example:sounds', 'fixtures/plant-life example:wasm_drive',
   'fixtures/wharf example:schema', 'fixtures/wharf example:wharf_hashes',
   'fixtures/wharf example:wharf_hashes_wasm', 'fixtures/cairn example:cairn_hashes',
@@ -82,11 +82,11 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
   'web/sounding example:schema', 'web/sounding example:sounds',
   'trials/compare/browser example:arguments'];
 // Engine and tool packages: their examples and binaries are pages of their own checks.
-export const engine = ['../android/shell', '../apple/world', 'fixtures/chronobounce', '2d', '3d', 'android', 'android/surface', 'asset', 'asset-bake', 'audio', 'audio/web', 'bench', 'camera',
-  'clips', 'clips/indexed', 'collide', 'collide/rigid', 'core', 'data', 'derive', 'durable', 'foresight', 'fx', 'host', 'hosted', 'id-pass', 'input', 'kinematic', 'math',
-  'mesh', 'mount', 'music', 'native/pictures', 'physics/2d', 'physics/3d', 'physics/core', 'physics/heightfields', 'physics/hulls', 'physics/sources', 'player', 'playtest', 'post', 'render-core', 'replay',
-  'save-check', 'scenario', 'scene', 'scene-text', 'session', 'sound', 'spatial',
-  'steer', 'store', 'tiles', 'tools/gpu-census', 'web/pictures', 'web/sound', 'web/store'];
+export const engine = ['../android/shell', '../apple/world', 'fixtures/chronobounce', 'fixtures/plant-life-contract-web', 'fixtures/storm', '2d', '3d', 'android', 'android/surface', 'android/surface-ffi', 'asset', 'asset-bake', 'audio', 'audio/web', 'bake', 'bench', 'camera',
+  'clips', 'clips/indexed', 'collide', 'collide/rigid', 'core', 'data', 'derive', 'durable', 'foliage', 'foresight', 'fx', 'host', 'hosted', 'id-pass', 'input', 'kinematic', 'math',
+  'mesh', 'mesh-gen', 'mount', 'music', 'native/pictures', 'physics/2d', 'physics/3d', 'physics/core', 'physics/heightfields', 'physics/hulls', 'physics/sources', 'player', 'playtest', 'post', 'render-core', 'replay',
+  'save-check', 'scenario', 'scene', 'scene-text', 'session', 'sky', 'sound', 'spatial',
+  'steer', 'store', 'terrain', 'tiles', 'tools/gpu-census', 'web/pictures', 'web/sound', 'web/store'];
 
 
 /** Each census case's games, from `cargo metadata` of the game workspace at `root`. */

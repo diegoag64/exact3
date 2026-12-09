@@ -85,6 +85,7 @@ impl std::error::Error for Refused {}
 /// A value a refusal's argument holds, and the value its sentence reads back.
 trait Held: Sized {
     fn hold(self, why: &mut Option<Leaf>) -> Arg;
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
     fn back(r: &Refused, at: usize) -> Self;
 }
 macro_rules! unsigned {
@@ -93,6 +94,7 @@ macro_rules! unsigned {
             fn hold(self, _: &mut Option<Leaf>) -> Arg {
                 Arg::Unsigned(self as u64)
             }
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
             fn back(r: &Refused, at: usize) -> $t {
                 match r.leaf.args[at] {
                     Arg::Unsigned(n) => n as $t,
@@ -107,6 +109,7 @@ impl Held for f32 {
     fn hold(self, _: &mut Option<Leaf>) -> Arg {
         Arg::Float(self.to_bits())
     }
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
     fn back(r: &Refused, at: usize) -> f32 {
         match r.leaf.args[at] {
             Arg::Float(bits) => f32::from_bits(bits),
@@ -118,6 +121,7 @@ impl Held for &'static str {
     fn hold(self, _: &mut Option<Leaf>) -> Arg {
         Arg::Text(self)
     }
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
     fn back(r: &Refused, at: usize) -> &'static str {
         match r.leaf.args[at] {
             Arg::Text(text) => text,
@@ -130,6 +134,7 @@ impl Held for Refused {
         *why = Some(self.leaf);
         Arg::Why
     }
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
     fn back(r: &Refused, _: usize) -> Refused {
         let leaf = r.why.expect("a refusal that nests one holds it");
         Refused { leaf, why: None }

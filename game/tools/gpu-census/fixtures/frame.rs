@@ -39,7 +39,7 @@ pub fn capture(renderer: &mut Renderer, linear_clear: bool) -> Frame {
         texture: Handle::new(0, 1),
     };
     let pass = ScheduledPass::color();
-    let passes = if linear_clear {
+    let mut passes = if linear_clear {
         vec![
             pass.named("post.scene")
                 .target(PassTarget::Linear("post.scene", [8; 2])),
@@ -48,6 +48,15 @@ pub fn capture(renderer: &mut Renderer, linear_clear: bool) -> Frame {
     } else {
         vec![pass]
     };
+    if renderer.shaders().iter().any(|s| s.name == "screen_hud") {
+        passes.push(
+            ScheduledPass::color()
+                .named("post.hud")
+                .screen()
+                .color_only()
+                .clear(None, false),
+        );
+    }
     renderer.frame_scheduled(&world, &view, 1., target, &passes)
 }
 

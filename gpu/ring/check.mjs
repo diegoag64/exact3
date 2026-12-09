@@ -46,7 +46,10 @@ try {
   const {readerCheck}=await import('./tests/reader.mjs');report.generatedHotCases=await readerCheck(seed);
   await run([process.execPath,'gpu/web/build.mjs']);
   await run([process.execPath,'gpu/web/build.mjs','--check']);
-  if(process.argv.includes('--functional')) await run([process.execPath,'gpu/ring/tests/wire-browser.mjs']);
+  if(process.argv.includes('--functional')) {
+    await run([process.execPath,'gpu/ring/tests/wire-browser.mjs']);
+    await run([process.execPath,'gpu/ring/tests/compute-browser.mjs']);
+  }
   await run([process.execPath,'gpu/ring/tests/artifacts.test.mjs']);
   await run([process.execPath,'gpu/ring/tests/compression.test.mjs']);
   await run([process.execPath,'gpu/ring/tests/compression.test.mjs','--seeds']);
