@@ -461,6 +461,7 @@ pub(crate) trait Kind2d: 'static {
         faults: u32,
         shared_text_atlas: bool,
     ) -> bool;
+    #[cfg(not(exact_baked_shaders))]
     fn patch_shader(&self, wgsl: String, _: u32) -> String {
         wgsl
     }
@@ -499,6 +500,7 @@ trait Extras: 'static {
     }
     fn forget(&mut self, _: exact_game_core::ViewId) {}
     fn register(&mut self, r: &mut Registrar<'_>, parts: &mut shader::Parts, faults: u32);
+    #[cfg(not(exact_baked_shaders))]
     fn patch_shader(&self, wgsl: String, faults: u32) -> String;
     fn sync(&mut self, sprites: &mut SyncState<'_>, changes: &Changes<'_>, out: &mut Records<'_>);
     fn parallax(&self, layer: i16, faults: u32) -> f32;
@@ -528,6 +530,7 @@ impl Extras for KindList {
         }
     }
 
+    #[cfg(not(exact_baked_shaders))]
     fn patch_shader(&self, mut wgsl: String, faults: u32) -> String {
         for kind in self.0.iter().flatten() {
             wgsl = kind.patch_shader(wgsl, faults);
@@ -1234,21 +1237,26 @@ impl Sprites {
         if let Some(extras) = &mut self.extras {
             extras.register(r, &mut parts, faults);
         }
-        let wgsl = shader::assemble(
-            parts,
-            cutout,
-            #[cfg(debug_assertions)]
-            self.debug.depth_seed,
-            |s| match &self.extras {
-                Some(extras) => extras.patch_shader(s, faults),
-                None => s,
-            },
-            |s| match &self.layers {
-                Some(layers) => layers.register(r, s, self.layer_kinds),
-                None => s,
-            },
+        if let Some(layers) = &self.layers {
+            layers.register_resources(r, self.layer_kinds.is_some());
+        }
+        exact_game_render_core::shader_baked_or!(
+            r,
+            shader::assemble(
+                parts,
+                cutout,
+                #[cfg(debug_assertions)]
+                self.debug.depth_seed,
+                |s| match &self.extras {
+                    Some(extras) => extras.patch_shader(s, faults),
+                    None => s,
+                },
+                |s| match &self.layers {
+                    Some(layers) => layers.patch_shader(s, self.layer_kinds),
+                    None => s,
+                },
+            )
         );
-        r.shader(wgsl);
         r.payload(PAYLOAD);
         r.texture(1, self.atlas.size, self.atlas.rgba.clone());
         r.sampler(

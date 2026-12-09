@@ -975,6 +975,8 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
             test_validate::shader("post", &source, self.time.is_some());
             r.shader(source);
         }
+        #[cfg(exact_baked_shaders)]
+        r.shader_baked();
     }
 
     fn schedule_with<const MULTI: bool, const LIT: bool>(

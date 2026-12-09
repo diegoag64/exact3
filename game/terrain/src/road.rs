@@ -111,6 +111,11 @@ impl RoadProfile {
 }
 
 /// Pure WGSL road centreline and elevation helper matching [`RoadProfile::elevation`] (`P11`).
+#[cfg(exact_baked_shaders)]
+pub const ROAD_PROFILE_WGSL: &str = "";
+
+/// Pure WGSL road centreline and elevation helper matching [`RoadProfile::elevation`] (`P11`).
+#[cfg(not(exact_baked_shaders))]
 pub const ROAD_PROFILE_WGSL: &str = r#"
 fn exact_road_center_x(z: f32, r1: vec4f) -> f32 {
     return r1.w * sin(z * 0.015);

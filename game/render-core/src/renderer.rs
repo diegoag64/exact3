@@ -594,12 +594,14 @@ impl Renderer {
         self.arrival |= registered.arrival;
         store.track_poses = registered.wants_poses;
         store.has_pose_order = registered.pose_order.is_some();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", exact_baked_shaders))]
+        compile_error!("wasm32 uses WebGPU runtime WGSL, not exact_baked_shaders");
+        #[cfg(all(target_arch = "wasm32", not(exact_baked_shaders)))]
         let mut shader = Shader::assemble(name, &registered.shader);
         if let Some(time) = registered.time {
             self.write_globals = time.write;
             self.gpu.globals_bytes = crate::gpu::GLOBALS_BYTES + 16;
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", not(exact_baked_shaders)))]
             (time.shader)(&mut shader.text);
         }
         self.slots.push(Slot {

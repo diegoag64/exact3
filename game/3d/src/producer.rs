@@ -18,6 +18,7 @@ use crate::panes::Panes;
 use crate::shapes::{Shape, LAYOUT};
 use crate::{AlphaMode, Environment, Fill, Material, MaterialId, Override, Shadows, ShapeId};
 use crate::{Solid, Sun};
+#[cfg(not(exact_baked_shaders))]
 use exact_game_core::data::Replaced;
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::{Camera, Look, Owner, ViewId};
@@ -40,6 +41,7 @@ use encode_mod::{bytes, check, check_environment, check_fill, check_sun, encode,
 #[path = "models.rs"]
 pub(crate) mod models;
 
+#[cfg(not(exact_baked_shaders))]
 const WGSL: &str = crate::text::shader!("lit.wgsl");
 /// The sort key's top byte: what draws a record. Classes 0 to 31 are solids (bit
 /// 0 double-sided, bit 1 cut-out, bit 2 [`MIRRORED`], bit 3 [`NO_CAST`], bit 4
@@ -578,6 +580,7 @@ impl $($generic)* Solids<$mode> {
     }
 
     /// The shader text: the crate's, with each seeded fault's change made.
+    #[cfg(not(exact_baked_shaders))]
     fn text(&self) -> String {
         let mut text = WGSL.to_owned();
         if let Some((shadows, parts)) = self.shadows {
@@ -1154,7 +1157,7 @@ impl $($generic)* Producer for Solids<$mode> {
             (hooks.register)(&mut ibl, r, &mut self.light, &initial);
             self.ibl = Some((ibl, hooks));
         }
-        r.shader(crate::text::baked_or(|| self.text()));
+        exact_game_render_core::shader_baked_or!(r, self.text());
         if self.fault(SolidsFault::RewriteEachSync) {
             r.poses();
         }

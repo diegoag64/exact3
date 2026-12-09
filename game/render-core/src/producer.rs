@@ -388,6 +388,7 @@ pub(crate) struct Registered {
     pub owner: u32,
     pub name: &'static str,
     pub looks: Vec<(u64, &'static str)>,
+    #[cfg(not(exact_baked_shaders))]
     pub shader: String,
     /// What selects the shader's text, once a part is recorded (`shader_part`).
     #[cfg(not(target_arch = "wasm32"))]
@@ -551,6 +552,7 @@ impl Registrar<'_> {
 
     /// The producer's WGSL. It follows the core's text, which declares group 0
     /// and `exact_record`, `exact_pose`, `exact_world` and `exact_clip`.
+    #[cfg(not(exact_baked_shaders))]
     pub fn shader(&mut self, wgsl: impl Into<String>) {
         self.registered.shader = wgsl.into();
     }

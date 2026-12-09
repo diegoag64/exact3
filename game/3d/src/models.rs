@@ -306,6 +306,7 @@ pub trait Motion {
     fn register(&mut self, r: &mut Registrar<'_>);
     fn pipeline(&mut self, r: &mut Registrar<'_>, p: Pipeline) -> PipelineId;
     fn pick(&self, original: PipelineId, handle: u64) -> PipelineId;
+    #[cfg(not(exact_baked_shaders))]
     fn text(&self, text: &mut String);
     fn row(&mut self, scope: Option<ViewId>, owner: &Owner, model: Option<u64>) -> Option<u32>;
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>);
@@ -613,6 +614,7 @@ type StandIns = Vec<(Owner, Option<Solid>, u64)>;
 
 pub(crate) struct Hooks<M: Mode> {
     pub register: fn(&mut Attached<M>, &mut Solids<M>, &mut Registrar<'_>, &mut &'static Hooks<M>),
+    #[cfg(not(exact_baked_shaders))]
     pub text: fn(&Attached<M>, &mut String),
     pub sync: fn(&Attached<M>, &Changes<'_>, &mut Records<'_>, PoseOrder, &mut StandIns),
     pub sync_effects: fn(&mut crate::effects::Effects, &Changes<'_>, Option<ViewId>),
@@ -624,6 +626,7 @@ pub(crate) struct Hooks<M: Mode> {
 
 static HOOKS: Hooks<()> = Hooks {
     register: draw::register,
+    #[cfg(not(exact_baked_shaders))]
     text: draw::text,
     sync: sync_parts::<false>,
     sync_effects: crate::effects::Effects::sync_models,
@@ -635,6 +638,7 @@ static HOOKS: Hooks<()> = Hooks {
 impl<M: Moving> Hooks<M> {
     const VALUE: Self = Self {
         register: draw::animated::register::<M>,
+        #[cfg(not(exact_baked_shaders))]
         text: draw::animated::text::<M>,
         sync: animated_state::sync::<M>,
         sync_effects: crate::effects::Effects::sync_models,
@@ -1356,6 +1360,7 @@ impl<M: Mode> Solids<M> {
     }
 }
 
+#[cfg(not(exact_baked_shaders))]
 pub(super) fn patch_mip_bias(text: &mut String) {
     *text = text
         .replaced(
