@@ -68,10 +68,10 @@ pub use links::{
     keyed_regions_with, needs_layout, regions_with, BodyLink, ClipUnit, IntoPlan, KeptLinks,
     LaunchRoute, PlanRef, Product, RegionOccurrence, RegionOccurrences, RegionRender, RegionShape,
     Repeated, RouteLinks, RouterCheck, RunLink, SourceLinks, ThemeLink, BORDERS, BOUND_STYLE,
-    CALL_SENDS, CARRIED, CLIPS, COMPONENTS, DECODE_COMPONENTS, GUARD_CALLS, HTTP_SENDS, IMAGES,
-    KEYED_REGIONS, LAUNCH_ROOTED, LISTS, MOUNTED_STYLE, NATIVE_BAR, PAINT_ORDER, PROPERTY_WORDS,
-    READS, REGIONS, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS, SOURCES, STATEFUL, STYLED, TABS,
-    THEME, TIMERS, UNREAD_ROWS, WINDOWS,
+    CALL_SENDS, CARRIED, CLIPS, COMPONENTS, CONTROLS, DECODE_COMPONENTS, GUARD_CALLS, HTTP_SENDS,
+    IMAGES, KEYED_REGIONS, LAUNCH_ROOTED, LISTS, MOUNTED_STYLE, NATIVE_BAR, PAINT_ORDER,
+    PROPERTY_WORDS, READS, REGIONS, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS, SOURCES, STATEFUL,
+    STYLED, TABS, THEME, TIMERS, UNREAD_ROWS, WINDOWS,
 };
 pub use regions::RegionLinks;
 pub use theme::FULL_THEME;
@@ -166,6 +166,7 @@ impl Links {
                     | WINDOWS
                     | IMAGES
                     | TIMERS
+                    | CONTROLS
                     | UNREAD_ROWS
                     | DELIVERED
                     | GUARD_CALLS
@@ -972,7 +973,8 @@ fn inspect_selected<const DATA: bool, const SELECT: u32>(
         let progress = sites::progress(p, &n).is_some();
         sites::timed_progress(p, &n, &mut mapped);
         let button_box = sites::button_box(p, &n);
-        if name == Some("Control") && !button && !progress {
+        if name == Some("Control") && !button && !progress && (links.property_mask & CONTROLS == 0)
+        {
             mapped("layout.control-metrics".into(), 1);
         }
         for h in n.handlers.iter().map(|id| p.handler(id)) {
