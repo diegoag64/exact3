@@ -44,16 +44,24 @@ Without one of the two, a reviewer refuses the change.
   engine (LLP 1207 D2, Q1). Add no new long-term substrate investment to `engine/interim`, which
   stays only until `engine/core` finishes its cutover checklist and deletes `engine/interim`, copied
   `runner/`, `kernel/`, and `vendor/taffy/`.
+- **A second shipping Web host.** `web/` (`exact-static-web`) is the single shipping Web compiler
+  and runtime (`LLP 1241`). Last commit holding the retired copied exact2 web stack (`host/web-js/`,
+  `host/web/`, `host/web-capabilities/`, `markdown/editor/`, and exact2-only `tools/browser/`
+  scripts): `8f99fc310` (shared `web/serve/`, `web/motion/`, `store/collection-host/typed-slab.js`,
+  `modules/web/`, and `tools/browser/` browser/schema/test helpers remain).
 - **Further investment in Thin Hermes** (`js/hermes`, `js/hermes-sys`, `tools/hermes-thin`). Retired
   in favor of `ibex3` behind `js/api` (LLP 1207 D3, LLP 1208).
 - **The earlier custom JavaScript prototype** (`js/vm`, `js/builtins`, LLP 1189) and W3 interim
   QuickJS-NG runtime (`js/runtime`). Retired in favor of `ibex3` (D3). Last commit holding the
   retired `js/` VM prototype and `js/runtime` code: `7970ef605`.
 - **A new unlinked speculative crate** outside the committed shipping paths (`engine/core` +
-  `layout/`, `ibex3` + `TypedSlab`, Exact's store, and `game/` + `gpu/`).
+  `layout/`, `ibex3` + `TypedSlab`, Exact's store, and `game/` + `gpu/`). Last commit holding the
+  retired copied `data/` (`exact-data`) composer crate and unused `secrets/broker` feature:
+  `72d12feec` (live `data/crypto/`, `data/actor-api/`, `data/seam/`, and `data/storage.d.ts` remain).
 - **SQLite in an app.** `store/sqlite` is the yardstick Exact's store is measured against and an arm
   of the power-cut rig. No app links it (D4). Exact's own store at SQLite-comparable binary size
-  (~800–880 KB) is accepted without a separate beta size-cut track.
+  (~800–880 KB) is accepted without a separate beta size-cut track. Last commit holding the retired
+  unlinked `store/raw-sqlite` crate: `72d12feec`.
 - **Sync server expansion** (`sync/`), until an in-tree app uses a collection end to end on a phone
   (D4). Last commit holding the retired `sync/` code: `93d82574383cf89da8879e1b4608c3a7ebb53dd3`.
 - **Secondary orders and counted prefixes in the collection engine.** `store/collection` holds one

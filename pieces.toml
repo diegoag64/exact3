@@ -106,7 +106,17 @@ grow = [
   [483, "Add LLP 1232 data-driven static route prerendering (web/src/static_pages.rs), closed-domain route_codec pages enforcement, settled per-page static Markdown projection, non-Entry url_inputs discrimination, and --previous web.url-continuity receipt verification."],
   [120, "Migrate pure-import web/src expression evaluation and helper modules off exact-runner onto exact-core-eval, exact-data-seam, exact-plan-analysis, and exact-plan-kernel-helpers (LLP 1230 Wave 5C-2a)."],
   [35, "Admit verified query-only GraphQL POST & Launch::Record rows with REQUEST_HELPERS and <link rel=preconnect> in web/src/route_requests.rs (LLP 1240.002 D2)."],
+  [925, "Relocate static publication server (`web/serve/`) out of `host/web/` and `host/web-js/` onto `web/` (LLP 1241 D1)."],
+  [460, "Admit opt-in embedded game world surfaces (`worlds`, `canvas surface=world()`, `exactSurface`, `postMessage`) in `exact-static-web` at 0 B default cost and migrate `apps/plant-life/web/` off `host/web-js/build.mjs` (LLP 1241 D2)."],
+  [480, "Add pay-for-use Beta native-module web host binding (`web/src/modules.{rs,js}`) at 0 B default cost and migrate keyboard web-host suite off `host/web-js/` (LLP 1241 D3)."],
+  [760, "Wire pay-for-use composable gestures, motion.wasm runtime, and drag-to-reorder into `exact-static-web` at 0 B default cost (LLP 1241 D4)."],
+  [20, "Admit TransformDragFor and cover lowered gesture events in web/tests/events.rs; avoid hardcoded package-scope literals in web/src/modules.rs (LLP 1241 D5)."],
 ]
+
+[[piece]]
+path = "web/motion"
+exception = "copied"
+reason = "Relocated from host/web-js/motion (LLP 1241 D4); held to its ABI and parity checks in copied/web.toml."
 
 [[piece]]
 path = "cli"
@@ -280,7 +290,7 @@ path = "session"
 check = "cargo test -p exact-session -- --include-ignored --skip hourly_"
 seeded = "cargo test -p exact-session seeded_ -- --include-ignored"
 interface = "session/api/src/lib.rs"
-interim = "session/host/interim"
+interim = "session/host/engine"
 ceiling = 31500
 grow = [
     [82, "Resolve session paths without storage work and prepare shared storage only at origin startup."],
@@ -519,8 +529,10 @@ reason = "Copy records name provenance, behavioural oracles and checks."
 
 [[piece]]
 path = "data"
-exception = "copied"
-reason = "Changed in place against its oracle (copied/contract.toml)."
+check = "cargo test -p exact-data-crypto"
+seeded = "cargo test -p exact-data-crypto a_seed_and_a_label_name_one_stream_drawn_in_order"
+interface = "data/crypto/src/lib.rs"
+ceiling = 400
 
 [[piece]]
 path = "filesystem"
@@ -1188,11 +1200,11 @@ ceiling = 2800
 
 [[piece]]
 path = "secrets"
-check = "cargo test -p exact-secrets --features desktop,broker"
-seeded = "cargo test -p exact-secrets --features desktop,broker seeded_"
+check = "cargo test -p exact-secrets --features desktop"
+seeded = "cargo test -p exact-secrets --features desktop seeded_"
 interface = "secrets/src/lib.rs"
 ceiling = 1500
-grow = [[132, "Confirm directory attachments on each lease and guard staged credential installation"], [149, "Pin ordinary reads, confirm ancestor links on deletion, and repair credential directories without trusting exposed entries"], [150, "Validate opened credential directories and confirm missing-store ancestry"], [144, "Persist credential directory refusals, validate leaf descriptors, and confirm write ancestry"], [286, "Fence held credentials by directory birth, permissions, and durable attachment, and preserve search-only reads"], [100, "Verify credential attachment and staged files through installation, and recover private directory permissions"], [222, "Persist credential exposure across moves and confirm readiness and ordinary writes durably"], [63, "Keep exposure markers from other writers and flush new Windows store directories durably"], [13, "Treat a sticky credential directory as exposed and skip refused Windows flushes of directories the store did not create"], [9, "Report a refused flush of a directory given a new entry as unknown durability"], [17, "Refuse trailing parent steps before path collapse and avoid Instant::now() on wasm32 memory leases"], [19, "Ask for the OAuth lease without waiting in every store, so a pump never stalls on another holder's lease (LLP 1172.009 E15)"], [49, "Hold a named flight over the OAuth store apart from its lease, which the platform lets go with its process, so one refresh of a token is out across every handle however long it takes (LLP 1146 D2)"], [-131, "Move the Apple Keychain store to the opt-in sign-in unit apple/auth (P9) and share the lease wait"], [414, "Consolidate modules/desktop-secrets into feature-gated secrets::desktop (moved from modules, zero net source growth)"]]
+grow = [[132, "Confirm directory attachments on each lease and guard staged credential installation"], [149, "Pin ordinary reads, confirm ancestor links on deletion, and repair credential directories without trusting exposed entries"], [150, "Validate opened credential directories and confirm missing-store ancestry"], [144, "Persist credential directory refusals, validate leaf descriptors, and confirm write ancestry"], [286, "Fence held credentials by directory birth, permissions, and durable attachment, and preserve search-only reads"], [100, "Verify credential attachment and staged files through installation, and recover private directory permissions"], [222, "Persist credential exposure across moves and confirm readiness and ordinary writes durably"], [63, "Keep exposure markers from other writers and flush new Windows store directories durably"], [13, "Treat a sticky credential directory as exposed and skip refused Windows flushes of directories the store did not create"], [9, "Report a refused flush of a directory given a new entry as unknown durability"], [17, "Refuse trailing parent steps before path collapse and avoid Instant::now() on wasm32 memory leases"], [19, "Ask for the OAuth lease without waiting in every store, so a pump never stalls on another holder's lease (LLP 1172.009 E15)"], [49, "Hold a named flight over the OAuth store apart from its lease, which the platform lets go with its process, so one refresh of a token is out across every handle however long it takes (LLP 1146 D2)"], [-131, "Move the Apple Keychain store to the opt-in sign-in unit apple/auth (P9) and share the lease wait"], [414, "Consolidate modules/desktop-secrets into feature-gated secrets::desktop (moved from modules, zero net source growth)"], [-222, "Retire unused secrets/broker feature (decoupling exact-secrets from retired exact-data and exact-data-seam)"]]
 
 [[piece]]
 path = "fs"
