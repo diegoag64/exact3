@@ -65,7 +65,8 @@ pub(super) fn engine(
     column: Column,
 ) -> Result<Interim, String> {
     #[cfg(not(exact_core_dynamic))]
-    let plan = exact_plan::Plan::decode_linked(bytes, None).map_err(|e| e.to_string())?;
+    let plan = exact_plan::Plan::decode_linked(bytes, LINKS.component_decoder())
+        .map_err(|e| e.to_string())?;
     #[cfg(exact_core_dynamic)]
     let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
     let host = HostInputs {
