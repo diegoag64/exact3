@@ -12,7 +12,7 @@ pub(crate) fn assert_port_refusal(error: &contract::CompileError) {
     assert_eq!(error.id, "lower-collection-port", "{error}");
     assert_eq!(
         (error.span.line, error.span.col, error.span.end_col),
-        (4, 1, 11)
+        (5, 1, 11)
     );
     assert_eq!(
         error.message,
@@ -280,7 +280,7 @@ fn origin_entry_points_refuse_at_declaration() {
                     errors[0].span.line,
                     errors[0].span.col,
                     errors[0].span.end_col,
-                ) != (4, 1, 11)
+                ) != (5, 1, 11)
         })
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
@@ -290,12 +290,13 @@ fn origin_entry_points_refuse_at_declaration() {
 
     let cli_source = entries.0.join("app.contract");
     let script_source = concat!(
-        "shape Note\n",
-        "  id: string\n",
-        "  title: string\n",
-        "collection notes: Note key id origin\n",
+        "type Note = {\n",
+        "  id: string,\n",
+        "  title: string,\n",
+        "}\n",
+        "collection notes: Note key id origin:\n",
         "  order (id)\n",
-        "test \"sample\"\n",
+        "test \"sample\":\n",
         "  reload\n",
     );
     let script_path = entries.write("sample.test.contract", script_source);
@@ -321,7 +322,7 @@ fn origin_entry_points_refuse_at_declaration() {
         assert_eq!(output.status.code(), Some(1), "{arguments:?}: {output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert_eq!(stderr.lines().count(), 1, "{arguments:?}: {stderr}");
-        assert!(stderr.contains(":4:1 [lower-collection-port] no target carries the collection port yet for `notes`"), "{arguments:?}: {stderr}");
+        assert!(stderr.contains(":5:1 [lower-collection-port] no target carries the collection port yet for `notes`"), "{arguments:?}: {stderr}");
         if arguments[0] == "symbols" {
             let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             let errors = response["errors"].as_array().unwrap();
@@ -362,8 +363,9 @@ fn lifted_write_result_keeps_its_child_scope_and_slots() {
     use exact_plan::collection::Operation;
     use exact_plan::{Opcode, TypeKind};
 
-    let source = r#"shape Note
-  id: string
+    let source = r#"type Note = {
+  id: string,
+}
 collection notes: Note key id origin
   order (id)
 component App
@@ -388,7 +390,7 @@ component Child
         .unwrap();
     assert_eq!(
         (refusal.id, refusal.span.line, refusal.span.col),
-        ("type-write-result-name", 12, 11)
+        ("type-write-result-name", 13, 11)
     );
 
     // The port requires a window. Keep the same names and action placement.
@@ -459,7 +461,7 @@ fn symbols_of_a_declaration_only_file_refuse_an_unheld_field_and_the_port() {
     let sources = Sources::new("declared-only-field");
     let path = sources.write(
         "rows.contract",
-        "shape Note\n  id: string\n  tags: string[]\ncollection notes: Note key id origin\n  order (id)\n",
+        "type Note = {\n  id: string,\n  tags: string[],\n}\ncollection notes: Note key id origin\n  order (id)\n",
     );
     for (entry, symbols) in [
         (
@@ -577,8 +579,8 @@ fn origin_write_status_is_local_to_the_file_of_its_action() {
         "app.contract",
         &SOURCE
             .replace(
-                "component Notes\n",
-                "component Notes\n  members \"./more.contract\"\n",
+                "component Notes:\n",
+                "component Notes:\n  members \"./more.contract\"\n",
             )
             .replace("write notes.put", "write saved = notes.put"),
     );
@@ -604,7 +606,7 @@ fn origin_second_collection_is_refused_through_use_or_members() {
         let files = Sources::new(case);
         let rows = files.write(
             "rows.contract",
-            &format!("shape Other\n  id: string\ncollection archive: Other key id origin\n  order (id)\n{body}"),
+            &format!("type Other = {{\n  id: string,\n}}\ncollection archive: Other key id origin\n  order (id)\n{body}"),
         );
         let (member, view) = if case == "use" {
             ("", "Rows()")
@@ -616,7 +618,7 @@ fn origin_second_collection_is_refused_through_use_or_members() {
             "app.contract",
             &format!("{access}{decl}component App\n{member}  view\n    {view}\n"),
         );
-        assert_file_refusal(&app, &rows, "type-collection-count", (3, 1, 11), "`notes`");
+        assert_file_refusal(&app, &rows, "type-collection-count", (4, 1, 11), "`notes`");
     }
 }
 
@@ -645,7 +647,7 @@ fn origin_formatter_checks_the_collection_reached_by_a_proposed_import() {
         if status == 1 {
             assert!(output.stdout.is_empty());
             assert!(
-                stderr.contains("rows.contract:4:1 [lower-collection-port]"),
+                stderr.contains("rows.contract:5:1 [lower-collection-port]"),
                 "{stderr}"
             );
         }
@@ -664,8 +666,8 @@ fn origin_result_is_in_scope_above_its_action_in_a_members_file() {
         "  derive busy = pending(saved)\n  action edit\n    write saved = notes.remove(\"a\")\n",
         "  action edit\n    write saved = notes.remove(\"a\")\n  derive busy = pending(saved)\n",
     ] {
-        let rows = files.write("rows.contract", &format!("{decl}members App\n{body}"));
-        assert_file_refusal(&app, &rows, "lower-collection-port", (4, 1, 11), "`notes`");
+        let rows = files.write("rows.contract", &format!("{decl}members App:\n{body}"));
+        assert_file_refusal(&app, &rows, "lower-collection-port", (5, 1, 11), "`notes`");
     }
 }
 
@@ -676,15 +678,15 @@ fn selected_write_arguments_and_statuses_evaluate_in_the_ordinary_vm() {
     let source = SOURCE
         .replace("write notes.put(", "write saved = notes.put(")
         .replace(
-            "  view\n",
+            "  view:\n",
             concat!(
-                "  action saveWithLocal(n: Note)\n",
+                "  action saveWithLocal(n: Note):\n",
                 "    let copy = n\n",
                 "    save(copy)\n",
                 "  derive saving = pending(saved)\n",
                 "  derive saveFailed = failed(saved)\n",
                 "  derive saveFailure = failure(saved)\n",
-                "  view\n",
+                "  view:\n",
             ),
         );
     let file = contract_syntax::parse(&source).unwrap();
@@ -915,7 +917,7 @@ fn a_set_argument_evaluates_to_the_key_and_the_named_fields_in_the_ordinary_vm()
     use exact_plan::Value;
 
     let source = include_str!("../corpus/origin-collection-set.contract")
-        .replace("  title: string\n", "  title: string\n  body: string\n")
+        .replace("  title: string,\n", "  title: string,\n  body: string,\n")
         .replace("Note(title=draft)", "Note(title=draft, body=draft)");
     let opened = set_plan(&source);
     let plan = opened.plan();
@@ -976,8 +978,8 @@ fn admission_proves_a_set_draft_by_its_declared_types_not_its_values() {
 fn key_in_the_middle(set: &str) -> exact_plan::collection::CollectionPlan {
     let source = include_str!("../corpus/origin-collection-set.contract")
         .replace(
-            "  id: string\n  title: string\n",
-            "  title: string\n  id: string\n  body: string\n",
+            "  id: string,\n  title: string,\n",
+            "  title: string,\n  id: string,\n  body: string,\n",
         )
         .replace(
             "  state draft = \"\"\n",

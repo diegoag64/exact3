@@ -177,33 +177,33 @@ fn assert_single_refusal(src: &str, id: &str, message: &str, line: u32, at: &str
 
 #[test]
 fn bound_action_prop_is_not_captured_by_child_local_param_or_match_binder() {
-    let src = r#"component Repro
+    let src = r#"component Repro:
   state count = 0
-  action next(n: number)
+  action next(n: number):
     count = n
-  view
-    column
+  view:
+    column:
       Stepper(value=count, onChange=next)
       text `${count}` testId="out"
 
-component Stepper
-  props
+component Stepper:
+  props:
     value: number
     onChange: action
-  state maybe: option<number> = some(10)
-  action bump
+  state maybe: number? = some(10)
+  action bump:
     let next = value + 1
     onChange(next)
-  action jump(next: number)
+  action jump(next: number):
     onChange(next)
-  action fromMatch
-    match maybe
-      case some(next)
+  action fromMatch:
+    match maybe:
+      some(next):
         onChange(next)
-      case none
+      none:
         onChange(0)
-  view
-    column
+  view:
+    column:
       button "Step" press=bump testId="step"
       button "Jump" press=jump(7) testId="jump"
       button "Match" press=fromMatch testId="match"
@@ -365,20 +365,20 @@ fn snapshot_viewport_shape_preserves_runtime_types_for_insets_dpr_and_segments()
     let compile_vp = |fields: &str, extra_shapes: &str| {
         let src = format!(
             "\
-shape Props
-  title: string
-shape Viewport
+type Props = {{
+  title: string,
+}}
+type Viewport = {{
 {fields}
+}}
 {extra_shapes}
-component App
-  view
+component App:
+  view:
     text \"app\"
-component Card
-  props
-    title: string
-  inject
+component Card(title: string):
+  inject:
     snapshot_viewport: Viewport
-  view
+  view:
     text title
 "
         );
@@ -419,11 +419,14 @@ component Card
 
     // segments is a list of declared rectangle records with numeric x/y/width/height fields.
     for fields in [
-        "  x: number\n  y: number\n  width: number\n  height: number",
-        "  height: number\n  x: number",
+        "  x: number,\n  y: number,\n  width: number,\n  height: number,",
+        "  height: number,\n  x: number,",
     ] {
-        compile_vp("  segments: Segment[]", &format!("shape Segment\n{fields}"))
-            .unwrap_or_else(|e| panic!("segments: Segment[] with {fields} refused: {e:?}"));
+        compile_vp(
+            "  segments: Segment[]",
+            &format!("type Segment = {{\n{fields}\n}}"),
+        )
+        .unwrap_or_else(|e| panic!("segments: Segment[] with {fields} refused: {e:?}"));
     }
     for (ty, fields, repair) in [
         ("string", "  width: number", "segments: Segment[]"),
@@ -450,7 +453,7 @@ component Card
     ] {
         let errs = compile_vp(
             &format!("  segments: {ty}"),
-            &format!("shape Segment\n{fields}"),
+            &format!("type Segment = {{\n{fields}\n}}"),
         )
         .expect_err(&format!("segments: {ty} with {fields} must be refused"));
         assert!(

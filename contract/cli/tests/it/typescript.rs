@@ -6,20 +6,21 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CONTRACT: &str = r#"
-shape Item
-  id: string
-  enabled: bool
-  scores: number[]
-  child: option<string>
+type Item = {
+  id: string,
+  enabled: bool,
+  scores: number[],
+  child: string?,
+}
 
-component App
+component App:
   state query = ""
   resource items = search(query) as shape Item[]
-  resource found = find(query) as shape option<Item>
+  resource found = find(query) as shape Item?
   mutation outcome as shape Item
-  action save
+  action save:
     send outcome = save(query, true)
-  view
+  view:
     text `${items.length}`
 "#;
 
@@ -245,7 +246,7 @@ fn the_summary_preserves_enum_members_and_array_precedence() {
         ("enum<\"a\u{2029}b\">", r#""a\u2029b""#),
     ] {
         let source = format!(
-            "shape Item\n  id: string\n  kind: {field_type}\n\n\
+            "type Item = {{\n  id: string,\n  kind: {field_type},\n}}\n\n\
              component App\n  resource item = load() as shape Item\n  view\n    text \"hi\"\n"
         );
         let declaration = contract::typescript(&contract::compile(&source).unwrap()).unwrap();

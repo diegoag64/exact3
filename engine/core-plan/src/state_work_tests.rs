@@ -988,25 +988,30 @@ fn replacing_a_keyed_tab_fact_installs_without_allocating() {
 #[test]
 fn revealing_press_sites_at_a_retained_tab_address_installs_without_allocating() {
     let p = compile(
-        r#"component App
+        r#"component App:
   state shown = false
   state label = "old"
-  action toggle
-    shown = not shown
-  action hit
+  action toggle:
+    shown = !shown
+  action hit:
     label = "pressed"
-  view
-    main navigationKey="none" navigationBack="back" position="relative"
-      row role="tablist"
-        button height=24 role="tab" aria-controls="panel" aria-label="Panel" press=toggle testId="toggle"
-      for i in [1] key=i
-        column position="relative" testId="occurrence"
-          column position="static" role="tabpanel" id="panel" testId="panel"
-            column navigationKey="none"
+  view:
+    main navigationKey="none" navigationBack="back" position="relative":
+      row role="tablist":
+        button height=24
+          role="tab"
+          aria-controls="panel"
+          aria-label="Panel"
+          press=toggle
+          testId="toggle"
+      for i in [1] key=i:
+        column position="relative" testId="occurrence":
+          column position="static" role="tabpanel" id="panel" testId="panel":
+            column navigationKey="none":
               text label testId="label"
               button height=12 aria-label="Existing" press=hit testId="existing"
-              if shown
-                for j in range(32) key=j
+              if shown:
+                for j in range(32) key=j:
                   button height=12 aria-label="Hit" press=hit testId=`hit-${j}`
 "#,
     );
@@ -1045,24 +1050,24 @@ fn revealing_press_sites_at_a_retained_tab_address_installs_without_allocating()
 #[test]
 fn revealing_press_sites_in_a_window_row_installs_without_allocating() {
     let p = compile(
-        r#"component App
+        r#"component App:
   state shown = false
   state label = "old"
-  action toggle
-    shown = not shown
-  action hit
+  action toggle:
+    shown = !shown
+  action hit:
     label = "pressed"
-  view
-    column position="relative"
+  view:
+    column position="relative":
       button height=24 aria-label="Toggle" press=toggle testId="toggle"
       text label testId="label"
-      for g in [1] key=g
-        list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="window"
-          for i in range(4) key=i
-            column
+      for g in [1] key=g:
+        list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="window":
+          for i in range(4) key=i:
+            column:
               button height=12 aria-label="Existing" press=hit testId=`existing-${i}`
-              if shown and i == 0
-                for j in range(32) key=j
+              if shown && i == 0:
+                for j in range(32) key=j:
                   button height=1 aria-label="Hit" press=hit testId=`hit-${j}`
 "#,
     );
@@ -1114,7 +1119,7 @@ fn deeply_nested_kept_rows_render_only_changed_leaves_and_equal_a_cold_boot() {
             s += &format!("  action setL{i}\n    leaves = {}\n", quoted(l));
         }
         s += "  action bumpTag\n    tag = \"t2\"\n";
-        s + "  view\n    view\n      for g in groups key=g\n        view\n          for s in sections key=s\n            view\n              for item in leaves key=item\n                text (g == \"g1\" and s == \"s1\" and item == \"a\" ? `${g}:${s}:${item}:${tag}` : `${g}:${s}:${item}`)\n"
+        s + "  view\n    view\n      for g in groups key=g\n        view\n          for s in sections key=s\n            view\n              for item in leaves key=item\n                text (g == \"g1\" && s == \"s1\" && item == \"a\" ? `${g}:${s}:${item}:${tag}` : `${g}:${s}:${item}`)\n"
     };
     let shown = |s: &Session| {
         let scene = s.reader();

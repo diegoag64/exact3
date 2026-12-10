@@ -54,7 +54,7 @@ impl Scope for Snapshot {
 
 fn plan() -> Plan {
     contract::compile(
-        "shape Pair\n  a: number\n  b: number\n\ncomponent App\n  state n = 1\n  state pair = Pair(a=1, b=2)\n  derive d = n\n  view\n    text \"x\"\n",
+        "type Pair = {\n  a: number,\n  b: number,\n}\n\ncomponent App:\n  state n = 1\n  state pair = Pair(a=1, b=2)\n  derive d = n\n  view:\n    text \"x\"\n",
     )
     .unwrap()
 }
@@ -120,8 +120,8 @@ fn failures(lowering: impl Fn(&[u8]) -> Result<Vec<Step>, String>) -> (Vec<Strin
 fn every_table_operand_traps_as_malformed_at_its_position() {
     let (failures, trapped) = failures(lower);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    // Sixteen indexed operands, three values each (includes LLP 1209 Stdlib::Reset / route tables).
-    assert_eq!(trapped, 48);
+    // Seventeen indexed operands, three values each (includes LLP 1209/1240 CurrentResource).
+    assert_eq!(trapped, 51);
 }
 
 /// The accessor this check replaced indexed the strings table directly.
@@ -261,7 +261,7 @@ fn filtering_reads_the_predicate_once_per_original_item() {
     }
 
     let plan = contract::compile(
-        "component App\n  state items = [0]\n  state skip = 0\n  derive kept = items.filter((item, index) => item != skip and item == index)\n  view\n    text `${kept.length}`\n",
+        "component App:\n  state items = [0]\n  state skip = 0\n  derive kept = items.filter((item, index) => item != skip && item == index)\n  view:\n    text `${kept.length}`\n",
     ).unwrap();
     let steps = lower(plan.code(plan.derives[0].body)).unwrap();
     for n in [8, 64] {

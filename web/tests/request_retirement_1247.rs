@@ -4,56 +4,46 @@ use std::process::Command;
 #[test]
 fn release_request_retirement_bounds_book_size() {
     let source = r#"
-shape Item
-  value: string
-
-source read() as shape Item
+type Item = { value: string }
+source read() -> Item:
   url "https://retire.example/item"
-
-source save(n: number) as shape Item
+source save(n: number) -> Item:
   url "https://retire.example/save/{n}"
   method "POST"
-
-component App
+component App:
   state count = 0
   resource item = read() as shape Item
   mutation saving as shape Item refreshes item
-  action persist
+  action persist:
     send saving = save(count)
     count = count + 1
-  view
-    column
+  view:
+    column:
       text item.value
-      button press=persist testId="save"
+      button press=persist testId="save":
         text "Save"
 "#;
 
     let viewport_source = r#"
-shape Window
-  width: number
-
-shape Item
-  value: string
-
-source read() as shape Item
+type Window = { width: number }
+type Item = { value: string }
+source read() -> Item:
   url "https://retire.example/item"
-
-source save(n: number) as shape Item
+source save(n: number) -> Item:
   url "https://retire.example/save/{n}"
   method "POST"
-
-component App
+component App:
   state count = 0
   resource vp = exactViewport() as shape Window
   resource item = read() as shape Item
   mutation saving as shape Item refreshes item
-  action persist
+  action persist:
     send saving = save(count)
     count = count + 1
-  view
-    column
+  view:
+    column:
       text `${vp.width}:${item.value}`
-      button press=persist testId="save"
+      button press=persist testId="save":
         text "Save"
 "#;
 

@@ -14,7 +14,7 @@ const CASES: [(&str, &str, [u64; 2], &str); 3] = [
     ("folded", "opacity", [15, 17], "state"),
     ("mode", "row_gap", [9, 10], "mode"),
 ];
-const TAG_DEFAULT_SOURCE: &str = "style Written\n  color=\"LinkText\"\nstyle Empty\n  opacity=0.4\ncomponent App\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n      link href=\"/\" disabled=on testId=\"state-link\"\n        :disabled\n          color=\"LinkText\"\n        text \"go\"\n      link href=\"/\" class=(on ? Written : Empty) testId=\"class-link\"\n        text \"go\"\n      button \"flip\" press=flip testId=\"flip\"\n";
+const TAG_DEFAULT_SOURCE: &str = "style Written:\n  color=\"LinkText\"\nstyle Empty:\n  opacity=0.4\ncomponent App:\n  state on = false\n  action flip:\n    on = !on\n  view:\n    column:\n      link href=\"/\" disabled=on testId=\"state-link\":\n        :disabled:\n          color=\"LinkText\"\n        text \"go\"\n      link href=\"/\" class=(on ? Written : Empty) testId=\"class-link\":\n        text \"go\"\n      button \"flip\" press=flip testId=\"flip\"\n";
 fn fixture(app: &Path) {
     std::fs::create_dir_all(app).unwrap();
     std::fs::write(
@@ -134,7 +134,7 @@ fn seeded_losing_declaration_is_refused_through_the_real_reader() {
     assert_eq!(source.matches("class=(on ? Yes : No)").count(), 1);
     std::fs::write(
         &path,
-        source.replace("class=(on ? Yes : No)", "class=(not on ? Yes : No)"),
+        source.replace("class=(on ? Yes : No)", "class=(!on ? Yes : No)"),
     )
     .unwrap();
     let (seeded, map) = contract::compile_path_mapped(&path).unwrap();

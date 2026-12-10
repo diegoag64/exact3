@@ -6,24 +6,25 @@
 
 use std::path::{Path, PathBuf};
 
-const NOTES: &str = r#"shape Note
-  id: string
-  title: string
-collection notes: Note key id origin
+const NOTES: &str = r#"type Note = {
+  id: string,
+  title: string,
+}
+collection notes: Note key id origin:
   order (id)
-component Notes
+component Notes:
   state draft = ""
-  action typeTitle(v: string)
+  action typeTitle(v: string):
     draft = v
-  action add
+  action add:
     write notes.add(Note(title=draft))
-  view
-    column
+  view:
+    column:
       input value=draft input=typeTitle aria-label="New title" testId="draft"
       button "Add note" press=add testId="add"
-      list virtualized=true height=384 estimated-item-height=48 testId="notes"
-        for n in notes
-          row height=48 testId=`row-${n.id}`
+      list virtualized=true height=384 estimated-item-height=48 testId="notes":
+        for n in notes:
+          row height=48 testId=`row-${n.id}`:
             text n.title
 "#;
 
@@ -44,14 +45,14 @@ fn plain(source: &str) -> String {
     replaced(
         source,
         &[
-            ("collection notes: Note key id origin\n  order (id)\n", ""),
+            ("collection notes: Note key id origin:\n  order (id)\n", ""),
             (
                 "    write notes.add(Note(title=draft))\n",
                 "    draft = \"\"\n",
             ),
             (
-                "        for n in notes\n",
-                "        for n in [Note(id=\"a\", title=\"a\")] key=n.id\n",
+                "        for n in notes:\n",
+                "        for n in [Note(id=\"a\", title=\"a\")] key=n.id:\n",
             ),
         ],
     )
@@ -113,7 +114,7 @@ const CASES: [Case; 5] = [
     ),
     (
         "orientation-lock",
-        &[("    column\n", "    column orientationlock=\"portrait\"\n")],
+        &[("    column:\n", "    column orientationlock=\"portrait\":\n")],
         &[(
             "app.json",
             r#"{"app": {"id": "dev.exact.notes", "name": "Notes"}, "orientation": "landscape"}"#,

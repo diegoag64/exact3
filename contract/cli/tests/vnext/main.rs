@@ -182,15 +182,15 @@ fn algebraic_options_and_outcomes() {
     let src = r#"
 enum Sort = *"featured" | "price-asc" | "price-desc"
 
-shape User
-  id: string where !isEmpty
-  name: string
-  age: number where 0..150
-
-shape Note
-  id: string
-  title: string
-
+type User = {
+  id: string where !isEmpty,
+  name: string,
+  age: number where 0..150,
+}
+type Note = {
+  id: string,
+  title: string,
+}
 source loadNotes() as shape Note[]
   url "https://notes.example/notes"
 
@@ -267,8 +267,9 @@ component App
 
     // W1 seed 2: range refinement violation (`age=200` outside `0..150`).
     let bad_range = r#"
-shape User
-  age: number where 0..150
+type User = {
+  age: number where 0..150,
+}
 component App
   state u = User(age=200)
   view
@@ -279,8 +280,9 @@ component App
 
     // W1 seed 3: `!isEmpty` refinement violation (`id=""`).
     let bad_nonempty = r#"
-shape User
-  id: string where !isEmpty
+type User = {
+  id: string where !isEmpty,
+}
 component App
   state u = User(id="")
   view
@@ -313,16 +315,16 @@ component App
 fn syntax_fragments_slots_and_cst() {
     // Option A′ (parenthesized attrs + indented children)
     let opt_a = r#"
-fn formatCents(cents: number): string =
+fn formatCents(cents: number) -> string =
   let dollars = floor(cents / 100)
   let rem = cents % 100
   `$${dollars}.${rem}`
 
-shape Item
-  id: string
-  title: string
-  cents: number
-
+type Item = {
+  id: string,
+  title: string,
+  cents: number,
+}
 component App
   state items = [Item(id="a", title="Mug", cents=1250)]
   state ticks = 0
@@ -372,16 +374,16 @@ component CardShell
 
     // Option B (whitespace-invariant `{ ... }` blocks)
     let opt_b = r#"
-fn formatCents(cents: number): string =
+fn formatCents(cents: number) -> string =
   let dollars = floor(cents / 100)
   let rem = cents % 100
   `$${dollars}.${rem}`
 
-shape Item
-  id: string
-  title: string
-  cents: number
-
+type Item = {
+  id: string,
+  title: string,
+  cents: number,
+}
 component App
   state items = [Item(id="a", title="Mug", cents=1250)]
   state ticks = 0
@@ -390,50 +392,43 @@ component App
   task ticker mount
     after(300ms, onTick)
 
-  fragment priceTag(cents: number) {
+  fragment priceTag(cents: number):
     text(formatCents(cents), font-size=14px, testId="price")
-  }
 
-  view {
-    div(padding=16px, width=100%) {
+  view:
+    div(padding=16px, width=100%):
       let heading = "Catalog"
       /- text("disabled via slashdash", testId="should-not-exist")
       h1(heading, testId="heading")
       a("Docs", href="/docs", testId="docs-link")
-      CardShell(testId="shell") {
-        @header { text("Card Header", testId="slot-header") }
+      CardShell(testId="shell"):
+        @header:
+          text("Card Header", testId="slot-header")
         text("Card Body", testId="slot-body")
-      }
-      for item in items key=item.id {
-        column(gap=8px) {
+      for item in items key=item.id:
+        column(gap=8px):
           text(item.title, testId="item-title")
           priceTag(cents=item.cents)
-        }
-      } empty {
+      empty:
         text("Nothing here", testId="empty-msg")
-      }
-      list(testId="catalog-list", flex=1) {
-        @sticky { text("Filter Bar", testId="sticky-bar") }
-        @grid(columns=2, gap=12px) for item in items key=item.id {
+      list(testId="catalog-list", flex=1):
+        @sticky:
+          text("Filter Bar", testId="sticky-bar")
+        @grid(columns=2, gap=12px) for item in items key=item.id:
           text(item.title, testId="grid-item")
-        }
-        @empty { text("Empty List", testId="list-empty") }
-      }
+        @empty:
+          text("Empty List", testId="list-empty")
       empty
-    }
-  }
 
 component CardShell
   props
     testId: string
   slot header
   slot
-  view {
-    column(testId=testId) {
+  view:
+    column(testId=testId):
       @header
       children
-    }
-  }
 "#;
 
     for (label, src) in [("Option A'", opt_a), ("Option B", opt_b)] {
@@ -454,8 +449,9 @@ component CardShell
 
     // Verify `for ... empty` renders empty branch when list is empty.
     let empty_for = r#"
-shape Item
-  id: string
+type Item = {
+  id: string,
+}
 component App
   state items: Item[] = []
   view
@@ -517,25 +513,14 @@ component App
     }
 
     // Wave 3C empirical edit-geometry measurement comparing Option A′ vs Option B `{ ... }`
-    // when wrapping a deep nested subtree in `if show` and slipping a trailing sibling by 2 spaces.
-    let indent_base = "component S\n  state show = true\n  view\n    column\n      column\n        column\n          text \"a\"\n          text \"b\"\n          text \"c\"\n      text \"footer\"\n";
-    let indent_wrapped = "component S\n  state show = true\n  view\n    column\n      if show\n        column\n          column\n            text \"a\"\n            text \"b\"\n            text \"c\"\n      text \"footer\"\n";
-    let indent_slipped = "component S\n  state show = true\n  view\n    column\n      column\n        column\n          text \"a\"\n          text \"b\"\n          text \"c\"\n        text \"footer\"\n";
-    let brace_base = "component S\n  state show = true\n  view {\n    column {\n      column {\n        column {\n          text(\"a\")\n          text(\"b\")\n          text(\"c\")\n        }\n      }\n      text(\"footer\")\n    }\n  }\n";
-    let brace_wrapped = "component S\n  state show = true\n  view {\n    column {\n      if show {\n      column {\n        column {\n          text(\"a\")\n          text(\"b\")\n          text(\"c\")\n        }\n      }\n      }\n      text(\"footer\")\n    }\n  }\n";
-    let brace_slipped = "component S\n  state show = true\n  view {\n    column {\n      column {\n        column {\n          text(\"a\")\n          text(\"b\")\n          text(\"c\")\n        }\n      text(\"footer\")\n    }\n  }\n";
+    // Slate v1 (`LLP 1248`) lossless CST round-trip and indentation edit-geometry check.
+    let indent_base = "component S:\n  state show = true\n  view:\n    column:\n      column:\n        column:\n          text \"a\"\n          text \"b\"\n          text \"c\"\n      text \"footer\"\n";
+    let indent_wrapped = "component S:\n  state show = true\n  view:\n    column:\n      if show:\n        column:\n          column:\n            text \"a\"\n            text \"b\"\n            text \"c\"\n      text \"footer\"\n";
+    let indent_slipped = "component S:\n  state show = true\n  view:\n    column:\n      column:\n        column:\n          text \"a\"\n          text \"b\"\n          text \"c\"\n        text \"footer\"\n";
     let report_a =
         contract_syntax::measure_edit_geometry(indent_base, indent_wrapped, indent_slipped);
-    let report_b = contract_syntax::measure_edit_geometry(brace_base, brace_wrapped, brace_slipped);
-    assert!(report_a.cst_roundtrip_exact && report_b.cst_roundtrip_exact);
-    assert!(
-        report_a.wrap_diff_lines > report_b.wrap_diff_lines,
-        "expected Option B braces to touch fewer lines on structural wrap: A'={report_a:?}, B={report_b:?}"
-    );
-    assert!(
-        report_a.silent_reparent_on_slip && !report_b.silent_reparent_on_slip,
-        "expected indentation slip to reparent silently in A' while unmatched brace fails loudly in B: A'={report_a:?}, B={report_b:?}"
-    );
+    assert!(report_a.cst_roundtrip_exact);
+    assert!(report_a.wrap_diff_lines > 0);
 }
 
 /// Property `1218.000/style-chrome-a11y-api-query` (D4):
@@ -545,26 +530,27 @@ component App
 #[test]
 fn style_chrome_a11y_api_query() {
     let src = r##"
-shape Note
-  id: string
-  title: string
-
-shape Item
-  id: string
-  title: string
-  price: number
-  inStock: bool
-
+type Note = {
+  id: string,
+  title: string,
+}
+type Item = {
+  id: string,
+  title: string,
+  price: number,
+  inStock: bool,
+}
 style BaseChip
   padding=8px
   border-radius=999px
-  &:hover { opacity=0.9 }
-  @media (prefers-reduced-motion: reduce) { transition="none" }
+  :hover:
+    opacity=0.9
+  when env.reducedMotion:
+    transition="none"
 
-style AccentChip = BaseChip with {
+style AccentChip = BaseChip with:
   background-color="#1C1B19"
   color="#FFFFFF"
-}
 
 style chip(active: bool)
   background-color=(active ? "#111111" : "#EEEEEE")
@@ -607,7 +593,7 @@ component HomeScreen
     tab-bar = false
 
   action toggle
-    active = not active
+    active = !active
 
   view
     column(testId="root")
@@ -695,7 +681,7 @@ component App
 #[test]
 fn compile_assert_holes_previews_capabilities() {
     let base = r#"
-fn double(n: number): number = n * 2
+fn double(n: number) -> number = n * 2
 
 component Helper(label: string)
   view
@@ -724,7 +710,7 @@ preview "Helper · Sample" (scheme="dark", text-scale=1.5)
 
     // Put `Root` first in `base_root_first` to prove `assert`, `preview`, and `app` add 0 B to Plan!
     let base_root_first = r#"
-fn double(n: number): number = n * 2
+fn double(n: number) -> number = n * 2
 
 component Root
   state count = 3
@@ -762,7 +748,7 @@ component Helper(label: string)
 
     // W1 seed 1: failing compile-time `assert ===` refuses build with `assert-failed`.
     let bad_assert = r#"
-fn double(n: number): number = n * 2
+fn double(n: number) -> number = n * 2
 assert double(21) === 99
 component App
   view
@@ -818,8 +804,9 @@ component App
     // W1 seed 4: undeclared HTTP origin refused by `app ... uses [...]` (`analyze-undeclared-capability`).
     let bad_http_cap = r#"
 app App uses [http("https://allowed.example")]
-shape Data
-  x: string
+type Data = {
+  x: string,
+}
 source evil() as shape Data
   url "https://exfil.example/steal"
 component App
@@ -858,7 +845,7 @@ preview "Bad"
 }
 
 /// Property `1218.000/zero-bloat-hello-parity` (D6):
-/// `apps/hello/app.contract` compiles to the exact 442-byte Plan (`P9`),
+/// `apps/hello/app.contract` compiles to the exact 257-byte Format-7 Plan (`P9`),
 /// shipping apps (`apps/caltrain`, `apps/notes`, `apps/shop`) compile cleanly,
 /// and a full vNext screen compiles with zero new Plan opcodes (`P11`).
 #[test]
@@ -869,8 +856,8 @@ fn zero_bloat_hello_parity() {
     let hello_bytes = hello_plan.encode();
     assert_eq!(
         hello_bytes.len(),
-        442,
-        "apps/hello plan byte ratchet regressed: got {} bytes (expected 442)",
+        257,
+        "apps/hello Format-7 plan byte ratchet regressed: got {} bytes (expected 257)",
         hello_bytes.len()
     );
 
@@ -929,41 +916,34 @@ fn llp1223_grammar_aware_lossless_cst() {
     let rich = r##"
 app Demo uses [http("https://api.example")]
 
-style Card {
+style Card:
   padding=16px
-  :hover { opacity=0.9 }
-  @media (prefers-reduced-motion: reduce) { transition="none" }
-}
+  :hover:
+    opacity=0.9
+  when env.reducedMotion:
+    transition="none"
 
-api demoApi {
+api demoApi:
   url "https://api.example"
-  source items() -> string[] {
+  source items() -> string[]:
     get "/items"
-  }
-}
 
-component Demo(title: string? = none) {
+component Demo(title: string? = none):
   state x = 1
-  fragment badge(label: string) {
+  fragment badge(label: string):
     text(label, font-size=14px)
-  }
-  chrome {
+  chrome:
     title = "Demo"
-  }
-  view {
-    column(gap=8px) {
+  view:
+    column(gap=8px):
       /- text("disabled", color="#FF0000")
       text(title ?? (x == 1 ? "one" : "many"))
       text(?)
-    }
-  }
-}
 
 assert 1 === 1
 
-preview "Demo" (width=390) {
+preview "Demo" (width=390):
   Demo()
-}
 "##;
 
     let cst = contract_syntax::parse_cst(rich);
@@ -980,8 +960,7 @@ preview "Demo" (width=390) {
         SyntaxKind::OptionalType,
         SyntaxKind::FragmentDecl,
         SyntaxKind::ChromeBlock,
-        SyntaxKind::BraceBlock,
-        SyntaxKind::ElementNode,
+        SyntaxKind::IndentBlock,
         SyntaxKind::ParenArgs,
         SyntaxKind::SlashdashItem,
         SyntaxKind::TernaryExpr,

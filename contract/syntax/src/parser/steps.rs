@@ -28,7 +28,7 @@ impl Parser<'_> {
                 span,
             });
         }
-        self.newline()?;
+        self.eat_block_colon_newline()?;
         let faces = self.block(|p| {
             let token = p.next();
             let weight = |n: f64, span| {
@@ -109,7 +109,7 @@ impl Parser<'_> {
         let span = self.expect_word("test")?;
         let name = self.str_lit("the test's name")?;
         let hosts = self.test_hosts()?;
-        self.newline()?;
+        self.eat_block_colon_newline()?;
         let steps = self.block(|p| p.step())?;
         // The viewport, the date, the zone, the locale and the seed are the
         // session's: it opens with them, before any other step.
@@ -903,23 +903,30 @@ impl Parser<'_> {
                             arg.push(' ');
                             arg.push_str(&name);
                         }
-                        if let TokenKind::Number(n) = self.peek_kind().clone() {
-                            self.next();
-                            match self.peek_kind().clone() {
-                                TokenKind::Ident(unit) if unit == "s" || unit == "ms" => {
-                                    self.next();
-                                    arg.push_str(&format!(" {n}{unit}"));
-                                }
-                                other => {
-                                    return self.err(
-                                        "syntax-expected-step",
-                                        format!(
-                                            "expected `s` or `ms` after `clock held`'s bound {n}, found {}",
-                                            describe(&other)
-                                        ),
-                                    )
+                        match self.peek_kind().clone() {
+                            TokenKind::Unit(n, unit) if unit == "s" || unit == "ms" => {
+                                self.next();
+                                arg.push_str(&format!(" {n}{unit}"));
+                            }
+                            TokenKind::Number(n) => {
+                                self.next();
+                                match self.peek_kind().clone() {
+                                    TokenKind::Ident(unit) if unit == "s" || unit == "ms" => {
+                                        self.next();
+                                        arg.push_str(&format!(" {n}{unit}"));
+                                    }
+                                    other => {
+                                        return self.err(
+                                            "syntax-expected-step",
+                                            format!(
+                                                "expected `s` or `ms` after `clock held`'s bound {n}, found {}",
+                                                describe(&other)
+                                            ),
+                                        )
+                                    }
                                 }
                             }
+                            _ => {}
                         }
                         arg
                     }

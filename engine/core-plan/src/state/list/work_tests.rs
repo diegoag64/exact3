@@ -2,16 +2,16 @@
 use super::*;
 use exact_plan::ActionsId;
 
-const DOC: &str = r#"component App
+const DOC: &str = r#"component App:
   state values: number[] = []
   state taller = false
-  action replace(rows: number[])
+  action replace(rows: number[]):
     values = rows
-  action changeHeight
-    taller = not taller
-  view
-    list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="list"
-      for i in values key=i
+  action changeHeight:
+    taller = !taller
+  view:
+    list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="list":
+      for i in values key=i:
         view height=(taller ? 25 : 24)
 "#;
 
@@ -251,7 +251,7 @@ fn drawn_turn_work_counts_index_entries_and_allocated_bytes() {
     for n in [100, 10_000, 1_000_000] {
         let source = DOC
             .replace("  action replace", "  state single = \"a\"\n  state edges = 0\n  action replace")
-            .replace("  view\n", "  action changeOne\n    single = single == \"a\" ? \"b\" : \"a\"\n  action reached\n    edges = edges + 1\n  action append(value: number)\n    values = values.concat([value])\n  action prepend(value: number)\n    values = [value].concat(values)\n  view\n")
+            .replace("  view:\n", "  action changeOne:\n    single = single == \"a\" ? \"b\" : \"a\"\n  action reached:\n    edges = edges + 1\n  action append(value: number):\n    values = values.concat([value])\n  action prepend(value: number):\n    values = [value].concat(values)\n  view:\n")
             .replace("testId=\"list\"", "reach-margin=\"0px\" reachend=reached testId=\"list\"")
             .replace("view height=(taller", &format!("text (i == {} ? single : \"row\") height=(taller", n/2));
         let plan = contract::compile(&source).unwrap();
@@ -521,16 +521,17 @@ fn keyed_membership_edits_and_a_width_change_bound_work_at_each_length() {
 /// refused turn leaves the membership it had.
 #[test]
 fn a_replacement_in_the_kept_order_changes_its_rows_in_place() {
-    let source = r#"shape Row
-  id: number
-  title: string
-component App
+    let source = r#"type Row = {
+  id: number,
+  title: string,
+}
+component App:
   state values: Row[] = []
-  action replace(rows: Row[])
+  action replace(rows: Row[]):
     values = rows
-  view
-    list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="list"
-      for item in values key=item.id
+  view:
+    list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="list":
+      for item in values key=item.id:
         text item.title height=24 testId=`row-${item.id}`
 "#;
     let plan = contract::compile(source).unwrap();
@@ -630,14 +631,14 @@ fn arm_windows(n: usize) -> Plan {
   state shown = true
   state divisor = 1
   action toggle
-    shown = not shown
+    shown = !shown
   action fail
     shown = false
     divisor = 0
   view
     column
       for group in [1, 2] key=group
-        if shown or group == 2
+        if shown || group == 2
           list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId=`window-${{group}}`
             for i in range({n}) key=(group == 2 ? i / divisor : i)
               Row(group=group, i=i)
@@ -648,7 +649,7 @@ component Row
     i: number
   state tall = false
   action grow
-    tall = not tall
+    tall = !tall
   view
     column testId=`row-${{group}}-${{i}}`
       button aria-label="Grow" height=12 press=grow testId=`grow-${{group}}-${{i}}`
@@ -1217,22 +1218,22 @@ fn a_retained_window_edit_charges_both_windows_to_the_same_region() {
 #[test]
 fn kept_windows_refuse_in_the_current_group_order() {
     let p = contract::compile(
-        r#"component App
+        r#"component App:
   state groups = [2, 1]
   state broken = false
-  action reverse
+  action reverse:
     groups = [1, 2]
-  action fail
+  action fail:
     broken = true
-  view
-    column position="relative"
-      for group in groups key=group
-        column position="relative"
-          list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId=`a-${group}`
-            for i in range(32) key=(i / ((broken and group == 2) ? 0 : 1))
+  view:
+    column position="relative":
+      for group in groups key=group:
+        column position="relative":
+          list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId=`a-${group}`:
+            for i in range(32) key=(i / ((broken && group == 2) ? 0 : 1)):
               view height=24
-          list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId=`b-${group}`
-            for i in range(32) key=(i / ((broken and group == 1) ? 0 : 1))
+          list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId=`b-${group}`:
+            for i in range(32) key=(i / ((broken && group == 1) ? 0 : 1)):
               view height=24
 "#,
     )
@@ -1286,7 +1287,7 @@ fn subscriber_and_registry_changes_touch_only_changed_ports() {
       column position="relative"
         for group in range({total}) key=group
           column position="relative"
-            if group < {ports} or opened
+            if group < {ports} || opened
               list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId=`port-${{group}}`
                 for i in range(32) key=i
                   Row(group=group, i=i, label=label)
@@ -1302,7 +1303,7 @@ component Row
   view
     column height=24
       button press=reveal aria-label="Reveal" testId=`reveal-${{group}}-${{i}}` height=12
-      if group != {last} or revealed
+      if group != {last} || revealed
         text label testId=`label-${{group}}-${{i}}` height=12
 "#,
             total = ports + 1,

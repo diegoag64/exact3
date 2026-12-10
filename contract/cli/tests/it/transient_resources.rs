@@ -42,8 +42,9 @@ const DECLARED: &str = "routes nav
   notes \"/\"
     note \"/notes/:id\"
 
-shape Note
-  title: string
+type Note = {
+  title: string,
+}
 
 source oneNote(id: string) as shape Note[]
   url \"https://notes.example/notes/{id}\"
@@ -73,7 +74,7 @@ fn a_declared_keep_reads_only_constants_and_the_router() {
         let error = contract::compile(&DECLARED.replace("{args}", args)).unwrap_err();
         assert_eq!(error.id, "lower-resource-keep-identity", "{args}");
         assert!(error.message.contains(why), "{args}: {}", error.message);
-        assert_eq!(error.span.line, 15, "{args}: located at the resource");
+        assert_eq!(error.span.line, 16, "{args}: located at the resource");
     }
     let each = DECLARED.replace(
         "  resource list = oneNote({args}) as shape Note[] else empty() keep",
@@ -88,8 +89,9 @@ fn a_declared_keep_reads_only_constants_and_the_router() {
 const SECRET: &str = "routes nav
   notes \"/\"
 
-shape Note
-  title: string
+type Note = {
+  title: string,
+}
 
 source mine() as shape Note[]
   url \"https://notes.example/mine\"
@@ -149,11 +151,13 @@ const LAUNCH: &str = "routes nav
   notes \"/\"
     note \"/notes/:id\"
 
-shape Note
-  title: string
+type Note = {
+  title: string,
+}
 
-shape Size
-  width: number
+type Size = {
+  width: number,
+}
 
 source oneNote(id: string) as shape Note[]
   url \"https://notes.example/notes/{id}\"
@@ -222,8 +226,9 @@ fn a_kept_request_reads_only_literals_the_router_and_pure_functions_of_them() {
 
 #[test]
 fn keep_refuses_mutating_http_and_admits_readonly_graphql_post_1240_002() {
-    let mutating_post = "shape Item
-  id: string
+    let mutating_post = "type Item = {
+  id: string,
+}
 
 source createItem() as shape Item
   method \"POST\"
@@ -237,50 +242,42 @@ component App
     let err = contract::compile(mutating_post).unwrap_err();
     assert_eq!(err.id, "lower-resource-keep-method", "{err:?}");
 
-    let graphql_mutation = "shape Item {
-  id: string
+    let graphql_mutation = "type Item = {
+  id: string,
 }
 
-api g {
+api g:
   url \"https://api.example/graphql\"
   method \"POST\"
   body json
-  source mutGql(query: string) -> Item {
+  source mutGql(query: string) -> Item:
     pointer \"/data\"
-  }
-}
 
-component App {
+component App:
   resource item = g.mutGql(\"mutation M { createItem { id } }\") else empty() keep
-  view {
-    text(item.id)
-  }
-}
+  view:
+    text item.id
 ";
     let err = contract::compile(graphql_mutation).unwrap_err();
     assert_eq!(err.id, "lower-resource-keep-method", "{err:?}");
 
-    let graphql_query = "shape Item {
-  id: string
+    let graphql_query = "type Item = {
+  id: string,
 }
 
-api g {
+api g:
   url \"https://api.example/graphql\"
   method \"POST\"
   body json
-  source readGql(query: string) -> Item {
+  source readGql(query: string) -> Item:
     pointer \"/data\"
-  }
-}
 
-fn q(): string = \"query Q { item { id } }\"
+fn q() -> string = \"query Q { item { id } }\"
 
-component App {
+component App:
   resource item = g.readGql(q()) else empty() keep
-  view {
-    text(item.id)
-  }
-}
+  view:
+    text item.id
 ";
     let plan = contract::compile(graphql_query).unwrap();
     assert!(plan.resources.iter().any(|r| r.keep));
@@ -299,35 +296,38 @@ fn keep_on_secret_source_admits_under_account_partition_and_refuses_non_account_
     )
     .unwrap();
     std::fs::write(dir.join("app.json"), &manifest).unwrap();
-    let account_app = r#"shape Note
-  id: string
-  title: string
+    let account_app = r#"type Note = {
+  id: string,
+  title: string,
+}
 
-shape Account
-  state: string
-  subject: string
-  error: string
+type Account = {
+  state: string,
+  subject: string,
+  error: string,
+}
 
-shape Profile
-  subject: string
+type Profile = {
+  subject: string,
+}
 
-source whoAmI() as shape Profile
+source whoAmI() -> Profile:
   url "http://127.0.0.1:8787/api/me"
   header "Authorization" "Bearer {secret:auth.access_token}"
 
-collection notes: Note key id origin
+collection notes: Note key id origin:
   order (id)
   partition account keep-sealed
 
-component Notebook
+component Notebook:
   resource account = exactAccount() as shape Account
   resource profile = whoAmI() when account.state == "signed-in" as shape Profile else empty(subject="") keep
-  view
-    column
+  view:
+    column:
       text profile.subject
-      list virtualized=true height=384 estimated-item-height=48
-        for n in notes
-          row height=48
+      list virtualized=true height=384 estimated-item-height=48:
+        for n in notes:
+          row height=48:
             text n.title
 "#;
     let app_path = dir.join("app.contract");
@@ -344,35 +344,38 @@ component Notebook
 
     // W1 seed: passing `account.subject` as a request argument (not just the `when` gate) is
     // still refused because launch identity before network relies only on account_key + literals/router.
-    let arg_seed = r#"shape Note
-  id: string
-  title: string
+    let arg_seed = r#"type Note = {
+  id: string,
+  title: string,
+}
 
-shape Account
-  state: string
-  subject: string
-  error: string
+type Account = {
+  state: string,
+  subject: string,
+  error: string,
+}
 
-shape Profile
-  subject: string
+type Profile = {
+  subject: string,
+}
 
-source whoAmI(sub: string) as shape Profile
+source whoAmI(sub: string) -> Profile:
   url "http://127.0.0.1:8787/api/me/{sub}"
   header "Authorization" "Bearer {secret:auth.access_token}"
 
-collection notes: Note key id origin
+collection notes: Note key id origin:
   order (id)
   partition account keep-sealed
 
-component Notebook
+component Notebook:
   resource account = exactAccount() as shape Account
   resource profile = whoAmI(account.subject) when account.state == "signed-in" as shape Profile else empty(subject="") keep
-  view
-    column
+  view:
+    column:
       text profile.subject
-      list virtualized=true height=384 estimated-item-height=48
-        for n in notes
-          row height=48
+      list virtualized=true height=384 estimated-item-height=48:
+        for n in notes:
+          row height=48:
             text n.title
 "#;
     std::fs::write(&app_path, arg_seed).unwrap();

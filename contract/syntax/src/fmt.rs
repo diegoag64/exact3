@@ -22,11 +22,12 @@ pub fn format(src: &str) -> Result<String, SyntaxError> {
     format_checked(src, |_| Ok(()))
 }
 
-/// Format and rewrite legacy Contract spellings into canonical Option B syntax
-/// (`{ ... }` + `tag(...)` + `T?` + `:hover` + `&&`/`||`/`!` + `-> T`), verified
-/// fail-closed by [`semantic_eq`] (`LLP 1223.000` D5).
+/// Format and rewrite Contract source into canonical Contract Slate v1 syntax
+/// (`type Name = { ... }`, `enum Name = ...`, `fn f(...) -> T`, trailing `:` blocks,
+/// `elif`, `T?`, `&&`/`||`/`!`, `source ... -> T`), verified fail-closed by [`semantic_eq`]
+/// (`LLP 1248` D1–D3).
 pub fn format_canonical(src: &str) -> Result<String, SyntaxError> {
-    crate::fmt_canonical::format_canonical(src)
+    crate::fmt_slate::format_slate(src)
 }
 
 /// Format only after the caller accepts the parsed source.
@@ -304,6 +305,32 @@ impl<'a> Layout<'a> {
                 && pair[0].span.end_col == pair[1].span.col
             {
                 attached.insert(pair[1].span);
+            }
+        }
+        // Keep `parseId<Note, string>(...)` angles and `(` tight (never `parseId < Note, string > (`).
+        for (i, tok) in tokens.iter().enumerate() {
+            if matches!(&tok.kind, TokenKind::Ident(w) if w == "parseId")
+                && tokens
+                    .get(i + 1)
+                    .is_some_and(|n| n.kind == TokenKind::Punct("<"))
+            {
+                let open = tokens[i + 1].span;
+                attached.insert(open);
+                if let Some(close_rel) = tokens[i + 2..]
+                    .iter()
+                    .position(|t| t.kind == TokenKind::Punct(">"))
+                {
+                    let close_idx = i + 2 + close_rel;
+                    attached.insert(tokens[close_idx].span);
+                    if let Some(after_open) = tokens.get(i + 2) {
+                        attached.insert(after_open.span);
+                    }
+                    if let Some(paren) = tokens.get(close_idx + 1) {
+                        if paren.kind == TokenKind::Punct("(") {
+                            attached.insert(paren.span);
+                        }
+                    }
+                }
             }
         }
         for (i, t) in tokens.iter().enumerate() {
@@ -837,7 +864,7 @@ impl<'a> Layout<'a> {
             .and_then(|s| s.iter().position(ordinary))
         {
             let next_tok = &self.tokens[close_idx + 1 + after];
-            if next_tok.kind == TokenKind::Punct("{")
+            if matches!(next_tok.kind, TokenKind::Punct("{" | ":"))
                 && next_tok.span.line == self.tokens[close_idx].span.line
             {
                 measure_end = close_idx + 1 + after + 1;
@@ -963,7 +990,13 @@ impl<'a> Layout<'a> {
             self.append(&mut one, previous, t);
             previous = Some(t);
         }
-        if indent * 2 + one.chars().count() > WIDTH {
+        let ends_with_colon = !component
+            && self.tokens[start..end]
+                .iter()
+                .rev()
+                .find(|t| ordinary(t))
+                .is_some_and(|t| t.kind == TokenKind::Punct(":"));
+        if !ends_with_colon && indent * 2 + one.chars().count() > WIDTH {
             for (at, a) in attrs.iter().enumerate().skip(usize::from(!component)) {
                 // Positional expressions are legal anywhere on the element's
                 // head, but not on an attribute-only continuation. Keep that
@@ -1041,6 +1074,7 @@ impl<'a> Layout<'a> {
                 || matches!(b, ")" | "]" | "," | ";")
                 || matches!(a, "(" | "[" | "::" | "@" | "?." | "..")
                 || matches!(b, "?." | "..")
+                || (a == "#" || b == "#")
                 || (a == "&" && b == ":")
                 || (self.prefixes.contains(&previous.span) && !(a == "-" && b == "-"))
                 || a == "."
@@ -1053,8 +1087,8 @@ impl<'a> Layout<'a> {
                             && !self.space_before_paren.contains(&previous.span)
                             && !matches!(
                                 a,
-                                "when" | "if" | "for" | "match" | "not" | "and" | "or" | "in"
-                                    | "with" | "else" | "return"
+                                "when" | "if" | "elif" | "for" | "match" | "not" | "and" | "or"
+                                    | "in" | "with" | "else" | "return"
                             ))))
                 || (b == ":" && !self.ternary_colons.contains(&token.span))
                 // A state part's name against its `:` at the start of its line (`:disabled`,

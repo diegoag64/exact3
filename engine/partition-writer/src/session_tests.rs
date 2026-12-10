@@ -266,8 +266,8 @@ fn notes_by_set() -> String {
         (label, format!("{label} testId=\"draft\"")),
         ("press=add\n", "press=add testId=\"add\"\n".into()),
         (
-            "row height=48\n",
-            "row height=48 testId=`row-${n.id}`\n".into(),
+            "row height=48:\n",
+            "row height=48 testId=`row-${n.id}`:\n".into(),
         ),
         (save, format!("{save} testId=`save-${{n.title}}`")),
         (remove, format!("{remove} testId=`remove-${{n.title}}`")),
@@ -334,24 +334,25 @@ fn notes_saved_by_set_read_the_merged_title_after_a_relaunch_through_the_worker(
 }
 
 /// Notes whose key is the middle field: the store's primary is the declared key.
-const KEY_IN_THE_MIDDLE: &str = r#"shape Note
-  title: string
-  id: string
-  body: string
-collection notes: Note key id origin
+const KEY_IN_THE_MIDDLE: &str = r#"type Note = {
+  title: string,
+  id: string,
+  body: string,
+}
+collection notes: Note key id origin:
   order (id)
-component Notes
-  action create
+component Notes:
+  action create:
     write notes.put(Note(title="t", id="k", body="b"))
-  action save
+  action save:
     write notes.set("k", body="B", title="T")
-  view
-    column
+  view:
+    column:
       button "Create" press=create testId="create"
       button "Save" press=save testId="save"
-      list virtualized=true height=384 estimated-item-height=48
-        for n in notes
-          row height=48
+      list virtualized=true height=384 estimated-item-height=48:
+        for n in notes:
+          row height=48:
             text n.title
 "#;
 

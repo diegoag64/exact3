@@ -79,8 +79,17 @@ impl Parser<'_> {
             {
                 continue;
             }
-            let implicit = tail[0].kind == TokenKind::Newline && tail[1].kind == TokenKind::Indent;
-            let fields = &tokens[i + 4 + 2 * usize::from(implicit)..];
+            let (implicit, skip) = if tail[0].kind == TokenKind::Punct(":")
+                && tail[1].kind == TokenKind::Newline
+                && tail[2].kind == TokenKind::Indent
+            {
+                (true, 3)
+            } else if tail[0].kind == TokenKind::Newline && tail[1].kind == TokenKind::Indent {
+                (true, 2)
+            } else {
+                (false, 0)
+            };
+            let fields = &tokens[i + 4 + skip..];
             let [key, field, authority, ..] = fields else {
                 return None;
             };
@@ -199,7 +208,7 @@ impl Parser<'_> {
         let name = self.named_ident(span)?;
         self.expect_punct(":")?;
         let (shape, shape_span) = self.ident()?;
-        let implicit_origin = self.peek_kind() == &TokenKind::Newline;
+        let implicit_origin = self.eat_block_colon() || self.peek_kind() == &TokenKind::Newline;
         if implicit_origin {
             self.newline()?;
             if !matches!(self.peek_kind(), TokenKind::Indent) {
@@ -235,7 +244,7 @@ impl Parser<'_> {
                 );
             }
         }
-        self.newline()?;
+        self.eat_block_colon_newline()?;
         let is_served = served.is_some();
         let (pair, ranked, mapped) = (
             PAIR,

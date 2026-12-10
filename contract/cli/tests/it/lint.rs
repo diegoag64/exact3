@@ -1014,7 +1014,7 @@ fn the_style_hint_does_not_turn_invalid_column_counts_into_widths() {
 #[test]
 fn refusals_name_what_the_author_wrote_and_suggest_one_repair() {
     let app = |state: &str, node: &str| {
-        format!("shape Todo\n  title: string\ncomponent A\n  state draft = \"\"\n{state}  view\n    column\n      {node}\n")
+        format!("type Todo = {{\n  title: string,\n}}\ncomponent A\n  state draft = \"\"\n{state}  view\n    column\n      {node}\n")
     };
     for (src, id, message) in [
         (app("", "text drat"), "type-unknown-name", "unknown name `drat`; did you mean `draft`?"),
@@ -1237,28 +1237,29 @@ fn focus_state_lint_keeps_an_independent_analyze_error() {
     assert_eq!(error.id, "lower-state-target", "{error}");
 }
 
-const TODOS: &str = r#"shape Todo
-  id: string
-  title: string
-component App
+const TODOS: &str = r#"type Todo = {
+  id: string,
+  title: string,
+}
+component App:
   state draft = ""
   state count = 0
   resource todos = items(3) as shape Todo[]
-  action add
+  action add:
     count = count + 1
-  view
-    main padding=16 gap=8 className="x"
+  view:
+    main padding=16 gap=8 className="x":
       input value=drat aria-label="Drat"
-      buton press=add
+      buton press=add:
         text "Add" color="bleu"
-      for t in todos key=t.id
+      for t in todos key=t.id:
         Row(todo=t, onPik=add)
-component Row
-  props
+component Row:
+  props:
     todo: Todo
     onPick: action
-  view
-    button press=onPick
+  view:
+    button press=onPick:
       text todo.titel
 "#;
 
@@ -1272,12 +1273,12 @@ fn one_run_reports_every_independent_mistake_call_sites_first() {
     assert_eq!(
         ids,
         [
-            ("type-unknown-prop", 16),
-            ("type-unknown-field", 23),
-            ("type-unknown-name", 12),
-            ("lower-unknown-attr", 11),
-            ("lower-unknown-tag", 13),
-            ("lower-attr-value", 14),
+            ("type-unknown-prop", 17),
+            ("type-unknown-field", 24),
+            ("type-unknown-name", 13),
+            ("lower-unknown-attr", 12),
+            ("lower-unknown-tag", 14),
+            ("lower-attr-value", 15),
         ],
         "{found:#?}"
     );
@@ -1308,8 +1309,8 @@ fn one_run_reports_every_independent_mistake_call_sites_first() {
         ids,
         [
             ("syntax-expected", 2),
-            ("syntax-expected-expression", 9),
-            ("syntax-unterminated-string", 14),
+            ("syntax-expected-expression", 10),
+            ("syntax-unterminated-string", 15),
         ],
         "{found:#?}"
     );
@@ -1378,7 +1379,7 @@ fn an_unclosed_bracket_or_a_stray_line_does_not_hide_the_declarations_after_it()
             .map(|(id, line, _)| (id, line))
             .collect()
     };
-    let unclosed = "component App\n  state n = 0\n  view\n    main\n      Row(label=f(n)\ncomponent Row\n  props\n    label: string\n  derive d = = 1\n  view\n    text label\nshape S\n  a number\n";
+    let unclosed = "component App\n  state n = 0\n  view\n    main\n      Row(label=f(n)\ncomponent Row\n  props\n    label: string\n  derive d = = 1\n  view\n    text label\ntype S = {\n  a number,\n}\n";
     assert_eq!(
         ids("unclosed", unclosed),
         [

@@ -9,8 +9,9 @@ fn primitive_named_shapes_do_not_make_primitive_fields_recursive() {
             format!("option<{name}>"),
             format!("option<{name}>[]"),
         ] {
-            let source =
-                format!("shape {name}\n  value: {ty}\ncomponent App\n  view\n    text \"hello\"\n");
+            let source = format!(
+                "type {name} = {{\n  value: {ty},\n}}\ncomponent App\n  view\n    text \"hello\"\n"
+            );
             contract::compile(&source).unwrap_or_else(|error| panic!("{source}\n{error}"));
         }
     }
@@ -18,17 +19,17 @@ fn primitive_named_shapes_do_not_make_primitive_fields_recursive() {
 
 #[test]
 fn primitive_names_do_not_create_false_indirect_cycles() {
-    let source = "shape string\n  value: Other\nshape Other\n  value: option<string>[]\ncomponent App\n  view\n    text \"hello\"\n";
+    let source = "type string = {\n  value: Other,\n}\ntype Other = {\n  value: option<string>[],\n}\ncomponent App:\n  view:\n    text \"hello\"\n";
     contract::compile(source).unwrap();
 }
 
 #[test]
 fn real_cycles_remain_refused_through_wrappers_and_unreachable_declarations() {
     for declarations in [
-        "shape Row\n  next: Row\n",
-        "shape Row\n  next: option<Row>\n",
-        "shape Row\n  next: option<Row>[]\n",
-        "shape Row\n  next: Other[]\nshape Other\n  previous: option<Row>\n",
+        "type Row = {\n  next: Row,\n}\n",
+        "type Row = {\n  next: Row?,\n}\n",
+        "type Row = {\n  next: option<Row>[],\n}\n",
+        "type Row = {\n  next: Other[],\n}\ntype Other = {\n  previous: Row?,\n}\n",
     ] {
         let error = contract::compile(&format!(
             "{declarations}component App\n  view\n    text \"hello\"\n"
@@ -42,7 +43,7 @@ fn real_cycles_remain_refused_through_wrappers_and_unreachable_declarations() {
 #[test]
 fn unknown_field_types_keep_their_own_diagnostic() {
     let error = contract::compile(
-        "shape Row\n  value: Missing[]\ncomponent App\n  view\n    text \"hello\"\n",
+        "type Row = {\n  value: Missing[],\n}\ncomponent App:\n  view:\n    text \"hello\"\n",
     )
     .unwrap_err();
     assert_eq!(error.id, "type-unknown");
@@ -63,10 +64,10 @@ fn refused(source: &str) -> String {
 #[test]
 fn an_option_directly_inside_an_option_is_refused() {
     let app = |decl: &str, view: &str| {
-        format!("shape Box\n  values: option<number>[]\n{decl}component App\n  resource box = load() as shape Box\n  view\n    text {view}\n")
+        format!("type Box = {{\n  values: option<number>[],\n}}\n{decl}component App\n  resource box = load() as shape Box\n  view\n    text {view}\n")
     };
     for source in [
-        app("shape Bad\n  value: option<option<number>>\n", "\"a\""),
+        app("type Bad = {\n  value: option<number?>,\n}\n", "\"a\""),
         app("", "`${some(some(1)) == none}`"),
         app("", "`${some(none) == none}`"),
         // `first` of a list of options is an option of one.
@@ -80,7 +81,7 @@ fn an_option_directly_inside_an_option_is_refused() {
     }
     // An option in a list in an option, or in a record field, is fine.
     contract::compile(&app(
-        "shape Fine\n  value: option<option<number>[]>\n",
+        "type Fine = {\n  value: option<option<number>[]>,\n}\n",
         "`${box.values.length}`",
     ))
     .unwrap();
@@ -92,9 +93,9 @@ fn an_option_directly_inside_an_option_is_refused() {
 fn a_type_nests_at_most_sixty_four_deep() {
     // `S{i}` is `i + 1` deep: a record around `S{i - 1}`.
     let chain = |n: usize| {
-        let mut s = "shape S0\n  v: number\n".to_owned();
+        let mut s = "type S0 = {\n  v: number,\n}\n".to_owned();
         for i in 1..n {
-            s += &format!("shape S{i}\n  v: S{}\n", i - 1);
+            s += &format!("type S{i} = {{\n  v: S{},\n}}\n", i - 1);
         }
         s
     };
@@ -131,7 +132,7 @@ fn a_long_shape_chain_is_refused_without_exhausting_the_stack() {
                 } else {
                     last.to_owned()
                 };
-                format!("shape S{i}\n  next: {next}\n")
+                format!("type S{i} = {{\n  next: {next},\n}}\n")
             })
             .collect();
         if reversed {
@@ -141,13 +142,13 @@ fn a_long_shape_chain_is_refused_without_exhausting_the_stack() {
     };
     // A wide graph: one shape holding thousands of shallow ones.
     let wide = (0..5_000)
-        .map(|i| format!("shape W{i}\n  v: number\n"))
+        .map(|i| format!("type W{i} = {{\n  v: number,\n}}\n"))
         .collect::<String>()
-        + "shape Top\n"
+        + "type Top = {\n"
         + &(0..5_000)
-            .map(|i| format!("  w{i}: W{i}[]\n"))
+            .map(|i| format!("  w{i}: W{i}[],\n"))
             .collect::<String>()
-        + "component App\n  view\n    text \"hello\"\n";
+        + "}\ncomponent App\n  view\n    text \"hello\"\n";
     std::thread::Builder::new()
         .stack_size(2 << 20)
         .spawn(move || {

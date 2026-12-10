@@ -173,12 +173,13 @@ fn check_reordered_fields(hosts: &[Option<&str>]) {
         r#"{"name":"Names","app":{"id":"com.example.wait-state-schema","name":"Names"}}"#,
     )
     .unwrap();
-    let original = r#"shape Name
-  first: string
-  last: string
-component App
+    let original = r#"type Name = {
+  first: string,
+  last: string,
+}
+component App:
   state row = Name(first="first-value", last="last-value")
-  view
+  view:
     text row.last
 "#;
     let source = app.join("app.contract");
@@ -204,9 +205,9 @@ component App
         assert_eq!(matched["verdict"], "pass", "{host:?}: {matched}");
         checkpoints.push(matched["result"]["checkpoint"].clone());
     }
-    let fields = "  first: string\n  last: string";
+    let fields = "  first: string,\n  last: string,";
     assert_eq!(original.matches(fields).count(), 1);
-    let edited = original.replace(fields, "  last: string\n  first: string");
+    let edited = original.replace(fields, "  last: string,\n  first: string,");
     std::fs::write(&source, edited).unwrap();
     for &host in hosts {
         let answer = run(

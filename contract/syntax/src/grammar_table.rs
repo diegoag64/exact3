@@ -3,14 +3,13 @@
 //! Consumed by `lex_raw`, `lexer`, `parser`, `cst`, and `contract_lower::editor_grammar`
 //! so keywords, physical units, operators, and pseudo-names never drift.
 
-/// Authoritative Contract structural, declaration, and expression keywords.
+/// Authoritative Contract Slate v1 structural, declaration, and expression keywords (`LLP 1248`).
 ///
-/// Excludes non-keywords (`null`) and retired keywords (`out`, `LLP 1223.001` D5).
+/// Excludes non-keywords (`null`) and retired keywords (`out`, `shape`, `and`, `or`, `not`).
 pub const KEYWORDS: &[&str] = &[
     "action",
     "after",
     "always",
-    "and",
     "api",
     "app",
     "as",
@@ -25,6 +24,7 @@ pub const KEYWORDS: &[&str] = &[
     "decoration",
     "derive",
     "do",
+    "elif",
     "else",
     "empty",
     "enum",
@@ -48,8 +48,6 @@ pub const KEYWORDS: &[&str] = &[
     "mutation",
     "never",
     "none",
-    "not",
-    "or",
     "order",
     "parts",
     "preview",
@@ -59,7 +57,6 @@ pub const KEYWORDS: &[&str] = &[
     "redirect",
     "resource",
     "routes",
-    "shape",
     "slot",
     "some",
     "source",
@@ -69,6 +66,7 @@ pub const KEYWORDS: &[&str] = &[
     "test",
     "theme",
     "true",
+    "type",
     "use",
     "uses",
     "view",
@@ -96,11 +94,11 @@ pub const TOP_LEVEL_KEYWORDS: &[&str] = &[
     "never",
     "preview",
     "routes",
-    "shape",
     "source",
     "style",
     "test",
     "theme",
+    "type",
     "use",
 ];
 

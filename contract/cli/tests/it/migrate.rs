@@ -7,8 +7,9 @@ use std::process::Command;
 fn retired_spellings_are_reported_together_and_migrated_in_one_command() {
     let app = App::new("migrate");
     let before = r#"// list<string>, trim(x), when and each in comments stay.
-shape Board
-  values: list<list<string>>
+type Board = {
+  values: list<list<string>>,
+}
 component App
   state value = " each "
   state xs: list<string> = ["a"]
@@ -43,19 +44,20 @@ component App
     assert!(after.contains("// list<string>, trim(x), when and each in comments stay."));
     assert!(after.contains("values: string[][]"));
     assert!(after.contains(" when list<string>`"));
-    let expected = r#"shape Board
-  values: string[][]
-component App
+    let expected = r#"type Board = {
+  values: string[][],
+}
+component App:
   state value = " each "
   state xs: string[] = ["a"]
   derive count = xs.length
   derive title = value.toUpperCase().trim()
-  view
-    column
-      if count > 0
-        for x in xs key=x
+  view:
+    column:
+      if count > 0:
+        for x in xs key=x:
           text `${x.trim()} when list<string>`
-      else if count == 0
+      elif count == 0:
         text "trim(x)"
 "#;
     assert_eq!(
@@ -66,7 +68,7 @@ component App
     assert_eq!(contract_syntax::migrate::migrate(&after).unwrap(), after);
     // A custom function is a function, including inside a template.
     let custom =
-        "fn trim(x: string): string = x\ncomponent App\n  view\n    text `${trim(\"a\")}`\n";
+        "fn trim(x: string) -> string = x\ncomponent App:\n  view:\n    text `${trim(\"a\")}`\n";
     assert_eq!(contract_syntax::migrate::migrate(custom).unwrap(), custom);
     // Another malformed construct prevents a write even if earlier edits were safe.
     app.write("app.contract", &(before.to_owned() + "broken\n"));
@@ -126,7 +128,7 @@ fn migration_preserves_compound_receivers_multiline_arguments_and_utf8_templates
 fn migration_preserves_call_and_type_trivia_and_accepts_trailing_commas() {
     let before = r#"fn first(xs: list // type-name trivia
   <list // inner-type-name trivia
-    <string>>): string = (trim // function-name trivia
+    <string>>) -> string = (trim // function-name trivia
       (" é ", // receiver trailing trivia
       ))
 component App
@@ -142,13 +144,13 @@ component App
   view
     text `${size} ${nested} ${piece}`
 "#;
-    let expected = r#"fn first(xs: string[][]): string = " é ".trim()
-component App
+    let expected = r#"fn first(xs: string[][]) -> string = " é ".trim()
+component App:
   state value = " é "
   derive size = value.length
   derive nested = value.trim().length
   derive piece = value.slice(0, 1)
-  view
+  view:
     text `${size} ${nested} ${piece}`
 "#;
     let after = contract_syntax::migrate::migrate(before).unwrap();

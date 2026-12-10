@@ -26,7 +26,7 @@ mod colours;
 pub mod cst;
 mod cst_build;
 pub mod fmt;
-mod fmt_canonical;
+pub mod fmt_slate;
 pub mod grammar_table;
 pub mod idioms;
 pub mod inline;

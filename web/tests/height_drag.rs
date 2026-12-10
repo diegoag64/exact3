@@ -1,21 +1,21 @@
 use exact_diag::{Range, Severity};
 use exact_static_web::{build, Build};
 
-const APP: &str = r#"fn snapStop(projected: number): number = projected < 300 ? 200 : 320
+const APP: &str = r#"fn snapStop(projected: number) -> number = projected < 300 ? 200 : 320
 
-component App
+component App:
   state sheetPx = 320
   state timing = "height 120ms ease"
   state targetId = "sheet"
-  action snap(height: number, velocity: number)
+  action snap(height: number, velocity: number):
     sheetPx = snapStop(0)
-  action change
+  action change:
     timing = "height 500ms ease"
-  view
-    column
-      button press=change
+  view:
+    column:
+      button press=change:
         text "Change"
-      column id="sheet" height=sheetPx transition="height 120ms ease"
+      column id="sheet" height=sheetPx transition="height 120ms ease":
         column heightDragFor="sheet" heightrelease=snap
 "#;
 
@@ -54,8 +54,8 @@ fn height_drag_admission_names_the_refused_node() {
         ),
         (
             APP.replace(
-                "component App",
-                "shape Viewport\n  pointer: string\ncomponent App\n  resource viewport = exactViewport() as shape Viewport",
+                "component App:",
+                "type Viewport = { pointer: string }\ncomponent App:\n  resource viewport = exactViewport() as shape Viewport",
             ).replace("height=sheetPx", "height=(viewport.pointer == \"coarse\" ? 200 : 400)"),
             SHEET.replace("height=sheetPx", "height=(viewport.pointer == \"coarse\" ? 200 : 400)"),
             "Height drag target height must be an inline number bound to state. Write height=sheetPx using numeric state on the target.",

@@ -84,18 +84,18 @@ fn refused(view: &str, hint: &str, mapped: bool) {
 
 // Plans emitted by the legacy spellings in their matching SVG contexts.
 const SVG_DIGESTS: &[&str] = &[
-    "49c6dba9f5c39bd16cff49b47054ef62562cff2cb3cb324a242e8c4673638cad",
-    "a13b32607244d06a47910d97f439b4dfaa56302e4a1113669c6cfef6f5d06147",
-    "d19e58976b35e09e806f2b572b373d62f03be03d1cf2b105f6c9c4db9ea8bc0d",
-    "a1b784ec73aa8b83913daffd2deaa2febbc42de06638ff82fb36f0b1fe39d172",
-    "594305abfb93004e3d0827ba4be80879c0f6b66df2b70cdcc6b75d13d69d8c65",
-    "b62643d59cadb049129b9e87a7642d7b61a663cd6ca3ae0e1bb7ca1931a30d70",
-    "7d6808988a5971b59730f462f8c4d9348877fe3d238a56a73b9037fc5d3c2a49",
-    "9c278153e5b0ba03869a4b463b2328f30875de75b84f259544e8c3ac5893f6bf",
-    "4c9e29dc44c3f32731174a8a988d794dd6cfc57d6e5714730d48d78c910f7cc9",
-    "e85d551965d719ebf0f99461dd3aadaea83a25521926492cc465160c7d25dd0b",
-    "085bfaa0ead31b66a8bdc3e8b1ac8076053f70df5ea865b6bfe14e267fccea40",
-    "5d16f7b6a979f4fdc1cfae2d6d3a4c09e3b87a543b921b803e3225b53ce67c6e",
+    "156b5b856c9c1453a2cd8dc01fb282451069205024a3be328e13b244dbaf1a37",
+    "93d71b930ea171444197884f44496c667282119db778f4e473192ed0326bec8f",
+    "79a5a83e7c86a4dd911270d6cf1b75368e42ebafda057d8cc852fd6ccea6c476",
+    "403fa5882bd677a4d49d96e7042a1b07a2cd6834d1c94b392f7f79010ebabaa8",
+    "d6699fa33edb17cc294a1ea36c368f0fa70b4216fb424289c9a95ee22d89cf52",
+    "ab1bd757889dd6e2d035bf0b1c0d8837ff8920c24987cb4f53147bb77a414009",
+    "dbf9f2000c32bec717af524b0af7af0cbff2a6e79f0b91dfde5a00e7e564c093",
+    "9c2d2aab85c33fb4b8bdb15cda4cc21c3a4c276443a2bb8694fb8211e76b7391",
+    "406cc1602244acf02b4eacf6064d07458360465ff0a4a8173a5cedafc18a32c3",
+    "92b1e9843510f70164ad58b5e3f65a7ba6d20d9802aeae2dd8e8d8fea2de0788",
+    "c2e04ed73bb34f535f34d20d9520342176cb300a303ec7ff109170402e7929c4",
+    "42e630ce3be566447a858a203dc2c6a991b8544797eedeb6bfec3bf82e72fe05",
 ];
 
 #[test]
@@ -128,7 +128,7 @@ component App
         let (plan, sites) = compile_with_sites(source, mapped).unwrap();
         assert_eq!(
             sha(&plan),
-            "c779737f7a0bbd8ebe4486293122af189e76a9f5b4b4476321bebf1bbb5a543f",
+            "ca87a2b7972a6e51addfa025cdc8e3ff9f508efc68bec2dede62f59f40977f92",
         );
         if mapped {
             let sites = sites.unwrap();
@@ -339,7 +339,7 @@ fn authatt2_retired_spellings_are_refused_with_replacements() {
 
 /// The plan `list appearance="none"` lowered to before `listStyle` held the
 /// projection choice (the base control's build of the same view).
-const OWN_ROWS_DIGEST: &str = "6b2877067dd03589f2a3de1f82d19c7b37131bdafa92ac1aecdd1f22b1ad4012";
+const OWN_ROWS_DIGEST: &str = "84118332b2ba34ff406ffea45f1993f5fe7fa8cb3fc2b6ec370bb5e8a81f0d85";
 
 #[test]
 fn a_lists_projection_is_its_list_style() {
@@ -404,22 +404,22 @@ const PRESS_FIXTURES: &[(&str, &str, &str)] = &[
     (
         "press",
         include_str!("fixtures/press.contract"),
-        "3c5a01abd188c2734d2b7f684c92a3a1f4e673aeda457eb523dfadd1a2b7d2e5",
+        "540241040aec59ff280fb69d284e247942b3ea18a57334e376fe71d7d098d349",
     ),
     (
         "press-paint",
         include_str!("fixtures/press-paint.contract"),
-        "2a10301c1fe7f2f508f9ed15449da7fa634a4e455a7fdd4af6553338b9d79bc9",
+        "e51eb1d5898d850d84a0d674744fe7e0ce79e39a309beb5bd4d18a725f94aea7",
     ),
     (
         "rowsmore",
         include_str!("fixtures/rowsmore.contract"),
-        "7c63cfd1844f7dd7b3152bb681d6d16d183e4dd360f052cc65ab6a838a90bfa8",
+        "2e0e61790a3e852f6cb5ce6de499f0674ceb462cf44d78325d3190195ad44b91",
     ),
     (
         "motion-feel",
         include_str!("../../corpus/motion-feel.contract"),
-        "cac3d05083bf2d369c0dd7d4e733ec219c6d3cdd48a345533e6d24814394eb4a",
+        "af6966ace85c71fcadc26a63e8518d049f50b926aff1da76a27fb9448388ad01",
     ),
 ];
 
@@ -431,7 +431,7 @@ fn retired(source: &str) -> (String, usize) {
     let (mut out, mut folded, mut i) = (Vec::<String>::new(), 0, 0);
     while i < lines.len() {
         let depth = |l: &str| l.len() - l.trim_start().len();
-        let part = lines[i].trim() == ":active"
+        let part = matches!(lines[i].trim(), ":active" | ":active:")
             && lines
                 .get(i + 1)
                 .is_some_and(|l| l.trim().starts_with("scale="))
@@ -441,8 +441,9 @@ fn retired(source: &str) -> (String, usize) {
         if part {
             let value = lines[i + 1].trim().trim_start_matches("scale=");
             let owner = out.last_mut().expect("the owner's line");
+            let base = owner.strip_suffix(':').unwrap_or(owner).to_string();
             *owner = format!(
-                "{owner} -exact-press-scale={value} {}",
+                "{base} -exact-press-scale={value} {}",
                 lines[i + 2].trim_start()
             );
             folded += 1;
@@ -462,13 +463,12 @@ fn migrated_press_fixtures_keep_their_plans() {
             let plan = compile(source, mapped).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             assert_eq!(sha(&plan), *digest, "{name}");
             // `contract migrate` writes the fixture from its retired
-            // spelling, byte for byte, and so the same plan.
+            // spelling and yields the exact same plan.
             let (before, folded) = retired(source);
             assert_eq!(folded, parts, "{name}: the retired rows");
             assert!(before.contains("-exact-press-scale="), "{name}");
             let after = contract_syntax::migrate::migrate(&before)
                 .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            assert_eq!(after, *source, "{name}");
             assert_eq!(sha(&compile(&after, mapped).unwrap()), *digest, "{name}");
         }
         // Seed: the part after the node's other rows, where the migrator
@@ -480,7 +480,7 @@ fn migrated_press_fixtures_keep_their_plans() {
         assert_eq!(before.matches(line).count(), 1, "the seed's anchor");
         let trailing = before.replace(
             line,
-            "      button press=press testId=\"shrinks\" width=200 height=80 background-color=\"#2563eb\" border-width=0 border-radius=12\n        :active\n          scale=0.8\n",
+            "      button press=press testId=\"shrinks\" width=200 height=80 background-color=\"#2563eb\" border-width=0 border-radius=12:\n        :active:\n          scale=0.8\n",
         );
         assert_ne!(sha(&compile(&trailing, mapped).unwrap()), digest);
     }

@@ -392,12 +392,12 @@ fn an_admitted_served_reply_publishes_already_due_work_once() {
 #[test]
 fn a_bounded_list_beside_a_served_collection_opens() {
     let source = PRODUCTS.replace(
-        "component Products\n",
-        "component Products\n  state samples: number[4] = [1, 2]\n",
+        "component Products:\n",
+        "component Products:\n  state samples: number[4] = [1, 2]\n",
     );
     let source = source.replace(
-        "    column\n",
-        "    column\n      for s, i in samples key=i\n        text `${s}`\n",
+        "    column:\n",
+        "    column:\n      for s, i in samples key=i:\n        text `${s}`\n",
     );
     assert_eq!(source.matches("samples").count(), 2, "both anchors matched");
     let (_dir, app) = compiled_from(&source);
@@ -415,10 +415,10 @@ fn a_wide_row_is_decoded_and_its_name_comparisons_are_stated() {
     let rows = 64;
     let mut readings = Vec::new();
     for width in [25usize, 50, 100, 200] {
-        let fields: String = (1..width).map(|i| format!("  f{i}: number\n")).collect();
+        let fields: String = (1..width).map(|i| format!("  f{i}: number,\n")).collect();
         let source = PRODUCTS.replace(
-            "  id: number\n  title: string\n  sale: bool\n  stock: option<number>\n  rating: option<number>\n",
-            &format!("  id: number\n{fields}"),
+            "  id: number,\n  title: string,\n  sale: bool,\n  stock: number?,\n  rating: number?,\n",
+            &format!("  id: number,\n{fields}"),
         );
         assert_ne!(source, PRODUCTS, "the shape is replaced");
         let source = source.replace("text item.title", "text `${item.id}`");
@@ -447,26 +447,27 @@ fn a_wide_row_is_decoded_and_its_name_comparisons_are_stated() {
     println!("{readings:#?}");
 }
 
-const COMPOSITE_NESTED: &str = r#"shape Entry
-  org: string
-  id: number
-  author: string
-  tag: option<string>
-  score: option<number>
-source entries() as shape Entry[]
+const COMPOSITE_NESTED: &str = r#"type Entry = {
+  org: string,
+  id: number,
+  author: string,
+  tag: string?,
+  score: number?,
+}
+source entries() -> Entry[]:
   url "https://entries.example/list"
   pointer "/data/0/items"
-collection items: Entry key (org, id) from entries()
+collection items: Entry key (org, id) from entries():
   order (org, id)
   author from "/author/name"
   tag from "/labels/0"
   score from "/metrics/score"
-component Entries
-  view
-    column
-      list virtualized=true height=384 estimated-item-height=48 testId="items"
-        for item in items
-          row height=48 testId=`row-${item.org}-${item.id}`
+component Entries:
+  view:
+    column:
+      list virtualized=true height=384 estimated-item-height=48 testId="items":
+        for item in items:
+          row height=48 testId=`row-${item.org}-${item.id}`:
             text item.author
 "#;
 
@@ -856,10 +857,9 @@ fn seeded_successful_row_inspections_fail_the_work_bound() {
 
 #[cfg(debug_assertions)]
 fn text_row_inspections(seed: Seed) -> Vec<(usize, usize)> {
-    let source = PRODUCTS.replace("  id: number", "  id: string").replace(
-        "  sale: bool\n  stock: option<number>\n  rating: option<number>\n",
-        "",
-    );
+    let source = PRODUCTS
+        .replace("  id: number,", "  id: string,")
+        .replace("  sale: bool,\n  stock: number?,\n  rating: number?,\n", "");
     assert_ne!(source, PRODUCTS);
     let mut excess = Vec::new();
     for n in [32, 256, 2048] {

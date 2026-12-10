@@ -1,8 +1,8 @@
 //! LLP 1017 P2: `if`/`else` and `match` as statements in an action, proven
 //! on the runner (LLP 1004 D6: a construct exists at both ends).
 
-use crate::exact_runner::{DataError, DataSource, Event, Runner};
 use crate::exact_runner::Kernel;
+use crate::exact_runner::{DataError, DataSource, Event, Runner};
 use exact_plan::Value;
 use std::path::Path;
 
@@ -144,7 +144,7 @@ fn a_branch_may_nest_and_an_omitted_else_is_fine() {
 /// the same plan, byte for byte, and `fmt` keeps the spelling.
 #[test]
 fn else_if_and_else_when_are_the_nested_branch() {
-    let sugar = "component A\n  state n = 0\n  state s = \"\"\n  action go(v: number)\n    n = v\n    if v < 0\n      s = \"negative\"\n    else if v == 0\n      s = \"zero\"\n    else if v < 10\n      s = \"small\"\n    else\n      s = \"large\"\n  view\n    column\n      if n == 0\n        text \"zero\"\n      else if n > 2\n        text \"many\"\n      else\n        text \"few\"\n";
+    let sugar = "component A:\n  state n = 0\n  state s = \"\"\n  action go(v: number):\n    n = v\n    if v < 0:\n      s = \"negative\"\n    elif v == 0:\n      s = \"zero\"\n    elif v < 10:\n      s = \"small\"\n    else:\n      s = \"large\"\n  view:\n    column:\n      if n == 0:\n        text \"zero\"\n      elif n > 2:\n        text \"many\"\n      else:\n        text \"few\"\n";
     let nested = "component A\n  state n = 0\n  state s = \"\"\n  action go(v: number)\n    n = v\n    if v < 0\n      s = \"negative\"\n    else\n      if v == 0\n        s = \"zero\"\n      else\n        if v < 10\n          s = \"small\"\n        else\n          s = \"large\"\n  view\n    column\n      if n == 0\n        text \"zero\"\n      else\n        if n > 2\n          text \"many\"\n        else\n          text \"few\"\n";
     let plan = contract::compile(sugar).unwrap();
     assert_eq!(plan.encode(), contract::compile(nested).unwrap().encode());
@@ -168,8 +168,8 @@ fn else_if_and_else_when_are_the_nested_branch() {
     }
     // `else when` is refused in an action and in a view.
     for (from, to) in [
-        ("else if v == 0", "else when v == 0"),
-        ("else if n > 2", "else when n > 2"),
+        ("elif v == 0:", "else when v == 0"),
+        ("elif n > 2:", "else when n > 2"),
     ] {
         let e = contract::compile(&sugar.replace(from, to)).unwrap_err();
         assert_eq!(e.id, "syntax-else-keyword", "{e}");

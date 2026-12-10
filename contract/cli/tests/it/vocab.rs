@@ -805,7 +805,9 @@ fn a_content_part_says_its_props_and_what_it_draws() {
         "{out}"
     );
     assert!(
-        out.contains("props label: string, tint: option<string>, press: action, disabled: bool, testId: string"),
+        out.contains(
+            "props label: string, tint: string?, press: action, disabled: bool, testId: string"
+        ),
         "{out}"
     );
     assert!(out.contains("80-point circle"), "{out}");
@@ -885,6 +887,7 @@ fn every_content_part_ends_with_one_working_call() {
     let parts: Vec<&str> = source
         .lines()
         .filter_map(|l| l.strip_prefix("component "))
+        .map(|name| name.trim_end_matches(':').trim_end_matches('{').trim())
         .collect();
     assert_eq!(parts.len(), 9, "{parts:?}");
     let dir = std::env::temp_dir().join(format!("exact-parts-{}", std::process::id()));
@@ -938,7 +941,7 @@ fn every_content_part_ends_with_one_working_call() {
         }
         // `press=toggle` and `press=pick(…)` name the author's own actions.
         let app = format!(
-            "use {part} from \"exact:content\"\n\ncomponent App\n  state running = false\n  state picked = \"\"\n  action toggle\n    running = not running\n  action pick(a: string)\n    picked = a\n  view\n    column\n      {call}\n"
+            "use {part} from \"exact:content\"\n\ncomponent App\n  state running = false\n  state picked = \"\"\n  action toggle\n    running = !running\n  action pick(a: string)\n    picked = a\n  view\n    column\n      {call}\n"
         );
         std::fs::write(&path, &app).unwrap();
         let (compiled, warnings) = contract::compile_path_all_warned(&path, false);

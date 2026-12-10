@@ -4,8 +4,8 @@
 //! reading the state the action started with. LLP 1017 §11's tail call (the
 //! Signal Clone's photo viewer) is one case of it, and keeps its tests.
 
-use crate::exact_runner::{DataError, DataSource, Event, Runner};
 use crate::exact_runner::Kernel;
+use crate::exact_runner::{DataError, DataSource, Event, Runner};
 use exact_kernel_style::PropValue;
 use exact_plan::Value;
 
@@ -27,7 +27,7 @@ impl DataSource for NoData {
 }
 
 /// The declarations `items()` needs, ahead of a test's root.
-const ITEMS: &str = "shape Item\n  id: string\n\n";
+const ITEMS: &str = "type Item = {\n  id: string,\n}\n\n";
 
 #[test]
 fn relaunch_is_a_host_command_without_arguments() {
@@ -327,18 +327,19 @@ component Child
 
 #[test]
 fn an_empty_list_or_none_argument_takes_the_parameters_type() {
-    let src = r#"shape Item
-  done: bool
+    let src = r#"type Item = {
+  done: bool,
+}
 
-component App
+component App:
   state n = 0
-  action count(items: Item[], first: option<Item>)
+  action count(items: Item[], first: Item?):
     n = items.filter(x => x.done).length + (match first { case some(i) => (i.done ? 1 : 0), case none => 10 })
-  action go
+  action go:
     count([], none)
-  view
-    column
-      button press=go testId="go"
+  view:
+    column:
+      button press=go testId="go":
         text "go"
       text `${n}` testId="n"
 "#;
@@ -805,26 +806,26 @@ component Viewer
         "`close()` names both a host command and action prop `Viewer.close`. Rename the prop and update its bindings. Call the renamed action prop to invoke it; keep `close()` to invoke the host command"
     );
     assert_eq!(e.related.first().map(|r| r.span.line), Some(10));
-    let inject = r#"component App
+    let inject = r#"component App:
   state n = 0
-  action again
+  action again:
     n = n + 1
-  provide
+  provide:
     reload = again
-  view
+  view:
     Row()
 
-component Row
-  inject
+component Row:
+  inject:
     reload: action
-  action go
-    match some(1)
-      case some(x)
+  action go:
+    match some(1):
+      some(x):
         reload()
-      case none
+      none:
         reload()
-  view
-    button press=go testId="go"
+  view:
+    button press=go testId="go":
       text "go"
 "#;
     let e = refused(inject);
@@ -1052,20 +1053,21 @@ component Viewer
         "share, close and postMessage, and nothing else: {all:#?}"
     );
     // A prop whose type is a shape the file names `action` is a record.
-    let record = r#"shape action
-  value: number
+    let record = r#"type action = {
+  value: number,
+}
 
-component App
-  view
+component App:
+  view:
     Child(close=action(value=1))
 
-component Child
-  props
+component Child:
+  props:
     close: action
-  action leave
+  action leave:
     close()
-  view
-    button press=leave testId="leave"
+  view:
+    button press=leave testId="leave":
       text "quit"
 "#;
     contract::compile(record).unwrap_or_else(|e| panic!("{e}"));
@@ -1135,7 +1137,7 @@ component Leaf
 /// the same name is what a call in an expression reaches.
 #[test]
 fn a_handler_calls_the_action_an_app_fn_shares_a_name_with() {
-    let src = "fn pick(xs: string[], i: number): string = match xs.at(i) { case some(s) => s, case none => \"\" }\ncomponent App\n  state v = \"\"\n  action pick(s: string)\n    v = s\n  view\n    column\n      text v testId=\"v\"\n      text pick([\"a\", \"b\"], 1) testId=\"fn\"\n      button \"pick\" press=pick(\"x\") testId=\"pick\"\n";
+    let src = "fn pick(xs: string[], i: number) -> string = match xs.at(i) { case some(s) => s, case none => \"\" }\ncomponent App:\n  state v = \"\"\n  action pick(s: string):\n    v = s\n  view:\n    column:\n      text v testId=\"v\"\n      text pick([\"a\", \"b\"], 1) testId=\"fn\"\n      button \"pick\" press=pick(\"x\") testId=\"pick\"\n";
     let mut r = boot(src);
     assert_eq!(text_of(&r, "fn"), "b");
     press(&mut r, "pick");
@@ -1151,7 +1153,7 @@ fn a_handler_calls_the_action_an_app_fn_shares_a_name_with() {
 /// only handlers call, or nothing does, is no clash.
 #[test]
 fn an_action_prop_named_like_an_app_fn_is_refused_where_an_expression_calls_it() {
-    const FN: &str = "fn pick(xs: string[], i: number): string = match xs.at(i) { case some(s) => s, case none => \"\" }\n";
+    const FN: &str = "fn pick(xs: string[], i: number) -> string = match xs.at(i) { case some(s) => s, case none => \"\" }\n";
     let src = format!("{FN}component App\n  state v = \"\"\n  action choose(s: string)\n    v = s\n  view\n    Seg(labels=[\"a\", \"b\"], pick=choose)\ncomponent Seg\n  props\n    labels: string[]\n    pick: action\n  view\n    row\n      for o, i in labels key=o\n        button press=pick(o)\n          text pick(labels, i)\n");
     let e = refused(&src);
     assert_eq!(e.id, "type-prop-hides-fn", "{e}");
@@ -1209,7 +1211,7 @@ fn an_action_prop_named_like_an_app_fn_is_refused_where_an_expression_calls_it()
 /// child's `press=pick("x")` was typed as the fn and refused for its arity.
 #[test]
 fn a_childs_handler_naming_the_roots_action_is_refused_as_a_handler_not_typed_as_a_fn() {
-    const FN: &str = "fn pick(xs: string[], i: number): string = match xs.at(i) { case some(s) => s, case none => \"\" }\n";
+    const FN: &str = "fn pick(xs: string[], i: number) -> string = match xs.at(i) { case some(s) => s, case none => \"\" }\n";
     let app = "component App\n  state v = \"\"\n  action pick(s: string)\n    v = s\n  view\n    column\n      text v testId=\"v\"\n      Row()\ncomponent Row\n  view\n    button \"pick\" press=pick(\"x\") testId=\"pick\"\n";
     let message = "`pick` is an action of `App`, not in `Row`'s scope: `press=` names an action of its own component or an `action` prop; pass it as one (`pick: action` under `props`, `pick=pick` at the use) or `provide` it";
     for src in [format!("{FN}{app}"), app.to_string()] {
@@ -1252,7 +1254,7 @@ fn a_childs_handler_naming_the_roots_action_is_refused_as_a_handler_not_typed_as
 /// injected action alike.
 #[test]
 fn a_handler_called_with_no_arguments_is_the_action_not_the_fn() {
-    const FN: &str = "fn pick(n: number): number = n + 1\n";
+    const FN: &str = "fn pick(n: number) -> number = n + 1\n";
     let local = format!("{FN}component App\n  state v = 0\n  action pick\n    v = pick(v)\n  view\n    column\n      text `${{v}}` testId=\"v\"\n      button \"pick\" press=pick() testId=\"pick\"\n");
     let mut r = boot(&local);
     press(&mut r, "pick");
@@ -1276,7 +1278,7 @@ fn a_handler_called_with_no_arguments_is_the_action_not_the_fn() {
 /// clash too: typed as the fn, lifted as the action's name.
 #[test]
 fn an_action_prop_named_like_an_app_fn_is_refused_where_a_provide_calls_it() {
-    let src = "fn pick(xs: string[], i: number): string = match xs.at(i) { case some(s) => s, case none => \"\" }\ncomponent App\n  state v = \"\"\n  action choose(s: string)\n    v = s\n  view\n    Seg(labels=[\"a\", \"b\"], pick=choose)\ncomponent Seg\n  props\n    labels: string[]\n    pick: action\n  provide\n    label = pick(labels, 0)\n  view\n    Leaf()\ncomponent Leaf\n  inject\n    label: string\n  view\n    text label\n";
+    let src = "fn pick(xs: string[], i: number) -> string = match xs.at(i) { case some(s) => s, case none => \"\" }\ncomponent App:\n  state v = \"\"\n  action choose(s: string):\n    v = s\n  view:\n    Seg(labels=[\"a\", \"b\"], pick=choose)\ncomponent Seg:\n  props:\n    labels: string[]\n    pick: action\n  provide:\n    label = pick(labels, 0)\n  view:\n    Leaf()\ncomponent Leaf:\n  inject:\n    label: string\n  view:\n    text label\n";
     let e = refused(src);
     assert_eq!(e.id, "type-prop-hides-fn", "{e}");
     assert_eq!(
@@ -1287,7 +1289,7 @@ fn an_action_prop_named_like_an_app_fn_is_refused_where_a_provide_calls_it() {
 
 #[test]
 fn expression_binders_protect_calls_from_a_prop_named_like_an_app_fn() {
-    let src = "fn pick(n: number): number = n + 1\ncomponent App\n  state v = 0\n  action choose(n: number)\n    v = n\n  view\n    Seg(pick=choose)\ncomponent Seg\n  props\n    pick: action\n  view\n    text `${EXPR}` testId=\"result\"\n";
+    let src = "fn pick(n: number) -> number = n + 1\ncomponent App:\n  state v = 0\n  action choose(n: number):\n    v = n\n  view:\n    Seg(pick=choose)\ncomponent Seg:\n  props:\n    pick: action\n  view:\n    text `${EXPR}` testId=\"result\"\n";
     let same_action = src.replace("choose", "pick");
     let extra = src
         .replace("Seg(pick=choose)", "Seg(pick=choose, extra=pick(3))")
@@ -1315,7 +1317,7 @@ fn expression_binders_protect_calls_from_a_prop_named_like_an_app_fn() {
 
 #[test]
 fn node_binders_do_not_protect_calls_from_a_prop_named_like_an_app_fn() {
-    let src = "fn pick(n: number): number = n + 1\ncomponent App\n  state v = 0\n  action choose(n: number)\n    v = n\n  view\n    Seg(pick=choose)\ncomponent Seg\n  props\n    pick: action\n  view\nBODY";
+    let src = "fn pick(n: number) -> number = n + 1\ncomponent App\n  state v = 0\n  action choose(n: number)\n    v = n\n  view\n    Seg(pick=choose)\ncomponent Seg\n  props\n    pick: action\n  view\nBODY";
     for body in [
         "    for pick in [7] key=pick\n      text `${pick(1)}`\n",
         "    for n, pick in [7] key=pick\n      text `${pick(1)}`\n",
@@ -1327,10 +1329,10 @@ fn node_binders_do_not_protect_calls_from_a_prop_named_like_an_app_fn() {
 
 #[test]
 fn derive_binders_protect_calls_from_a_prop_named_like_an_app_fn() {
-    let src = "fn pick(n: number): number = n + 1\ncomponent App\n  state v = 0\n  action choose(n: number)\n    v = n\n  view\n    Seg(pick=choose)\ncomponent Seg\n  props\n    pick: action\n  derive shown = EXPR\n  view\n    text `${shown}` testId=\"result\"\n";
+    let src = "fn pick(n: number) -> number = n + 1\ncomponent App:\n  state v = 0\n  action choose(n: number):\n    v = n\n  view:\n    Seg(pick=choose)\ncomponent Seg:\n  props:\n    pick: action\n  derive shown = EXPR\n  view:\n    text `${shown}` testId=\"result\"\n";
     let no_props = src
         .replace("Seg(pick=choose)", "Seg()")
-        .replace("  props\n    pick: action\n", "");
+        .replace("  props:\n    pick: action\n", "");
     let same_derive = no_props.replace("shown", "pick");
     for source in [src, &no_props, &same_derive] {
         for expr in [
@@ -1344,7 +1346,7 @@ fn derive_binders_protect_calls_from_a_prop_named_like_an_app_fn() {
 
 fn derive_call_source(body: &str, declarations: &str, view: &str) -> String {
     format!(
-        "fn pick(n: number): number = n + 1\nfn other(n: number): number = n + 100\ncomponent App\n  view\n    Seg()\ncomponent Seg\n  derive pick = {body}\n{declarations}  view\n{view}\ncomponent Frame\n  slot\n  view\n    children\ncomponent Label\n  props\n    value: string\n  view\n    text value testId=\"result\"\n"
+        "fn pick(n: number) -> number = n + 1\nfn other(n: number) -> number = n + 100\ncomponent App\n  view\n    Seg()\ncomponent Seg\n  derive pick = {body}\n{declarations}  view\n{view}\ncomponent Frame\n  slot\n  view\n    children\ncomponent Label\n  props\n    value: string\n  view\n    text value testId=\"result\"\n"
     )
 }
 

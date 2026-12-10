@@ -74,7 +74,7 @@ fn line(source: &str, text: &str) -> usize {
 
 #[test]
 fn bounded_lists_keep_the_element_shape_symbol() {
-    let source = "shape Item\n  label: string\nshape Props\n  rows: Item[2]\ncomponent App\n  view\n    text \"Example\"\n";
+    let source = "type Item = {\n  label: string,\n}\ntype Props = {\n  rows: Item[2],\n}\ncomponent App:\n  view:\n    text \"Example\"\n";
     let f = Fixture::new("bounded-list-element");
     let graph = f.query(source);
     let reads = at_line(&graph, "Item", line(source, "rows: Item"));
@@ -91,7 +91,7 @@ fn bounded_lists_keep_the_element_shape_symbol() {
 /// unbounded list.
 #[test]
 fn a_bounded_lists_binders_read_the_element_shapes_fields() {
-    let source = "shape Row\n  id: string\ncomponent App\n  state rows: Row[8] = []\n  resource details = detail(row.id) for row in rows key=row.id as shape string\n  view\n    column\n      for each in rows key=each.id\n        text each.id\n      text rows.map((mapped) => mapped.id).join(\",\")\n";
+    let source = "type Row = {\n  id: string,\n}\ncomponent App:\n  state rows: Row[8] = []\n  resource details = detail(row.id) for row in rows key=row.id as shape string\n  view:\n    column:\n      for each in rows key=each.id:\n        text each.id\n      text rows.map((mapped) => mapped.id).join(\",\")\n";
     let f = Fixture::new("bounded-list-binders");
     let graph = f.query(source);
     let id = definition(&graph, "field", "id", Some("Row"));
@@ -135,49 +135,51 @@ fn resource_context_references_resolve_at_their_original_source_ranges() {
     }
 }
 
-const SOURCE: &str = r##"shape Item
-  id: string
-  label: string
-shape Other
-  label: string
-fn label(value: Item): string = value.label
-fn otherLabel(value: Other): string = value.label
-component App
+const SOURCE: &str = r##"type Item = {
+  id: string,
+  label: string,
+}
+type Other = {
+  label: string,
+}
+fn label(value: Item) -> string = value.label
+fn otherLabel(value: Other) -> string = value.label
+component App:
   state textValue = "root"
   state choice = some("chosen")
   resource items = loadItems() as shape Item[]
   mutation saved as shape Item
-  action edit(textValue: string)
+  action edit(textValue: string):
     textValue = textValue
-  action save(item: Item)
+  action save(item: Item):
     send saved = saveItem(item)
     refresh items
     focus("entry")
-  action tick
+  action tick:
     textValue = "tick"
-  task ticker mount
+  task ticker mount:
     every(1000, tick)
-  provide
+  provide:
     accent = "#fff"
-  view
-    column navigationBack="entry"
+  view:
+    column navigationBack="entry":
       input id="entry" testId="entry-test" value=textValue change=edit
-      for item in items key=item.id
+      for item in items key=item.id:
         Row(item=item, onPick=save)
-      match choice
-        case some(textValue)
+      match choice:
+        some(textValue):
           text textValue
-        case none
+        none:
           text textValue
       text `é ${match choice { case some(textValue) => textValue, case none => textValue }}`
-component Row
-  props
+component Row:
+  props:
     item: Item
     onPick: action
-  inject
+  inject:
     accent: string
-  view
-    button press=onPick(item) background-color=accent
+  view:
+    button press=onPick(item) background-color=accent:
       text label(item)
 "##;
 
@@ -304,7 +306,7 @@ fn imported_definitions_are_canonical_and_imports_point_at_names() {
 #[test]
 fn shape_and_function_only_modules_are_queryable_without_a_fake_app() {
     let f = Fixture::new("module");
-    let graph=f.query("shape Item\n  name: string\nfn title(item: Item): string = item.name\nstyle Card\n  padding=8\n");
+    let graph=f.query("type Item = {\n  name: string,\n}\nfn title(item: Item) -> string = item.name\nstyle Card:\n  padding=8\n");
     definition(&graph, "shape", "Item", None);
     definition(&graph, "style", "Card", None);
     assert!(refs(&graph)
@@ -566,8 +568,9 @@ fn built_in_type_names_do_not_resolve_to_unrelated_authored_shapes() {
     let f = Fixture::new("primitive-types");
     for ty in ["string", "number", "bool", "unit"] {
         let field = if ty == "string" { "number" } else { "string" };
-        let source =
-            format!("shape {ty}\n  field: {field}\nfn identity(value: {ty}): {ty} = value\n");
+        let source = format!(
+            "type {ty} = {{\n  field: {field},\n}}\nfn identity(value: {ty}) -> {ty} = value\n"
+        );
         let graph = f.query(&source);
         definition(&graph, "shape", ty, None);
         assert!(refs(&graph).iter().all(|r| r["kind"] != "shape"), "{graph}");
@@ -577,7 +580,7 @@ fn built_in_type_names_do_not_resolve_to_unrelated_authored_shapes() {
 #[test]
 fn route_paths_and_router_slot_offsets_follow_the_type_checker() {
     let f = Fixture::new("routes");
-    let graph = f.query("routes nav\n  home \"/\"\n  item \"/item/:id\"\nshape Item\n  label: string\ncomponent App\n  state selected = \"one\"\n  resource item = load() as shape Item\n  derive url = path(\"item\", selected)\n  view\n    text `${nav.tab} ${item.label} ${url}`\n");
+    let graph = f.query("routes nav:\n  home \"/\"\n  item \"/item/:id\"\ntype Item = {\n  label: string,\n}\ncomponent App:\n  state selected = \"one\"\n  resource item = load() as shape Item\n  derive url = path(\"item\", selected)\n  view:\n    text `${nav.tab} ${item.label} ${url}`\n");
     let route = refs(&graph)
         .iter()
         .find(|r| r["kind"] == "route" && r["name"] == "item")
@@ -591,7 +594,7 @@ fn route_paths_and_router_slot_offsets_follow_the_type_checker() {
         .find(|r| r["kind"] == "field" && r["name"] == "label")
         .unwrap();
     assert_eq!(target(&graph, field)["owner"], "Item");
-    let graph = f.query("fn path(value: string): string = value\ncomponent App\n  view\n    text path(\"ordinary string\")\n");
+    let graph = f.query("fn path(value: string) -> string = value\ncomponent App:\n  view:\n    text path(\"ordinary string\")\n");
     assert!(refs(&graph)
         .iter()
         .any(|r| r["kind"] == "fn" && r["name"] == "path"));
@@ -602,35 +605,37 @@ fn route_paths_and_router_slot_offsets_follow_the_type_checker() {
 fn each_definition_has_its_type_as_typescript_and_the_shapes_its_types_name() {
     let f = Fixture::new("types");
     let graph = f.editor_query(
-        r#"routes nav
+        r#"routes nav:
   home "/"
-shape Tag
-  name: string
-shape Item
-  id: string
-  tags: string[]
-  parent: option<Tag>
-fn label(value: Item): string = value.id
-component App
+type Tag = {
+  name: string,
+}
+type Item = {
+  id: string,
+  tags: string[],
+  parent: Tag?,
+}
+fn label(value: Item) -> string = value.id
+component App:
   state count = 0
   derive doubled = count * 2
   derive ids = items.map((i) => i.id)
   resource items = loadItems() as shape Item[]
   mutation saved as shape Item
-  action save(item: Item, note: string)
+  action save(item: Item, note: string):
     let next = count + 1
     count = next
     send saved = saveItem(item, note)
-  view
-    column
-      for item, at in items key=item.id
+  view:
+    column:
+      for item, at in items key=item.id:
         Row(item=item, pick=save)
-component Row
-  props
+component Row:
+  props:
     item: Item
     pick: action
-  view
-    button press=pick(item, "") testId="row"
+  view:
+    button press=pick(item, "") testId="row":
       text label(item)
 "#,
     );
@@ -666,10 +671,10 @@ component Row
         (ty("parameter", "note", Some("save")), Some("string")),
         // A bare `action` prop is called with two arguments here: its arity is not declared.
         (ty("prop", "pick", None), None),
-        (local("next", 17), Some("number")),
-        (local("i", 13), Some("Item")),
-        (local("item", 22), Some("Item")),
-        (local("at", 22), Some("number")),
+        (local("next", 19), Some("number")),
+        (local("i", 15), Some("Item")),
+        (local("item", 24), Some("Item")),
+        (local("at", 24), Some("number")),
         // A route, a component and a source have no type in the checker.
         (ty("route", "home", None), None),
         (ty("component", "App", None), None),
@@ -704,17 +709,18 @@ fn files_read_on_their_own_keep_their_own_shapes_of_one_name() {
     let f = Fixture::new("alone-shapes");
     let other = f.write(
         "other.contract",
-        "shape Item\n  title: string\nfn name(value: Item): string = value.title\n",
+        "type Item = {\n  title: string,\n}\nfn name(value: Item) -> string = value.title\n",
     );
     let app = f.write(
         "app.contract",
         r#"use Gone from "./gone.contract"
 use name from "./other.contract"
-shape Item
-  id: number
-fn key(value: Item): number = value.id
-component App
-  view
+type Item = {
+  id: number,
+}
+fn key(value: Item) -> number = value.id
+component App:
+  view:
     text "x"
 "#,
     );
@@ -742,17 +748,20 @@ component App
 fn a_shape_typescript_cannot_name_is_written_by_an_alias_no_shape_has() {
     let f = Fixture::new("types-alias");
     let graph = f.editor_query(
-        r#"shape A-B
-  x: number
-shape A_B
-  y: string
-shape class
-  z: number
-fn first(value: A-B): number = value.x
-fn second(value: A_B, other: class): string = value.y
-component App
+        r#"type A-B = {
+  x: number,
+}
+type A_B = {
+  y: string,
+}
+type class = {
+  z: number,
+}
+fn first(value: A-B) -> number = value.x
+fn second(value: A_B, other: class) -> string = value.y
+component App:
   state one = A-B(x=1)
-  view
+  view:
     text "x"
 "#,
     );
@@ -775,14 +784,16 @@ fn a_declaration_the_check_leaves_out_has_no_type_of_its_namesake() {
     let f = Fixture::new("types-duplicate");
     let path = f.write(
         "app.contract",
-        r#"shape Item
-  id: string
-shape Item
-  id: number
-fn key(value: Item): string = value.id
-fn key(value: Item): number = 1
-component App
-  view
+        r#"type Item = {
+  id: string,
+}
+type Item = {
+  id: number,
+}
+fn key(value: Item) -> string = value.id
+fn key(value: Item) -> number = 1
+component App:
+  view:
     text "x"
 "#,
     );
@@ -805,15 +816,15 @@ component App
     };
     assert_eq!(
         types("shape", "Item"),
-        [(1, Some("{ id: string }".into())), (3, None)]
+        [(1, Some("{ id: string }".into())), (4, None)]
     );
     assert_eq!(
         types("field", "id"),
-        [(2, Some("string".into())), (4, None)]
+        [(2, Some("string".into())), (5, None)]
     );
     assert_eq!(
         types("fn", "key"),
-        [(5, Some("(value: Item) => string".into())), (6, None)]
+        [(7, Some("(value: Item) => string".into())), (8, None)]
     );
 }
 
@@ -822,7 +833,7 @@ fn a_refused_check_keeps_the_declared_types_of_shapes_and_fields_only() {
     let f = Fixture::new("types-refused");
     let path = f.write(
         "app.contract",
-        "shape Item\n  id: string\ncomponent App\n  state count = 0\n  view\n    text count.foo\n",
+        "type Item = {\n  id: string,\n}\ncomponent App:\n  state count = 0\n  view:\n    text count.foo\n",
     );
     let graph: Value =
         serde_json::from_str(&contract::editor_symbols_json(&path, None).unwrap_err().json)
@@ -845,25 +856,25 @@ fn a_let_is_a_local_for_its_block_and_a_record_names_its_shape_and_fields() {
     // LLP 1035.005.000 D2 and D3.
     let fixture = Fixture::new("let-records");
     let graph = fixture.query(
-        "shape F\n  title: string\n  done: bool\ncomponent App\n  state f = F(title=\"a\", done=false)\n  action go\n    let next = F(f, done=true)\n    f = next\n  view\n    text f.title\n",
+        "type F = {\n  title: string,\n  done: bool,\n}\ncomponent App:\n  state f = F(title=\"a\", done=false)\n  action go:\n    let next = F(f, done=true)\n    f = next\n  view:\n    text f.title\n",
     );
     let local = definition(&graph, "local", "next", Some("go"));
     assert_eq!(
         (local["line"].as_u64(), local["col"].as_u64()),
-        (Some(7), Some(9))
+        (Some(8), Some(9))
     );
-    let reads = at_line(&graph, "next", 8);
+    let reads = at_line(&graph, "next", 9);
     assert_eq!(reads.len(), 1);
     assert_eq!(target(&graph, reads[0]), local);
     let shape = definition(&graph, "shape", "F", None);
-    for line in [5, 7] {
+    for line in [6, 8] {
         let uses = at_line(&graph, "F", line);
         assert_eq!(uses.len(), 1, "line {line}");
         assert_eq!(target(&graph, uses[0]), shape);
         assert_eq!(spelling(uses[0]), "F");
     }
     let done = definition(&graph, "field", "done", Some("F"));
-    for line in [5, 7] {
+    for line in [6, 8] {
         let uses = at_line(&graph, "done", line);
         assert_eq!(uses.len(), 1, "line {line}");
         assert_eq!(target(&graph, uses[0]), done);
@@ -1063,7 +1074,7 @@ fn a_program_that_does_not_load_keeps_each_file_that_parsed() {
         "row.contract",
         "component Row\n  props\n    label: string\n  view\n    text = =\n",
     );
-    let label = f.write("label.contract", "fn label(n: number): string = `${n}`\n");
+    let label = f.write("label.contract", "fn label(n: number) -> string = `${n}`\n");
     let root = f.write(
         "app.contract",
         "use Row from \"./row.contract\"\nuse label from \"./label.contract\"\ncomponent App\n  state count = 0\n  view\n    text label(count)\n    Row(label=\"x\")\n",
@@ -1117,13 +1128,13 @@ fn a_refused_member_hides_its_name_in_its_own_component_only() {
 #[test]
 fn a_refused_shape_or_function_leaves_the_others_their_edges() {
     let f = Fixture::new("partial-declarations");
-    let source = "shape Good\n  x: number\nshape Bad\n  y: Missing\nfn add(a: number, b: number): number = a + b\nfn bad(a: number): string = a\ncomponent App\n  derive sum = add(1, 2)\n  derive good = Good(x=1)\n  derive odd = bad(1)\n  view\n    text `${sum}`\n";
+    let source = "type Good = {\n  x: number,\n}\ntype Bad = {\n  y: Missing,\n}\nfn add(a: number, b: number) -> number = a + b\nfn bad(a: number) -> string = a\ncomponent App:\n  derive sum = add(1, 2)\n  derive good = Good(x=1)\n  derive odd = bad(1)\n  view:\n    text `${sum}`\n";
     let root = f.write("app.contract", source);
     let graph = refused(&root, &[]);
-    assert_eq!(edges(&graph, "add", 8), ["fn"]);
-    assert_eq!(edges(&graph, "Good", 9), ["shape"]);
-    assert_eq!(edges(&graph, "x", 9), ["field"]);
-    assert!(at_line(&graph, "bad", 10).is_empty(), "{graph}");
+    assert_eq!(edges(&graph, "add", 10), ["fn"]);
+    assert_eq!(edges(&graph, "Good", 11), ["shape"]);
+    assert_eq!(edges(&graph, "x", 11), ["field"]);
+    assert!(at_line(&graph, "bad", 12).is_empty(), "{graph}");
     definition(&graph, "fn", "bad", None);
     definition(&graph, "shape", "Bad", None);
 }
@@ -1132,7 +1143,7 @@ fn a_refused_shape_or_function_leaves_the_others_their_edges() {
 fn a_fn_that_calls_t_keeps_its_edges_when_something_else_is_refused() {
     let f = Fixture::new("partial-strings");
     f.write("strings/en.json", r#"{ "hi": "Hello" }"#);
-    let source = "fn greeting(): string = t(\"hi\")\ncomponent App\n  view\n    text greeting()\n    text nope\n";
+    let source = "fn greeting() -> string = t(\"hi\")\ncomponent App:\n  view:\n    text greeting()\n    text nope\n";
     let root = f.write("app.contract", source);
     let graph = refused(&root, &[]);
     assert_eq!(edges(&graph, "greeting", 4), ["fn"], "{graph}");
@@ -1141,7 +1152,7 @@ fn a_fn_that_calls_t_keeps_its_edges_when_something_else_is_refused() {
 #[test]
 fn a_type_refusal_keeps_what_names_alone_resolve() {
     let f = Fixture::new("partial-types");
-    let source = "shape Item\n  label: string\ncomponent App\n  state count = 0\n  state item = Item(label=\"a\")\n  action bump\n    count = \"many\"\n  view\n    button press=bump\n      text item.label\n";
+    let source = "type Item = {\n  label: string,\n}\ncomponent App:\n  state count = 0\n  state item = Item(label=\"a\")\n  action bump:\n    count = \"many\"\n  view:\n    button press=bump:\n      text item.label\n";
     let root = f.write("app.contract", source);
     let graph = refused(&root, &[]);
     assert!(graph["errors"][0]["id"]
@@ -1156,14 +1167,14 @@ fn a_type_refusal_keeps_what_names_alone_resolve() {
     };
     definition(&graph, "action", "bump", None);
     definition(&graph, "field", "label", Some("Item"));
-    assert_eq!(edges("Item", 5), ["shape"]);
-    assert_eq!(edges("label", 5), ["field"]);
-    assert_eq!(edges("count", 7), ["state"]);
-    assert_eq!(edges("bump", 9), ["action"]);
-    assert_eq!(edges("item", 10), ["state"]);
+    assert_eq!(edges("Item", 6), ["shape"]);
+    assert_eq!(edges("label", 6), ["field"]);
+    assert_eq!(edges("count", 8), ["state"]);
+    assert_eq!(edges("bump", 10), ["action"]);
+    assert_eq!(edges("item", 11), ["state"]);
     // A field read is resolved through the type the check inferred, which
     // a refused check may have inferred wrongly: it has no edge.
-    assert_eq!(edges("label", 10), Vec::<&str>::new());
+    assert_eq!(edges("label", 11), Vec::<&str>::new());
 }
 
 #[test]
@@ -1259,7 +1270,7 @@ fn a_file_of_routes_alone_is_read_without_a_component() {
     definition(&graph, "route", "home", None);
     f.write(
         "nav.contract",
-        "routes nav\n  home \"/\"\nshape Item\n  label: string\n",
+        "routes nav:\n  home \"/\"\ntype Item = {\n  label: string,\n}\n",
     );
     let root = f.write(
         "app.contract",
@@ -1276,7 +1287,7 @@ fn a_refused_route_table_leaves_shapes_and_functions_their_edges() {
     let f = Fixture::new("partial-route-table");
     let table = "routes nav\n  home \"/posts\"\n";
     let declarations =
-        "shape Item\n  label: string\nfn add(a: number, b: number): number = a + b\n";
+        "type Item = {\n  label: string,\n}\nfn add(a: number, b: number) -> number = a + b\n";
     let app = "component App\n  derive item = Item(label=\"a\")\n  derive sum = add(1, 2)\n  view\n    text `${sum}`\n";
     for source in [
         format!("{table}{declarations}{app}"),
@@ -1306,7 +1317,7 @@ fn a_name_declared_twice_has_no_edge_whatever_reads_it() {
     let graph = refused(&f.write("app.contract", source), &[]);
     assert!(at_line(&graph, "count", 5).is_empty(), "{graph}");
     assert_eq!(edges(&graph, "reset", 7), ["action"]);
-    let source = "shape Pair\n  a: number\nfn Pair(a: number): number = a\ncomponent App\n  derive p = Pair(a=1)\n  view\n    text \"x\"\n";
+    let source = "type Pair = {\n  a: number,\n}\nfn Pair(a: number) -> number = a\ncomponent App:\n  derive p = Pair(a=1)\n  view:\n    text \"x\"\n";
     let graph = refused(&f.write("app.contract", source), &[]);
     assert!(at_line(&graph, "Pair", 5).is_empty(), "{graph}");
     assert!(at_line(&graph, "a", 5).is_empty(), "{graph}");
@@ -1315,10 +1326,10 @@ fn a_name_declared_twice_has_no_edge_whatever_reads_it() {
 #[test]
 fn a_refused_name_is_hidden_in_its_own_file_and_component() {
     let f = Fixture::new("partial-identity");
-    let good = f.write("good.contract", "fn label(n: number): string = `${n}`\n");
+    let good = f.write("good.contract", "fn label(n: number) -> string = `${n}`\n");
     f.write(
         "row.contract",
-        "fn label(n: number): string = = 1\ncomponent Row\n  state count = 0\n  action count\n    count = = 1\n  view\n    text `${count}`\n",
+        "fn label(n: number) -> string = = 1\ncomponent Row\n  state count = 0\n  action count\n    count = = 1\n  view\n    text `${count}`\n",
     );
     f.write(
         "card.contract",
@@ -1347,7 +1358,7 @@ fn a_refused_name_is_hidden_in_its_own_file_and_component() {
 #[test]
 fn elements_report_their_tag_attribute_names_string_values_and_open_line_ends() {
     let f = Fixture::new("elements");
-    let source = "component App\n  state liked = false\n  action like\n    liked = not liked\n  view\n    main\n      button press=like aria-label=(liked ? \"Unlike\" : \"Like\") testId=\"like\"  \n        text (liked ? \"on\" : \"off\")\n      h2 \"Title\"\n      button \"Save\" press=like\n      box padding=8\n        -exact-fit=\"shrink\" // why\n";
+    let source = "component App:\n  state liked = false\n  action like:\n    liked = !liked\n  view:\n    main:\n      button press=like aria-label=(liked ? \"Unlike\" : \"Like\") testId=\"like\":\n        text (liked ? \"on\" : \"off\")\n      h2 \"Title\"\n      button \"Save\" press=like\n      box padding=8\n        -exact-fit=\"shrink\" // why\n";
     let graph = f.editor_query(source);
     let elements = graph["elements"].as_array().unwrap();
     let tags: Vec<_> = elements

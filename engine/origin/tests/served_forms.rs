@@ -34,41 +34,43 @@ fn core_links() -> Links {
     exact_core_link::dynamic(StyleColumn::Web)
 }
 
-const VIEW: &str = r#"component Products
-  view
-    column
-      list virtualized=true height=384 estimated-item-height=48 testId="items"
-        for item in items
-          row height=48 testId=`row-${item.id}`
+const VIEW: &str = r#"component Products:
+  view:
+    column:
+      list virtualized=true height=384 estimated-item-height=48 testId="items":
+        for item in items:
+          row height=48 testId=`row-${item.id}`:
             text item.title
 "#;
 
-const PRODUCTS: &str = r#"shape Product
-  id: number
-  title: string
-source products() as shape Product[]
+const PRODUCTS: &str = r#"type Product = {
+  id: number,
+  title: string,
+}
+source products() -> Product[]:
   url "https://products.example/items"
-collection items: Product key id from products()
+collection items: Product key id from products():
 "#;
 
 #[test]
 fn each_served_form_opens_and_presents_its_rows_through_the_product_constructors() {
     let mapped = format!("{PRODUCTS}  order (id)\n  title from \"/name\"\n{VIEW}");
     let served = format!("{PRODUCTS}  order served\n{VIEW}");
-    let composite = r#"shape Item
-  org: string
-  id: number
-  title: string
-source items() as shape Item[]
+    let composite = r#"type Item = {
+  org: string,
+  id: number,
+  title: string,
+}
+source items() -> Item[]:
   url "https://items.example/feed"
-collection items: Item key (org, id) from items()
+collection items: Item key (org, id) from items():
   order (org, id)
-component Items
-  view
-    column
-      list virtualized=true height=384 estimated-item-height=48 testId="items"
-        for item in items
-          row height=48 testId=`row-${item.org}-${item.id}`
+component Items:
+  view:
+    column:
+      list virtualized=true height=384 estimated-item-height=48 testId="items":
+        for item in items:
+          row height=48 testId=`row-${item.org}-${item.id}`:
             text item.title
 "#;
     let by_org = br#"[{"org":"b","id":1,"title":"b1"},{"org":"a","id":1e1,"title":"a10"},{"org":"a","id":9,"title":"a9"},{"org":"a","id":1.0,"title":"a1"}]"#;

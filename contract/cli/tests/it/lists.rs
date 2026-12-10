@@ -3,8 +3,8 @@
 //! that a row's derived string is formatted again only when what it reads
 //! changes.
 
-use crate::exact_runner::{DataError, DataSource, Runner, RunnerError};
 use crate::exact_runner::Kernel;
+use crate::exact_runner::{DataError, DataSource, Runner, RunnerError};
 use exact_kernel_style::PropValue;
 use exact_plan::{Items, Plan, Value};
 use std::path::Path;
@@ -131,18 +131,25 @@ fn a_rows_points_are_formatted_again_only_when_what_they_read_changes() {
     for src in [
         corpus("lists.contract"),
         // The same row in a virtualized list: the collection's path.
-        corpus("lists.contract").replace(
-            "      for c in coins key=c.id\n",
-            "      list virtualized=true estimated-item-height=32 height=400\n        for c in coins key=c.id\n",
-        )
-        .replace("\n        row testId", "\n          row testId")
-        .replace("\n          text c.id", "\n            text c.id")
-        .replace("\n          text (c.flash", "\n            text (c.flash")
-        .replace("\n          text c.tags", "\n            text c.tags")
-        .replace("\n          svg ", "\n            svg ")
-        .replace("\n            polyline", "\n              polyline"),
+        corpus("lists.contract")
+            .replace(
+                "      for c in coins key=c.id:\n",
+                "      list virtualized=true estimated-item-height=32 height=400:\n        for c in coins key=c.id:\n",
+            )
+            .replace("\n        row testId", "\n          row testId")
+            .replace("\n          text c.id", "\n            text c.id")
+            .replace("\n          text (c.flash", "\n            text (c.flash")
+            .replace("\n          text c.tags", "\n            text c.tags")
+            .replace("\n          svg ", "\n            svg ")
+            .replace("\n            polyline", "\n              polyline")
+            .replace("\n              testId=`chart", "\n                testId=`chart")
+            .replace("\n              fill=\"none\"", "\n                fill=\"none\"")
+            .replace(
+                "\n              stroke=\"currentcolor\"",
+                "\n                stroke=\"currentcolor\"",
+            ),
     ] {
-        assert!(!src.contains("virtualized") || src.contains("list virtualized=true estimated-item-height=32 height=400\n        for c in coins key=c.id\n          row"));
+        assert!(!src.contains("virtualized") || src.contains("list virtualized=true estimated-item-height=32 height=400:\n        for c in coins key=c.id:\n          row"));
         let mut r = boot(&src);
         let before = prop(&r, "chart-b", "points");
         // Each tick gives a new list, so the one root binding that reads it
@@ -171,21 +178,22 @@ fn a_rows_points_are_formatted_again_only_when_what_they_read_changes() {
 
 #[test]
 fn a_callback_sees_its_item_index_and_scope_and_shadows_outer_names() {
-    let src = r#"shape Row
-  id: string
-  n: number
-fn scaled(xs: number[], k: number): number[] = xs.map(x => x * k)
-component A
+    let src = r#"type Row = {
+  id: string,
+  n: number,
+}
+fn scaled(xs: number[], k: number) -> number[] = xs.map(x => x * k)
+component A:
   resource rows = rows() as shape Row[]
   state k = 10
-  view
-    column
+  view:
+    column:
       text rows.map((r, i) => `${i}:${r.id}:${r.n * k}`).join(" ") testId="a"
       text scaled(rows.map(r => r.n), 2).join(",") testId="b"
       text rows.map(k => k.id).join("") testId="c"
       text rows.map(() => ".").join("") testId="d"
       text rows.map(r => r.n).map((n, i) => rows.map(s => (s.n + n + i).toString()).join("+")).join(" ") testId="e"
-      text rows.map(r => r.n).filter((n, i) => i > 0 and n > 1).join(",") testId="f"
+      text rows.map(r => r.n).filter((n, i) => i > 0 && n > 1).join(",") testId="f"
       text rows.filter(r => r.n > 99).map(r => r.id).join(",") testId="g"
 "#;
     struct Rows;
@@ -233,7 +241,7 @@ component A
 fn an_arrow_is_only_a_callback_and_the_types_hold() {
     let refused = |body: &str, id: &str| {
         let src = format!(
-            "shape S\n  n: number\ncomponent A\n  resource xs = xs() as shape S[]\n  state ns = 0\n  view\n    text {body}\n"
+            "type S = {{\n  n: number,\n}}\ncomponent A\n  resource xs = xs() as shape S[]\n  state ns = 0\n  view\n    text {body}\n"
         );
         let Err(e) = contract::compile(&src) else {
             panic!("{body} compiled")
@@ -256,18 +264,20 @@ fn an_arrow_is_only_a_callback_and_the_types_hold() {
     refused("xs.map(x => x.missing).join(\"\")", "type-unknown-field");
     // A `fn` may not take a callback, and the index is a number.
     let e = contract::compile(
-        "fn f(n: number): number = n\ncomponent A\n  view\n    text `${f(x => 1)}`\n",
+        "fn f(n: number) -> number = n\ncomponent A:\n  view:\n    text `${f(x => 1)}`\n",
     )
     .unwrap_err();
     assert_eq!(e.id, "type-arrow-position", "{e}");
     // An app's `fn map` shadows the roster's, callback and all.
-    contract::compile("fn map(n: number): number = n\ncomponent A\n  view\n    text `${map(2)}`\n")
-        .unwrap();
+    contract::compile(
+        "fn map(n: number) -> number = n\ncomponent A:\n  view:\n    text `${map(2)}`\n",
+    )
+    .unwrap();
     // A method call is the built-in, so a `fn`, shape or action of its name is
     // refused rather than called (LLP 1116.016 D2), in a template too.
     for src in [
-        "fn trim(s: string): string = s\ncomponent A\n  state s = \" a \"\n  view\n    text s.trim()\n",
-        "fn length(s: string): number = 0\ncomponent A\n  state s = \"a\"\n  view\n    text `${s.length}`\n",
+        "fn trim(s: string) -> string = s\ncomponent A\n  state s = \" a \"\n  view\n    text s.trim()\n",
+        "fn length(s: string) -> number = 0\ncomponent A\n  state s = \"a\"\n  view\n    text `${s.length}`\n",
         "component A\n  state xs = [1]\n  state n = 0\n  action filter(k: number)\n    n = k\n  view\n    text xs.filter(x => x > 0).length.toString()\n",
     ] {
         let e = contract::compile(src).unwrap_err();
@@ -318,13 +328,14 @@ fn callback_runs_are_bounded_per_evaluation_and_the_trap_is_named() {
 /// pinned `libm`.
 #[test]
 fn sum_totals_a_list_on_the_budget_and_sin_and_cos_are_maths() {
-    let src = r#"shape Lane
-  rows: number
-component A
+    let src = r#"type Lane = {
+  rows: number,
+}
+component A:
   resource xs = xs() as shape number[]
   state lanes = [Lane(rows=2), Lane(rows=3)]
-  view
-    column
+  view:
+    column:
       text sum([1, 2, 3]).toString() testId="lit"
       text sum([1].filter(x => x > 5)).toString() testId="empty"
       text sum(lanes.map(l => l.rows * 44 + 8)).toString() testId="field"
@@ -389,14 +400,15 @@ component A
 /// item, so 5,000 rows filtered then sorted take 10,000 of the 65,536.
 #[test]
 fn sort_by_is_stable_by_one_key_and_steps_once_an_item() {
-    let src = r#"shape Row
-  name: string
-  n: number
-component A
+    let src = r#"type Row = {
+  name: string,
+  n: number,
+}
+component A:
   resource xs = xs() as shape number[]
   state rows = [Row(name="b", n=2), Row(name="a", n=1), Row(name="c", n=2), Row(name="d", n=1)]
-  view
-    column
+  view:
+    column:
       text sortBy(rows, r => r.n).map(r => r.name).join("") testId="asc"
       text sortBy(rows, r => r.n, "desc").map(r => r.name).join("") testId="desc"
       text sortBy(sortBy(rows, r => r.name, "desc"), r => r.n).map(r => r.name).join("") testId="two"
@@ -457,7 +469,7 @@ component A
         ("rows.sortBy(r => r.n)", "syntax-method-call"),
     ] {
         let src = format!(
-            "shape Row\n  n: number\ncomponent A\n  state rows = [Row(n=1)]\n  state dir = \"asc\"\n  view\n    text {body}.length.toString()\n"
+            "type Row = {{\n  n: number,\n}}\ncomponent A\n  state rows = [Row(n=1)]\n  state dir = \"asc\"\n  view\n    text {body}.length.toString()\n"
         );
         let e = contract::compile(&src).unwrap_err();
         assert_eq!(e.id, id, "{body}: {e}");
@@ -563,13 +575,14 @@ fn range_counts_from_zero_on_the_budget_and_refuses_what_is_no_count() {
 /// it keeps, taken before the list is built; no depth is taken.
 #[test]
 fn flat_joins_one_level_on_the_budget_and_takes_no_depth() {
-    let src = r#"shape Lane
-  hits: number[]
-component A
+    let src = r#"type Lane = {
+  hits: number[],
+}
+component A:
   resource xss = xss() as shape number[][]
   state lanes = [Lane(hits=[0, 4]), Lane(hits=[]), Lane(hits=[2])]
-  view
-    column
+  view:
+    column:
       text lanes.map(l => l.hits).flat().join(",") testId="hits"
       text [["a"], ["b", "c"]].flat().join("") testId="lit"
       text `${[[[1]], [[2, 3]]].flat().flat().length}` testId="deep"
@@ -637,17 +650,18 @@ component A
 /// it is refused, saying what `.length` counts.
 #[test]
 fn a_field_named_length_is_read_and_written_and_lists_still_count() {
-    let src = r#"shape Lane
-  name: string
-  length: number
-fn steps(l: Lane): number = l.length
-component A
+    let src = r#"type Lane = {
+  name: string,
+  length: number,
+}
+fn steps(l: Lane) -> number = l.length
+component A:
   state lane = Lane(name="kick", length=16)
   state lanes = [Lane(name="a", length=8), Lane(name="bb", length=12)]
-  action grow
+  action grow:
     lane = Lane(lane, length=lane.length + 1)
-  view
-    column
+  view:
+    column:
       text `${lane.length} ${steps(lane)} ${lane.name.length}` testId="lane"
       text `${lanes.length} ${lanes.filter(l => l.length > 10).length} ${sum(lanes.map(l => l.length))}` testId="lanes"
 "#;
@@ -693,7 +707,7 @@ component A
         "{lean}"
     );
     let e = contract::compile(
-        "shape Item\n  name: string\ncomponent A\n  state it = Item(name=\"a\")\n  view\n    text `${it.length}`\n",
+        "type Item = {\n  name: string,\n}\ncomponent A:\n  state it = Item(name=\"a\")\n  view:\n    text `${it.length}`\n",
     )
     .unwrap_err();
     assert_eq!(e.id, "type-unknown-field", "{e}");
@@ -715,21 +729,21 @@ fn a_callback_parameter_is_a_binder_through_inlining_and_sharing() {
             Ok(numbers(&[1.0, 2.0]))
         }
     }
-    let src = r#"fn twice(n: number): number = n * 2
-fn sum2(xs: number[]): string = xs.map(x => twice(x) + twice(x)).join(",")
-component A
+    let src = r#"fn twice(n: number) -> number = n * 2
+fn sum2(xs: number[]) -> string = xs.map(x => twice(x) + twice(x)).join(",")
+component A:
   resource ks = ks() as shape number[]
   state k = 100
-  view
-    column
+  view:
+    column:
       Child(xs=ks, n=k)
       text sum2(ks) testId="shared"
       text sum2(ks.filter(x => x > 5)) testId="empty"
-component Child
-  props
+component Child:
+  props:
     xs: number[]
     n: number
-  view
+  view:
     text xs.map(k => k + n).join(",") testId="captured"
 "#;
     let plan = contract::bake(contract::compile(src).unwrap(), Ks).unwrap();
@@ -751,13 +765,13 @@ component Child
     assert_eq!(text("shared"), "4,8");
     assert_eq!(text("empty"), "");
     let e = contract::compile(
-        "fn f(xs: number[]): number = xs.map(x => f(xs)).length\ncomponent A\n  view\n    text \"a\"\n",
+        "fn f(xs: number[]) -> number = xs.map(x => f(xs)).length\ncomponent A:\n  view:\n    text \"a\"\n",
     )
     .unwrap_err();
     assert_eq!(e.id, "type-fn-recursive", "{e}");
     let share = contract_syntax::share_calls;
     let file = contract_syntax::parse(
-        "fn g(xs: number[]): string = xs.map(x => f(x) + f(x)).join(\",\")\ncomponent A\n  view\n    text \"a\"\n",
+        "fn g(xs: number[]) -> string = xs.map(x => f(x) + f(x)).join(\",\")\ncomponent A:\n  view:\n    text \"a\"\n",
     )
     .unwrap();
     let shared = share(&file.fns[0].body, &|n| n == "f");
@@ -780,7 +794,7 @@ component Child
 fn the_webs_list_idioms_are_refused_with_their_fix() {
     let refused = |line: &str, id: &str, fix: &str| {
         let src = format!(
-            "shape S\n  name: string\n  n: number\ncomponent A\n  resource xs = xs() as shape S[]\n  view\n    column\n      {line}\n"
+            "type S = {{\n  name: string,\n  n: number,\n}}\ncomponent A\n  resource xs = xs() as shape S[]\n  view\n    column\n      {line}\n"
         );
         let Err(e) = contract::compile(&src) else {
             panic!("{line} compiled")
@@ -799,7 +813,7 @@ fn the_webs_list_idioms_are_refused_with_their_fix() {
         "text (1.5).toFixed(2)",
     ] {
         let src = format!(
-            "shape S\n  name: string\n  n: number\ncomponent A\n  resource xs = xs() as shape S[]\n  view\n    column\n      {line}\n"
+            "type S = {{\n  name: string,\n  n: number,\n}}\ncomponent A\n  resource xs = xs() as shape S[]\n  view\n    column\n      {line}\n"
         );
         if let Err(e) = contract::compile(&src) {
             panic!("{line}: {e}")
@@ -837,11 +851,11 @@ fn the_webs_list_idioms_are_refused_with_their_fix() {
     );
     // 2. Refused neighbours, as functions and as methods.
     // Note: `.some(pred)`, `.find(pred)`, and `.every(pred)` methods are admitted by
-    // LLP 1218.000 D2/D6; free calls and `reduce`/`sort` remain refused.
+    // LLP 1218.000 D2/D6; free `some(xs, ...)` and `reduce`/`sort` remain refused.
     refused(
         "text (some(xs, x => x.n)).length.toString()",
         "syntax-refused-idiom",
-        "compute it in the data source",
+        "xs.some(x => ...)",
     );
     for f in ["reduce", "sort"] {
         refused(
@@ -855,13 +869,6 @@ fn the_webs_list_idioms_are_refused_with_their_fix() {
             "in the data source",
         );
     }
-    for f in ["find", "every"] {
-        refused(
-            &format!("text ({f}(xs, x => x.n)).toString()"),
-            "type-refused-idiom",
-            "in the data source",
-        );
-    }
     // A comparator sort names the key sort (LLP 1116.016 §5).
     for line in [
         "text xs.sort((a, b) => a.n - b.n).length.toString()",
@@ -869,7 +876,7 @@ fn the_webs_list_idioms_are_refused_with_their_fix() {
     ] {
         refused(line, "syntax-method-call", "`sortBy(xs, x => x.name)`");
     }
-    // The four with a composition in the roster name it.
+    // Refused list idioms with a composition in the roster name it.
     // (`some(…)` is the parser's: `some(x)` also makes an option.)
     for (f, id, instead) in [
         (
@@ -877,17 +884,7 @@ fn the_webs_list_idioms_are_refused_with_their_fix() {
             "type-refused-idiom",
             "xs.map(x => …).indexOf(true)",
         ),
-        ("find", "type-refused-idiom", "first(xs.filter(x => …))"),
-        (
-            "some",
-            "syntax-refused-idiom",
-            "xs.map(x => …).includes(true)",
-        ),
-        (
-            "every",
-            "type-refused-idiom",
-            "not xs.map(x => …).includes(false)",
-        ),
+        ("some", "syntax-refused-idiom", "xs.some(x => ...)"),
         ("flatMap", "type-refused-idiom", "xs.map(x => …).flat()"),
     ] {
         refused(&format!("text ({f}(xs, x => x.n)).toString()"), id, instead);
@@ -955,7 +952,7 @@ fn the_webs_list_idioms_are_refused_with_their_fix() {
         "`x.count != 0`",
     );
     // A field named like a method is still a field, and a spaced `(` is not a call.
-    let ok = "shape S\n  map: string\ncomponent A\n  resource xs = xs() as shape S[]\n  view\n    text xs.map(x => x.map).join(\",\")\n";
+    let ok = "type S = {\n  map: string,\n}\ncomponent A:\n  resource xs = xs() as shape S[]\n  view:\n    text xs.map(x => x.map).join(\",\")\n";
     contract::compile(ok).unwrap();
 }
 
@@ -1063,18 +1060,19 @@ fn an_empty_list_nothing_types_is_refused_where_it_is_written() {
     assert_eq!((e.span.line, e.span.col), (2, 19), "{e}");
     // A `fn` returning a declared `T[]` and a `T[]` prop type it.
     contract::compile(
-        "fn nothing(): number[] = []\ncomponent A\n  view\n    column\n      B(xs=[])\n      text `${nothing().length}`\ncomponent B\n  props\n    xs: string[]\n  view\n    text xs.join(\",\")\n",
+        "fn nothing() -> number[] = []\ncomponent A:\n  view:\n    column:\n      B(xs=[])\n      text `${nothing().length}`\ncomponent B:\n  props:\n    xs: string[]\n  view:\n    text xs.join(\",\")\n",
     )
     .unwrap();
-    let e = contract::compile("fn nothing(): number = []\ncomponent A\n  view\n    text \"a\"\n")
-        .unwrap_err();
+    let e =
+        contract::compile("fn nothing() -> number = []\ncomponent A:\n  view:\n    text \"a\"\n")
+            .unwrap_err();
     assert_eq!(e.id, "type-fn-return", "{e}");
     // A state a later action writes is a typed source argument, whatever the declaration
     // order.
     for src in [
-        "shape Coin\n  id: string\ncomponent A\n  state q = none\n  action set(s: string)\n    q = some(s)\n  resource xs = src(q) as shape Coin[]\n  view\n    text `${xs.length}`\n",
-        "shape Coin\n  id: string\ncomponent A\n  mutation changed as shape Coin[]\n  state q = none\n  action tick\n    send changed = tick(q)\n  action set(s: string)\n    q = some(s)\n  view\n    text \"a\"\n",
-        "shape Coin\n  id: string\ncomponent A\n  mutation changed as shape Coin[]\n  state ids = []\n  resource coins = coins() as shape Coin[]\n  action tick\n    send changed = tick(ids)\n  action pick\n    ids = coins.map(c => c.id)\n  view\n    text \"a\"\n",
+        "type Coin = {\n  id: string,\n}\ncomponent A:\n  state q = none\n  action set(s: string):\n    q = some(s)\n  resource xs = src(q) as shape Coin[]\n  view:\n    text `${xs.length}`\n",
+        "type Coin = {\n  id: string,\n}\ncomponent A:\n  mutation changed as shape Coin[]\n  state q = none\n  action tick:\n    send changed = tick(q)\n  action set(s: string):\n    q = some(s)\n  view:\n    text \"a\"\n",
+        "type Coin = {\n  id: string,\n}\ncomponent A:\n  mutation changed as shape Coin[]\n  state ids = []\n  resource coins = coins() as shape Coin[]\n  action tick:\n    send changed = tick(ids)\n  action pick:\n    ids = coins.map(c => c.id)\n  view:\n    text \"a\"\n",
     ] {
         contract::compile(src).unwrap_or_else(|e| panic!("{src}: {e}"));
     }
@@ -1082,23 +1080,23 @@ fn an_empty_list_nothing_types_is_refused_where_it_is_written() {
     // refused at the argument, not left for lowering to find at 0:0.
     for (src, line, col) in [
         (
-            "shape C\n  id: string\ncomponent A\n  mutation changed as shape C[]\n  action tick\n    send changed = tick([])\n  view\n    text \"a\"\n",
-            6,
+            "type C = {\n  id: string,\n}\ncomponent A:\n  mutation changed as shape C[]\n  action tick:\n    send changed = tick([])\n  view:\n    text \"a\"\n",
+            7,
             25,
         ),
         (
-            "shape C\n  id: string\ncomponent A\n  resource xs = src([]) as shape C[]\n  view\n    text `${xs.length}`\n",
-            4,
+            "type C = {\n  id: string,\n}\ncomponent A:\n  resource xs = src([]) as shape C[]\n  view:\n    text `${xs.length}`\n",
+            5,
             21,
         ),
         (
-            "shape C\n  id: string\ncomponent A\n  resource xs = src(none) as shape C[]\n  view\n    text `${xs.length}`\n",
-            4,
+            "type C = {\n  id: string,\n}\ncomponent A:\n  resource xs = src(none) as shape C[]\n  view:\n    text `${xs.length}`\n",
+            5,
             21,
         ),
         (
-            "shape C\n  id: string\ncomponent A\n  resource xs = src(1) as shape C[] else src([])\n  view\n    text `${xs.length}`\n",
-            4,
+            "type C = {\n  id: string,\n}\ncomponent A:\n  resource xs = src(1) as shape C[] else src([])\n  view:\n    text `${xs.length}`\n",
+            5,
             46,
         ),
         // `for` over `[]` has nothing to type its item.
@@ -1195,7 +1193,7 @@ fn a_list_the_screen_keeps_is_built_in_contract() {
 fn concat_slice_and_includes_are_typed() {
     let refused = |expr: &str, id: &str, says: &str| {
         let src = format!(
-            "shape R\n  id: string\ncomponent A\n  resource rs = rs() as shape R[]\n  state xs = [1, 2]\n  state ws = [\"a\"]\n  view\n    text ({expr}).toString()\n"
+            "type R = {{\n  id: string,\n}}\ncomponent A\n  resource rs = rs() as shape R[]\n  state xs = [1, 2]\n  state ws = [\"a\"]\n  view\n    text ({expr}).toString()\n"
         );
         let e = contract::compile(&src).unwrap_err();
         assert_eq!(e.id, id, "{expr}: {e}");
@@ -1244,7 +1242,7 @@ fn concat_slice_and_includes_are_typed() {
     );
     refused("xs.concat().length", "type-arity", "`list.concat(list)`");
     let e = contract::compile(
-        "shape R\n  id: string\ncomponent A\n  resource rs = rs() as shape R[]\n  view\n    text rs.includes(R(id=\"a\")).toString()\n",
+        "type R = {\n  id: string,\n}\ncomponent A:\n  resource rs = rs() as shape R[]\n  view:\n    text rs.includes(R(id=\"a\")).toString()\n",
     )
     .unwrap_err();
     assert!(
@@ -1275,7 +1273,7 @@ fn concat_slice_and_includes_are_typed() {
         "expects `string`",
     );
     let e = contract::compile(
-        "shape R\n  id: string\ncomponent A\n  resource rs = rs() as shape R[]\n  view\n    text rs.indexOf(R(id=\"a\")).toString()\n",
+        "type R = {\n  id: string,\n}\ncomponent A:\n  resource rs = rs() as shape R[]\n  view:\n    text rs.indexOf(R(id=\"a\")).toString()\n",
     )
     .unwrap_err();
     assert!(
@@ -1312,7 +1310,7 @@ impl DataSource for Many {
 /// JS target, `host/web-js/conformance/budget.contract`).
 #[test]
 fn concat_slice_and_includes_take_list_steps_and_build_bounded_lists() {
-    let src = "shape Row\n  id: string\n  title: string\ncomponent A\n  state n = 0\n  state c = 0\n  resource rs = rows(n) as shape Row[]\n  resource s = long(c) as shape string\n  derive both = rs.concat(rs).length\n  derive kept = rs.slice(1).length\n  derive found = rs.map(r => r.id).includes(\"none\")\n  derive big = c > 0 ? rs.map(r => s).concat(rs.map(r => s)).length : 0\n  action go(k: number, b: number)\n    n = k\n    c = b\n  view\n    text `${both} ${kept} ${found} ${big}` testId=\"t\"\n";
+    let src = "type Row = {\n  id: string,\n  title: string,\n}\ncomponent A:\n  state n = 0\n  state c = 0\n  resource rs = rows(n) as shape Row[]\n  resource s = long(c) as shape string\n  derive both = rs.concat(rs).length\n  derive kept = rs.slice(1).length\n  derive found = rs.map(r => r.id).includes(\"none\")\n  derive big = c > 0 ? rs.map(r => s).concat(rs.map(r => s)).length : 0\n  action go(k: number, b: number):\n    n = k\n    c = b\n  view:\n    text `${both} ${kept} ${found} ${big}` testId=\"t\"\n";
     let mut r = Runner::boot(
         contract::compile(src).unwrap(),
         Many,
@@ -1346,7 +1344,7 @@ fn concat_slice_and_includes_take_list_steps_and_build_bounded_lists() {
 /// bound, one more past it.
 #[test]
 fn index_of_and_split_take_list_steps() {
-    let src = "shape Row\n  id: string\n  title: string\ncomponent A\n  state n = 0\n  state c = 0\n  resource rs = rows(n) as shape Row[]\n  resource s = long(c) as shape string\n  derive at = rs.map(r => r.id).indexOf(\"none\")\n  derive pieces = s.split(\"\").length\n  derive words = s.split(\"a\").length\n  action go(k: number, b: number)\n    n = k\n    c = b\n  view\n    text `${at} ${pieces} ${words}` testId=\"t\"\n";
+    let src = "type Row = {\n  id: string,\n  title: string,\n}\ncomponent A:\n  state n = 0\n  state c = 0\n  resource rs = rows(n) as shape Row[]\n  resource s = long(c) as shape string\n  derive at = rs.map(r => r.id).indexOf(\"none\")\n  derive pieces = s.split(\"\").length\n  derive words = s.split(\"a\").length\n  action go(k: number, b: number):\n    n = k\n    c = b\n  view:\n    text `${at} ${pieces} ${words}` testId=\"t\"\n";
     let mut r = Runner::boot(
         contract::compile(src).unwrap(),
         Many,

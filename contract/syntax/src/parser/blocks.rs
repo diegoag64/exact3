@@ -81,18 +81,10 @@ impl Parser<'_> {
         format!("__opt_{id}")
     }
 
-    /// Consume zero or more physical `Newline` tokens (safe inside `{ ... }` blocks).
+    /// Consume zero or more physical `Newline` tokens.
     #[inline]
     pub(super) fn skip_newlines(&mut self) {
         while matches!(self.peek_kind(), TokenKind::Newline) {
-            self.next();
-        }
-    }
-
-    /// Consume zero or more `Newline` or `;` item separators inside `{ ... }` blocks.
-    #[inline]
-    pub(super) fn skip_brace_seps(&mut self) {
-        while matches!(self.peek_kind(), TokenKind::Newline | TokenKind::Punct(";")) {
             self.next();
         }
     }
@@ -147,55 +139,35 @@ impl Parser<'_> {
         res
     }
 
-    /// Parse either a `{ ... }` brace-delimited block (Option B) or an indented block
-    /// (Option A′). Consumes the trailing newline after `{ ... }` or before the indented block.
-    /// Automatically supports `/-` slashdashed items inside the block.
+    /// Parse an indented Slate block (`:` followed by newline + indented items),
+    /// refusing retired Option B `{ ... }` block delimiters (`LLP 1248` D1, `P17`, `W5`).
     pub(super) fn block_or_brace<T>(
         &mut self,
         mut item: impl FnMut(&mut Self) -> R<T>,
     ) -> R<Vec<T>> {
         if self.at_punct("{") {
-            let m = self.mark();
-            self.expect_punct("{")?;
-            let mut items = Vec::new();
-            loop {
-                self.skip_brace_seps();
-                if self.at_punct("}") || matches!(self.peek_kind(), TokenKind::Eof) {
-                    break;
-                }
-                if self.at_slashdash() {
-                    let sm = self.mark();
-                    self.next(); // `/-`
-                    self.discarding(&mut item)?;
-                    self.finish(sm, SyntaxKind::SlashdashItem);
-                    continue;
-                }
-                items.push(item(self)?);
-            }
-            self.expect_punct("}")?;
-            self.finish(m, SyntaxKind::BraceBlock);
-            if matches!(self.peek_kind(), TokenKind::Newline) {
-                self.next();
-            }
-            Ok(items)
-        } else {
-            self.newline()?;
-            let m = self.mark();
-            let mut items = Vec::new();
-            self.block(|p| {
-                if p.at_slashdash() {
-                    let sm = p.mark();
-                    p.next(); // `/-`
-                    p.discarding(&mut item)?;
-                    p.finish(sm, SyntaxKind::SlashdashItem);
-                    return Ok(());
-                }
-                items.push(item(p)?);
-                Ok(())
-            })?;
-            self.finish(m, SyntaxKind::IndentBlock);
-            Ok(items)
+            return self.err(
+                "syntax-legacy-brace-block",
+                "braced `{ ... }` blocks were retired in Contract Slate v1 (LLP 1248): use a trailing `:` and an indented block",
+            );
         }
+        self.eat_block_colon();
+        self.newline()?;
+        let m = self.mark();
+        let mut items = Vec::new();
+        self.block(|p| {
+            if p.at_slashdash() {
+                let sm = p.mark();
+                p.next(); // `/-`
+                p.discarding(&mut item)?;
+                p.finish(sm, SyntaxKind::SlashdashItem);
+                return Ok(());
+            }
+            items.push(item(p)?);
+            Ok(())
+        })?;
+        self.finish(m, SyntaxKind::IndentBlock);
+        Ok(items)
     }
 
     /// Like [`Self::block_or_brace`], requiring at least one non-slashdashed item.
@@ -248,16 +220,26 @@ impl Parser<'_> {
                 Ok(())
             })?;
             self.finish(sm, SyntaxKind::SlashdashItem);
+        } else if self.peek_past_newlines_is("elif") {
+            self.skip_newlines();
+            otherwise = vec![self.stmt_if_kw(action, "elif")?];
         } else if self.peek_past_newlines_is("else") {
             self.skip_newlines();
             self.next();
             if self.at_ident("if") {
-                otherwise = vec![self.stmt(action)?];
+                return self.err(
+                    "syntax-legacy-else-if",
+                    "`else if` was retired in Contract Slate v1 (LLP 1248): write `elif <cond>:`",
+                );
             } else if self.at_ident("when") {
-                return self.err("syntax-else-keyword", "write `else if`");
+                return self.err("syntax-else-keyword", "write `elif`");
             } else if self.at_punct("{") {
-                otherwise = self.required_block_or_brace(span, "else", |p| p.stmt(action))?;
+                return self.err(
+                    "syntax-legacy-brace-block",
+                    "braced `{ ... }` blocks were retired in Contract Slate v1 (LLP 1248): write `else:` with an indented block",
+                );
             } else {
+                self.eat_block_colon();
                 self.after_else("if")?;
                 otherwise = self.required_block(span, "else", |p| p.stmt(action))?;
             }
@@ -270,6 +252,53 @@ impl Parser<'_> {
         })
     }
 
+    pub(super) fn stmt_if_kw(&mut self, action: Span, kw: &'static str) -> R<Stmt> {
+        const MAX_STMT_DEPTH: usize = 64;
+        if self.stmt_depth >= MAX_STMT_DEPTH {
+            return self.err(
+                "syntax-statement-depth",
+                format!("statements nest more than {MAX_STMT_DEPTH} levels deep"),
+            );
+        }
+        self.stmt_depth += 1;
+        let result = (|| {
+            let span = self.expect_word(kw)?;
+            let cond = self.expr()?;
+            let then = self.required_block_or_brace(span, kw, |q| q.stmt(action))?;
+            let mut otherwise = Vec::new();
+            if self.peek_past_newlines_is("elif") {
+                self.skip_newlines();
+                otherwise = vec![self.stmt_if_kw(action, "elif")?];
+            } else if self.peek_past_newlines_is("else") {
+                self.skip_newlines();
+                self.next();
+                if self.at_ident("if") {
+                    return self.err(
+                        "syntax-legacy-else-if",
+                        "`else if` was retired in Contract Slate v1 (LLP 1248): write `elif <cond>:`",
+                    );
+                } else if self.at_punct("{") {
+                    return self.err(
+                        "syntax-legacy-brace-block",
+                        "braced `{ ... }` blocks were retired in Contract Slate v1 (LLP 1248): write `else:` with an indented block",
+                    );
+                } else {
+                    self.eat_block_colon();
+                    self.after_else("if")?;
+                    otherwise = self.required_block(span, "else", |q| q.stmt(action))?;
+                }
+            }
+            Ok(Stmt::If {
+                cond,
+                then,
+                otherwise,
+                span,
+            })
+        })();
+        self.stmt_depth -= 1;
+        result
+    }
+
     /// Parse action `match` supporting both Option A′ indent and Option B `{ ... }`,
     /// dispatching Option `some`/`none` to `Stmt::Match` and multi-arm `Outcome`/enum
     /// patterns to `Stmt::MatchArms` (`LLP 1223.001` D1/D6).
@@ -278,11 +307,19 @@ impl Parser<'_> {
         let subject = self.expr()?;
         if self.is_enum_match_ahead() {
             let arms = self.block_or_brace(|p| {
-                let case_span = p.expect_word("case")?;
+                let case_span = if p.at_ident("case") {
+                    p.next().span
+                } else {
+                    p.peek().span
+                };
                 let pattern = p.parse_match_pattern(case_span)?;
                 let body = if p.at_punct("{") {
-                    p.block_or_brace(|q| q.stmt(action))?
+                    return p.err(
+                        "syntax-legacy-brace-block",
+                        "braced `{ ... }` match arms were retired in Contract Slate v1 (LLP 1248): write `Pattern:` with an indented body",
+                    );
                 } else {
+                    p.eat_block_colon();
                     p.case_end(None, "statements")?;
                     p.block(|q| q.stmt(action))?
                 };
@@ -309,7 +346,11 @@ impl Parser<'_> {
         let mut some = None;
         let mut none = None;
         self.block_or_brace(|p| {
-            let case_span = p.expect_word("case")?;
+            let case_span = if p.at_ident("case") {
+                p.next().span
+            } else {
+                p.peek().span
+            };
             if p.at_ident("some") {
                 if some.is_some() {
                     return duplicate("match arm", "some", case_span, span);
@@ -319,8 +360,12 @@ impl Parser<'_> {
                 let var = p.named_ident(span)?;
                 p.expect_punct(")")?;
                 let arm_body = if p.at_punct("{") {
-                    p.block_or_brace(|q| q.stmt(action))?
+                    return p.err(
+                        "syntax-legacy-brace-block",
+                        "braced `{ ... }` match arms were retired in Contract Slate v1 (LLP 1248): write `some(x):` with an indented body",
+                    );
                 } else {
+                    p.eat_block_colon();
                     p.case_end(Some(&var), "statements")?;
                     p.block(|q| q.stmt(action))?
                 };
@@ -331,8 +376,12 @@ impl Parser<'_> {
                     return duplicate("match arm", "none", case_span, span);
                 }
                 let arm_body = if p.at_punct("{") {
-                    p.block_or_brace(|q| q.stmt(action))?
+                    return p.err(
+                        "syntax-legacy-brace-block",
+                        "braced `{ ... }` match arms were retired in Contract Slate v1 (LLP 1248): write `none:` with an indented body",
+                    );
                 } else {
+                    p.eat_block_colon();
                     p.case_end(None, "statements")?;
                     p.block(|q| q.stmt(action))?
                 };

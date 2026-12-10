@@ -3,10 +3,10 @@
 //! `match` arm, or the root at the boot render — its initializer evaluated
 //! then, after settlement, in the use site's scope; dropped with it.
 
+use crate::exact_runner::Kernel;
 use crate::exact_runner::{
     Answer, DataError, DataSource, Event, Outcome, Request, Response, Runner, Store, Value,
 };
-use crate::exact_runner::Kernel;
 use exact_kernel_style::PropId;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -116,8 +116,9 @@ component Counter
 fn a_child_state_initializes_from_a_resource_a_derive_and_a_binding_everywhere() {
     let src = format!(
         r#"
-shape P
-  n: number
+type P = {{
+  n: number,
+}}
 component App
   state picked = some(P(n=40))
   resource items = items() as shape P[]
@@ -283,8 +284,9 @@ component Counter
 fn an_initializer_reads_a_resource_that_has_not_answered_as_its_placeholder() {
     let src = format!(
         r#"
-shape P
-  n: number
+type P = {{
+  n: number,
+}}
 component App
   resource later = wait() as shape P[]
   view
@@ -313,31 +315,31 @@ component App
 /// A slot component that shows its fill under an `if` of its own, twice,
 /// and once per row of a `for` over `items()` (two rows).
 const SLOTS: &str = r#"
-component Hide
+component Hide:
   slot
   state open = true
-  action flip
-    open = not open
-  view
-    column
+  action flip:
+    open = !open
+  view:
+    column:
       text "flip" press=flip testId="flip" role="button"
-      if open
+      if open:
         children
 
-component Twice
+component Twice:
   slot
-  view
-    column
+  view:
+    column:
       children
       children
 
-component Rows
-  props
+component Rows:
+  props:
     items: P[]
   slot
-  view
-    column
-      for p in items key=p.n.toString()
+  view:
+    column:
+      for p in items key=p.n.toString():
         children
 "#;
 
@@ -345,8 +347,9 @@ component Rows
 fn a_fills_child_is_owned_by_the_arm_around_children_not_the_use_site() {
     let src = format!(
         r#"
-shape P
-  n: number
+type P = {{
+  n: number,
+}}
 component App
   view
     column
@@ -370,8 +373,9 @@ component App
 fn each_children_is_its_own_instance_twice_or_once_per_row() {
     let src = format!(
         r#"
-shape P
-  n: number
+type P = {{
+  n: number,
+}}
 component App
   resource items = items() as shape P[]
   view
