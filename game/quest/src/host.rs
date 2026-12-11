@@ -1,42 +1,32 @@
-use super::controls;
-pub use exact_game_android::MobileAudioController;
+use super::{controls, log};
 pub use exact_game_host::{AudioPull, Refusal};
 use exact_game_xr::XrInput;
 pub use glow;
 use glow::HasContext;
-pub use jni_sys as jni;
 pub use openxr as xr;
-use std::ffi::{c_char, c_void, CString};
-use std::ptr;
-use xr::{OpenGlEs as Es, SessionState as State};
+#[cfg(windows)]
+use xr::OpenGL as Api;
+#[cfg(target_os = "android")]
+use xr::OpenGlEs as Api;
+use xr::SessionState as State;
 
-/// The standalone Android audio driver, polled once per rendered frame.
-pub fn audio(pull: std::sync::Arc<dyn AudioPull>) -> MobileAudioController {
-    MobileAudioController::new(pull, |p| {
-        exact_game_android_surface_ffi::open_aaudio_stream(p, std::sync::Arc::new(|| {})).map(Some)
-    })
-}
-
-#[link(name = "EGL")]
-extern "C" {
-    fn eglGetProcAddress(name: *const c_char) -> *const c_void;
-}
-#[link(name = "log")]
-extern "C" {
-    fn __android_log_write(priority: i32, tag: *const c_char, msg: *const c_char) -> i32;
-}
-pub fn log(error: bool, text: &str) {
-    if let Ok(s) = CString::new(text) {
-        // SAFETY: both strings live for the call.
-        unsafe {
-            __android_log_write(if error { 6 } else { 4 }, c"exact-xr".as_ptr(), s.as_ptr());
-        }
+pub(crate) fn application() -> xr::ApplicationInfo<'static> {
+    xr::ApplicationInfo {
+        application_name: "Exact Game",
+        application_version: 1,
+        engine_name: "Exact",
+        engine_version: 3,
+        api_version: xr::Version::new(1, 0, 34),
     }
 }
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub trait Game: Sized {
     fn new(gl: &glow::Context) -> Result<Self>;
     fn focused(&mut self, _active: bool) {}
+    /// Ask the host to end the session after presenting the current frame.
+    fn should_exit(&self) -> bool {
+        false
+    }
     /// Called once before drawing either view. Time is predicted display time in nanoseconds.
     fn update(
         &mut self,
@@ -50,7 +40,7 @@ pub trait Game: Sized {
 }
 
 struct Target {
-    chain: xr::Swapchain<Es>,
+    chain: xr::Swapchain<Api>,
     images: Vec<u32>,
     rect: xr::Rect2Di,
     framebuffer: glow::Framebuffer,
@@ -59,7 +49,7 @@ struct Target {
 impl Target {
     fn new(
         gl: &glow::Context,
-        session: &xr::Session<Es>,
+        session: &xr::Session<Api>,
         v: xr::ViewConfigurationView,
         format: u32,
     ) -> Result<Self> {
@@ -143,86 +133,30 @@ impl Target {
     }
 }
 
-/// Entry point called synchronously on the activity's rendering thread.
-///
-/// # Safety
-/// The JNI environment, activity reference, and current EGL display, configuration
-/// and context must all remain valid on this thread for the duration of the call.
-pub unsafe fn run<G: Game>(
-    env: *mut jni::JNIEnv,
-    activity: jni::jobject,
-    display: i64,
-    config: i64,
-    context: i64,
+pub(crate) fn render<G: Game>(
+    gl: &glow::Context,
+    instance: &xr::Instance,
+    system: xr::SystemId,
+    (session, mut waiter, mut stream): (xr::Session<Api>, xr::FrameWaiter, xr::FrameStream<Api>),
+    touch_plus: Option<&'static str>,
+    mut stopped: impl FnMut() -> bool,
 ) -> Result<()> {
-    let api = &**env;
-    let mut vm = ptr::null_mut();
-    if api.GetJavaVM.unwrap()(env, &mut vm) != 0 {
-        return Err("Java VM unavailable".into());
-    }
-    let class = api.GetObjectClass.unwrap()(env, activity);
-    let stopped = api.GetFieldID.unwrap()(env, class, c"destroyed".as_ptr(), c"Z".as_ptr());
-    if stopped.is_null() {
-        return Err("activity lifecycle unavailable".into());
-    }
-    // The loader may hand the activity to other threads. Keep a global
-    // reference until all runtime objects and the loader have been dropped.
-    struct Global(*mut jni::JNIEnv, jni::jobject);
-    impl Drop for Global {
-        fn drop(&mut self) {
-            // SAFETY: dropped on this same attached thread before returning to Java.
-            unsafe { (**self.0).DeleteGlobalRef.unwrap()(self.0, self.1) }
-        }
-    }
-    let reference = api.NewGlobalRef.unwrap()(env, activity);
-    if reference.is_null() {
-        return Err("could not retain activity".into());
-    }
-    let global = Global(env, reference);
-    let platform = xr::AndroidPlatformInfo::new(vm.cast(), global.1.cast());
-    let entry = xr::Entry::load(&platform)?;
-    let mut extensions = xr::ExtensionSet::default();
-    extensions.khr_opengl_es_enable = true;
-    extensions.khr_android_create_instance = true;
-    extensions.meta_touch_controller_plus =
-        entry.enumerate_extensions()?.meta_touch_controller_plus;
-    let instance = entry.create_instance(
-        &xr::ApplicationInfo {
-            application_name: "Exact Game",
-            application_version: 1,
-            engine_name: "Exact",
-            engine_version: 3,
-            api_version: xr::Version::new(1, 0, 34),
-        },
-        &extensions,
-        &[],
-        &platform,
-    )?;
-    let system = instance.system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)?;
-    instance.graphics_requirements::<Es>(system)?;
-    let (session, mut waiter, mut stream) = instance.create_session::<Es>(
-        system,
-        &xr::opengles::SessionCreateInfo::Android {
-            display: display as _,
-            config: config as _,
-            context: context as _,
-        },
-    )?;
-    let mut controls = controls::Controls::new(
-        &instance,
-        &session,
-        extensions
-            .meta_touch_controller_plus
-            .then_some("/interaction_profiles/meta/touch_controller_plus"),
-    )?;
+    let mut controls = controls::Controls::new(instance, &session, touch_plus)?;
     let space = session
         .create_reference_space(xr::ReferenceSpaceType::STAGE, xr::Posef::IDENTITY)
+        .or_else(|err| {
+            if instance.exts().ext_local_floor.is_some() {
+                session.create_reference_space(
+                    xr::ReferenceSpaceType::LOCAL_FLOOR_EXT,
+                    xr::Posef::IDENTITY,
+                )
+            } else {
+                Err(err)
+            }
+        })
         .or_else(|_| {
             session.create_reference_space(xr::ReferenceSpaceType::LOCAL, xr::Posef::IDENTITY)
         })?;
-    let gl = glow::Context::from_loader_function(|s| {
-        eglGetProcAddress(CString::new(s).unwrap().as_ptr())
-    });
     let stereo = xr::ViewConfigurationType::PRIMARY_STEREO;
     let formats = session.enumerate_swapchain_formats()?;
     let format = [glow::SRGB8_ALPHA8, glow::RGBA8]
@@ -232,15 +166,16 @@ pub unsafe fn run<G: Game>(
     let mut targets = instance
         .enumerate_view_configuration_views(system, stereo)?
         .into_iter()
-        .map(|v| Target::new(&gl, &session, v, format))
+        .map(|v| Target::new(gl, &session, v, format))
         .collect::<Result<Vec<_>>>()?;
     if targets.len() != 2 {
         return Err("stereo needs two eyes".into());
     }
-    let mut game = G::new(&gl)?;
+    let mut game = G::new(gl)?;
     let mut buffer = xr::EventDataBuffer::new();
     let mut running = false;
     let mut frames = 0u64;
+    let mut exiting = false;
     'session: loop {
         while let Some(event) = instance.poll_event(&mut buffer)? {
             match event {
@@ -255,6 +190,9 @@ pub unsafe fn run<G: Game>(
                         State::STOPPING => {
                             session.end()?;
                             running = false;
+                            if exiting {
+                                break 'session;
+                            }
                         }
                         State::EXITING | State::LOSS_PENDING => break 'session,
                         _ => {}
@@ -263,16 +201,17 @@ pub unsafe fn run<G: Game>(
                 xr::Event::InstanceLossPending(_) => break 'session,
                 xr::Event::ReferenceSpaceChangePending(_) => controls.recentered(),
                 xr::Event::InteractionProfileChanged(_) => {
-                    controls.profile_changed(&instance, &session)
+                    controls.profile_changed(instance, &session)
                 }
                 _ => {}
             }
         }
-        if api.GetBooleanField.unwrap()(env, activity, stopped) != 0 {
-            if running {
-                let _ = session.request_exit();
+        if !exiting && (stopped() || game.should_exit()) {
+            if !running {
+                break;
             }
-            break;
+            session.request_exit()?;
+            exiting = true;
         }
         if !running {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -282,7 +221,7 @@ pub unsafe fn run<G: Game>(
         let time = frame.predicted_display_time;
         stream.begin()?;
         let blend = xr::EnvironmentBlendMode::OPAQUE;
-        if !frame.should_render {
+        if exiting || !frame.should_render {
             stream.end(time, blend, &[])?;
             continue;
         }
@@ -295,11 +234,11 @@ pub unsafe fn run<G: Game>(
             continue;
         }
         let input = controls.frame(&session, &space, time);
-        game.update(&gl, time.as_nanos(), input, &mut |request| {
+        game.update(gl, time.as_nanos(), input, &mut |request| {
             controls.vibrate(&session, request)
         })?;
         for (target, eye) in targets.iter_mut().zip(&eyes) {
-            target.render(&gl, &game, eye)?;
+            target.render(gl, &game, eye)?;
         }
         let views: Vec<_> = targets
             .iter()
@@ -323,19 +262,23 @@ pub unsafe fn run<G: Game>(
                 .views(&views)],
         )?;
         frames += 1;
-        if frames == 1 || frames % 720 == 0 {
+        if frames == 1 || frames.is_multiple_of(720) {
+            // SAFETY: the platform owns the current context for this entire loop.
             log(
                 false,
-                &format!(
-                    "submitted stereo frame {frames}, GL error {:#x}",
+                &format!("submitted stereo frame {frames}, GL error {:#x}", unsafe {
                     gl.get_error()
-                ),
+                }),
             );
         }
     }
+    game.focused(false);
     for target in targets {
-        gl.delete_framebuffer(target.framebuffer);
-        gl.delete_renderbuffer(target.depth);
+        // SAFETY: the platform keeps the same context current throughout render.
+        unsafe {
+            gl.delete_framebuffer(target.framebuffer);
+            gl.delete_renderbuffer(target.depth);
+        }
     }
     Ok(())
 }

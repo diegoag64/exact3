@@ -5,14 +5,19 @@ version.workspace = true
 license.workspace = true
 publish = false
 
-[target.'cfg(target_os = "android")'.dependencies]
+[target.'cfg(any(windows, target_os = "android"))'.dependencies]
 exact-game-xr = { path = "../xr" }
 exact-game-core.workspace = true
 openxr = { version = "0.22", default-features = false, features = ["loaded"] }
-jni-sys = "0.3"
 glow = "0.17"
 glam = "0.33"
 bytemuck = "1"
-exact-game-android = { path = "../android" }
-exact-game-android-surface-ffi = { path = "../android/surface-ffi" }
 exact-game-host.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+cpal = "0.18.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.3"
+exact-game-android-surface-ffi = { path = "../android/surface-ffi" }

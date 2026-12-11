@@ -1394,7 +1394,7 @@ name = "exact-game-quest"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "exact-game-android",
+ "cpal",
  "exact-game-android-surface-ffi",
  "exact-game-core",
  "exact-game-host",
@@ -1403,6 +1403,7 @@ dependencies = [
  "glow",
  "jni-sys 0.3.1",
  "openxr",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

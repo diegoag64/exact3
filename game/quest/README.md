@@ -1,9 +1,14 @@
-# Standalone Quest games
+# OpenXR games on Quest and Windows
 
-Use `exact-game-xr` for tracking and controller input on any test host. Add
-`exact-game-quest` as an Android dependency for the OpenXR session, stereo
-OpenGL ES 3 rendering, controller vibration and AAudio output. A game that
-doesn't register XR keeps its existing save schema.
+Use `exact-game-xr` for tracking and controller input on any test host.
+The `exact-game-quest` crate runs the same game on two platforms.
+
+| Host | Graphics | Audio | Entry point |
+| --- | --- | --- | --- |
+| [Standalone Quest](#android-host) | EGL and OpenGL ES 3 | AAudio | `run` |
+| [Windows PC VR](#windows-pc-vr) | WGL and OpenGL 4.3+ | WASAPI | `pcvr::run` |
+
+A game that doesn't register XR keeps its existing save schema.
 
 ## Simulation
 
@@ -16,15 +21,81 @@ doesn't register XR keeps its existing save schema.
    in order. A press and release between two ticks produce both edges.
    The last pose and held buttons survive a save. See the [input tests](../xr/tests).
 4. Use `XrStage` to map world coordinates to tracking space. Positions use
-   metres with +Y up and forward along −Z. The host requests STAGE, then
-   LOCAL if STAGE is unavailable. LOCAL has no guaranteed floor height.
+   metres with +Y up and forward along −Z. The host prefers STAGE.
+   Windows also tries LOCAL_FLOOR when available. Both hosts fall back
+   to LOCAL. LOCAL has no guaranteed floor height.
    Check the tracking flags before using a pose. A recenter increments
    `recenters`.
 
+## Windows PC VR
+
+Use x64 Windows, an OpenGL 4.3 or newer graphics driver, Rust with the
+MSVC toolchain, and Bun. Select a Windows OpenXR runtime that advertises
+`XR_KHR_opengl_enable`. Connect the headset to that runtime before launch.
+For a Quest using Virtual Desktop, connect to the PC in the headset and
+use VDXR as the active OpenXR runtime. The host leaves the system runtime
+selection unchanged.
+
+Run the [tracking example](examples/pcvr.rs) from the engine root.
+
+```powershell
+bun game/quest/pcvr.mjs          # build the example and stage its loader
+bun game/quest/pcvr.mjs --probe  # check the headset, WGL context and shaders
+bun game/quest/pcvr.mjs --run    # start an immersive session
+```
+
+The script verifies the SHA-256 of the Khronos Windows loader archive
+and stages the x64 DLL beside `game/target/debug/examples/pcvr.exe`.
+On startup, the console reports the runtime, headset and graphics driver.
+An unavailable headset means that the loader reached the runtime but the
+runtime could not supply a head-mounted display. Connect it and retry.
+A successful session logs `FOCUSED` and `submitted stereo frame`.
+
+The example places five blocks in front of you. The left controller is
+blue and the right is red. Each ray follows the controller's aim. Pull
+a trigger to turn the controller gold and request one vibration. Press
+Menu to exit. On Index, left B acts as Menu. The host suggests Touch,
+Touch Plus when available, Valve Index, Vive wand, Windows motion and
+Khronos simple controller bindings. The runtime chooses the active profile.
+
+### Add PC VR to a game
+
+Depend on `exact-game-quest` for Windows and Android. Keep the JNI entry
+point Android-only and share the `Game` implementation, rendering and
+simulation between hosts. Use a Windows executable as the PC entry point.
+
+```rust
+fn main() -> exact_game_quest::Result<()> {
+    exact_game_quest::pcvr::run::<App>()
+}
+```
+
+After building, stage the loader in your game's Bun packaging script.
+For a sibling engine checkout and a game named `room`, use
+
+```js
+import { stagePcVr } from "../exact3/game/quest/pcvr.mjs";
+await stagePcVr("target/debug/room.exe");
+```
+
+`pcvr::run` owns the calling thread until the runtime ends the session
+or the game returns true from `should_exit`. Start it on a thread with
+no current WGL context. Its hidden window supplies a device context for
+OpenXR. The headset is the only display. Select the headset as the
+Windows default audio output before opening a sounding game. The audio
+adapter sends stereo to the front channels of that device.
+
+The Windows hardware tests below run without a headset. One renders two
+views and reads back the projected positions and sRGB values. The other
+opens the default output with silence and waits for a callback.
+
+```powershell
+cargo test --manifest-path game/Cargo.toml --locked -j4 -p exact-game-quest --lib -- --ignored --nocapture
+```
+
 ## Android host
 
-Build the game library as both `rlib` and `cdylib`. Implement
-`exact_game_quest::Game` in an Android-only module. The activity creates a
+Build the game library as both `rlib` and `cdylib`. The activity creates a
 current EGL context on its render thread. Export the entry point below
 with your game type in place of `App`.
 
@@ -46,7 +117,9 @@ unsafe extern "system" fn Java_dev_exact_quest_QuestActivity_run(
 }
 ```
 
-Create geometry and textures in `new`. In `update`, route interactive
+## Shared frame loop
+
+Implement `exact_game_quest::Game`. Create geometry and textures in `new`. In `update`, route interactive
 panels with `Pointers::route` before queuing the sample. Compute the step
 count with `Clock::steps(time, hz)`, then call `sim.advance` once. Deliver
 live effects once per update. The vibration callback accepts a pulse such
@@ -59,9 +132,9 @@ Use `scene::camera` for each asymmetric frustum. The optional
 `scene::Renderer` draws indexed meshes. Render its shadow pass once per
 update and share the resulting map across the views. The host uses
 single-sample colour and 24-bit depth. The renderer's objects live until
-the EGL context is destroyed.
+the GL context is destroyed.
 
-## Development APK
+## Quest development APK
 
 Install Bun, the Rust `aarch64-linux-android` target, Android SDK platform
 34 or newer, build tools, NDK and a JDK. Set `ANDROID_HOME`,

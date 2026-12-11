@@ -4,8 +4,7 @@ use crate::{xr, Result};
 use glam::{Mat4, Quat, Vec3, Vec4};
 use glow::{self as gl, HasContext};
 
-const VERTEX: &str = r#"#version 300 es
-layout(location=0) in vec3 position;
+const VERTEX: &str = r#"layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec4 color;
 layout(location=3) in vec2 uv;
@@ -22,10 +21,8 @@ void main(){
  n=m*(normal/max(vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2])),vec3(1e-9)));
  tint=color; st=uv;
 }"#;
-const FRAGMENT: &str = r#"#version 300 es
-precision highp float;
-uniform sampler2D image;
-uniform highp sampler2DShadow shade;
+const FRAGMENT: &str = r#"uniform sampler2D image;
+uniform sampler2DShadow shade;
 in vec3 shadow_coord;
 uniform vec4 base;
 uniform vec4 emission;
@@ -160,13 +157,21 @@ pub fn texture(gl: &gl::Context, w: u32, h: u32, pixels: &[u8]) -> Result<gl::Te
 }
 impl Renderer {
     pub fn new(gl: &gl::Context) -> Result<Self> {
-        // SAFETY: the game creates this renderer on the current GLES thread.
+        // SAFETY: the game creates this renderer on the current GL thread.
         unsafe {
             let link = |vertex: &str, fragment: &str| -> Result<gl::Program> {
                 let program = gl.create_program()?;
                 for (kind, text) in [(gl::VERTEX_SHADER, vertex), (gl::FRAGMENT_SHADER, fragment)] {
                     let s = gl.create_shader(kind)?;
-                    gl.shader_source(s, text);
+                    #[cfg(windows)]
+                    const HEADER: &str = "#version 430 core\n";
+                    #[cfg(target_os = "android")]
+                    const HEADER: &str = concat!(
+                        "#version 300 es\n",
+                        "precision highp float;\n",
+                        "precision highp sampler2DShadow;\n"
+                    );
+                    gl.shader_source(s, &format!("{HEADER}{text}"));
                     gl.compile_shader(s);
                     if !gl.get_shader_compile_status(s) {
                         return Err(gl.get_shader_info_log(s).into());
@@ -181,7 +186,10 @@ impl Renderer {
                 Ok(program)
             };
             let program = link(VERTEX, FRAGMENT)?;
-            let depth=link("#version 300 es\nlayout(location=0) in vec3 position; uniform mat4 model,camera; void main(){gl_Position=camera*model*vec4(position,1.);}","#version 300 es\nprecision mediump float; void main(){}")?;
+            let depth = link(
+                "layout(location=0) in vec3 position; uniform mat4 model,camera; void main(){gl_Position=camera*model*vec4(position,1.);}",
+                "void main(){}",
+            )?;
             let map = gl.create_texture()?;
             gl.bind_texture(gl::TEXTURE_2D, Some(map));
             gl.tex_storage_2d(gl::TEXTURE_2D, 1, gl::DEPTH_COMPONENT24, 1024, 1024);

@@ -1,4 +1,4 @@
-//! OpenXR action set for Touch and Khronos simple controllers.
+//! OpenXR action set for Touch, desktop and Khronos simple controllers.
 use super::pulse::Pulse;
 
 use super::log;
@@ -125,6 +125,38 @@ impl Controls {
                 touch.push(xr::Binding::new(&trigger, p));
                 touch.push(xr::Binding::new(&trigger_down, p));
             }
+            #[cfg(windows)]
+            {
+                // Vive wands and Windows motion controllers share digital grips.
+                for (profile, axis, click) in [
+                    (
+                        "/interaction_profiles/htc/vive_controller",
+                        "trackpad",
+                        "trackpad/click",
+                    ),
+                    (
+                        "/interaction_profiles/microsoft/motion_controller",
+                        "thumbstick",
+                        "thumbstick/click",
+                    ),
+                ] {
+                    let mut bindings = touch.clone();
+                    for p in both("squeeze/click")? {
+                        bindings.push(xr::Binding::new(&squeeze, p));
+                        bindings.push(xr::Binding::new(&squeeze_down, p));
+                    }
+                    for p in both(axis)? {
+                        bindings.push(xr::Binding::new(&stick, p));
+                    }
+                    for p in both(click)? {
+                        bindings.push(xr::Binding::new(&stick_down, p));
+                    }
+                    for p in both("menu/click")? {
+                        bindings.push(xr::Binding::new(&menu, p));
+                    }
+                    suggest(profile, &bindings, &mut suggested)?;
+                }
+            }
             for p in both("squeeze/value")? {
                 touch.push(xr::Binding::new(&squeeze, p));
                 touch.push(xr::Binding::new(&squeeze_down, p));
@@ -134,6 +166,22 @@ impl Controls {
             }
             for p in both("thumbstick/click")? {
                 touch.push(xr::Binding::new(&stick_down, p));
+            }
+            #[cfg(windows)]
+            {
+                // Index reserves the system button. Use left B for the game menu.
+                let mut index = touch.clone();
+                for p in both("a/click")? {
+                    index.push(xr::Binding::new(&primary, p));
+                }
+                let [left, right] = both("b/click")?;
+                index.push(xr::Binding::new(&menu, left));
+                index.push(xr::Binding::new(&secondary, right));
+                suggest(
+                    "/interaction_profiles/valve/index_controller",
+                    &index,
+                    &mut suggested,
+                )?;
             }
             touch.push(xr::Binding::new(
                 &primary,
