@@ -125,6 +125,9 @@ grow = [
   [23, "Retire completed, cancelled, startup-cancelled, and pagehide/platformRetire request entries out of book in release web builds so book.size and release() scans stay O(live) while shrinking Brotli bytes (LLP 1247.002)."],
   [1, "Allocate resizable route-split panes from a single spare width budget preserving the 240 px detail minimum."],
   [21, "Add pitch-scaled velocity-adaptive overscan and synchronous large-wheel materialization in web/src/list-window.js to eliminate fast-wheel blanking (LLP 1250.003 D3)."],
+  [24, "Match concrete pages= prerendered route URLs in web/serve/static-publication.mjs and give bare <hr> default width:100% via LayoutDefaults in web/src/styles.rs."],
+  [1, "Prevent inactive position:absolute role=tabpanel wrappers from intercepting pointer events over active tabs in web/src/output.rs."],
+  [33, "Scope inactive tabpanel covering CSS to plans containing role=tabpanel (P9) across web/src/{output,lib,mutation,region_cold,region_drafts,regions,routes}.rs."],
 ]
 
 [[piece]]
@@ -152,6 +155,7 @@ grow = [
   [2353, "Add exact feedback verb (start, note, audit, diff-check, stage, status, send, clear) with secret redaction, identifier-free Contract surface summaries, CLI exit telemetry hook, and conformance tests."],
   [106, "Fix exact feedback PEM redaction after public certs, atomic locked sent.json and telemetry writes, outbox error propagation, monotonic receipt IDs past 500 records, and NUL-delimited git status parsing."],
   [77, "Wire exact build macos and macOS setup probe into cli/src/ops/release.rs delegating to exact-macos (LLP 1252)."],
+  [30, "Support exact --version flag alongside exact version in cli/src/parse.rs with regression test."],
   [90, "Add MacosRunner live reload and exact dev macos --once support in cli/src/ops/dev.rs (LLP 1252 Slice 1c)."],
 ]
 
@@ -348,6 +352,7 @@ grow = [
   [264, "Project Table::ChromeItem leading/trailing header buttons into cached UINavigationItem bar buttons with exact_snapshot_accepts_target eligibility gating, scoped route invalidation, modal retry sync, length-prefixed wire decoding, and TestIdentifiers propagation across apple/{swift,src}."],
   [48, "Use sRGB color space in RowRasterPainter, size RowRasterShelf dynamically to 4.5x screen bytes, and keep refusedPinnedBudget offscreen rows off-main so 3k-6k flings lock at 119.9 fps / 8.3 ms max dt (LLP 1250.002)."],
   [61, "Skip popoverPresentationController anchoring for .alert UIAlertController and anchor .actionSheet and .popover in owner-container coordinates with generation-checked ancestor-clipped invoker bounds or centered 1x1 fallback in apple/swift/Dialogs.swift."],
+  [18, "Key exact-schema kernel/tables/scale-measured.md in apple/tool/src/build/catalogue_inputs.rs, admit TextInput fixed overflow_wrap in apple/tool/src/selection.rs, and fail closed on unadmitted plans in apple/tool/src/build.rs (P13)."],
   [175, "Export build_target_dynamic_core_archive, build_target_origin_archive, build_target_world_archive, and captured image_sizes in apple/{tool,inputs,src} for macOS host reuse (P11, LLP 1252)."],
   [74, "Clear UILabel attributedText, TypographyApplied cache, and rounded layer clipping on recycle and before textAlignment/lineBreakMode/plain-text updates across apple/swift/{RowRecycle,Typography,TextStyle,Button,Href,Style}.swift with generated Links.swift hooks."],
 ]
@@ -542,6 +547,7 @@ grow = [
   [91, "Add literal_colours threading through exact_core_link::emit_native_with_colours and exact_no_scene_colours cfg gating in engine/core-engine and engine/core-plan (LLP 1252 D2.2)."],
   [8, "Add plan_uses_color_scheme and --has-color-scheme CLI check in engine/core-link so Android hybrid enables exact_scene_admission only when a plan declares color-scheme."],
   [146, "Emit Table::ChromeItem rows with length-prefixed specs, ancestor outlet navigationBack resolution, modal-stack pushed tracking, commandfor/popovertarget opens detection, and multi-text label joining in engine/core-engine."],
+  [12, "Gate structural row-pair emission on self.view.row_pairs.is_some() in engine/core-engine/src/publish.rs, and support StyleValue::Rem and -exact-hairline in engine/core/src/style_ir/."],
 ]
 
 [[piece]]
