@@ -1,0 +1,10 @@
+[package]
+name = "exact-game-xr"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-game-core.workspace = true
+exact-game-data.workspace = true

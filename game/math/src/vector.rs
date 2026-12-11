@@ -354,6 +354,13 @@ impl Quat {
     }
 }
 
+impl Mul<Vec3> for Quat {
+    type Output = Vec3;
+    fn mul(self, v: Vec3) -> Vec3 {
+        self.rotate(v)
+    }
+}
+
 impl Mul for Quat {
     type Output = Self;
     /// The rotation that applies `o`, then `self`.
