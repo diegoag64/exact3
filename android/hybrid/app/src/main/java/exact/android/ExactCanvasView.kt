@@ -13,7 +13,6 @@ import android.graphics.RenderNode
 import android.graphics.Shader
 import exact.android.images.ImageStore
 import android.os.Build
-import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.view.MotionEvent
@@ -129,7 +128,7 @@ class ExactCanvasView(
             lastGesturesVersion = scene.gesturesVersion
             gestures.syncFromScene()
         }
-        if (rippleStartMs != 0L && !isRippleTargetLive(scene, rippleNodeId, rippleNodeGen)) {
+        if (rippleNodeId != 0 && !isRippleTargetLive(scene, rippleNodeId, rippleNodeGen, renderRootOverride)) {
             clearPressRipple()
         }
         invalidate()
@@ -138,15 +137,13 @@ class ExactCanvasView(
     }
 
     private fun scrolledLocally(node: SceneNode) {
-        if (rippleStartMs != 0L) clearPressRipple()
+        if (rippleNodeId != 0) clearPressRipple()
         onLocalScroll()
         ax.scrolled(node)
     }
 
     private fun clearPressRipple() {
-        isPressingRipple = false
-        rippleStartMs = 0L
-        rippleReleaseMs = 0L
+        ripple.cancel()
         rippleNodeId = 0
         rippleNodeGen = 0
     }
@@ -154,10 +151,7 @@ class ExactCanvasView(
     private fun cancelActivePress() {
         downTargetId = 0
         downTargetGen = 0
-        if (isPressingRipple || rippleStartMs != 0L) {
-            clearPressRipple()
-            invalidate()
-        }
+        if (rippleNodeId != 0) clearPressRipple()
     }
 
     private fun performAccessibilityScroll(node: SceneNode, forward: Boolean): Boolean {
@@ -294,19 +288,10 @@ class ExactCanvasView(
         }
     }
 
-    private var isPressingRipple = false
-    private var rippleStartMs = 0L
-    private var rippleReleaseMs = 0L
+    private val ripple = PressRipple(this, density)
+    private val rippleCorners = FloatArray(4)
     private var rippleNodeId = 0
     private var rippleNodeGen = 0
-    private var rippleLeftPx = 0f
-    private var rippleTopPx = 0f
-    private var rippleWidthPx = 0f
-    private var rippleHeightPx = 0f
-    private var rippleRadiusPx = 0f
-    private var rippleTouchXPx = 0f
-    private var rippleTouchYPx = 0f
-    private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     var isDarkMode: Boolean = false
     var passThroughUnclaimedTouches: Boolean = false
@@ -350,41 +335,45 @@ class ExactCanvasView(
     }
 
     private fun drawPressRipple(canvas: Canvas) {
-        if (rippleStartMs == 0L || rippleWidthPx <= 0f || rippleHeightPx <= 0f) return
-        if (!isRippleTargetLive(scene, rippleNodeId, rippleNodeGen)) {
+        if (rippleNodeId == 0) return
+        if (!isRippleTargetLive(scene, rippleNodeId, rippleNodeGen, renderRootOverride)) {
             clearPressRipple()
             return
         }
-        val now = SystemClock.uptimeMillis()
-        val elapsed = (now - rippleStartMs).coerceAtLeast(0L)
-        val alpha = if (isPressingRipple) {
-            (elapsed / 90f).coerceIn(0.35f, 1f)
-        } else {
-            val fade = (now - rippleReleaseMs).coerceAtLeast(0L)
-            if (fade >= 120L) {
-                clearPressRipple()
-                return
-            }
-            1f - (fade / 120f)
+        if (!ripple.draw(canvas)) {
+            rippleNodeId = 0
+            rippleNodeGen = 0
         }
-        val baseAlpha = if (isDarkMode) 44 else 30
-        ripplePaint.color = ((alpha * baseAlpha).roundToInt().coerceIn(0, 255) shl 24) or
-            (if (isDarkMode) 0x00FFFFFF else 0x00000000)
-        val expand = (elapsed / 120f).coerceIn(0.25f, 1f)
-        val maxR = kotlin.math.hypot(rippleWidthPx.toDouble(), rippleHeightPx.toDouble()).toFloat() * 0.75f
-        val save = canvas.save()
-        tmpPath.rewind()
-        tmpRectF.set(rippleLeftPx, rippleTopPx, rippleLeftPx + rippleWidthPx, rippleTopPx + rippleHeightPx)
-        if (rippleRadiusPx > 0f) {
-            tmpPath.addRoundRect(tmpRectF, rippleRadiusPx, rippleRadiusPx, Path.Direction.CW)
-            canvas.clipPath(tmpPath)
-        } else {
-            canvas.clipRect(tmpRectF)
-        }
-        canvas.drawCircle(rippleTouchXPx, rippleTouchYPx, maxR * expand, ripplePaint)
-        canvas.restoreToCount(save)
-        if (expand < 1f || !isPressingRipple) postInvalidateOnAnimation()
     }
+
+    /**
+     * The colour a press ripples in: the pressed node's content colour, the colour of the first
+     * visible text or symbol inside it, as Material's ripple takes `LocalContentColor`. A child
+     * with its own background is another surface and is not searched. Where the node holds no
+     * text or symbol, the scheme's ink.
+     */
+    private fun contentColour(node: SceneNode, depth: Int = 0): Int {
+        if (node.kind == KIND_TEXT && node.text.isNotEmpty() && node.width > 0f && node.height > 0f) {
+            if (node.textColor == 0) return ink()
+            if ((node.textColor ushr 24) != 0) return node.textColor
+        }
+        if (node.kind == KIND_IMAGE && node.imageUrl.startsWith("exact-vec:") && node.width > 0f && node.height > 0f) {
+            if ((node.textColor ushr 24) != 0) return node.textColor
+            if (node.textColor == 0) return ink()
+        }
+        if (depth < MAX_SCENE_DEPTH) {
+            for (id in node.children) {
+                val child = scene.nodes[id] ?: continue
+                if (child.isCovered || child.isDialogRoot || child.opacity <= 0f || (child.bgColor ushr 24) != 0) continue
+                val colour = contentColour(child, depth + 1)
+                if (colour != 0) return colour
+            }
+        }
+        return if (depth == 0) ink() else 0
+    }
+
+    /** The scheme's colour for text that names none. */
+    private fun ink(): Int = if (isDarkMode) 0xFFF8FAFC.toInt() else 0xFF0F172A.toInt()
 
     private fun isInvisibleLeaf(node: SceneNode): Boolean =
         node.kind == KIND_BOX &&
@@ -901,8 +890,7 @@ class ExactCanvasView(
     }
 
     private fun drawTextFast(canvas: Canvas, node: SceneNode, wPx: Float) {
-        val fallbackColor = if (isDarkMode) 0xFFF8FAFC.toInt() else 0xFF0F172A.toInt()
-        val color = if (node.textColor != 0) node.textColor else fallbackColor
+        val color = if (node.textColor != 0) node.textColor else ink()
         if (node.singleLineState != 2) {
             val drawPaint = measurer.drawPaintFor(
                 node.fontSize,
@@ -1037,20 +1025,25 @@ class ExactCanvasView(
                 if (gestures.hasGestures()) {
                     gestures.onTouchEvent(event, hits.gestureChain(), hits.scrollId)
                 }
-                if (downTargetId != 0 && hits.pressableW > 0f && hits.pressableH > 0f) {
-                    isPressingRipple = true
-                    rippleStartMs = SystemClock.uptimeMillis()
-                    rippleReleaseMs = 0L
+                val pressed = scene.nodes[downTargetId]
+                if (downTargetId != 0 && pressed != null && hits.pressableW > 0f && hits.pressableH > 0f) {
                     rippleNodeId = downTargetId
                     rippleNodeGen = downTargetGen
-                    rippleLeftPx = downTargetLeftPx
-                    rippleTopPx = downTargetTopPx
-                    rippleWidthPx = hits.pressableW * density
-                    rippleHeightPx = hits.pressableH * density
-                    rippleRadiusPx = hits.pressableRadius * density
-                    rippleTouchXPx = event.x
-                    rippleTouchYPx = event.y
-                    invalidate()
+                    rippleCorners[0] = pressed.radiusTL * density
+                    rippleCorners[1] = pressed.radiusTR * density
+                    rippleCorners[2] = pressed.radiusBR * density
+                    rippleCorners[3] = pressed.radiusBL * density
+                    ripple.press(
+                        event.x,
+                        event.y,
+                        downTargetLeftPx,
+                        downTargetTopPx,
+                        hits.pressableW * density,
+                        hits.pressableH * density,
+                        rippleCorners,
+                        contentColour(pressed),
+                        inScroller = activeScrollId != 0,
+                    )
                 }
                 return true
             }
@@ -1205,15 +1198,10 @@ class ExactCanvasView(
                         touchSlopPx = touchSlop.toFloat(),
                     )
                 ) {
+                    ripple.release()
                     onPress(downTargetRev, downTargetId, downTargetGen)
-                } else {
+                } else if (downTargetId != 0 && rippleNodeId == downTargetId) {
                     clearPressRipple()
-                    invalidate()
-                }
-                if (isPressingRipple) {
-                    isPressingRipple = false
-                    rippleReleaseMs = SystemClock.uptimeMillis()
-                    postInvalidateOnAnimation()
                 }
                 dragging = false
                 activeScrollAxis = SCROLL_AXIS_NONE
@@ -1253,7 +1241,6 @@ class ExactCanvasView(
         var pressableY: Float = 0f,
         var pressableW: Float = 0f,
         var pressableH: Float = 0f,
-        var pressableRadius: Float = 0f,
         var scrollId: Int = 0,
         val scrollables: ArrayList<Int> = ArrayList(4),
         val gestures: ArrayList<Int> = ArrayList(4),
@@ -1347,7 +1334,6 @@ class ExactCanvasView(
                     out.pressableY = sy
                     out.pressableW = node.width
                     out.pressableH = node.height
-                    out.pressableRadius = node.radiusTL
                 }
                 return true
             }
@@ -1364,13 +1350,13 @@ class ExactCanvasView(
             out.pressableY = sy
             out.pressableW = node.width
             out.pressableH = node.height
-            out.pressableRadius = node.radiusTL
             return true
         }
         return node.gestureSpec.isNotEmpty() || node.isReorderHandle || node.isScrollable || node.bgColor != 0
     }
 
     override fun onDetachedFromWindow() {
+        clearPressRipple()
         super.onDetachedFromWindow()
         symbols.clear()
     }
@@ -1402,10 +1388,29 @@ class ExactCanvasView(
             yPx >= topPx - slopPx &&
             yPx <= bottomPx + slopPx
 
-        fun isRippleTargetLive(scene: SceneState, nodeId: Int, generation: Int): Boolean {
+        /** Walks ancestors up to [rootOverride] (if set) so covered routes and hidden dialog roots end the wave. */
+        fun isRippleTargetLive(
+            scene: SceneState,
+            nodeId: Int,
+            generation: Int,
+            rootOverride: Int = 0,
+        ): Boolean {
             if (nodeId == 0) return false
-            val node = scene.nodes[nodeId] ?: return false
-            return !node.inert && node.opacity > 0f && node.generation == generation
+            var node = scene.nodes[nodeId] ?: return false
+            if (node.generation != generation) return false
+            var steps = 0
+            while (steps < MAX_SCENE_DEPTH) {
+                val allowDialogRoot = rootOverride != 0 && node.id == rootOverride
+                if (node.inert || node.isCovered || (node.isDialogRoot && !allowDialogRoot) || node.opacity <= 0f) {
+                    return false
+                }
+                if (allowDialogRoot) return true
+                val pid = node.parentId
+                if (pid == 0) return rootOverride == 0
+                node = scene.nodes[pid] ?: return rootOverride == 0
+                steps++
+            }
+            return false
         }
 
         fun shouldFirePressOnUp(
