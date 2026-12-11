@@ -244,7 +244,7 @@ impl XrFrame {
     }
 }
 /// The world → reference-space placement of an immersive session, in the
-/// session's `local-floor` space (metres, +Y up, the person facing −Z):
+/// session's tracking space (metres, +Y up, the person facing −Z):
 /// the world point `center` lands at `position`, scaled by `scale` and turned
 /// by `yaw` radians about +Y. The default is one world unit to the metre with
 /// the world's origin on the floor where the session started.
@@ -259,8 +259,8 @@ pub struct XrStage {
     /// Where `center` stands in the reference space, metres.
     pub position: Vec3,
     /// World units across the placed scene about `center` (the tabletop's
-    /// `size`), zero when unknown. A headset frame fits the sun's single
-    /// shadow layer to it, the same for both eyes and every frame.
+    /// `size`), zero when unknown. A renderer can use it to fit
+    /// a single shadow map for both eyes.
     pub extent: f32,
 }
 
@@ -366,3 +366,6 @@ impl XrStage {
         self.rotation().inverse() * rotation
     }
 }
+
+mod panel;
+pub use panel::{Clock, Panel, Pointers};
