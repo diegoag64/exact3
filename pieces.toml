@@ -128,6 +128,7 @@ grow = [
   [24, "Match concrete pages= prerendered route URLs in web/serve/static-publication.mjs and give bare <hr> default width:100% via LayoutDefaults in web/src/styles.rs."],
   [1, "Prevent inactive position:absolute role=tabpanel wrappers from intercepting pointer events over active tabs in web/src/output.rs."],
   [33, "Scope inactive tabpanel covering CSS to plans containing role=tabpanel (P9) across web/src/{output,lib,mutation,region_cold,region_drafts,regions,routes}.rs."],
+  [45, "Add control_sources provenance (tag, test_id, file:line) to control_needs in web/src/control.rs and rewrite non-loop mutable markup=markdown refusal in web/src/markup-row.rs."],
 ]
 
 [[piece]]
@@ -157,6 +158,7 @@ grow = [
   [77, "Wire exact build macos and macOS setup probe into cli/src/ops/release.rs delegating to exact-macos (LLP 1252)."],
   [30, "Support exact --version flag alongside exact version in cli/src/parse.rs with regression test."],
   [90, "Add MacosRunner live reload and exact dev macos --once support in cli/src/ops/dev.rs (LLP 1252 Slice 1c)."],
+  [12, "Gate verbose result.closure behind --closure in cli/src/static_web.rs and omit generic Explain check.finding/check.warning boilerplate in cli/src/ops/{check,fmt}.rs."],
 ]
 
 [[piece]]
@@ -390,6 +392,7 @@ grow = [
     [45, "Cut session/src/origin.rs over to CoreEngine-backed Collecting with temporary Provenance/Resolved bridges until Wave 5E-3 (Wave 5E-1c, LLP 1190 C10)."],
     [33, "Run a component file's own tests standalone with `exact test <file>` within its enclosing app, refusing what it cannot run for its own cause, with its end-to-end checks and refusal seeds (LLP 1191 S4b); 34 lines, one of them in main's unused line."],
     [52, "Add gated BuildStep.elapsed_ms, BuildRecord::without_timings, and step-timing tests (LLP 1242 D6)."],
+    [211, "Add Step::Type, Step::ExpectRequest, Step::ExpectNoRequests, missing-testId wording, and shared zero-dep decimal-preserving JSON request matching across session/src/{request_json,test_driver}.rs and session/verify/src/authored.rs."],
 ]
 
 [[piece]]
