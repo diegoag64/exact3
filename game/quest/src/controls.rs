@@ -293,7 +293,7 @@ impl Controls {
         let Some(pulse) = Pulse::parse(request) else {
             log(
                 true,
-                &format!("controllers: a vibration not understood: {request}"),
+                "controllers: expected one xr pulse with hand, amplitude and seconds",
             );
             return;
         };
