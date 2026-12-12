@@ -208,7 +208,12 @@ impl View {
     ) -> Result<Self, ffi::Error> {
         let usage = texture.desc.usage;
         let layers = texture.desc.layers;
-        let create = |levels, counters: &mut Counters| {
+        // A shadow shader writes the same depth in both views. Give its
+        // comparison sampler a 2D view of layer zero and attach both layers.
+        let shadow = cx.view_mask != 0
+            && texture.desc.format == Format::Depth32Float
+            && usage.contains(TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING);
+        let create = |levels, layers: u32, counters: &mut Counters| {
             let info = vk::ImageViewCreateInfo::default()
                 .view_type(if layers == 0 {
                     vk::ImageViewType::TYPE_2D
@@ -224,11 +229,11 @@ impl View {
         };
         let sampled = (usage.contains(TextureUsage::TEXTURE_BINDING)
             || usage.contains(TextureUsage::STORAGE_BINDING))
-        .then(|| create(texture.levels, counters))
+        .then(|| create(texture.levels, if shadow { 0 } else { layers }, counters))
         .transpose()?;
         let attachment = (usage.contains(TextureUsage::RENDER_ATTACHMENT)
-            && (sampled.is_none() || texture.levels > 1))
-            .then(|| create(1, counters))
+            && (sampled.is_none() || texture.levels > 1 || shadow))
+            .then(|| create(1, layers, counters))
             .transpose()?;
         let mip_count = texture.levels;
         Ok(Self {
@@ -254,6 +259,10 @@ impl View {
         id: legacy::ViewId,
         counters: &mut Counters,
     ) -> Result<Self, ffi::Error> {
+        if cx.view_mask != 0 && texture.desc.usage.contains(TextureUsage::RENDER_ATTACHMENT) {
+            // Multiview attachments have exactly one level.
+            return Self::new(cx, texture, texture_index, id, counters);
+        }
         let layers = texture.desc.layers;
         let info = vk::ImageViewCreateInfo::default()
             .view_type(if layers == 0 {

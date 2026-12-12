@@ -3,6 +3,22 @@
 The opt-in crate opens an OpenXR session on Exact's Vulkan executor.
 Both Android and Windows can run the tracked 3D example. Existing games keep their current graphics paths unless they opt in.
 
+## Compositor panels
+
+Use `Headset::run_direct_with_layers` with multiview. After updating the
+scene, call `layers.prepare(&pages)` once. Each `exact_game_xr::PageLayer`
+supplies a tracking-space panel and a top-down crop of a live single-sample
+RGBA8 sRGB texture with `COPY_SRC`. Increment the revision after changing
+the crop's pixels. The copy shares the direct submission, including when
+the projection uses foveation or MSAA.
+
+If accepted, omit overlay meshes and replace underlay meshes with
+depth-writing transparent black. Keep foreground objects and pointers
+in the projection. If declined, render all panels as textured geometry.
+The runtime needs space for the projection and every requested quad.
+A session retains up to eight swapchains. Logs give the submitted quad
+count and cumulative copies on changes and periodically during use.
+
 ## Standalone Quest 3
 
 Build from the engine root with the Android SDK, NDK and JDK configured
@@ -194,6 +210,23 @@ against the original eye submission in `StereoFrame::submissions`.
 `Headset::prefer_refresh_rate` is independent of timing. The runtime
 can decline a request. Read `StereoFrame::display_hz` and `period` to
 check the reported display rate and predicted app cadence.
+
+### Tracked game scenes
+
+Call `Headset::use_floor` before starting the session to share floor-relative
+tracking with the GL host. With no floor request the origin stays in LOCAL.
+Use `run_direct_with_haptics` for the direct path with controller feedback.
+Its last callback argument accepts the same pulse requests as the GL host
+and ignores them while unfocused.
+
+A depth-only shadow pass may precede the direct color pass. Use the same
+light matrix in both views. A single-sample depth attachment with texture
+binding exposes layer zero to the comparison sampler. The projection
+pass still renders both eyes. Keep the shadow map separate from the
+transient eye depth buffer.
+
+Pass `cargoFeatures` to the Android builder to enable Cargo
+features for a particular app. The default is an empty list.
 
 ### Using the Android host in another game
 
