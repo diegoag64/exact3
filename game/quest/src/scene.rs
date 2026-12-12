@@ -129,13 +129,13 @@ pub enum Shadow {
     None,
 }
 #[derive(Clone, Copy)]
-pub struct Draw {
+pub struct Draw<T = gl::Texture> {
     pub shadow: Shadow,
     pub mesh: usize,
     pub model: Mat4,
     pub color: [f32; 4],
     pub emission: [f32; 3],
-    pub texture: Option<gl::Texture>,
+    pub texture: Option<T>,
     pub crop: [f32; 4],
     pub roughness: f32,
     pub metallic: f32,
@@ -149,7 +149,7 @@ pub struct Draw {
     /// Negative for unlit geometry. Positive values set the grid spacing in metres.
     pub grid: f32,
 }
-impl Draw {
+impl<T> Draw<T> {
     pub fn new(mesh: usize, model: Mat4) -> Self {
         Self {
             mesh,

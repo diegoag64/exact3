@@ -511,3 +511,65 @@ fn lost_controller_releases_actions_without_losing_its_last_pose() {
         );
     }
 }
+
+pub(crate) fn floor_space<G: xr::Graphics>(
+    session: &xr::Session<G>,
+) -> Result<(xr::ReferenceSpaceType, xr::Space), Box<dyn std::error::Error>> {
+    let spaces = session.enumerate_reference_spaces()?;
+    let mut choice = None;
+    for ty in reference_spaces(&spaces) {
+        let mut pose = xr::Posef::IDENTITY;
+        if ty == xr::ReferenceSpaceType::LOCAL {
+            pose.position.y = -1.6;
+        }
+        if let Ok(space) = session.create_reference_space(ty, pose) {
+            choice = Some((ty, space));
+            break;
+        }
+    }
+    let (reference, space) = choice.ok_or("no usable reference space")?;
+    Ok((reference, space))
+}
+
+pub(crate) fn reference_spaces(
+    spaces: &[xr::ReferenceSpaceType],
+) -> impl Iterator<Item = xr::ReferenceSpaceType> + '_ {
+    [
+        xr::ReferenceSpaceType::LOCAL_FLOOR_EXT,
+        xr::ReferenceSpaceType::STAGE,
+        xr::ReferenceSpaceType::LOCAL,
+    ]
+    .into_iter()
+    .filter(|ty| spaces.contains(ty))
+}
+
+impl Controls {
+    /// Vibrate a controller as the game asked: `request` is the JSON of
+    /// `xr`. A request that does not parse, or
+    /// a hand with no controller, plays nothing.
+    pub(crate) fn vibrate<G>(
+        &self,
+        haptic: &xr::Action<xr::Haptic>,
+        session: &xr::Session<G>,
+        request: &str,
+    ) {
+        let Some(pulse) = super::pulse::Pulse::parse(request) else {
+            log(
+                true,
+                "controllers: expected one xr pulse with hand, amplitude and seconds",
+            );
+            return;
+        };
+        let vibration = xr::HapticVibration::new()
+            .amplitude(pulse.amplitude)
+            .duration(xr::Duration::from_nanos((pulse.seconds * 1e9) as i64))
+            .frequency(if pulse.frequency > 0.0 {
+                pulse.frequency
+            } else {
+                xr::FREQUENCY_UNSPECIFIED
+            });
+        if let Err(e) = haptic.apply_feedback(session, self.hands[pulse.hand], &vibration) {
+            log(true, &format!("controllers: vibration: {e}"));
+        }
+    }
+}
