@@ -68,3 +68,24 @@ fn refuses_invalid_projection_and_tracking_data() {
     assert!(camera(bad, SIZE, 0.05).is_err());
     assert!(camera(view(), SIZE, 0.).is_err());
 }
+
+#[test]
+fn loss_of_focus_cancels_both_hands_without_losing_the_head() {
+    let mut input = XrInput {
+        head_tracked: true,
+        ..Default::default()
+    };
+    for hand in &mut input.hands {
+        hand.active = true;
+        hand.tracked = true;
+        hand.trigger = 1.;
+        hand.buttons = exact_game_xr::XrButton::Trigger.bit();
+    }
+    assert_eq!(visible_input(input, true), input);
+    let hidden = visible_input(input, false);
+    assert!(hidden.head_tracked);
+    assert!(hidden
+        .hands
+        .iter()
+        .all(|h| !h.active && !h.tracked && h.trigger == 0. && h.buttons == 0));
+}

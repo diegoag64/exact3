@@ -1115,6 +1115,7 @@ grow = [
     [192, "LLP 1187.003 D1: opt-in OpenXR Vulkan graphics binding and session probe."],
     [382, "LLP 1187.003 D2: stereo swapchain submission, teardown, and opt-in eye marker probe."],
     [84, "LLP 1187.003 D2: render-core asymmetric frustum and predicted OpenXR eye cameras."],
+    [46, "LLP 1187.003 D2: share OpenXR actions, pose validation and recenter timing across graphics hosts."],
 ]
 
 [[piece]]

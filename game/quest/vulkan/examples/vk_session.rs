@@ -9,11 +9,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // SAFETY: Load the application-local Khronos library by absolute path.
     let entry = unsafe { xr::Entry::load_from(&loader, &()) }?;
-    if !entry.enumerate_extensions()?.khr_vulkan_enable2 {
+    let available = entry.enumerate_extensions()?;
+    if !available.khr_vulkan_enable2 {
         return Err("active runtime does not support XR_KHR_vulkan_enable2".into());
     }
     let mut extensions = xr::ExtensionSet::default();
     extensions.khr_vulkan_enable2 = true;
+    extensions.meta_touch_controller_plus = available.meta_touch_controller_plus;
     let instance = entry.create_instance(
         &xr::ApplicationInfo {
             application_name: "Exact Vulkan probe",

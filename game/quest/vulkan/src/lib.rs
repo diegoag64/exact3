@@ -8,6 +8,16 @@ use exact_gpu_device::Capabilities;
 use exact_gpu_vulkan::{VulkanDevice, VulkanProvider};
 use openxr as xr;
 
+// Both hosts compile the same action bindings and tracking policy. Neither
+// host has to link the other graphics API.
+#[path = "../../src/controls.rs"]
+mod controls;
+
+fn log(error: bool, message: &str) {
+    let level = if error { "error" } else { "info" };
+    eprintln!("[exact-xr] {level} {message}");
+}
+
 mod stereo;
 pub use stereo::StereoFrame;
 

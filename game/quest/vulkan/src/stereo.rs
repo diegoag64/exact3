@@ -1,6 +1,7 @@
 //! Primary stereo projection with one single-layer swapchain per eye.
-use super::{vk, xr, Headset, VulkanDevice};
+use super::{controls, vk, xr, Headset, VulkanDevice};
 use ash::vk::Handle;
+use exact_game_xr::XrInput;
 use exact_gpu_device::{Device, Frame, Reply, Size, SubmissionId};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -11,6 +12,10 @@ const OPAQUE: xr::EnvironmentBlendMode = xr::EnvironmentBlendMode::OPAQUE;
 /// Both frames share a resource table. Replies refer to earlier submissions.
 pub struct StereoFrame {
     pub time: xr::Time,
+    /// Poses share the views' LOCAL space and predicted time. Unfocused
+    /// sessions report no active hands, even during a short tracking hold.
+    pub input: XrInput,
+    pub focused: bool,
     pub views: [xr::View; 2],
     pub sizes: [Size; 2],
     pub submissions: [SubmissionId; 2],
@@ -180,6 +185,13 @@ fn finish_frame<T>(
     }
 }
 
+fn visible_input(mut input: XrInput, focused: bool) -> XrInput {
+    if !focused {
+        input.hands = Default::default();
+    }
+    input
+}
+
 impl Active {
     fn run(
         &mut self,
@@ -192,6 +204,15 @@ impl Active {
             device,
             ..
         } = &mut self.host;
+        let instance = session.instance();
+        let plus = instance
+            .exts()
+            .meta_touch_controller_plus
+            .as_ref()
+            .map(|_| "/interaction_profiles/meta/touch_controller_plus");
+        let (mut actions, _haptic) = controls::Controls::new(instance, session, plus)?;
+        let mut recenters = Vec::new();
+        let mut focused = false;
         let mut events = xr::EventDataBuffer::new();
         let mut running = false;
         let mut exiting = false;
@@ -199,10 +220,20 @@ impl Active {
         loop {
             while let Some(event) = session.instance().poll_event(&mut events)? {
                 match event {
+                    xr::Event::ReferenceSpaceChangePending(e)
+                        if e.session() == session.as_raw()
+                            && e.reference_space_type() == xr::ReferenceSpaceType::LOCAL =>
+                    {
+                        recenters.push(e.change_time())
+                    }
+                    xr::Event::InteractionProfileChanged(e) if e.session() == session.as_raw() => {
+                        actions.profile_changed(instance, session)
+                    }
                     xr::Event::InstanceLossPending(_) => {
                         return Err("OpenXR instance loss pending".into())
                     }
                     xr::Event::SessionStateChanged(e) if e.session() == session.as_raw() => {
+                        focused = e.state() == xr::SessionState::FOCUSED;
                         match e.state() {
                             xr::SessionState::READY => {
                                 session.begin(STEREO)?;
@@ -236,6 +267,8 @@ impl Active {
                 if !state.should_render || exiting {
                     return Ok(None);
                 }
+                controls::apply_recenters(&mut recenters, time, || actions.recentered());
+                let input = visible_input(actions.frame(session, &self.space, time), focused);
                 let (flags, views) = session.locate_views(STEREO, time, &self.space)?;
                 if !flags.contains(
                     xr::ViewStateFlags::POSITION_VALID | xr::ViewStateFlags::ORIENTATION_VALID,
@@ -245,9 +278,14 @@ impl Active {
                 let [left, right] = views.as_slice() else {
                     return Err("missing stereo view".into());
                 };
+                if !controls::valid_pose(left.pose) || !controls::valid_pose(right.pose) {
+                    return Ok(None);
+                }
                 let views = [*left, *right];
                 let submissions = [SubmissionId(serial + 1), SubmissionId(serial + 2)];
                 let input = StereoFrame {
+                    input,
+                    focused,
                     time,
                     views,
                     sizes: self.eyes.each_ref().map(|eye| eye.size),
