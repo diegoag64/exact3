@@ -23,6 +23,13 @@ pub unsafe trait VulkanProvider {
         false
     }
 
+    /// Require VK_EXT_multisampled_render_to_single_sampled on this device.
+    /// Every direct resolve destination must have been created with the
+    /// corresponding Vulkan image flag. Ordinary device-owned passes are unchanged.
+    fn implicit_resolve(&self) -> bool {
+        false
+    }
+
     /// Choose a version between Vulkan 1.1 and the backend/loader ceiling.
     fn api_version(&self, ceiling: u32) -> Result<u32, String>;
 
@@ -127,6 +134,9 @@ impl VulkanDevice {
         if provider.fragment_density_map() {
             adapter.enable_density_map(&instance)?;
         }
+        if provider.implicit_resolve() {
+            adapter.enable_implicit_resolve(&instance)?;
+        }
         adapter.profile.grant(requested)?;
         let family = adapter.family;
         let opened = saved.map(|bytes| crate::cache::open(bytes, &adapter.properties));
@@ -152,4 +162,4 @@ impl VulkanDevice {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

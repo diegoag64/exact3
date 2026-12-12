@@ -76,14 +76,32 @@ fn resolves_four_samples_into_the_acquired_image() {
     }
 }
 
+#[test]
+#[ignore = "requires Vulkan multiview, timestamps and VK_EXT_multisampled_render_to_single_sampled"]
+fn resolves_into_a_flagged_single_sample_image() {
+    let gpu = crate::ffi::provider::tests::implicit_device(Capabilities::TIMESTAMP_QUERIES);
+    assert!(gpu.cx.implicit_resolve);
+    check_image(gpu, Some(97), 2, Some(SampleCount::Four));
+}
+
 fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount>) {
     let requested = timing.map_or(Capabilities::default(), |_| Capabilities::TIMESTAMP_QUERIES);
-    let mut device = if layers == 2 {
+    let device = if layers == 2 {
         VulkanDevice::new_multiview(requested, false)
     } else {
         VulkanDevice::new(requested)
     }
     .unwrap();
+    assert!(!device.cx.implicit_resolve);
+    check_image(device, timing, layers, direct);
+}
+
+fn check_image(
+    mut device: VulkanDevice,
+    timing: Option<u32>,
+    layers: u32,
+    direct: Option<SampleCount>,
+) {
     let cx = device.cx.clone();
     let format = vk::Format::R8G8B8A8_SRGB;
     let size = Size {
@@ -98,6 +116,11 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
     let image = cx
         .image(
             &vk::ImageCreateInfo::default()
+                .flags(if cx.implicit_resolve {
+                    vk::ImageCreateFlags::MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXT
+                } else {
+                    vk::ImageCreateFlags::empty()
+                })
                 .image_type(vk::ImageType::TYPE_2D)
                 .format(format)
                 .extent(extent)

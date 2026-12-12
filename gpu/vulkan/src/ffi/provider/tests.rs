@@ -8,11 +8,20 @@ struct Runtime {
     selected: Cell<vk::PhysicalDevice>,
     reject: bool,
     invalid: bool,
+    implicit: bool,
 }
 
 // SAFETY: Uses the backend loader, unmodified creation chains and default
 // allocator. The saved handles are only used during the initial open.
 unsafe impl VulkanProvider for Runtime {
+    fn implicit_resolve(&self) -> bool {
+        self.implicit
+    }
+
+    fn stereo_multiview(&self) -> bool {
+        self.implicit
+    }
+
     fn api_version(&self, ceiling: u32) -> Result<u32, String> {
         Ok(self.version.unwrap_or(ceiling))
     }
@@ -153,4 +162,14 @@ fn provider_cache_round_trip_and_corruption_fallback() {
     let cold = reopen(&saved);
     assert!(!cold.pipeline_cache().loaded);
     assert!(cold.pipeline_cache().refusal.is_some());
+}
+
+pub(in crate::ffi) fn implicit_device(requested: Capabilities) -> VulkanDevice {
+    let runtime = Runtime {
+        implicit: true,
+        ..Default::default()
+    };
+    VulkanDevice::with_provider(requested, false, &runtime)
+        .unwrap()
+        .0
 }
