@@ -41,7 +41,7 @@ pub(super) fn pass(
                 r.texture(view.texture_index),
                 view.base_mip,
                 1,
-                1,
+                view.desc.layers.max(1),
             )
         });
     let reads = desc.reads.iter().map(|h| {
@@ -67,7 +67,7 @@ pub(super) fn pass(
         access.image(
             texture,
             image,
-            image.range(view.base_mip, 1, 0, 1),
+            image.range(view.base_mip, 1, 0, image.desc.layers.max(1)),
             layout,
             scope,
             true,
@@ -219,6 +219,7 @@ pub(super) fn pass(
         )?;
     } else {
         let mut info = vk::RenderingInfo::default()
+            .view_mask(encoder.cx.view_mask)
             .render_area(area)
             .layer_count(1)
             .color_attachments(&colors);

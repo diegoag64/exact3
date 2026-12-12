@@ -1,24 +1,43 @@
 mod draw;
 mod layout;
+mod profile;
 mod room;
 
-use exact_game_quest_vulkan::{Headset, StereoFrame};
+use exact_game_quest_vulkan::StereoFrame;
+use exact_game_quest_vulkan::{Headset, StereoDraw, StereoMode};
+#[cfg(windows)]
 use exact_game_xr::XrInput;
 use exact_gpu_device::*;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn bundle() -> Result<(Vec<u8>, ShaderKey)> {
-    let bytes = std::fs::read(std::env::current_exe()?.with_file_name("tracking.vk"))?;
-    let shaders = exact_gpu_manifest::decode_vulkan_manifest(&bytes)?;
+#[cfg(windows)]
+fn bundle() -> Result<Vec<u8>> {
+    Ok(std::fs::read(
+        std::env::current_exe()?.with_file_name("tracking.vk"),
+    )?)
+}
+
+fn shader_key(bytes: &[u8]) -> Result<ShaderKey> {
+    let shaders = exact_gpu_manifest::decode_vulkan_manifest(bytes)?;
     let [shader] = shaders.as_slice() else {
         return Err("expected one tracking shader".into());
     };
-    Ok((bytes, shader.reflection.key))
+    Ok(shader.reflection.key)
 }
 
-pub fn run(mut headset: Headset) -> Result<()> {
-    let (bytes, key) = bundle()?;
-    headset.register_manifest(&bytes)?;
+#[cfg(windows)]
+pub fn run(headset: Headset) -> Result<()> {
+    run_with_manifest(headset, &bundle()?, false)
+}
+
+pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) -> Result<()> {
+    let mut profile = profiling.then(profile::Profile::default);
+    if profiling {
+        headset.prefer_refresh_rate(90.)?;
+        headset.time_presentations(profile::PRESENT);
+    }
+    let key = shader_key(bytes)?;
+    headset.register_manifest(bytes)?;
     let mut room = room::Room::new()?;
     let mut shown = 0;
     let mut focused = 0;
@@ -26,10 +45,19 @@ pub fn run(mut headset: Headset) -> Result<()> {
     let mut tracked = [0; 2];
     let mut triggered = [0; 2];
     let mut first = None;
-    headset.run_stereo(|pair| {
+    let mut elapsed = false;
+    let mode = headset.stereo_mode();
+    headset.run_views(|pair| {
         let time = pair.time.as_nanos();
-        let start = *first.get_or_insert(time);
-        if time - start >= 20_000_000_000 {
+        if first.is_none() && pair.focused && pair.input.head_tracked {
+            first = Some(time);
+            exact_game_quest_vulkan::log(false, "Tracking check started (20 seconds)");
+        }
+        if let (Some(profile), Some(start)) = (&mut profile, first) {
+            profile.observe(&pair, time - start);
+        }
+        if first.is_some_and(|start| time - start >= 20_000_000_000) {
+            elapsed = true;
             return Ok(None);
         }
         focused += u32::from(pair.focused);
@@ -40,11 +68,31 @@ pub fn run(mut headset: Headset) -> Result<()> {
             triggered[i] += u32::from(h.tracked && h.active && h.trigger > 0.5);
         }
         let vertices = room.update(pair.input, time)?;
-        let frames = draw::frames(key, cameras, vertices, shown == 0, false);
+        let frames = match mode {
+            StereoMode::Multiview => {
+                StereoDraw::Multiview(draw::multiview(key, cameras, vertices, shown == 0, false))
+            }
+            StereoMode::TwoPass => {
+                StereoDraw::TwoPass(draw::frames(key, cameras, vertices, shown == 0, false))
+            }
+        };
         shown += 1;
         Ok(Some(frames))
     })?;
-    println!("{shown} stereo pairs, {focused} focused, {head} head tracked, tracked hands {tracked:?}, trigger over half {triggered:?} (left, right)");
+    exact_game_quest_vulkan::log(
+        false,
+        &format!(
+            "{shown} stereo pairs, {focused} focused, {head} head tracked, \
+             tracked hands {tracked:?}, trigger over half {triggered:?} (left, right)"
+        ),
+    );
+    exact_game_quest_vulkan::log(false, &format!("Tracking mode {mode:?}"));
+    if !elapsed {
+        return Err("tracking session ended before the 20-second check completed".into());
+    }
+    if let Some(profile) = profile {
+        profile.report()?;
+    }
     if focused == 0 || head == 0 || tracked.contains(&0) || triggered.contains(&0) {
         return Err(
             "incomplete tracking check: wear the headset, focus the scene and press both triggers"
@@ -55,10 +103,23 @@ pub fn run(mut headset: Headset) -> Result<()> {
 }
 
 /// Submit the same passes on a local Vulkan device with fixed head and hand poses.
-pub fn offscreen() -> Result<()> {
+#[cfg(windows)]
+pub fn offscreen(multiview: bool) -> Result<()> {
     use openxr as xr;
-    let (bytes, key) = bundle()?;
-    let mut gpu = exact_gpu_vulkan::VulkanDevice::new(Default::default())?;
+    let bytes = bundle()?;
+    let key = shader_key(&bytes)?;
+    let mut gpu = if multiview {
+        let mut ordinary = exact_gpu_vulkan::VulkanDevice::new(Default::default())?;
+        if ordinary.register_manifest(&bytes).is_ok() {
+            return Err("view-index shader admitted without multiview".into());
+        }
+        exact_gpu_vulkan::VulkanDevice::new_multiview(
+            Default::default(),
+            std::env::var_os("EXACT_VK_VALIDATE").is_some(),
+        )?
+    } else {
+        exact_gpu_vulkan::VulkanDevice::new(Default::default())?
+    };
     gpu.register_manifest(&bytes)?;
     let mut input = XrInput {
         head_tracked: true,
@@ -76,6 +137,8 @@ pub fn offscreen() -> Result<()> {
         input,
         focused: true,
         time: xr::Time::from_nanos(0),
+        period: xr::Duration::from_nanos(11_111_111),
+        display_hz: None,
         views: [-0.032, 0.032].map(|x| {
             let mut pose = xr::Posef::IDENTITY;
             pose.position.x = x;
@@ -97,7 +160,7 @@ pub fn offscreen() -> Result<()> {
         replies: vec![],
     };
     let mut room = room::Room::new()?;
-    let start = readback(&mut gpu, key, &pair, &mut room, true)?;
+    let start = readback(&mut gpu, key, &pair, &mut room, true, multiview)?;
     // Move both eyes right in the same room and release the trigger. The
     // fixed target must move left in both images without re-creating resources.
     pair.input.head.position.x += 0.1;
@@ -107,32 +170,39 @@ pub fn offscreen() -> Result<()> {
     for view in &mut pair.views {
         view.pose.position.x += 0.1;
     }
-    let moved = readback(&mut gpu, key, &pair, &mut room, false)?;
+    let moved = readback(&mut gpu, key, &pair, &mut room, false, multiview)?;
     for (a, b) in start.into_iter().zip(moved) {
         if !(30..=40).contains(&a.saturating_sub(b)) {
             return Err(format!("unexpected head-motion response: {a} to {b}").into());
         }
     }
     println!("Amber target moved from {start:?} to {moved:?} pixels");
+    let errors = gpu.close_with_validation_messages()?;
+    if !errors.is_empty() {
+        return Err(format!("Vulkan validation: {errors:?}").into());
+    }
     Ok(())
 }
 
+#[cfg(windows)]
 fn readback(
     gpu: &mut exact_gpu_vulkan::VulkanDevice,
     key: ShaderKey,
     pair: &StereoFrame,
     room: &mut room::Room,
     first: bool,
+    multiview: bool,
 ) -> Result<[usize; 2]> {
-    let frames = draw::frames(
-        key,
-        pair.cameras(0.035)?,
-        room.update(pair.input, pair.time.as_nanos())?,
-        first,
-        true,
-    );
-    for (id, frame) in pair.submissions.into_iter().zip(&frames) {
-        gpu.submit(id, frame);
+    let cameras = pair.cameras(0.035)?;
+    let vertices = room.update(pair.input, pair.time.as_nanos())?;
+    if multiview {
+        let frame = draw::multiview(key, cameras, vertices, first, true);
+        gpu.submit(pair.submissions[0], &frame);
+    } else {
+        let frames = draw::frames(key, cameras, vertices, first, true);
+        for (id, frame) in pair.submissions.into_iter().zip(&frames) {
+            gpu.submit(id, frame);
+        }
     }
     gpu.drain_images()?;
     let mut centers = [None; 2];
@@ -145,33 +215,45 @@ fn readback(
                 bytes,
                 ..
             } => {
-                let eye = id as usize;
-                let green = bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|p| p[1] > 170 && p[0] < 130 && p[2] < 165);
-                if green != first {
-                    return Err("trigger highlight failed to switch on or release".into());
+                let layers = if multiview { 2 } else { 1 };
+                let height = height / layers;
+                if width != pair.sizes[0].width || height != pair.sizes[0].height {
+                    return Err("invalid stereo readback extent".into());
                 }
-                let mut sum = 0usize;
-                let mut count = 0;
-                for (i, p) in bytes.as_chunks::<4>().0.iter().enumerate() {
-                    if p[0] > 175 && p[1] > 140 && p[2] < 125 {
-                        sum += i % width as usize;
-                        count += 1;
+                for (i, bytes) in bytes
+                    .chunks_exact((width * height * 4) as usize)
+                    .enumerate()
+                {
+                    let eye = id as usize + i;
+                    let green = bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[1] > 170 && p[0] < 130 && p[2] < 165);
+                    if green != first {
+                        return Err("trigger highlight failed to switch on or release".into());
                     }
+                    let mut sum = 0usize;
+                    let mut count = 0;
+                    for (i, p) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                        if p[0] > 175 && p[1] > 140 && p[2] < 125 {
+                            sum += i % width as usize;
+                            count += 1;
+                        }
+                    }
+                    if count < 100 {
+                        return Err("missing amber target in Vulkan readback".into());
+                    }
+                    centers[eye] = Some(sum / count);
+                    let label = if first { "tracking" } else { "moved" };
+                    let prefix = if multiview { "multiview-" } else { "" };
+                    let path = std::env::current_exe()?
+                        .with_file_name(format!("{prefix}{label}-{eye}.png"));
+                    let mut png = png::Encoder::new(std::fs::File::create(&path)?, width, height);
+                    png.set_color(png::ColorType::Rgba);
+                    png.write_header()?.write_image_data(bytes)?;
+                    println!("{}", path.display());
                 }
-                if count < 100 {
-                    return Err("missing amber target in Vulkan readback".into());
-                }
-                centers[eye] = Some(sum / count);
-                let label = if first { "tracking" } else { "moved" };
-                let path = std::env::current_exe()?.with_file_name(format!("{label}-{eye}.png"));
-                let mut png = png::Encoder::new(std::fs::File::create(&path)?, width, height);
-                png.set_color(png::ColorType::Rgba);
-                png.write_header()?.write_image_data(&bytes)?;
-                println!("{}", path.display());
             }
             ReplyBody::Refused(r) => return Err(r.reason.into()),
             ReplyBody::Fault { reason, .. } => return Err(reason.into()),
