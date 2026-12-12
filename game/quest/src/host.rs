@@ -22,6 +22,8 @@ pub(crate) fn application() -> xr::ApplicationInfo<'static> {
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub trait Game: Sized {
     fn new(gl: &glow::Context) -> Result<Self>;
+    /// Both hosts begin unfocused, then deliver only changes, including
+    /// focus cycles that occur entirely between two game updates.
     fn focused(&mut self, _active: bool) {}
     /// Include initial state (seed or level) in this stable replay compatibility key.
     fn replay_id(&self) -> &'static str {
@@ -297,6 +299,7 @@ pub(crate) fn render<G: Game>(
     }
     let mut pages = crate::pages::Pages::new(gl, instance, system, format == glow::SRGB8_ALPHA8)?;
     let mut game = G::new(gl)?;
+    game.focused(false);
     let mut targets = Vec::new();
     #[cfg(windows)]
     let recommended = config.clone();
@@ -370,7 +373,6 @@ pub(crate) fn render<G: Game>(
         .map(|file| crate::capture::Capture::start(file, game.replay_id()))
         .transpose()?;
     let mut exiting = false;
-    let mut scene_only = false;
     let result = (|| -> Result<()> {
         let mut recenters = Vec::new();
         'session: loop {
@@ -381,10 +383,10 @@ pub(crate) fn render<G: Game>(
                         let active = e.state() == State::FOCUSED;
                         if perf.focused != active {
                             epoch += 1;
+                            perf.focused = active;
+                            game.focused(active);
                         }
-                        perf.focused = active;
                         log(false, &format!("session {:?}", e.state()));
-                        game.focused(perf.focused);
                         if e.state() == State::FOCUSED
                             && instance.exts().fb_display_refresh_rate.is_some()
                         {
@@ -488,21 +490,20 @@ pub(crate) fn render<G: Game>(
                     writer.frame(&game, time.as_nanos(), input, perf.focused, epoch);
                 }
                 let update = start.elapsed().as_micros() as u64;
-                let active = !std::mem::take(&mut scene_only)
-                    && pages
-                        .prepare(
-                            &session,
-                            game.page_layers(),
-                            xr::Vector3f {
-                                x: input.head.position.x,
-                                y: input.head.position.y,
-                                z: input.head.position.z,
-                            },
-                        )
-                        .unwrap_or_else(|e| {
-                            pages.disable(&e);
-                            false
-                        });
+                let active = pages
+                    .prepare(
+                        &session,
+                        game.page_layers(),
+                        xr::Vector3f {
+                            x: input.head.position.x,
+                            y: input.head.position.y,
+                            z: input.head.position.z,
+                        },
+                    )
+                    .unwrap_or_else(|e| {
+                        pages.disable(&e);
+                        false
+                    });
                 game.compose_pages(active);
                 let (flags, eyes) = session.locate_views(stereo, time, &space)?;
                 if !flags.contains(
@@ -573,19 +574,16 @@ pub(crate) fn render<G: Game>(
                     | xr::sys::Result::ERROR_LAYER_LIMIT_EXCEEDED
                     | xr::sys::Result::ERROR_POSE_INVALID
                     | xr::sys::Result::ERROR_VALIDATION_FAILURE),
-                ) if active => {
+                ) if !quads.is_empty() => {
                     // An end consumes its begin. Submit scene panels on the next
                     // frame, then retry quads unless repeatedly refused.
                     pages.rejected(&e);
-                    scene_only = true;
                     continue;
                 }
                 result => result?,
             }
             let quad_count = quads.len();
-            if active {
-                pages.accepted();
-            }
+            pages.submitted(quad_count);
             let scene = game.performance_scene();
             if scene != perf.scene {
                 perf.flush(wait_start);
@@ -618,7 +616,9 @@ pub(crate) fn render<G: Game>(
         Ok(())
     })();
     perf.flush(std::time::Instant::now());
-    game.focused(false);
+    if perf.focused {
+        game.focused(false);
+    }
     result
 }
 
