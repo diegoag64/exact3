@@ -27,8 +27,9 @@ A game that doesn't register XR keeps its existing save schema.
    On an active controller, a pose gap shorter than 100 ms preserves only
    actions still held. The stick stops immediately. An inactive controller
    or an expired gap releases all actions and invalidates tracking.
-   Check the tracking flags before using a pose. The host increments `recenters` on the first
-   tracking sample at or after the runtime?s effective change time.
+   Check the tracking flags before using a pose. The host increments
+   `recenters` on the first tracking sample at or after the effective
+   change time reported by OpenXR.
 
 ## Windows desktop simulator
 
@@ -318,8 +319,11 @@ When `compose_pages(true)` runs, remove the scene copies of overlays.
 For each `under` layer keep the corresponding rectangular mesh and set
 `Draw::window` to true. It writes transparent black with depth testing so
 objects in front still cover the panel. Rebuild that draw list on every
-update. After a rejected submission the next frame uses scene panels. Three
-consecutive rejected attempts disable quads for that session. Check `exact-xr` for quad sizes and fallback reasons.
+update. After a rejected quad submission, the next submitted projection
+uses scene panels. Skipped frames leave this fallback pending. Three rejected
+quad submissions disable quads for that session. Only a successful submission
+with visible quads resets the count. Check `exact-xr` for quad sizes and
+fallback reasons.
 
 ## Quest development APK
 
