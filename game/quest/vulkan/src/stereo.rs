@@ -2,7 +2,7 @@
 use super::{controls, vk, xr, Headset, StereoMode, VulkanDevice};
 use ash::vk::Handle;
 use exact_game_xr::XrInput;
-use exact_gpu_device::{Device, Frame, Reply, Size, SubmissionId};
+use exact_gpu_device::{Device, Format, Frame, Reply, Size, SubmissionId};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const STEREO: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
@@ -42,6 +42,7 @@ impl StereoMode {
 }
 
 struct Eye {
+    direct: bool,
     layers: u32,
     chain: xr::Swapchain<xr::Vulkan>,
     images: Vec<vk::Image>,
@@ -57,8 +58,21 @@ fn color(formats: &[vk::Format]) -> Result<vk::Format> {
         .ok_or_else(|| "OpenXR requires an RGBA8 or BGRA8 sRGB swapchain for this renderer".into())
 }
 
+fn scene_format(format: vk::Format) -> Result<Format> {
+    match format {
+        vk::Format::R8G8B8A8_SRGB => Ok(Format::Rgba8UnormSrgb),
+        vk::Format::B8G8R8A8_SRGB => Ok(Format::Bgra8UnormSrgb),
+        _ => Err("direct rendering requires an sRGB attachment".into()),
+    }
+}
+
 impl Eye {
-    fn new(host: &Headset, view: &xr::ViewConfigurationView, format: vk::Format) -> Result<Self> {
+    fn new(
+        host: &Headset,
+        view: &xr::ViewConfigurationView,
+        format: vk::Format,
+        direct: bool,
+    ) -> Result<Self> {
         let width = view.recommended_image_rect_width;
         let height = view.recommended_image_rect_height;
         let layers = if host.mode == StereoMode::Multiview {
@@ -83,6 +97,7 @@ impl Eye {
             .map(vk::Image::from_raw)
             .collect();
         Ok(Self {
+            direct,
             layers,
             chain,
             images,
@@ -110,6 +125,16 @@ impl Eye {
                 // Its chain stays live through the final GPU drain. Release
                 // synchronizes subsequent runtime use on that same queue.
                 unsafe {
+                    if self.direct {
+                        return device.submit_direct(
+                            id,
+                            frame,
+                            image,
+                            self.format,
+                            self.size,
+                            self.layers,
+                        );
+                    }
                     let submit = if self.layers == 2 {
                         VulkanDevice::submit_to_stereo_image
                     } else {
@@ -194,6 +219,27 @@ impl Headset {
         self,
         mut render: impl FnMut(StereoFrame) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
+        self.start(false, |pair, _| render(pair))
+    }
+
+    /// Draw into the acquired swapchain image. Use the supplied color format
+    /// for both the pipeline and a fresh, attachment-only texture declaration.
+    /// Return one clearing, storing color pass without a Present command.
+    pub fn run_direct(
+        self,
+        render: impl FnMut(StereoFrame, Format) -> Result<Option<StereoDraw>>,
+    ) -> Result<()> {
+        if self.presentation_pass.is_some() {
+            return Err("direct rendering has no presentation draw to time".into());
+        }
+        self.start(true, render)
+    }
+
+    fn start(
+        self,
+        direct: bool,
+        mut render: impl FnMut(StereoFrame, Format) -> Result<Option<StereoDraw>>,
+    ) -> Result<()> {
         let instance = self.session.instance();
         if !instance
             .enumerate_environment_blend_modes(self.system, STEREO)?
@@ -206,9 +252,10 @@ impl Headset {
             return Err("expected two OpenXR views".into());
         };
         let format = color(&self.formats()?)?;
-        let mut eyes = vec![Eye::new(&self, left, format)?];
+        let color_format = scene_format(format)?;
+        let mut eyes = vec![Eye::new(&self, left, format, direct)?];
         if self.mode == StereoMode::TwoPass {
-            eyes.push(Eye::new(&self, right, format)?);
+            eyes.push(Eye::new(&self, right, format, direct)?);
         } else if left.recommended_image_rect_width != right.recommended_image_rect_width
             || left.recommended_image_rect_height != right.recommended_image_rect_height
         {
@@ -222,7 +269,11 @@ impl Headset {
             space,
             host: self,
         }));
-        let result = guard.0.as_mut().unwrap().run(&mut render);
+        let result = guard
+            .0
+            .as_mut()
+            .unwrap()
+            .run(&mut |pair| render(pair, color_format));
         guard.finish()?;
         result
     }
@@ -408,6 +459,15 @@ impl Active {
                         .views(&projection);
                     stream.end(time, OPAQUE, &[&layer])?;
                     if serial == self.eyes.len() as u64 {
+                        if self.eyes[0].direct {
+                            super::log(
+                                false,
+                                &format!(
+                                    "Vulkan direct projection submitted {:?}",
+                                    self.eyes[0].format
+                                ),
+                            );
+                        }
                         super::log(false, &format!("Vulkan stereo mode {mode:?}"));
                         super::log(false, "Vulkan stereo projection submitted");
                     }
