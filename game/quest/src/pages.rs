@@ -4,13 +4,13 @@ use exact_game_xr::Panel;
 use glam::{Mat4, Quat, Vec3};
 use glow::{self as gl, HasContext};
 
-/// A cropped region of an sRGB GL texture with straight alpha. Row zero
+/// A cropped region of an sRGB texture with straight alpha. Row zero
 /// contains the top of the page. Increment revision when the pixels change.
 /// Pose changes alone do not require a new image.
 #[derive(Clone, Copy)]
-pub struct PageLayer {
+pub struct PageLayer<T = gl::Texture> {
     pub panel: Panel,
-    pub texture: gl::Texture,
+    pub texture: T,
     pub revision: u64,
     /// Left, top, width and height in texture pixels.
     pub rect: [i32; 4],

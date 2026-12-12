@@ -12,6 +12,8 @@ use openxr as xr;
 // host has to link the other graphics API.
 #[path = "../../src/controls.rs"]
 mod controls;
+#[path = "../../src/pulse.rs"]
+mod pulse;
 
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
@@ -144,6 +146,7 @@ unsafe impl VulkanProvider for Runtime<'_> {
 /// Keeps every session reference private and drops them before the device.
 /// The queue and all OpenXR calls stay on the owning thread.
 pub struct Headset {
+    floor: bool,
     foveated: bool,
     mode: StereoMode,
     system: xr::SystemId,
@@ -166,6 +169,12 @@ impl Headset {
         validation: bool,
     ) -> Result<Self, String> {
         Self::open_with_mode(instance, system, requested, validation, StereoMode::TwoPass)
+    }
+
+    /// Track hands, cameras and recenter events in the same floor space.
+    /// Prefer LOCAL_FLOOR, then STAGE, then LOCAL with a 1.6 metre offset.
+    pub fn use_floor(&mut self) {
+        self.floor = true;
     }
 
     pub fn stereo_mode(&self) -> StereoMode {
@@ -219,6 +228,7 @@ impl Headset {
             unsafe { instance.create_session::<xr::Vulkan>(system, &binding) }
                 .map_err(|e| format!("OpenXR create Vulkan session: {e}"))?;
         Ok(Self {
+            floor: false,
             foveated,
             mode,
             session,

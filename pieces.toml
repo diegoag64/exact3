@@ -1140,6 +1140,7 @@ grow = [
     [18, "LLP 1187.003 D6: verify the foveated tracking app and report observed compositor levels."],
     [65, "LLP 1187.003 D7: resolve the tracked room into direct stereo targets and compare both modes offscreen."],
     [28, "LLP 1187.003 D7: use transient four-sample attachments and verify the Quest resolve and sample count."],
+    [44, "LLP 1187.003 D8: share floor spaces and haptics and support typed scene textures and optional APK features."],
 ]
 
 [[piece]]

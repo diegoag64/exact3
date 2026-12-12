@@ -24,7 +24,7 @@ pub struct StereoFrame {
     pub period: xr::Duration,
     /// Last runtime report, independent of the requested rate and app cadence.
     pub display_hz: Option<f32>,
-    /// Poses share the views' LOCAL space and predicted time. Unfocused
+    /// Poses share the views' reference space and predicted time. Unfocused
     /// sessions report no active hands, even during a short tracking hold.
     pub input: XrInput,
     pub focused: bool,
@@ -238,7 +238,7 @@ impl Drop for Guard {
 
 impl Headset {
     /// Own the render loop until the runtime exits or the callback returns
-    /// None. Called once per renderable stereo pair in LOCAL space. Each
+    /// None. Called once per renderable stereo pair in the session reference space. Each
     /// returned frame must present exactly one SharedTexture.
     pub fn run_stereo(
         self,
@@ -256,7 +256,7 @@ impl Headset {
         self,
         mut render: impl FnMut(StereoFrame) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
-        self.start(false, |pair, _| render(pair))
+        self.start(false, |pair, _, _| render(pair))
     }
 
     /// Draw into the acquired swapchain image. Use the supplied color format
@@ -267,6 +267,16 @@ impl Headset {
         self,
         render: impl FnMut(StereoFrame, Format) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
+        let mut render = render;
+        self.run_direct_with_haptics(|pair, format, _| render(pair, format))
+    }
+
+    /// The pulse callback accepts the same controller requests as the GL host.
+    /// It is valid for this frame and ignores requests while out of focus.
+    pub fn run_direct_with_haptics(
+        self,
+        render: impl FnMut(StereoFrame, Format, &mut dyn FnMut(&str)) -> Result<Option<StereoDraw>>,
+    ) -> Result<()> {
         if self.presentation_pass.is_some() {
             return Err("direct rendering has no presentation draw to time".into());
         }
@@ -276,7 +286,7 @@ impl Headset {
     fn start(
         self,
         direct: bool,
-        mut render: impl FnMut(StereoFrame, Format) -> Result<Option<StereoDraw>>,
+        mut render: impl FnMut(StereoFrame, Format, &mut dyn FnMut(&str)) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
         let instance = self.session.instance();
         if !instance
@@ -299,9 +309,17 @@ impl Headset {
         {
             return Err("multiview requires equal recommended eye sizes".into());
         }
-        let space = self
-            .session
-            .create_reference_space(xr::ReferenceSpaceType::LOCAL, xr::Posef::IDENTITY)?;
+        let (reference, space) = if self.floor {
+            controls::floor_space(&self.session)?
+        } else {
+            let local = xr::ReferenceSpaceType::LOCAL;
+            (
+                local,
+                self.session
+                    .create_reference_space(local, xr::Posef::IDENTITY)?,
+            )
+        };
+        super::log(false, &format!("reference {reference:?}"));
         let foveated = self.foveated;
         let mut guard = Guard(Some(Active {
             eyes,
@@ -312,7 +330,9 @@ impl Headset {
             .0
             .as_mut()
             .unwrap()
-            .run(&mut |pair| render(pair, color_format));
+            .run(reference, &mut |pair, vibrate| {
+                render(pair, color_format, vibrate)
+            });
         guard.finish()?;
         if foveated && result.is_ok() {
             super::log(false, "Vulkan fixed foveation medium complete");
@@ -347,7 +367,8 @@ fn visible_input(mut input: XrInput, focused: bool) -> XrInput {
 impl Active {
     fn run(
         &mut self,
-        render: &mut impl FnMut(StereoFrame) -> Result<Option<StereoDraw>>,
+        reference: xr::ReferenceSpaceType,
+        render: &mut impl FnMut(StereoFrame, &mut dyn FnMut(&str)) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
         let mode = self.host.mode;
         let locations = mode.locations();
@@ -368,7 +389,7 @@ impl Active {
             .meta_touch_controller_plus
             .as_ref()
             .map(|_| "/interaction_profiles/meta/touch_controller_plus");
-        let (mut actions, _haptic) = controls::Controls::new(instance, session, plus)?;
+        let (mut actions, haptic) = controls::Controls::new(instance, session, plus)?;
         let mut recenters = Vec::new();
         let mut focused = false;
         let mut events = xr::EventDataBuffer::new();
@@ -381,7 +402,7 @@ impl Active {
                 match event {
                     xr::Event::ReferenceSpaceChangePending(e)
                         if e.session() == session.as_raw()
-                            && e.reference_space_type() == xr::ReferenceSpaceType::LOCAL =>
+                            && e.reference_space_type() == reference =>
                     {
                         recenters.push(e.change_time())
                     }
@@ -472,7 +493,12 @@ impl Active {
                     submissions,
                     replies: device.poll(),
                 };
-                let Some(frames) = render(input)? else {
+                let Some(frames) = render(input, &mut |request| {
+                    if focused {
+                        actions.vibrate(&haptic, session, request);
+                    }
+                })?
+                else {
                     session.request_exit()?;
                     exiting = true;
                     return Ok(None);
@@ -550,7 +576,7 @@ fn failed_eye_and_skipped_frame_end_without_a_layer() {
 
 impl StereoFrame {
     /// Use the same predicted poses and asymmetric fields of view that the
-    /// compositor receives. Coordinates are in metres in LOCAL space.
+    /// compositor receives. Coordinates are in metres in the session reference space.
     pub fn cameras(&self, near: f32) -> Result<[exact_game_render_core::ViewMath; 2]> {
         Ok([
             camera(self.views[0], self.sizes[0], near)?,

@@ -195,6 +195,23 @@ against the original eye submission in `StereoFrame::submissions`.
 can decline a request. Read `StereoFrame::display_hz` and `period` to
 check the reported display rate and predicted app cadence.
 
+### Tracked game scenes
+
+Call `Headset::use_floor` before starting the session to share floor-relative
+tracking with the GL host. With no floor request the origin stays in LOCAL.
+Use `run_direct_with_haptics` for the direct path with controller feedback.
+Its last callback argument accepts the same pulse requests as the GL host
+and ignores them while unfocused.
+
+A depth-only shadow pass may precede the direct color pass. Use the same
+light matrix in both views. A single-sample depth attachment with texture
+binding exposes layer zero to the comparison sampler. The projection
+pass still renders both eyes. Keep the shadow map separate from the
+transient eye depth buffer.
+
+Pass `cargoFeatures` to the Android builder to enable Cargo
+features for a particular app. The default is an empty list.
+
 ### Using the Android host in another game
 
 Build an arm64 `cdylib` exporting the JNI entry in
