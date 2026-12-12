@@ -35,8 +35,11 @@ impl<G: Game> Desktop<G> {
     fn update(&mut self, time: i64, input: XrInput, focused: bool, epoch: u64) -> Result<()> {
         self.focus
             .sync(focused, epoch, |active| self.game.focused(active))?;
-        self.game
-            .update(&self.gl, time, input, &mut |_| self.haptics += 1)?;
+        self.game.update(&self.gl, time, input, &mut |request| {
+            if crate::pulse::Pulse::parse(request).is_some() {
+                self.haptics += 1;
+            }
+        })?;
         self.game.compose_pages(false);
         self.frames += 1;
         if let Some(writer) = &mut self.capture {

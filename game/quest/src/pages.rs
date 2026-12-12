@@ -90,10 +90,7 @@ impl<'g> Blit<'g> {
         // SAFETY: both textures belong to the current context. Only attach the
         // destination between acquire/wait and release. Restore both bindings.
         unsafe {
-            let prior = gl.get_error();
-            if prior != gl::NO_ERROR {
-                log(true, &format!("GL error before page copy {prior:#x}"));
-            }
+            crate::eyes::begin_gl_check(gl, "page copy")?;
             let read = gl.get_parameter_framebuffer(gl::READ_FRAMEBUFFER_BINDING);
             let draw = gl.get_parameter_framebuffer(gl::DRAW_FRAMEBUFFER_BINDING);
             let (src, dst) = (self.src, self.dst);
@@ -201,11 +198,34 @@ impl Image {
     }
 }
 
+#[derive(Default)]
+struct QuadRetries {
+    failures: u8,
+    require_scene: bool,
+}
+
+impl QuadRetries {
+    fn rejected(&mut self) -> bool {
+        self.failures += 1;
+        self.require_scene = true;
+        self.failures >= 3
+    }
+
+    fn submitted(&mut self, quads: usize) {
+        // A projection completes the fallback. Only accepted, visible quads
+        // prove the compositor can handle the attempted layer configuration.
+        self.require_scene = false;
+        if quads > 0 {
+            self.failures = 0;
+        }
+    }
+}
+
 pub(crate) struct Pages<'g> {
     blit: Blit<'g>,
     slots: Vec<usize>,
     frame: u64,
-    refusals: u32,
+    retries: QuadRetries,
     images: Vec<Image>,
     limit: usize,
     disabled: bool,
@@ -237,7 +257,7 @@ impl<'g> Pages<'g> {
             blit: Blit::new(gl)?,
             slots: vec![],
             frame: 0,
-            refusals: 0,
+            retries: QuadRetries::default(),
             limit,
             disabled: !srgb,
             settings,
@@ -260,15 +280,14 @@ impl<'g> Pages<'g> {
         }
     }
     pub(crate) fn rejected(&mut self, reason: &dyn std::fmt::Display) {
-        self.refusals += 1;
-        if self.refusals >= 3 {
+        if self.retries.rejected() {
             self.disable(reason);
         } else {
             log(true, &format!("quad rejected, will retry: {reason}"));
         }
     }
-    pub(crate) fn accepted(&mut self) {
-        self.refusals = 0;
+    pub(crate) fn submitted(&mut self, quads: usize) {
+        self.retries.submitted(quads);
     }
     pub(crate) fn disable(&mut self, reason: &dyn std::fmt::Display) {
         log(
@@ -284,7 +303,11 @@ impl<'g> Pages<'g> {
         pages: &[PageLayer],
         eye: xr::Vector3f,
     ) -> Result<bool> {
-        if self.disabled || pages.is_empty() || pages.len() > self.limit {
+        if self.disabled
+            || self.retries.require_scene
+            || pages.is_empty()
+            || pages.len() > self.limit
+        {
             return Ok(false);
         }
         self.frame += 1;
@@ -429,5 +452,23 @@ mod tests {
         assert!(!in_view(at(0., -2., -1.)));
         assert!(!in_view(at(0., 0., 1.)));
         assert!(in_view(at(0., 0., -30.)));
+    }
+}
+
+#[test]
+fn culled_pages_and_fallback_frames_do_not_reset_quad_failures() {
+    let mut retries = QuadRetries::default();
+    for attempt in 1..=3 {
+        assert_eq!(retries.rejected(), attempt == 3);
+        assert!(retries.require_scene);
+        retries.submitted(0); // scene fallback
+        assert!(!retries.require_scene);
+        retries.submitted(0); // every quad was culled
+    }
+    let mut retries = QuadRetries::default();
+    for _ in 0..4 {
+        assert!(!retries.rejected());
+        retries.submitted(0);
+        retries.submitted(1);
     }
 }
