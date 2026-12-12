@@ -7,7 +7,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use exact_game_quest_vulkan::Headset;
     use openxr as xr;
     if std::env::args().any(|a| a == "--offscreen") {
-        return tracking::offscreen();
+        return tracking::offscreen(std::env::args().any(|a| a == "--multiview"));
     }
     let loader = std::env::current_exe()?.with_file_name("openxr_loader.dll");
     if !loader.is_file() {

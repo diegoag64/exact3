@@ -10,7 +10,7 @@ fn h<T>(index: u32) -> Handle<T> {
     Handle::new(index, 1)
 }
 
-fn setup(commands: &mut Vec<Command>, key: ShaderKey) {
+fn setup(commands: &mut Vec<Command>, key: ShaderKey, uniform_size: u64) {
     commands.extend([
         CreateBuffer(
             h(0),
@@ -22,7 +22,7 @@ fn setup(commands: &mut Vec<Command>, key: ShaderKey) {
         CreateBuffer(
             h(1),
             BufferDesc {
-                size: 64,
+                size: uniform_size,
                 usage: BufferUsage::COPY_DST | BufferUsage::UNIFORM,
             },
         ),
@@ -39,7 +39,7 @@ fn setup(commands: &mut Vec<Command>, key: ShaderKey) {
             h(0),
             vec![Binding {
                 binding: 0,
-                resource: BindingResource::Buffer(h(1), 0, 64),
+                resource: BindingResource::Buffer(h(1), 0, uniform_size),
             }],
         ),
         CreatePipelineLayout(h(0), vec![h(0)]),
@@ -88,96 +88,118 @@ pub fn frames(
     first: bool,
     readback: bool,
 ) -> [Frame; 2] {
-    std::array::from_fn(|i| {
-        let eye = i as u32;
-        let color = eye * 2;
-        let depth = color + 1;
-        let [width, height] = views[i].size();
-        let mut commands = Vec::new();
-        let mut bytes = Vec::new();
-        if first {
-            if eye == 0 {
-                bytes.extend(b"vsfs");
-                setup(&mut commands, key);
-            }
-            let mut usage = TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING;
-            if readback {
-                usage = usage | TextureUsage::COPY_SRC;
-            }
-            for (id, format, usage) in [
-                (color, COLOR, usage),
-                (depth, Format::Depth32Float, TextureUsage::RENDER_ATTACHMENT),
-            ] {
-                commands.push(CreateTexture(
-                    h(id),
-                    TextureDesc {
-                        size: Size { width, height },
-                        format,
-                        usage,
-                        samples: SampleCount::One,
-                        layers: 0,
-                    },
-                ));
-                commands.push(CreateTextureView(h(id), h(id)));
-            }
+    std::array::from_fn(|i| frame(key, &views[i..=i], vertices, first, readback, i as u32))
+}
+
+#[cfg(windows)]
+pub fn multiview(
+    key: ShaderKey,
+    views: [ViewMath; 2],
+    vertices: &[u8],
+    first: bool,
+    readback: bool,
+) -> Frame {
+    frame(key, &views, vertices, first, readback, 0)
+}
+
+fn frame(
+    key: ShaderKey,
+    cameras: &[ViewMath],
+    vertices: &[u8],
+    first: bool,
+    readback: bool,
+    eye: u32,
+) -> Frame {
+    let length = 64 * cameras.len() as u32;
+    let color = eye * 2;
+    let depth = color + 1;
+    let [width, height] = cameras[0].size();
+    let mut commands = Vec::new();
+    let mut bytes = Vec::new();
+    if first {
+        if eye == 0 {
+            bytes.extend(b"vsfs");
+            setup(&mut commands, key, u64::from(length));
         }
-        let offset = bytes.len() as u32;
-        bytes.extend(views[i].matrix().iter().flat_map(|n| n.to_le_bytes()));
-        commands.push(WriteBuffer {
-            buffer: h(1),
-            offset: 0,
-            bytes: ByteRange { offset, length: 64 },
-        });
-        if eye == 0 && !vertices.is_empty() {
-            commands.push(WriteBuffer {
-                buffer: h(0),
-                offset: 0,
-                bytes: ByteRange {
-                    offset: bytes.len() as u32,
-                    length: vertices.len() as u32,
-                },
-            });
-            bytes.extend_from_slice(vertices);
-        }
-        commands.push(BeginRenderPass(PassDesc {
-            pass: eye,
-            reads: vec![],
-            colors: vec![ColorAttachment {
-                view: h(color),
-                resolve: None,
-                load: ColorLoad::Clear([0.012, 0.024, 0.054, 1.].map(Scalar::new)),
-                store: Store::Store,
-            }],
-            depth: Some(DepthAttachment {
-                view: h(depth),
-                load: DepthLoad::Clear(Scalar::new(0.)),
-                store: Store::Discard,
-            }),
-        }));
-        if !vertices.is_empty() {
-            commands.extend([
-                SetPipeline(h(0)),
-                SetBindGroup(0, h(0)),
-                SetVertexBuffer(0, h(0), 0, vertices.len() as u64),
-                Draw(
-                    Span {
-                        start: 0,
-                        end: vertices.len() as u32 / 24,
-                    },
-                    Span { start: 0, end: 1 },
-                ),
-            ]);
-        }
-        commands.push(EndRenderPass);
+        let mut usage = TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING;
         if readback {
-            commands.push(ReadTexture {
-                texture: h(color),
-                into: u64::from(eye),
-            });
+            usage = usage | TextureUsage::COPY_SRC;
         }
-        commands.push(Present {
-            target: PresentTarget::SharedTexture(h(color)),
+        for (id, format, usage) in [
+            (color, COLOR, usage),
+            (depth, Format::Depth32Float, TextureUsage::RENDER_ATTACHMENT),
+        ] {
+            commands.push(CreateTexture(
+                h(id),
+                TextureDesc {
+                    size: Size { width, height },
+                    format,
+                    usage,
+                    samples: SampleCount::One,
+                    layers: 0,
+                },
+            ));
+            commands.push(CreateTextureView(h(id), h(id)));
+        }
+    }
+    let offset = bytes.len() as u32;
+    for camera in cameras {
+        bytes.extend(camera.matrix().iter().flat_map(|n| n.to_le_bytes()));
+    }
+    commands.push(WriteBuffer {
+        buffer: h(1),
+        offset: 0,
+        bytes: ByteRange { offset, length },
+    });
+    if eye == 0 && !vertices.is_empty() {
+        commands.push(WriteBuffer {
+            buffer: h(0),
+            offset: 0,
+            bytes: ByteRange {
+                offset: bytes.len() as u32,
+                length: vertices.len() as u32,
+            },
         });
-        Frame { commands, bytes }
-    })
+        bytes.extend_from_slice(vertices);
+    }
+    commands.push(BeginRenderPass(PassDesc {
+        pass: eye,
+        reads: vec![],
+        colors: vec![ColorAttachment {
+            view: h(color),
+            resolve: None,
+            load: ColorLoad::Clear([0.012, 0.024, 0.054, 1.].map(Scalar::new)),
+            store: Store::Store,
+        }],
+        depth: Some(DepthAttachment {
+            view: h(depth),
+            load: DepthLoad::Clear(Scalar::new(0.)),
+            store: Store::Discard,
+        }),
+    }));
+    if !vertices.is_empty() {
+        commands.extend([
+            SetPipeline(h(0)),
+            SetBindGroup(0, h(0)),
+            SetVertexBuffer(0, h(0), 0, vertices.len() as u64),
+            Draw(
+                Span {
+                    start: 0,
+                    end: vertices.len() as u32 / 24,
+                },
+                Span { start: 0, end: 1 },
+            ),
+        ]);
+    }
+    commands.push(EndRenderPass);
+    if readback {
+        commands.push(ReadTexture {
+            texture: h(color),
+            into: u64::from(eye),
+        });
+    }
+    commands.push(Present {
+        target: PresentTarget::SharedTexture(h(color)),
+    });
+    Frame { commands, bytes }
 }

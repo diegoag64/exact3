@@ -1125,6 +1125,7 @@ grow = [
     [124, "LLP 1187.003 D3: standalone tracking example, launch verification and host tests."],
     [70, "LLP 1187.003 D3: optional runtime refresh requests and reported display cadence."],
     [191, "LLP 1187.003 D3: match asynchronous eye timings and report 90 Hz coverage in the standalone example."],
+    [70, "LLP 1187.003 D4: bake the two-camera tracking shader and compare both views offscreen."],
 ]
 
 [[piece]]

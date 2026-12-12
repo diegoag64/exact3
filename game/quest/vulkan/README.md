@@ -83,6 +83,15 @@ Omit `examplePackage` for a regular game library. Omitting `vulkanManifest`
 keeps the GLES entry point and packaging. This Vulkan example uses two
 single-sample eye targets and the runtime's default refresh rate.
 
+### Check Vulkan multiview offscreen
+
+On Windows, run `bun game/quest/vulkan/tracking.mjs --offscreen --multiview`.
+This bakes each shader separately, renders the same poses on the same local
+Vulkan driver and checks all four PNGs against the two-pass baseline. Set
+`EXACT_VK_VALIDATE=1` to require the Khronos validation layer for multiview.
+The stereo shader reads two matrices using the Vulkan view index. Both
+views share the vertex buffer, scene pass and draw call.
+
 ## Windows session probe
 
 From the engine root on Windows x64, connect a headset to the active runtime

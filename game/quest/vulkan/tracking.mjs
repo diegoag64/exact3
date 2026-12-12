@@ -10,6 +10,9 @@ import { verifyTracking } from "./verify-tracking.mjs";
 const mode = process.argv[2] ?? "--tracking";
 const android = mode === "--quest";
 const profile = process.argv.includes("--profile");
+const multiview = process.argv.includes("--multiview");
+if (multiview && mode !== "--offscreen") throw Error("Use --offscreen for multiview.");
+const views = multiview ? ["--multiview"] : [];
 if (profile && !android) throw Error("Use --quest --profile for the 90 Hz device check.");
 if (!android && (process.platform !== "win32" || !["--offscreen", "--tracking"].includes(mode)))
   throw Error("Use --quest [--run] for Android or --tracking / --offscreen on Windows.");
@@ -29,8 +32,19 @@ function run(cmd, env = {}) {
   if (result.exitCode !== 0) process.exit(result.exitCode ?? 1);
 }
 
-run(["cargo", "run", ...cargo, "vk_bake", "--", bundle]);
+function desktop(options) {
+  run(["cargo", "run", ...cargo, "vk_bake", "--", bundle, ...options]);
+  run(["cargo", "build", ...cargo, "vk_session"], {
+    EXACT_VULKAN_MANIFEST_SHA256: createHash("sha256").update(readFileSync(bundle)).digest("hex"),
+  });
+}
+
+if (mode === "--offscreen" && multiview) {
+  desktop([]);
+  run([executable, mode]);
+}
 if (android) {
+  run(["cargo", "run", ...cargo, "vk_bake", "--", bundle, ...views]);
   process.chdir(game);
   process.env.EXACT_VK_PROFILE = profile ? "1" : "0";
   const id = profile ? "dev.exact.vulkan.profile" : "dev.exact.vulkan.tracking";
@@ -45,9 +59,14 @@ if (android) {
   });
   if (launch) await verifyTracking(id, profile);
 } else {
-  run(["cargo", "build", ...cargo, "vk_session"], {
-    EXACT_VULKAN_MANIFEST_SHA256: createHash("sha256").update(readFileSync(bundle)).digest("hex"),
-  });
+  desktop(views);
   if (mode === "--tracking") await stagePcVr(executable);
-  run([executable, mode]);
+  run([executable, mode, ...views]);
+  if (mode === "--offscreen" && multiview) {
+    for (const name of ["tracking-0", "tracking-1", "moved-0", "moved-1"]) {
+      const image = prefix => readFileSync(join(examples, prefix + name + ".png"));
+      if (!image("").equals(image("multiview-"))) throw Error("Multiview mismatch for " + name);
+    }
+    console.log("Both poses match both two-pass reference eyes byte for byte.");
+  }
 }
