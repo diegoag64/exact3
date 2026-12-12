@@ -69,6 +69,7 @@ pub unsafe fn run<G: Game>(
     extensions.khr_opengl_es_enable = true;
     extensions.khr_android_create_instance = true;
     let available = entry.enumerate_extensions()?;
+    extensions.fb_composition_layer_settings = available.fb_composition_layer_settings;
     extensions.meta_touch_controller_plus = available.meta_touch_controller_plus;
     extensions.ext_performance_settings = available.ext_performance_settings;
     extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;

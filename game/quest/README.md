@@ -162,6 +162,29 @@ Where supported, the session requests sustained high CPU performance and
 submission rate. The reported update and submission peaks measure wall
 time on the host thread. Use the compositor counters to check stale frames.
 
+### Page panels
+
+Use `Game::page_layers` to return a slice of `pages::PageLayer`. Each layer
+pairs a tracked-space `Panel` with a pixel rectangle from a top-down sRGB
+texture. The application supplies the pixels. The host does not interpret
+Contract or intercept input. Route presses using the same panel poses and
+`Pointers::route`. Leave noninteractive labels out of the target list.
+
+For sharp text, keep logical hit coordinates and rasterize at twice that
+density. A menu and an order board can show different regions of one page.
+Increment the revision after changing the texture. The host copies each
+changed rectangle into a single-sample OpenXR quad on the GPU. Moving a
+layer or its pointer reuses the image. On Quest, distant quads can request
+extra filtering through `XR_FB_composition_layer_settings`.
+
+Keep scene copies for captures, unsupported formats and layer limits.
+When `compose_pages(true)` runs, remove the scene copies of overlays.
+For each `under` layer keep the corresponding rectangular mesh and set
+`Draw::window` to true. It writes transparent black with depth testing so
+objects in front still cover the panel. Rebuild that draw list on every
+update. On a rejected layer the host switches to scene rendering for the
+rest of the session. Check `exact-xr` for quad sizes and fallback reasons.
+
 ## Quest development APK
 
 Install Bun, the Rust `aarch64-linux-android` target, Android SDK platform

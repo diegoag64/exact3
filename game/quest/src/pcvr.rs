@@ -35,6 +35,7 @@ fn device() -> Result<(xr::Instance, xr::SystemId, Option<&'static str>)> {
     let mut extensions = xr::ExtensionSet::default();
     extensions.khr_opengl_enable = true;
     extensions.ext_local_floor = available.ext_local_floor;
+    extensions.fb_composition_layer_settings = available.fb_composition_layer_settings;
     extensions.meta_touch_controller_plus = available.meta_touch_controller_plus;
     let instance = entry
         .create_instance(&host::application(), &extensions, &[], &())

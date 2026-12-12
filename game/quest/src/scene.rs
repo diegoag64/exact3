@@ -114,6 +114,8 @@ pub struct Draw {
     pub metallic: f32,
     /// Opaque surfaces can use early depth rejection on tile GPUs.
     pub opaque: bool,
+    /// Write transparent black to the projection where this mesh passes depth.
+    pub window: bool,
     pub double_sided: bool,
     /// Negative for unlit geometry. Positive values set the grid spacing in metres.
     pub grid: f32,
@@ -131,6 +133,7 @@ impl Draw {
             roughness: 0.8,
             metallic: 0.,
             opaque: false,
+            window: false,
             double_sided: true,
         }
     }
@@ -454,7 +457,12 @@ impl Renderer {
                 } else {
                     gl.enable(gl::BLEND);
                 }
-                gl.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+                gl.blend_func_separate(
+                    gl::SRC_ALPHA,
+                    gl::ONE_MINUS_SRC_ALPHA,
+                    gl::ONE,
+                    gl::ONE_MINUS_SRC_ALPHA,
+                );
                 gl.use_program(Some(pass.program));
                 gl.uniform_3_f32_slice(Some(&pass.eye), origins[..cameras.len()].as_flattened());
                 gl.uniform_3_f32_slice(Some(&pass.sunlight), &sun.to_array());
@@ -468,7 +476,7 @@ impl Renderer {
                     matrices[..cameras.len()].as_flattened(),
                 );
                 for item in list {
-                    if (item.opaque && item.color[3] >= 1.) != opaque {
+                    if (item.window || (item.opaque && item.color[3] >= 1.)) != opaque {
                         continue;
                     }
                     let geometry = &self.meshes[item.mesh];
@@ -491,9 +499,12 @@ impl Renderer {
                         false,
                         &item.model.to_cols_array(),
                     );
-                    gl.uniform_4_f32_slice(Some(&pass.base), &item.color);
+                    gl.uniform_4_f32_slice(
+                        Some(&pass.base),
+                        if item.window { &[0.; 4] } else { &item.color },
+                    );
                     gl.uniform_4_f32_slice(Some(&pass.crop), &item.crop);
-                    let [r, g, b] = item.emission;
+                    let [r, g, b] = if item.window { [0.; 3] } else { item.emission };
                     gl.uniform_4_f32(Some(&pass.emission), r, g, b, item.grid);
                     gl.draw_elements(gl::TRIANGLES, geometry.count, gl::UNSIGNED_INT, 0);
                 }

@@ -5,9 +5,9 @@ pub use glow;
 use glow::HasContext;
 pub use openxr as xr;
 #[cfg(windows)]
-use xr::OpenGL as Api;
+pub(crate) use xr::OpenGL as Api;
 #[cfg(target_os = "android")]
-use xr::OpenGlEs as Api;
+pub(crate) use xr::OpenGlEs as Api;
 use xr::SessionState as State;
 
 pub(crate) fn application() -> xr::ApplicationInfo<'static> {
@@ -35,6 +35,13 @@ pub trait Game: Sized {
         input: XrInput,
         vibrate: &mut dyn FnMut(&str),
     ) -> Result<()>;
+    /// Optional compositor quads, in back-to-front order within each group.
+    fn page_layers(&self) -> &[crate::pages::PageLayer] {
+        &[]
+    }
+    /// Called before drawing. Omit the scene copies and cut openings for
+    /// underlays only when active. Leave page_layers unchanged until next update.
+    fn compose_pages(&mut self, _active: bool) {}
     /// Opt in only when the current shader can select a camera per view.
     fn multiview(&self) -> bool {
         false
@@ -285,6 +292,7 @@ pub(crate) fn render<G: Game>(
     if config.len() != 2 {
         return Err("stereo needs two eyes".into());
     }
+    let mut pages = crate::pages::Pages::new(instance, system)?;
     let mut game = G::new(gl)?;
     let mut targets = Vec::new();
     #[cfg(target_os = "android")]
@@ -387,6 +395,13 @@ pub(crate) fn render<G: Game>(
         game.update(gl, time.as_nanos(), input, &mut |request| {
             controls.vibrate(&session, request)
         })?;
+        let active = pages
+            .prepare(gl, &session, game.page_layers(), eyes[0].pose.position)
+            .unwrap_or_else(|e| {
+                pages.disable(&e);
+                false
+            });
+        game.compose_pages(active);
         peak_update = peak_update.max(start.elapsed().as_micros());
         let eyes: &[xr::View; 2] = eyes.as_slice().try_into()?;
         for (i, target) in targets.iter_mut().enumerate() {
@@ -408,13 +423,42 @@ pub(crate) fn render<G: Game>(
                     )
             })
             .collect();
-        stream.end(
-            time,
-            blend,
-            &[&xr::CompositionLayerProjection::new()
-                .space(&space)
-                .views(&views)],
-        )?;
+        let shown = if active { game.page_layers() } else { &[] };
+        let windows = shown.iter().any(|p| p.under);
+        let projection = xr::CompositionLayerProjection::new()
+            .space(&space)
+            .views(&views)
+            .layer_flags(if windows {
+                xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA
+            } else {
+                xr::CompositionLayerFlags::EMPTY
+            });
+        let quads = pages.quads(&space, shown);
+        let mut layers: Vec<&xr::CompositionLayerBase<'_, Api>> =
+            Vec::with_capacity(quads.len() + 1);
+        for (p, quad) in shown.iter().zip(&quads) {
+            if p.under {
+                layers.push(quad);
+            }
+        }
+        layers.push(&projection);
+        for (p, quad) in shown.iter().zip(&quads) {
+            if !p.under {
+                layers.push(quad);
+            }
+        }
+        match stream.end(time, blend, &layers) {
+            Err(
+                e @ (xr::sys::Result::ERROR_LAYER_INVALID
+                | xr::sys::Result::ERROR_LAYER_LIMIT_EXCEEDED
+                | xr::sys::Result::ERROR_POSE_INVALID
+                | xr::sys::Result::ERROR_VALIDATION_FAILURE),
+            ) if active => {
+                pages.disable(&e);
+                continue;
+            }
+            result => result?,
+        }
         peak_submit = peak_submit.max(start.elapsed().as_micros());
         count += 1;
         let elapsed = window.elapsed().as_secs_f32();
