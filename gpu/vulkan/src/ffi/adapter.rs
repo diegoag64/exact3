@@ -19,6 +19,7 @@ pub(super) struct Adapter {
     pub driver_id: Option<vk::DriverId>,
     pub profile: Profile,
     pub view_mask: u32,
+    pub max_multiview_instance_index: u32,
     pub density_texel: Option<vk::Extent2D>,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
@@ -194,6 +195,7 @@ impl Adapter {
             Ok(Self {
                 physical,
                 view_mask: 0,
+                max_multiview_instance_index: 0,
                 density_texel: None,
                 family,
                 properties,
@@ -232,6 +234,7 @@ impl Adapter {
             return Err("Vulkan stereo requires two multiview views".into());
         }
         self.view_mask = 0b11;
+        self.max_multiview_instance_index = limits.max_multiview_instance_index;
         Ok(())
     }
 
