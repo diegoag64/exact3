@@ -25,8 +25,7 @@ struct Desktop<G> {
     owner: wgl::Context,
     target: gl::Framebuffer,
     visible: bool,
-    epoch: u64,
-    focused: bool,
+    focus: Focus,
     frames: u64,
     haptics: u64,
     capture: Option<crate::capture::Capture>,
@@ -34,17 +33,13 @@ struct Desktop<G> {
 
 impl<G: Game> Desktop<G> {
     fn update(&mut self, time: i64, input: XrInput, focused: bool, epoch: u64) -> Result<()> {
-        if self.epoch != epoch || self.focused != focused {
-            // A focus cycle can happen entirely between two submitted frames.
-            if self.focused == focused {
-                self.game.focused(!focused);
+        self.focus
+            .sync(focused, epoch, |active| self.game.focused(active))?;
+        self.game.update(&self.gl, time, input, &mut |request| {
+            if crate::pulse::Pulse::parse(request).is_some() {
+                self.haptics += 1;
             }
-            self.game.focused(focused);
-            self.epoch = epoch;
-            self.focused = focused;
-        }
-        self.game
-            .update(&self.gl, time, input, &mut |_| self.haptics += 1)?;
+        })?;
         self.game.compose_pages(false);
         self.frames += 1;
         if let Some(writer) = &mut self.capture {
@@ -207,7 +202,8 @@ pub fn run<G: Game>(args: &[String]) -> Result<()> {
     }
     let visible = script.is_none() && replay.is_none();
     let (owner, gl) = wgl::Context::create(xr::Version::new(4, 3, 0), visible)?;
-    let game = G::new(&gl)?;
+    let mut game = G::new(&gl)?;
+    game.focused(false);
     let capture = record
         .map(|file| crate::capture::Capture::start(File::create_new(file)?, game.replay_id()))
         .transpose()?;
@@ -236,8 +232,7 @@ pub fn run<G: Game>(args: &[String]) -> Result<()> {
         owner,
         target,
         visible,
-        epoch: 0,
-        focused: true,
+        focus: Focus::default(),
         frames: 0,
         haptics: 0,
         capture,
@@ -306,7 +301,10 @@ pub fn run<G: Game>(args: &[String]) -> Result<()> {
             }
             // Don't advance held buttons or locomotion while another app has focus.
             // SAFETY: compare the handle only on its owner thread.
-            if unsafe { GetForegroundWindow() } != app.owner.window {
+            rig.set_focus(unsafe { GetForegroundWindow() } == app.owner.window);
+            app.focus
+                .sync(rig.focused, rig.epoch, |active| app.game.focused(active))?;
+            if !rig.focused {
                 std::thread::sleep(Duration::from_millis(30));
                 last = Instant::now();
                 continue;
@@ -318,7 +316,7 @@ pub fn run<G: Game>(args: &[String]) -> Result<()> {
                     delta.as_nanos() as i64 / if rig.slow { 4 } else { 1 }
                 };
                 app.game.simulator_guides(rig.guides);
-                app.update(time, rig.input, true, 0)?;
+                app.update(time, rig.input, rig.focused, rig.epoch)?;
             }
             app.draw(rig.input, rig.snapshot.then_some("simulator.png"))?;
             if title.elapsed().as_millis() > 200 {
@@ -340,6 +338,9 @@ pub fn run<G: Game>(args: &[String]) -> Result<()> {
         return Err("no XR frames".into());
     }
     app.draw(rig.input, save)?;
+    if app.focus.active {
+        app.game.focused(false);
+    }
     println!(
         "{} frames, scene {}, tick {}, {} haptic requests",
         app.frames,
@@ -348,4 +349,55 @@ pub fn run<G: Game>(args: &[String]) -> Result<()> {
         app.haptics
     );
     Ok(())
+}
+
+#[derive(Default)]
+struct Focus {
+    epoch: Option<u64>,
+    active: bool,
+}
+
+impl Focus {
+    fn sync(&mut self, active: bool, epoch: u64, mut notify: impl FnMut(bool)) -> Result<()> {
+        let previous = self.epoch.unwrap_or(0);
+        let mut changes = epoch
+            .checked_sub(previous)
+            .ok_or("XR focus epoch went backwards")?;
+        // Early simulator recordings started focused at epoch zero.
+        if self.epoch.is_none() && (epoch % 2 == 1) != active {
+            changes = epoch.saturating_add(1);
+        }
+        // Bound callback work even for a corrupt recording.
+        if changes > 1024 || (changes % 2 == 1) != (self.active != active) {
+            return Err("invalid XR focus transitions".into());
+        }
+        for _ in 0..changes {
+            self.active = !self.active;
+            notify(self.active);
+        }
+        self.epoch = Some(epoch);
+        Ok(())
+    }
+}
+
+#[test]
+fn replay_focus_edges_including_cycles_between_frames() {
+    for first in [0, 1] {
+        let mut focus = Focus::default();
+        let mut seen = vec![];
+        for (active, epoch) in [
+            (true, first),
+            (true, first),
+            (true, first + 4),
+            (false, first + 5),
+        ] {
+            focus.sync(active, epoch, |value| seen.push(value)).unwrap();
+        }
+        assert_eq!(seen, [true, false, true, false, true, false]);
+        for bad in [first, first + 6, u64::MAX] {
+            assert!(focus
+                .sync(false, bad, |_| panic!("invalid transition delivered"))
+                .is_err());
+        }
+    }
 }

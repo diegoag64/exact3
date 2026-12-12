@@ -24,8 +24,12 @@ A game that doesn't register XR keeps its existing save schema.
    metres with +Y up and forward along −Z. The host prefers LOCAL_FLOOR, then STAGE.
    When only LOCAL is available, the host estimates a floor 1.6 m below
    the origin. Only changes to the chosen space trigger a recenter.
-   Check the tracking flags before using a pose. A recenter increments
-   `recenters`.
+   On an active controller, a pose gap shorter than 100 ms preserves only
+   actions still held. The stick stops immediately. An inactive controller
+   or an expired gap releases all actions and invalidates tracking.
+   Check the tracking flags before using a pose. The host increments
+   `recenters` on the first tracking sample at or after the effective
+   change time reported by OpenXR.
 
 ## Windows desktop simulator
 
@@ -195,6 +199,11 @@ panels with `Pointers::route` before queuing the sample. Compute the step
 count with `Clock::steps(time, hz)`, then call `sim.advance` once. Deliver
 live effects once per update. The vibration callback accepts a pulse such
 as `{"xr":{"hand":"right","amplitude":0.4,"seconds":0.02,"frequency":0}}`.
+Use one flat `xr` object with a literal `left` or `right` hand, amplitude and
+seconds. Frequency is optional. Unknown, malformed or duplicate fields
+reject the entire request on the simulator and headset.
+Both hosts call `focused(false)` at initialization, then report each change.
+Replay restores focus cycles between samples, including desktop window switches.
 For audio, pass an `AudioPull` to `audio`, forward focus changes to
 `set_foreground` and call `poll` on each update.
 
@@ -310,8 +319,11 @@ When `compose_pages(true)` runs, remove the scene copies of overlays.
 For each `under` layer keep the corresponding rectangular mesh and set
 `Draw::window` to true. It writes transparent black with depth testing so
 objects in front still cover the panel. Rebuild that draw list on every
-update. After a rejected submission the next frame uses scene panels. Three
-consecutive rejected attempts disable quads for that session. Check `exact-xr` for quad sizes and fallback reasons.
+update. After a rejected quad submission, the next submitted projection
+uses scene panels. Skipped frames leave this fallback pending. Three rejected
+quad submissions disable quads for that session. Only a successful submission
+with visible quads resets the count. Check `exact-xr` for quad sizes and
+fallback reasons.
 
 ## Quest development APK
 

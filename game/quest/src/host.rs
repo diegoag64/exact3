@@ -22,6 +22,8 @@ pub(crate) fn application() -> xr::ApplicationInfo<'static> {
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub trait Game: Sized {
     fn new(gl: &glow::Context) -> Result<Self>;
+    /// Both hosts begin unfocused, then deliver only changes, including
+    /// focus cycles that occur entirely between two game updates.
     fn focused(&mut self, _active: bool) {}
     /// Include initial state (seed or level) in this stable replay compatibility key.
     fn replay_id(&self) -> &'static str {
@@ -273,17 +275,7 @@ pub(crate) fn render<G: Game>(
     let mut controls = controls::Controls::new(instance, &session, touch_plus)?;
     let spaces = session.enumerate_reference_spaces()?;
     let mut choice = None;
-    for ty in [
-        xr::ReferenceSpaceType::LOCAL_FLOOR_EXT,
-        xr::ReferenceSpaceType::STAGE,
-        xr::ReferenceSpaceType::LOCAL,
-    ] {
-        if !spaces.contains(&ty)
-            || (ty == xr::ReferenceSpaceType::LOCAL_FLOOR_EXT
-                && instance.exts().ext_local_floor.is_none())
-        {
-            continue;
-        }
+    for ty in reference_spaces(&spaces) {
         let mut pose = xr::Posef::IDENTITY;
         if ty == xr::ReferenceSpaceType::LOCAL {
             pose.position.y = -1.6;
@@ -307,6 +299,7 @@ pub(crate) fn render<G: Game>(
     }
     let mut pages = crate::pages::Pages::new(gl, instance, system, format == glow::SRGB8_ALPHA8)?;
     let mut game = G::new(gl)?;
+    game.focused(false);
     let mut targets = Vec::new();
     #[cfg(windows)]
     let recommended = config.clone();
@@ -380,8 +373,8 @@ pub(crate) fn render<G: Game>(
         .map(|file| crate::capture::Capture::start(file, game.replay_id()))
         .transpose()?;
     let mut exiting = false;
-    let mut scene_only = false;
     let result = (|| -> Result<()> {
+        let mut recenters = Vec::new();
         'session: loop {
             while let Some(event) = instance.poll_event(&mut buffer)? {
                 match event {
@@ -390,10 +383,10 @@ pub(crate) fn render<G: Game>(
                         let active = e.state() == State::FOCUSED;
                         if perf.focused != active {
                             epoch += 1;
+                            perf.focused = active;
+                            game.focused(active);
                         }
-                        perf.focused = active;
                         log(false, &format!("session {:?}", e.state()));
-                        game.focused(perf.focused);
                         if e.state() == State::FOCUSED
                             && instance.exts().fb_display_refresh_rate.is_some()
                         {
@@ -452,7 +445,7 @@ pub(crate) fn render<G: Game>(
                     xr::Event::ReferenceSpaceChangePending(e)
                         if e.reference_space_type() == reference =>
                     {
-                        controls.recentered()
+                        recenters.push(e.change_time())
                     }
                     xr::Event::InteractionProfileChanged(_) => {
                         controls.profile_changed(instance, &session)
@@ -485,6 +478,7 @@ pub(crate) fn render<G: Game>(
             let mut wait_image = 0;
             // Errors before submission must still close the begun frame.
             let rendered = (|| -> Result<_> {
+                apply_recenters(&mut recenters, time, || controls.recentered());
                 let input = controls.frame(&session, &space, time);
                 if !input.head_tracked {
                     return Ok(None);
@@ -496,21 +490,20 @@ pub(crate) fn render<G: Game>(
                     writer.frame(&game, time.as_nanos(), input, perf.focused, epoch);
                 }
                 let update = start.elapsed().as_micros() as u64;
-                let active = !std::mem::take(&mut scene_only)
-                    && pages
-                        .prepare(
-                            &session,
-                            game.page_layers(),
-                            xr::Vector3f {
-                                x: input.head.position.x,
-                                y: input.head.position.y,
-                                z: input.head.position.z,
-                            },
-                        )
-                        .unwrap_or_else(|e| {
-                            pages.disable(&e);
-                            false
-                        });
+                let active = pages
+                    .prepare(
+                        &session,
+                        game.page_layers(),
+                        xr::Vector3f {
+                            x: input.head.position.x,
+                            y: input.head.position.y,
+                            z: input.head.position.z,
+                        },
+                    )
+                    .unwrap_or_else(|e| {
+                        pages.disable(&e);
+                        false
+                    });
                 game.compose_pages(active);
                 let (flags, eyes) = session.locate_views(stereo, time, &space)?;
                 if !flags.contains(
@@ -581,19 +574,16 @@ pub(crate) fn render<G: Game>(
                     | xr::sys::Result::ERROR_LAYER_LIMIT_EXCEEDED
                     | xr::sys::Result::ERROR_POSE_INVALID
                     | xr::sys::Result::ERROR_VALIDATION_FAILURE),
-                ) if active => {
+                ) if !quads.is_empty() => {
                     // An end consumes its begin. Submit scene panels on the next
                     // frame, then retry quads unless repeatedly refused.
                     pages.rejected(&e);
-                    scene_only = true;
                     continue;
                 }
                 result => result?,
             }
             let quad_count = quads.len();
-            if active {
-                pages.accepted();
-            }
+            pages.submitted(quad_count);
             let scene = game.performance_scene();
             if scene != perf.scene {
                 perf.flush(wait_start);
@@ -626,7 +616,9 @@ pub(crate) fn render<G: Game>(
         Ok(())
     })();
     perf.flush(std::time::Instant::now());
-    game.focused(false);
+    if perf.focused {
+        game.focused(false);
+    }
     result
 }
 
@@ -688,4 +680,53 @@ impl FrameStats {
         log(false, &line);
         stats.clear();
     }
+}
+
+// The session enumerates usable spaces. LOCAL_FLOOR is also core in OpenXR 1.1.
+fn reference_spaces(
+    spaces: &[xr::ReferenceSpaceType],
+) -> impl Iterator<Item = xr::ReferenceSpaceType> + '_ {
+    [
+        xr::ReferenceSpaceType::LOCAL_FLOOR_EXT,
+        xr::ReferenceSpaceType::STAGE,
+        xr::ReferenceSpaceType::LOCAL,
+    ]
+    .into_iter()
+    .filter(|ty| spaces.contains(ty))
+}
+
+// Events can arrive several predictions early. Invalidate held poses at the
+// same time that locating the head and hands starts returning the new space.
+fn apply_recenters(pending: &mut Vec<xr::Time>, time: xr::Time, mut recenter: impl FnMut()) {
+    pending.retain(|change| {
+        if change.as_nanos() > time.as_nanos() {
+            return true;
+        }
+        recenter();
+        false
+    });
+}
+
+#[test]
+fn prefer_an_enumerated_floor_even_without_the_extension() {
+    use xr::ReferenceSpaceType as Space;
+    let spaces = [Space::LOCAL, Space::STAGE, Space::LOCAL_FLOOR_EXT];
+    assert_eq!(
+        reference_spaces(&spaces).collect::<Vec<_>>(),
+        [Space::LOCAL_FLOOR_EXT, Space::STAGE, Space::LOCAL]
+    );
+    assert_eq!(reference_spaces(&spaces[..2]).next(), Some(Space::STAGE));
+    assert_eq!(reference_spaces(&[Space::VIEW]).next(), None);
+}
+
+#[test]
+fn recenter_on_the_first_prediction_in_each_new_space() {
+    let at = xr::Time::from_nanos;
+    let mut pending = vec![at(30), at(20), at(25)];
+    let mut count = 0;
+    for (time, expected) in [(19, 0), (20, 1), (24, 1), (31, 3), (32, 3)] {
+        apply_recenters(&mut pending, at(time), || count += 1);
+        assert_eq!(count, expected);
+    }
+    assert!(pending.is_empty());
 }
