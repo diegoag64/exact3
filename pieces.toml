@@ -1016,6 +1016,7 @@ grow = [
     [14, "LLP 1187.003 D8: allow a shared light depth pass before direct stereo rendering."],
     [7, "LLP 1187.003 D6: retire both borrowed attachment owners at the submission serial and test their lifetime."],
     [52, "LLP 1187.003 D12: support single-view sampled depth passes on multiview queues."],
+    [43, "LLP 1187.003 D13: gate arithmetic-only half precision independently of 16-bit buffer access."],
     [168, "LLP 1187.003 D9: copy validated texture crops into borrowed images alongside direct stereo."],
 ]
 

@@ -92,13 +92,20 @@ pub(crate) fn formats(cx: &ffi::Context) -> Formats {
     formats
 }
 
-/// Refuses loading a SPIR-V shader declaring F16/16-bit capabilities when
-/// `Capabilities::SHADER_F16` was not granted on this device (`P13`).
+/// Arithmetic-only support never authorizes 16-bit storage (P13).
 pub(crate) fn check_shader_capabilities(
     artifact: &BakedVulkanShader,
     caps: Capabilities,
 ) -> Result<(), String> {
     if artifact.requires_shader_f16() && !caps.contains(Capabilities::SHADER_F16) {
+        if caps.contains(Capabilities::SHADER_F16_ARITHMETIC)
+            && !artifact
+                .modules
+                .iter()
+                .any(|m| exact_gpu_manifest::vulkan::spirv_uses_16bit_storage(m))
+        {
+            return Ok(());
+        }
         return Err(
             "Vulkan shader declares F16/16-bit SPIR-V capability without granted ShaderF16; fix: request Capabilities::SHADER_F16 or bake without f16"
                 .into(),
@@ -337,6 +344,13 @@ mod capability_preflight_tests {
         let artifact = f16_artifact();
         artifact.verify().expect("valid f16 manifest");
         assert!(check_shader_capabilities(&artifact, Capabilities::SHADER_F16).is_ok());
+        let arithmetic = Capabilities::SHADER_F16_ARITHMETIC;
+        assert!(check_shader_capabilities(&artifact, arithmetic).is_ok());
+        for cap in [4433, 4434] {
+            let mut stored = f16_artifact();
+            stored.modules[0][8] = cap;
+            assert!(check_shader_capabilities(&stored, arithmetic).is_err());
+        }
         let err = check_shader_capabilities(&artifact, Capabilities::BASE_INSTANCE)
             .expect_err("F16 SPIR-V must be refused when ShaderF16 is absent");
         assert!(err.contains("ShaderF16"), "{err}");

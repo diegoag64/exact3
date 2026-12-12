@@ -314,10 +314,13 @@ impl Adapter {
         if self.density_texel.is_some() {
             extensions.push(ext::fragment_density_map::NAME.as_ptr());
         }
-        let enable_f16 = requested.has(Capability::ShaderF16);
+        let storage_f16 = requested.has(Capability::ShaderF16);
+        let enable_f16 = storage_f16 || requested.has(Capability::ShaderF16Arithmetic);
         if enable_f16 && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(khr::shader_float16_int8::NAME.as_ptr());
-            extensions.push(khr::_16bit_storage::NAME.as_ptr());
+            if storage_f16 {
+                extensions.push(khr::_16bit_storage::NAME.as_ptr());
+            }
         }
         let mut maintenance1 = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default()
             .swapchain_maintenance1(true);
@@ -406,7 +409,10 @@ impl Adapter {
             info = info.push_next(&mut robustness);
         }
         if enable_f16 {
-            info = info.push_next(&mut float16_int8).push_next(&mut storage16);
+            info = info.push_next(&mut float16_int8);
+            if storage_f16 {
+                info = info.push_next(&mut storage16);
+            }
         }
         // SAFETY: All requested features, extensions and the queue were reported by this adapter.
         let made = unsafe {
