@@ -1,5 +1,5 @@
-//! Primary stereo projection with one single-layer swapchain per eye.
-use super::{controls, vk, xr, Headset, VulkanDevice};
+//! Primary stereo projection from independent eyes or a shared array swapchain.
+use super::{controls, vk, xr, Headset, StereoMode, VulkanDevice};
 use ash::vk::Handle;
 use exact_game_xr::XrInput;
 use exact_gpu_device::{Device, Frame, Reply, Size, SubmissionId};
@@ -12,17 +12,37 @@ const OPAQUE: xr::EnvironmentBlendMode = xr::EnvironmentBlendMode::OPAQUE;
 /// Both frames share a resource table. Replies refer to earlier submissions.
 pub struct StereoFrame {
     pub time: xr::Time,
+    /// Runtime prediction for this frame. It may span several display refreshes.
+    pub period: xr::Duration,
+    /// Last runtime report, independent of the requested rate and app cadence.
+    pub display_hz: Option<f32>,
     /// Poses share the views' LOCAL space and predicted time. Unfocused
     /// sessions report no active hands, even during a short tracking hold.
     pub input: XrInput,
     pub focused: bool,
     pub views: [xr::View; 2],
     pub sizes: [Size; 2],
+    /// Multiview shares a single submission id across both eyes.
     pub submissions: [SubmissionId; 2],
     pub replies: Vec<Reply>,
 }
 
+pub enum StereoDraw {
+    TwoPass([Frame; 2]),
+    Multiview(Frame),
+}
+
+impl StereoMode {
+    fn locations(self) -> [(usize, u32); 2] {
+        match self {
+            Self::TwoPass => [(0, 0), (1, 0)],
+            Self::Multiview => [(0, 0), (0, 1)],
+        }
+    }
+}
+
 struct Eye {
+    layers: u32,
     chain: xr::Swapchain<xr::Vulkan>,
     images: Vec<vk::Image>,
     size: Size,
@@ -41,6 +61,11 @@ impl Eye {
     fn new(host: &Headset, view: &xr::ViewConfigurationView, format: vk::Format) -> Result<Self> {
         let width = view.recommended_image_rect_width;
         let height = view.recommended_image_rect_height;
+        let layers = if host.mode == StereoMode::Multiview {
+            2
+        } else {
+            1
+        };
         let chain = host.session.create_swapchain(&xr::SwapchainCreateInfo {
             create_flags: xr::SwapchainCreateFlags::EMPTY,
             usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT,
@@ -49,7 +74,7 @@ impl Eye {
             width,
             height,
             face_count: 1,
-            array_size: 1,
+            array_size: layers,
             mip_count: 1,
         })?;
         let images = chain
@@ -58,6 +83,7 @@ impl Eye {
             .map(vk::Image::from_raw)
             .collect();
         Ok(Self {
+            layers,
             chain,
             images,
             size: Size { width, height },
@@ -66,7 +92,13 @@ impl Eye {
     }
 
     #[allow(unsafe_code)]
-    fn draw(&mut self, device: &mut VulkanDevice, id: SubmissionId, frame: &Frame) -> Result<()> {
+    fn draw(
+        &mut self,
+        device: &mut VulkanDevice,
+        id: SubmissionId,
+        frame: &Frame,
+        timing: Option<u32>,
+    ) -> Result<()> {
         let index = self.chain.acquire_image()? as usize;
         self.chain.wait_image(xr::Duration::INFINITE)?;
         let submitted = self
@@ -77,7 +109,14 @@ impl Eye {
                 // SAFETY: The runtime has handed this exact image to our queue.
                 // Its chain stays live through the final GPU drain. Release
                 // synchronizes subsequent runtime use on that same queue.
-                unsafe { device.submit_to_image(id, frame, image, self.format, self.size) }
+                unsafe {
+                    let submit = if self.layers == 2 {
+                        VulkanDevice::submit_to_stereo_image
+                    } else {
+                        VulkanDevice::submit_to_image_with_timing
+                    };
+                    submit(device, id, frame, image, self.format, self.size, timing)
+                }
             });
         let released = self.chain.release_image();
         submitted?;
@@ -85,7 +124,11 @@ impl Eye {
         Ok(())
     }
 
-    fn projection(&self, view: xr::View) -> xr::CompositionLayerProjectionView<'_, xr::Vulkan> {
+    fn projection(
+        &self,
+        view: xr::View,
+        layer: u32,
+    ) -> xr::CompositionLayerProjectionView<'_, xr::Vulkan> {
         let rect = xr::Rect2Di {
             offset: xr::Offset2Di { x: 0, y: 0 },
             extent: xr::Extent2Di {
@@ -99,14 +142,14 @@ impl Eye {
             .sub_image(
                 xr::SwapchainSubImage::new()
                     .swapchain(&self.chain)
-                    .image_array_index(0)
+                    .image_array_index(layer)
                     .image_rect(rect),
             )
     }
 }
 
 struct Active {
-    eyes: [Eye; 2],
+    eyes: Vec<Eye>,
     space: xr::Space,
     host: Headset,
 }
@@ -139,6 +182,18 @@ impl Headset {
         self,
         mut render: impl FnMut(StereoFrame) -> Result<Option<[Frame; 2]>>,
     ) -> Result<()> {
+        if self.mode != StereoMode::TwoPass {
+            return Err("use run_views for a multiview session".into());
+        }
+        self.run_views(|pair| Ok(render(pair)?.map(StereoDraw::TwoPass)))
+    }
+
+    /// Return exactly one layered frame for multiview or two ordinary frames
+    /// for a two-pass headset. A mismatched callback never acquires an image.
+    pub fn run_views(
+        self,
+        mut render: impl FnMut(StereoFrame) -> Result<Option<StereoDraw>>,
+    ) -> Result<()> {
         let instance = self.session.instance();
         if !instance
             .enumerate_environment_blend_modes(self.system, STEREO)?
@@ -151,10 +206,14 @@ impl Headset {
             return Err("expected two OpenXR views".into());
         };
         let format = color(&self.formats()?)?;
-        let eyes = [
-            Eye::new(&self, left, format)?,
-            Eye::new(&self, right, format)?,
-        ];
+        let mut eyes = vec![Eye::new(&self, left, format)?];
+        if self.mode == StereoMode::TwoPass {
+            eyes.push(Eye::new(&self, right, format)?);
+        } else if left.recommended_image_rect_width != right.recommended_image_rect_width
+            || left.recommended_image_rect_height != right.recommended_image_rect_height
+        {
+            return Err("multiview requires equal recommended eye sizes".into());
+        }
         let space = self
             .session
             .create_reference_space(xr::ReferenceSpaceType::LOCAL, xr::Posef::IDENTITY)?;
@@ -195,13 +254,19 @@ fn visible_input(mut input: XrInput, focused: bool) -> XrInput {
 impl Active {
     fn run(
         &mut self,
-        render: &mut impl FnMut(StereoFrame) -> Result<Option<[Frame; 2]>>,
+        render: &mut impl FnMut(StereoFrame) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
+        let mode = self.host.mode;
+        let locations = mode.locations();
         let Headset {
             session,
             waiter,
             stream,
             device,
+            preferred_hz,
+            presentation_pass,
+            #[cfg(target_os = "android")]
+            activity,
             ..
         } = &mut self.host;
         let instance = session.instance();
@@ -215,6 +280,7 @@ impl Active {
         let mut focused = false;
         let mut events = xr::EventDataBuffer::new();
         let mut running = false;
+        let mut display_hz = None;
         let mut exiting = false;
         let mut serial = 0;
         loop {
@@ -229,6 +295,9 @@ impl Active {
                     xr::Event::InteractionProfileChanged(e) if e.session() == session.as_raw() => {
                         actions.profile_changed(instance, session)
                     }
+                    xr::Event::DisplayRefreshRateChangedFB(e) => {
+                        display_hz = super::refresh::valid(e.to_display_refresh_rate());
+                    }
                     xr::Event::InstanceLossPending(_) => {
                         return Err("OpenXR instance loss pending".into())
                     }
@@ -237,7 +306,12 @@ impl Active {
                         match e.state() {
                             xr::SessionState::READY => {
                                 session.begin(STEREO)?;
+                                super::refresh::request(session, *preferred_hz);
+                                display_hz = super::refresh::current(session);
                                 running = true;
+                            }
+                            xr::SessionState::FOCUSED => {
+                                display_hz = super::refresh::current(session);
                             }
                             xr::SessionState::STOPPING => {
                                 session.end()?;
@@ -255,6 +329,16 @@ impl Active {
                     }
                     _ => {}
                 }
+            }
+            // A destroyed Activity can no longer supply renderable views.
+            // Observe it here even before READY or during a system menu.
+            #[cfg(target_os = "android")]
+            if !exiting && activity.as_ref().is_some_and(|a| a.stopped()) {
+                if !running {
+                    return Ok(());
+                }
+                session.request_exit()?;
+                exiting = true;
             }
             if !running {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -282,13 +366,16 @@ impl Active {
                     return Ok(None);
                 }
                 let views = [*left, *right];
-                let submissions = [SubmissionId(serial + 1), SubmissionId(serial + 2)];
+                let submissions =
+                    locations.map(|(index, _)| SubmissionId(serial + 1 + index as u64));
                 let input = StereoFrame {
                     input,
                     focused,
                     time,
+                    period: state.predicted_display_period,
+                    display_hz,
                     views,
-                    sizes: self.eyes.each_ref().map(|eye| eye.size),
+                    sizes: locations.map(|(index, _)| self.eyes[index].size),
                     submissions,
                     replies: device.poll(),
                 };
@@ -297,22 +384,33 @@ impl Active {
                     exiting = true;
                     return Ok(None);
                 };
-                for ((eye, id), frame) in self.eyes.iter_mut().zip(submissions).zip(&frames) {
-                    eye.draw(device, id, frame)?;
+                let frames: &[Frame] = match (&frames, mode) {
+                    (StereoDraw::TwoPass(pair), StereoMode::TwoPass) => pair,
+                    (StereoDraw::Multiview(frame), StereoMode::Multiview) => {
+                        std::slice::from_ref(frame)
+                    }
+                    _ => return Err("draw does not match the session stereo mode".into()),
+                };
+                for ((eye, id), frame) in self.eyes.iter_mut().zip(submissions).zip(frames) {
+                    eye.draw(device, id, frame, *presentation_pass)?;
                 }
-                serial += 2;
+                serial += frames.len() as u64;
                 Ok(Some(views))
             })();
             finish_frame(rendered, |views| {
                 if let Some(views) = views {
-                    let projection = [
-                        self.eyes[0].projection(views[0]),
-                        self.eyes[1].projection(views[1]),
-                    ];
+                    let projection = std::array::from_fn::<_, 2, _>(|i| {
+                        let (index, layer) = locations[i];
+                        self.eyes[index].projection(views[i], layer)
+                    });
                     let layer = xr::CompositionLayerProjection::new()
                         .space(&self.space)
                         .views(&projection);
                     stream.end(time, OPAQUE, &[&layer])?;
+                    if serial == self.eyes.len() as u64 {
+                        super::log(false, &format!("Vulkan stereo mode {mode:?}"));
+                        super::log(false, "Vulkan stereo projection submitted");
+                    }
                 } else {
                     stream.end(time, OPAQUE, &[])?;
                 }

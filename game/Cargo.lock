@@ -1436,9 +1436,13 @@ dependencies = [
  "exact-game-core",
  "exact-game-render-core",
  "exact-game-xr",
+ "exact-gpu-bake",
  "exact-gpu-device",
+ "exact-gpu-manifest",
  "exact-gpu-vulkan",
+ "jni-sys 0.3.1",
  "openxr",
+ "png",
 ]
 
 [[package]]
