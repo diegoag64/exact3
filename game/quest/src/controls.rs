@@ -27,10 +27,19 @@ pub(crate) struct Controls {
     haptic: xr::Action<xr::Haptic>,
     /// What the tracked devices last read (poses hold while untracked).
     tracked: XrInput,
+    last_valid: [Option<i64>; 2],
     /// Which hands had a controller at the last frame, for the log.
     active: [bool; 2],
 }
 
+pub(super) fn valid_pose(p: xr::Posef) -> bool {
+    let q = p.orientation;
+    let length = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+    (length - 1.).abs() < 0.01
+        && p.position.x.is_finite()
+        && p.position.y.is_finite()
+        && p.position.z.is_finite()
+}
 fn pose(p: xr::Posef) -> XrPose {
     XrPose {
         position: Vec3::new(p.position.x, p.position.y, p.position.z),
@@ -39,7 +48,8 @@ fn pose(p: xr::Posef) -> XrPose {
             p.orientation.y,
             p.orientation.z,
             p.orientation.w,
-        ),
+        )
+        .normalize(),
     }
 }
 
@@ -271,6 +281,7 @@ impl Controls {
             menu,
             haptic,
             tracked: XrInput::default(),
+            last_valid: [None; 2],
             active: [false; 2],
         })
     }
@@ -319,6 +330,7 @@ impl Controls {
     /// counted, so the game hears that every pose from here is in the new
     /// space ([`XrInput::recenters`]).
     pub(crate) fn recentered(&mut self) {
+        self.last_valid = [None; 2];
         self.tracked.recenters = self.tracked.recenters.wrapping_add(1);
     }
 
@@ -338,7 +350,7 @@ impl Controls {
             xr::SpaceLocationFlags::POSITION_VALID | xr::SpaceLocationFlags::ORIENTATION_VALID;
         let mut input = self.tracked;
         match self.head.locate(base, time) {
-            Ok(at) if at.location_flags.contains(valid) => {
+            Ok(at) if at.location_flags.contains(valid) && valid_pose(at.pose) => {
                 input.head_tracked = true;
                 input.head = pose(at.pose);
             }
@@ -398,7 +410,7 @@ impl Controls {
                 space
                     .locate(base, time)
                     .ok()
-                    .filter(|at| at.location_flags.contains(valid))
+                    .filter(|at| at.location_flags.contains(valid) && valid_pose(at.pose))
                     .map(|at| pose(at.pose))
             };
             match (
@@ -406,9 +418,25 @@ impl Controls {
                 poses.then(|| located(&self.grip[i])).flatten(),
             ) {
                 (Some(aim), Some(grip)) => {
+                    self.last_valid[i] = Some(time.as_nanos());
                     slot.tracked = true;
                     slot.aim = aim;
                     slot.grip = grip;
+                }
+                _ if self.last_valid[i]
+                    .is_some_and(|t| (0..100_000_000).contains(&(time.as_nanos() - t))) =>
+                {
+                    // Hold the last pose briefly. Never invent a press or keep
+                    // locomotion going when the controller disappears.
+                    let was = self.tracked.hands[i];
+                    if !slot.active {
+                        *slot = was;
+                    } else {
+                        slot.buttons &= was.buttons;
+                        slot.trigger = slot.trigger.min(was.trigger);
+                        slot.squeeze = slot.squeeze.min(was.squeeze);
+                    }
+                    slot.stick = Vec2::ZERO;
                 }
                 _ => slot.tracked = false,
             }
@@ -426,5 +454,20 @@ impl Controls {
         }
         self.tracked = input;
         input
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn drop_invalid_pose_samples() {
+        let mut p = xr::Posef::IDENTITY;
+        assert!(valid_pose(p));
+        p.orientation.w = 0.;
+        assert!(!valid_pose(p));
+        p.orientation.w = 1.;
+        p.position.x = f32::NAN;
+        assert!(!valid_pose(p));
     }
 }

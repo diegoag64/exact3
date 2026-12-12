@@ -25,75 +25,115 @@ pub fn copy_region(
     rect: [i32; 4],
     dest: gl::Texture,
 ) -> Result<()> {
-    let [x, y, w, h] = rect;
-    if x < 0
-        || y < 0
-        || w <= 0
-        || h <= 0
-        || x.checked_add(w).is_none()
-        || y.checked_add(h).is_none()
-    {
-        return Err("invalid page rectangle".into());
-    }
-    // SAFETY: both textures belong to the current context. Only attach the
-    // destination between acquire/wait and release. Restore both bindings.
-    unsafe {
-        let read = gl.get_parameter_framebuffer(gl::READ_FRAMEBUFFER_BINDING);
-        let draw = gl.get_parameter_framebuffer(gl::DRAW_FRAMEBUFFER_BINDING);
-        let src = gl.create_framebuffer()?;
-        let dst = match gl.create_framebuffer() {
-            Ok(d) => d,
-            Err(e) => {
-                gl.delete_framebuffer(src);
-                return Err(e.into());
-            }
-        };
-        let scissor = gl.is_enabled(gl::SCISSOR_TEST);
-        gl.disable(gl::SCISSOR_TEST);
-        let mut valid = true;
-        for (target, fb, tex) in [
-            (gl::READ_FRAMEBUFFER, src, source),
-            (gl::DRAW_FRAMEBUFFER, dst, dest),
-        ] {
-            gl.bind_framebuffer(target, Some(fb));
-            gl.framebuffer_texture_2d(target, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, Some(tex), 0);
-            valid &= gl.check_framebuffer_status(target) == gl::FRAMEBUFFER_COMPLETE;
-        }
-        if valid {
-            gl.blit_framebuffer(
-                x,
-                y,
-                x + w,
-                y + h,
-                0,
-                h,
-                w,
-                0,
-                gl::COLOR_BUFFER_BIT,
-                gl::NEAREST,
-            );
-        }
-        gl.bind_framebuffer(gl::READ_FRAMEBUFFER, read);
-        gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, draw);
-        gl.delete_framebuffer(src);
-        gl.delete_framebuffer(dst);
-        if scissor {
-            gl.enable(gl::SCISSOR_TEST);
-        }
-        let err = gl.get_error();
-        if !valid || err != gl::NO_ERROR {
-            return Err(format!("page framebuffer copy failed, GL {err:#x}").into());
-        }
-    }
-    Ok(())
+    Blit::new(gl)?.copy(source, rect, dest)
 }
+struct Blit<'g> {
+    gl: &'g gl::Context,
+    src: gl::Framebuffer,
+    dst: gl::Framebuffer,
+}
+impl Drop for Blit<'_> {
+    fn drop(&mut self) {
+        // SAFETY: these two framebuffer names belong to the session GL thread.
+        unsafe {
+            self.gl.delete_framebuffer(self.src);
+            self.gl.delete_framebuffer(self.dst);
+        }
+    }
+}
+impl<'g> Blit<'g> {
+    fn new(gl: &'g gl::Context) -> Result<Self> {
+        // SAFETY: initialized and deleted on the current context.
+        unsafe {
+            let src = gl.create_framebuffer()?;
+            let dst = match gl.create_framebuffer() {
+                Ok(d) => d,
+                Err(e) => {
+                    gl.delete_framebuffer(src);
+                    return Err(e.into());
+                }
+            };
 
+            Ok(Self { gl, src, dst })
+        }
+    }
+    fn copy(&self, source: gl::Texture, rect: [i32; 4], dest: gl::Texture) -> Result<()> {
+        let gl = self.gl;
+        let [x, y, w, h] = rect;
+        if x < 0
+            || y < 0
+            || w <= 0
+            || h <= 0
+            || x.checked_add(w).is_none()
+            || y.checked_add(h).is_none()
+        {
+            return Err("invalid page rectangle".into());
+        }
+        // SAFETY: both textures belong to the current context. Only attach the
+        // destination between acquire/wait and release. Restore both bindings.
+        unsafe {
+            let prior = gl.get_error();
+            if prior != gl::NO_ERROR {
+                log(true, &format!("GL error before page copy {prior:#x}"));
+            }
+            let read = gl.get_parameter_framebuffer(gl::READ_FRAMEBUFFER_BINDING);
+            let draw = gl.get_parameter_framebuffer(gl::DRAW_FRAMEBUFFER_BINDING);
+            let (src, dst) = (self.src, self.dst);
+            let scissor = gl.is_enabled(gl::SCISSOR_TEST);
+            gl.disable(gl::SCISSOR_TEST);
+            let mut valid = true;
+            for (target, fb, tex) in [
+                (gl::READ_FRAMEBUFFER, src, source),
+                (gl::DRAW_FRAMEBUFFER, dst, dest),
+            ] {
+                gl.bind_framebuffer(target, Some(fb));
+                gl.framebuffer_texture_2d(
+                    target,
+                    gl::COLOR_ATTACHMENT0,
+                    gl::TEXTURE_2D,
+                    Some(tex),
+                    0,
+                );
+                valid &= gl.check_framebuffer_status(target) == gl::FRAMEBUFFER_COMPLETE;
+            }
+            if valid {
+                gl.blit_framebuffer(
+                    x,
+                    y,
+                    x + w,
+                    y + h,
+                    0,
+                    h,
+                    w,
+                    0,
+                    gl::COLOR_BUFFER_BIT,
+                    gl::NEAREST,
+                );
+            }
+            for target in [gl::READ_FRAMEBUFFER, gl::DRAW_FRAMEBUFFER] {
+                gl.framebuffer_texture_2d(target, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, None, 0);
+            }
+            gl.bind_framebuffer(gl::READ_FRAMEBUFFER, read);
+            gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, draw);
+
+            if scissor {
+                gl.enable(gl::SCISSOR_TEST);
+            }
+            let err = gl.get_error();
+            if !valid || err != gl::NO_ERROR {
+                return Err(format!("page framebuffer copy failed, GL {err:#x}").into());
+            }
+        }
+        Ok(())
+    }
+}
 struct Image {
     chain: xr::Swapchain<Api>,
     images: Vec<u32>,
     size: [i32; 2],
     last: Option<(gl::Texture, u64, [i32; 4])>,
     filtered: bool,
+    used: u64,
 }
 impl Image {
     fn new(session: &xr::Session<Api>, size: [i32; 2]) -> Result<Self> {
@@ -117,9 +157,11 @@ impl Image {
             size,
             last: None,
             filtered: false,
+            used: 0,
         })
     }
-    fn update(&mut self, gl: &gl::Context, page: &PageLayer) -> Result<()> {
+    fn update(&mut self, blit: &Blit, page: &PageLayer) -> Result<()> {
+        let gl = blit.gl;
         let key = (page.texture, page.revision, page.rect);
         if self.last == Some(key) {
             return Ok(());
@@ -127,7 +169,7 @@ impl Image {
         let i = self.chain.acquire_image()?;
         self.chain.wait_image(xr::Duration::INFINITE)?;
         let result = match std::num::NonZeroU32::new(self.images[i as usize]) {
-            Some(id) => copy_region(gl, page.texture, page.rect, gl::NativeTexture(id)),
+            Some(id) => blit.copy(page.texture, page.rect, gl::NativeTexture(id)),
             None => Err("null page image".into()),
         };
         // SAFETY: submit the copy on the session's GL thread before release.
@@ -141,14 +183,23 @@ impl Image {
     }
 }
 
-pub(crate) struct Pages {
+pub(crate) struct Pages<'g> {
+    blit: Blit<'g>,
+    slots: Vec<usize>,
+    frame: u64,
+    refusals: u32,
     images: Vec<Image>,
     limit: usize,
     disabled: bool,
     settings: Option<xr::sys::CompositionLayerSettingsFB>,
 }
-impl Pages {
-    pub(crate) fn new(instance: &xr::Instance, system: xr::SystemId) -> Result<Self> {
+impl<'g> Pages<'g> {
+    pub(crate) fn new(
+        gl: &'g gl::Context,
+        instance: &xr::Instance,
+        system: xr::SystemId,
+        srgb: bool,
+    ) -> Result<Self> {
         let limit = instance
             .system_properties(system)?
             .graphics_properties
@@ -165,10 +216,25 @@ impl Pages {
             });
         Ok(Self {
             images: Vec::new(),
+            blit: Blit::new(gl)?,
+            slots: vec![],
+            frame: 0,
+            refusals: 0,
             limit,
-            disabled: false,
+            disabled: !srgb,
             settings,
         })
+    }
+    pub(crate) fn rejected(&mut self, reason: &dyn std::fmt::Display) {
+        self.refusals += 1;
+        if self.refusals >= 3 {
+            self.disable(reason);
+        } else {
+            log(true, &format!("quad rejected, will retry: {reason}"));
+        }
+    }
+    pub(crate) fn accepted(&mut self) {
+        self.refusals = 0;
     }
     pub(crate) fn disable(&mut self, reason: &dyn std::fmt::Display) {
         log(
@@ -180,7 +246,6 @@ impl Pages {
     }
     pub(crate) fn prepare(
         &mut self,
-        gl: &gl::Context,
         session: &xr::Session<Api>,
         pages: &[PageLayer],
         eye: xr::Vector3f,
@@ -188,28 +253,57 @@ impl Pages {
         if self.disabled || pages.is_empty() || pages.len() > self.limit {
             return Ok(false);
         }
-        for (i, page) in pages.iter().enumerate() {
+        self.frame += 1;
+        self.slots.clear();
+        for page in pages {
             let p = page.panel;
             let [_, _, w, h] = page.rect;
             if w <= 0 || h <= 0 || !(p.size.x > 0. && p.size.y > 0.) {
                 return Err("invalid panel extent".into());
             }
             let size = [w, h];
-            if i == self.images.len() {
+            // Prefer the exact crop, even for duplicate pointers. A moving
+            // or reordered quad does not need a new swapchain or pixel copy.
+            let slot = if let Some(i) = self.images.iter().position(|a| {
+                a.last.is_some_and(|(texture, revision, rect)| {
+                    texture == page.texture
+                        && rect == page.rect
+                        && (a.used != self.frame || revision == page.revision)
+                })
+            }) {
+                i
+            } else if let Some(i) = self
+                .images
+                .iter()
+                .position(|a| a.used != self.frame && a.size == size)
+            {
+                i
+            } else if self.images.len() < 8.max(pages.len()) {
                 self.images.push(Image::new(session, size)?);
-            }
-            let image = &mut self.images[i];
-            if image.size != size {
-                *image = Image::new(session, size)?;
-            }
-            image.update(gl, page)?;
+                self.images.len() - 1
+            } else {
+                let i = self
+                    .images
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| a.used != self.frame)
+                    .min_by_key(|(_, a)| a.used)
+                    .ok_or("page cache exhausted")?
+                    .0;
+                self.images[i] = Image::new(session, size)?;
+                i
+            };
+            self.slots.push(slot);
+            let image = &mut self.images[slot];
+            image.used = self.frame;
+            image.update(&self.blit, page)?;
             let at = p.pose.position;
             let distance =
                 ((at.x - eye.x).powi(2) + (at.y - eye.y).powi(2) + (at.z - eye.z).powi(2)).sqrt();
             // Quest 3 has about 25 display pixels per degree. Avoid blurring
             // nearby text and add hysteresis as the viewer crosses the threshold.
             let density = w as f32 * distance / (p.size.x * 1432.);
-            image.filtered = density > if image.filtered { 1.9 } else { 2.2 };
+            image.filtered = density > if image.filtered { 1.3 } else { 1.5 };
         }
         Ok(true)
     }
@@ -220,7 +314,7 @@ impl Pages {
     ) -> Vec<xr::CompositionLayerQuad<'a, Api>> {
         pages
             .iter()
-            .zip(&self.images)
+            .zip(self.slots.iter().map(|&slot| &self.images[slot]))
             .map(|(page, image)| {
                 let p = page.panel;
                 let t = p.pose.position;

@@ -72,6 +72,7 @@ pub unsafe fn run<G: Game>(
     extensions.fb_composition_layer_settings = available.fb_composition_layer_settings;
     extensions.meta_touch_controller_plus = available.meta_touch_controller_plus;
     extensions.ext_performance_settings = available.ext_performance_settings;
+    extensions.ext_local_floor = available.ext_local_floor;
     extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;
     if available.fb_swapchain_update_state
         && available.fb_foveation

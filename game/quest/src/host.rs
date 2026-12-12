@@ -42,6 +42,14 @@ pub trait Game: Sized {
     /// Called before drawing. Omit the scene copies and cut openings for
     /// underlays only when active. Leave page_layers unchanged until next update.
     fn compose_pages(&mut self, _active: bool) {}
+    /// Desktop supersampling factor relative to the runtime's eye size.
+    fn pc_eye_scale(&self) -> f32 {
+        1.0
+    }
+    /// Preferred tile-local sample count on Quest.
+    fn samples(&self) -> i32 {
+        2
+    }
     /// Opt in only when the current shader can select a camera per view.
     fn multiview(&self) -> bool {
         false
@@ -53,20 +61,19 @@ pub trait Game: Sized {
     fn draw(&self, gl: &glow::Context, eye: &xr::View) -> Result<()>;
 }
 
-struct Target {
+struct Target<'a> {
+    surface: Surface<'a>,
     chain: xr::Swapchain<Api>,
     images: Vec<u32>,
     rect: xr::Rect2Di,
-    surface: Surface,
 }
-enum Surface {
-    Single(glow::Framebuffer, glow::Renderbuffer),
-    #[cfg(target_os = "android")]
-    Stereo(crate::multiview::Surface),
+enum Surface<'a> {
+    Single(crate::eyes::Eye<'a>),
+    Stereo(crate::multiview::Surface<'a>),
 }
-impl Target {
+impl<'a> Target<'a> {
     fn new(
-        gl: &glow::Context,
+        gl: &'a glow::Context,
         session: &xr::Session<Api>,
         v: xr::ViewConfigurationView,
         format: u32,
@@ -92,49 +99,43 @@ impl Target {
                 height: height as i32,
             },
         };
-        // SAFETY: this thread owns the current context and both new attachments.
-        unsafe {
-            let framebuffer = gl.create_framebuffer()?;
-            let depth = gl.create_renderbuffer()?;
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
-            gl.renderbuffer_storage(
-                glow::RENDERBUFFER,
-                glow::DEPTH_COMPONENT24,
-                width as i32,
-                height as i32,
-            );
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::DEPTH_ATTACHMENT,
-                glow::RENDERBUFFER,
-                Some(depth),
-            );
-            Ok(Self {
-                chain,
-                images,
-                rect,
-                surface: Surface::Single(framebuffer, depth),
-            })
-        }
+        let mut samples = if cfg!(windows) { 4 } else { 1 };
+        let eye = loop {
+            match crate::eyes::Eye::new(gl, width as i32, height as i32, format, samples) {
+                Ok(e) => break e,
+                Err(e) if samples == 1 => return Err(e),
+                Err(_) => samples /= 2,
+            }
+        };
+        log(false, &format!("eye {width}x{height} {samples}x MSAA"));
+        Ok(Self {
+            chain,
+            images,
+            rect,
+            surface: Surface::Single(eye),
+        })
     }
-
-    #[cfg(target_os = "android")]
     fn stereo(
-        gl: &glow::Context,
+        gl: &'a glow::Context,
         session: &xr::Session<Api>,
         v: xr::ViewConfigurationView,
         format: u32,
         scaled: bool,
+        samples: i32,
     ) -> Result<Self> {
         let (width, height, chain) = if scaled {
-            let width = (v.recommended_image_rect_width * 6 / 5).min(v.max_image_rect_width);
-            let height = (v.recommended_image_rect_height * 6 / 5).min(v.max_image_rect_height);
-            (
-                width,
-                height,
-                crate::android::foveated(session, format, width, height)?,
-            )
+            #[cfg(windows)]
+            return Err("scaled foveation is Quest only".into());
+            #[cfg(target_os = "android")]
+            {
+                let width = (v.recommended_image_rect_width * 6 / 5).min(v.max_image_rect_width);
+                let height = (v.recommended_image_rect_height * 6 / 5).min(v.max_image_rect_height);
+                (
+                    width,
+                    height,
+                    crate::android::foveated(session, format, width, height)?,
+                )
+            }
         } else {
             let width = v.recommended_image_rect_width;
             let height = v.recommended_image_rect_height;
@@ -162,7 +163,8 @@ impl Target {
                 height: height as i32,
             },
         };
-        let surface = crate::multiview::Surface::new(gl, width as i32, height as i32)?;
+        let surface =
+            crate::multiview::Surface::with_samples(gl, width as i32, height as i32, samples)?;
         // Validate with an acquired image. Fall back before submitting any views.
         let mut target = Self {
             chain,
@@ -172,14 +174,11 @@ impl Target {
         };
         let index = target.chain.acquire_image()?;
         target.chain.wait_image(xr::Duration::INFINITE)?;
-        let valid = match &target.surface {
-            Surface::Stereo(s) => s.bind(
-                gl,
-                glow::NativeTexture(
-                    std::num::NonZeroU32::new(target.images[index as usize])
-                        .ok_or("null eye texture")?,
-                ),
-            ),
+        let valid = match (
+            &target.surface,
+            std::num::NonZeroU32::new(target.images[index as usize]),
+        ) {
+            (Surface::Stereo(s), Some(id)) => s.bind(gl, glow::NativeTexture(id)),
             _ => false,
         };
         // SAFETY: detach the test framebuffer before returning the image.
@@ -189,25 +188,13 @@ impl Target {
         }
         target.chain.release_image()?;
         if !valid {
-            target.destroy(gl);
             return Err("unsupported multiview attachments".into());
         }
         log(
             false,
-            &format!("multiview 2x MSAA {width}x{height} dynamic foveation={scaled}"),
+            &format!("multiview {samples}x MSAA {width}x{height} dynamic foveation={scaled}"),
         );
         Ok(target)
-    }
-    fn destroy(self, gl: &glow::Context) {
-        match self.surface {
-            // SAFETY: called before the owning context is released.
-            Surface::Single(fb, depth) => unsafe {
-                gl.delete_framebuffer(fb);
-                gl.delete_renderbuffer(depth);
-            },
-            #[cfg(target_os = "android")]
-            Surface::Stereo(s) => s.destroy(gl),
-        }
     }
     fn render(
         &mut self,
@@ -215,44 +202,22 @@ impl Target {
         game: &impl Game,
         eyes: &[xr::View; 2],
         i: usize,
+        wait: &mut u64,
     ) -> Result<()> {
+        let start = std::time::Instant::now();
         let index = self.chain.acquire_image()?;
         self.chain.wait_image(xr::Duration::INFINITE)?;
-        // SAFETY: the acquired texture belongs to this context until release.
-        let result = unsafe {
-            let image =
-                std::num::NonZeroU32::new(self.images[index as usize]).map(glow::NativeTexture);
-            let result = match &self.surface {
-                #[cfg(target_os = "android")]
-                Surface::Stereo(s) => match image {
-                    Some(color) => s.draw(gl, color, game, eyes),
-                    None => Err("null stereo image".into()),
-                },
-                Surface::Single(fb, _) => {
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(*fb));
-                    gl.framebuffer_texture_2d(
-                        glow::FRAMEBUFFER,
-                        glow::COLOR_ATTACHMENT0,
-                        glow::TEXTURE_2D,
-                        image,
-                        0,
-                    );
-                    gl.viewport(0, 0, self.rect.extent.width, self.rect.extent.height);
-                    let result = if gl.check_framebuffer_status(glow::FRAMEBUFFER)
-                        == glow::FRAMEBUFFER_COMPLETE
-                    {
-                        game.draw(gl, &eyes[i])
-                    } else {
-                        Err("incomplete eye framebuffer".into())
-                    };
-                    gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT]);
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-                    result
-                }
-            };
-            gl.flush();
-            result
+        *wait += start.elapsed().as_micros() as u64;
+        let image = std::num::NonZeroU32::new(self.images[index as usize]).map(glow::NativeTexture);
+        let result = match (&self.surface, image) {
+            (Surface::Stereo(s), Some(color)) => s.draw(gl, color, game, eyes),
+            (Surface::Single(s), Some(color)) => s.draw(color, || game.draw(gl, &eyes[i])),
+            (_, None) => Err("null swapchain texture".into()),
         };
+        // SAFETY: submit rendering commands before returning the acquired image.
+        unsafe {
+            gl.flush();
+        }
         self.chain.release_image()?;
         result
     }
@@ -267,21 +232,30 @@ pub(crate) fn render<G: Game>(
     mut stopped: impl FnMut() -> bool,
 ) -> Result<()> {
     let mut controls = controls::Controls::new(instance, &session, touch_plus)?;
-    let space = session
-        .create_reference_space(xr::ReferenceSpaceType::STAGE, xr::Posef::IDENTITY)
-        .or_else(|err| {
-            if instance.exts().ext_local_floor.is_some() {
-                session.create_reference_space(
-                    xr::ReferenceSpaceType::LOCAL_FLOOR_EXT,
-                    xr::Posef::IDENTITY,
-                )
-            } else {
-                Err(err)
-            }
-        })
-        .or_else(|_| {
-            session.create_reference_space(xr::ReferenceSpaceType::LOCAL, xr::Posef::IDENTITY)
-        })?;
+    let spaces = session.enumerate_reference_spaces()?;
+    let mut choice = None;
+    for ty in [
+        xr::ReferenceSpaceType::LOCAL_FLOOR_EXT,
+        xr::ReferenceSpaceType::STAGE,
+        xr::ReferenceSpaceType::LOCAL,
+    ] {
+        if !spaces.contains(&ty)
+            || (ty == xr::ReferenceSpaceType::LOCAL_FLOOR_EXT
+                && instance.exts().ext_local_floor.is_none())
+        {
+            continue;
+        }
+        let mut pose = xr::Posef::IDENTITY;
+        if ty == xr::ReferenceSpaceType::LOCAL {
+            pose.position.y = -1.6;
+        }
+        if let Ok(space) = session.create_reference_space(ty, pose) {
+            choice = Some((ty, space));
+            break;
+        }
+    }
+    let (reference, space) = choice.ok_or("no usable reference space")?;
+    log(false, &format!("reference {reference:?}"));
     let stereo = xr::ViewConfigurationType::PRIMARY_STEREO;
     let formats = session.enumerate_swapchain_formats()?;
     let format = [glow::SRGB8_ALPHA8, glow::RGBA8]
@@ -292,16 +266,40 @@ pub(crate) fn render<G: Game>(
     if config.len() != 2 {
         return Err("stereo needs two eyes".into());
     }
-    let mut pages = crate::pages::Pages::new(instance, system)?;
+    let mut pages = crate::pages::Pages::new(gl, instance, system, format == glow::SRGB8_ALPHA8)?;
     let mut game = G::new(gl)?;
     let mut targets = Vec::new();
-    #[cfg(target_os = "android")]
+    #[cfg(windows)]
+    let recommended = config.clone();
+    #[cfg(windows)]
+    let config = {
+        let mut scaled = config.clone();
+        let factor = game.pc_eye_scale();
+        if factor.is_finite() && factor > 1. {
+            for view in &mut scaled {
+                view.recommended_image_rect_width =
+                    ((view.recommended_image_rect_width as f32 * factor).round() as u32)
+                        .min(view.max_image_rect_width);
+                view.recommended_image_rect_height =
+                    ((view.recommended_image_rect_height as f32 * factor).round() as u32)
+                        .min(view.max_image_rect_height);
+            }
+        }
+        scaled
+    };
     if game.multiview()
         && config[0].recommended_image_rect_width == config[1].recommended_image_rect_width
         && config[0].recommended_image_rect_height == config[1].recommended_image_rect_height
     {
-        for scaled in [true, false] {
-            match Target::stereo(gl, &session, config[0], format, scaled) {
+        let attempts: &[(bool, i32)] = if cfg!(windows) {
+            &[(false, 4), (false, 2)]
+        } else if game.samples() >= 4 {
+            &[(true, 4), (true, 2), (false, 4), (false, 2)]
+        } else {
+            &[(true, 2), (false, 2)]
+        };
+        for &(scaled, samples) in attempts {
+            match Target::stereo(gl, &session, config[0], format, scaled, samples) {
                 Ok(t) => {
                     targets.push(t);
                     break;
@@ -315,174 +313,261 @@ pub(crate) fn render<G: Game>(
     }
     if targets.is_empty() {
         log(false, "separate eye passes");
-        for v in config {
-            targets.push(Target::new(gl, &session, v, format)?);
-        }
+        let allocate = |views: &[xr::ViewConfigurationView]| {
+            views
+                .iter()
+                .map(|v| Target::new(gl, &session, *v, format))
+                .collect::<Result<Vec<_>>>()
+        };
+        let eyes = allocate(&config);
+        #[cfg(windows)]
+        let eyes = eyes.or_else(|err| {
+            if game.pc_eye_scale() > 1. {
+                log(false, &format!("retrying recommended dimensions: {err}"));
+                allocate(&recommended)
+            } else {
+                Err(err)
+            }
+        });
+        targets = eyes?;
     }
     let mut buffer = xr::EventDataBuffer::new();
     let mut running = false;
     let mut frames = 0u64;
     let mut window = std::time::Instant::now();
-    let mut peak_update = 0;
-    let mut peak_submit = 0;
-    let mut count = 0;
+    let mut stats = Vec::<[u64; 5]>::with_capacity(300);
     let mut exiting = false;
-    'session: loop {
-        while let Some(event) = instance.poll_event(&mut buffer)? {
-            match event {
-                xr::Event::SessionStateChanged(e) => {
-                    log(false, &format!("session {:?}", e.state()));
-                    game.focused(e.state() == State::FOCUSED);
-                    match e.state() {
-                        State::READY => {
-                            session.begin(stereo)?;
-                            #[cfg(target_os = "android")]
-                            crate::android::configure(&session);
-                            running = true;
-                            window = std::time::Instant::now();
-                            count = 0;
-                            peak_update = 0;
-                            peak_submit = 0;
-                        }
-                        State::STOPPING => {
-                            session.end()?;
-                            running = false;
-                            if exiting {
-                                break 'session;
+    let mut scene_only = false;
+    let result = (|| -> Result<()> {
+        'session: loop {
+            while let Some(event) = instance.poll_event(&mut buffer)? {
+                match event {
+                    xr::Event::SessionStateChanged(e) => {
+                        log(false, &format!("session {:?}", e.state()));
+                        game.focused(e.state() == State::FOCUSED);
+                        match e.state() {
+                            State::READY => {
+                                session.begin(stereo)?;
+                                #[cfg(target_os = "android")]
+                                crate::android::configure(&session);
+                                #[cfg(windows)]
+                                if instance.exts().fb_display_refresh_rate.is_some()
+                                    && session
+                                        .enumerate_display_refresh_rates()
+                                        .is_ok_and(|rates| rates.contains(&90.))
+                                {
+                                    log(
+                                        false,
+                                        &format!(
+                                            "90 Hz request {:?}",
+                                            session.request_display_refresh_rate(90.)
+                                        ),
+                                    );
+                                }
+                                running = true;
+                                window = std::time::Instant::now();
+                                stats.clear();
                             }
+                            State::STOPPING => {
+                                session.end()?;
+                                running = false;
+                                if exiting {
+                                    break 'session;
+                                }
+                            }
+                            State::EXITING | State::LOSS_PENDING => break 'session,
+                            _ => {}
                         }
-                        State::EXITING | State::LOSS_PENDING => break 'session,
-                        _ => {}
                     }
+                    xr::Event::InstanceLossPending(_) => break 'session,
+                    xr::Event::ReferenceSpaceChangePending(e)
+                        if e.reference_space_type() == reference =>
+                    {
+                        controls.recentered()
+                    }
+                    xr::Event::InteractionProfileChanged(_) => {
+                        controls.profile_changed(instance, &session)
+                    }
+                    _ => {}
                 }
-                xr::Event::InstanceLossPending(_) => break 'session,
-                xr::Event::ReferenceSpaceChangePending(_) => controls.recentered(),
-                xr::Event::InteractionProfileChanged(_) => {
-                    controls.profile_changed(instance, &session)
-                }
-                _ => {}
             }
-        }
-        if !exiting && (stopped() || game.should_exit()) {
+            if !exiting && (stopped() || game.should_exit()) {
+                if !running {
+                    break;
+                }
+                session.request_exit()?;
+                exiting = true;
+            }
             if !running {
-                break;
-            }
-            session.request_exit()?;
-            exiting = true;
-        }
-        if !running {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            continue;
-        }
-        let frame = waiter.wait()?;
-        let time = frame.predicted_display_time;
-        stream.begin()?;
-        let blend = xr::EnvironmentBlendMode::OPAQUE;
-        if exiting || !frame.should_render {
-            stream.end(time, blend, &[])?;
-            continue;
-        }
-        let (flags, eyes) = session.locate_views(stereo, time, &space)?;
-        if !flags
-            .contains(xr::ViewStateFlags::ORIENTATION_VALID | xr::ViewStateFlags::POSITION_VALID)
-            || eyes.len() != 2
-        {
-            stream.end(time, blend, &[])?;
-            continue;
-        }
-        let start = std::time::Instant::now();
-        let input = controls.frame(&session, &space, time);
-        game.update(gl, time.as_nanos(), input, &mut |request| {
-            controls.vibrate(&session, request)
-        })?;
-        let active = pages
-            .prepare(gl, &session, game.page_layers(), eyes[0].pose.position)
-            .unwrap_or_else(|e| {
-                pages.disable(&e);
-                false
-            });
-        game.compose_pages(active);
-        peak_update = peak_update.max(start.elapsed().as_micros());
-        let eyes: &[xr::View; 2] = eyes.as_slice().try_into()?;
-        for (i, target) in targets.iter_mut().enumerate() {
-            target.render(gl, &game, eyes, i)?;
-        }
-        let views: Vec<_> = eyes
-            .iter()
-            .enumerate()
-            .map(|(i, eye)| {
-                let target = &targets[i % targets.len()];
-                xr::CompositionLayerProjectionView::new()
-                    .pose(eye.pose)
-                    .fov(eye.fov)
-                    .sub_image(
-                        xr::SwapchainSubImage::new()
-                            .swapchain(&target.chain)
-                            .image_array_index((i / targets.len()) as u32)
-                            .image_rect(target.rect),
-                    )
-            })
-            .collect();
-        let shown = if active { game.page_layers() } else { &[] };
-        let windows = shown.iter().any(|p| p.under);
-        let projection = xr::CompositionLayerProjection::new()
-            .space(&space)
-            .views(&views)
-            .layer_flags(if windows {
-                xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA
-            } else {
-                xr::CompositionLayerFlags::EMPTY
-            });
-        let quads = pages.quads(&space, shown);
-        let mut layers: Vec<&xr::CompositionLayerBase<'_, Api>> =
-            Vec::with_capacity(quads.len() + 1);
-        for (p, quad) in shown.iter().zip(&quads) {
-            if p.under {
-                layers.push(quad);
-            }
-        }
-        layers.push(&projection);
-        for (p, quad) in shown.iter().zip(&quads) {
-            if !p.under {
-                layers.push(quad);
-            }
-        }
-        match stream.end(time, blend, &layers) {
-            Err(
-                e @ (xr::sys::Result::ERROR_LAYER_INVALID
-                | xr::sys::Result::ERROR_LAYER_LIMIT_EXCEEDED
-                | xr::sys::Result::ERROR_POSE_INVALID
-                | xr::sys::Result::ERROR_VALIDATION_FAILURE),
-            ) if active => {
-                pages.disable(&e);
+                std::thread::sleep(std::time::Duration::from_millis(10));
                 continue;
             }
-            result => result?,
+            let wait_start = std::time::Instant::now();
+            let frame = waiter.wait()?;
+            let wait_frame = wait_start.elapsed().as_micros() as u64;
+            let time = frame.predicted_display_time;
+            stream.begin()?;
+            let blend = xr::EnvironmentBlendMode::OPAQUE;
+            if exiting || !frame.should_render {
+                stream.end(time, blend, &[])?;
+                continue;
+            }
+            let start = std::time::Instant::now();
+            let mut wait_image = 0;
+            // Errors before submission must still close the begun frame.
+            let rendered = (|| -> Result<_> {
+                let input = controls.frame(&session, &space, time);
+                if !input.head_tracked {
+                    return Ok(None);
+                }
+                game.update(gl, time.as_nanos(), input, &mut |request| {
+                    controls.vibrate(&session, request)
+                })?;
+                let update = start.elapsed().as_micros() as u64;
+                let active = !std::mem::take(&mut scene_only)
+                    && pages
+                        .prepare(
+                            &session,
+                            game.page_layers(),
+                            xr::Vector3f {
+                                x: input.head.position.x,
+                                y: input.head.position.y,
+                                z: input.head.position.z,
+                            },
+                        )
+                        .unwrap_or_else(|e| {
+                            pages.disable(&e);
+                            false
+                        });
+                game.compose_pages(active);
+                let (flags, eyes) = session.locate_views(stereo, time, &space)?;
+                if !flags.contains(
+                    xr::ViewStateFlags::ORIENTATION_VALID | xr::ViewStateFlags::POSITION_VALID,
+                ) || eyes.len() != 2
+                    || eyes.iter().any(|e| !controls::valid_pose(e.pose))
+                {
+                    return Ok(None);
+                }
+                let eyes = [eyes[0], eyes[1]];
+                for (i, target) in targets.iter_mut().enumerate() {
+                    target.render(gl, &game, &eyes, i, &mut wait_image)?;
+                }
+                Ok(Some((eyes, active, update)))
+            })();
+            let (eyes, active, update) = match rendered {
+                Ok(Some(v)) => v,
+                other => {
+                    stream.end(time, blend, &[])?;
+                    other?;
+                    continue;
+                }
+            };
+            let views: Vec<_> = eyes
+                .iter()
+                .enumerate()
+                .map(|(i, eye)| {
+                    let target = &targets[i % targets.len()];
+                    xr::CompositionLayerProjectionView::new()
+                        .pose(eye.pose)
+                        .fov(eye.fov)
+                        .sub_image(
+                            xr::SwapchainSubImage::new()
+                                .swapchain(&target.chain)
+                                .image_array_index((i / targets.len()) as u32)
+                                .image_rect(target.rect),
+                        )
+                })
+                .collect();
+            let shown = if active { game.page_layers() } else { &[] };
+            let windows = shown.iter().any(|p| p.under);
+            let projection = xr::CompositionLayerProjection::new()
+                .space(&space)
+                .views(&views)
+                .layer_flags(if windows {
+                    xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA
+                } else {
+                    xr::CompositionLayerFlags::EMPTY
+                });
+            let quads = pages.quads(&space, shown);
+            let mut layers: Vec<&xr::CompositionLayerBase<'_, Api>> =
+                Vec::with_capacity(quads.len() + 1);
+            for (p, quad) in shown.iter().zip(&quads) {
+                if p.under {
+                    layers.push(quad);
+                }
+            }
+            layers.push(&projection);
+            for (p, quad) in shown.iter().zip(&quads) {
+                if !p.under {
+                    layers.push(quad);
+                }
+            }
+            let encode = (start.elapsed().as_micros() as u64).saturating_sub(wait_image + update);
+            match stream.end(time, blend, &layers) {
+                Err(
+                    e @ (xr::sys::Result::ERROR_LAYER_INVALID
+                    | xr::sys::Result::ERROR_LAYER_LIMIT_EXCEEDED
+                    | xr::sys::Result::ERROR_POSE_INVALID
+                    | xr::sys::Result::ERROR_VALIDATION_FAILURE),
+                ) if active => {
+                    // An end consumes its begin. Submit scene panels on the next
+                    // frame, then retry quads unless repeatedly refused.
+                    pages.rejected(&e);
+                    scene_only = true;
+                    continue;
+                }
+                result => result?,
+            }
+            let quad_count = quads.len();
+            if active {
+                pages.accepted();
+            }
+            stats.push([
+                wait_frame,
+                update,
+                wait_image,
+                encode,
+                start.elapsed().as_micros() as u64,
+            ]);
+            let elapsed = window.elapsed().as_secs_f32();
+            if elapsed >= 2. {
+                use std::fmt::Write;
+                let count = stats.len();
+                let mut line = format!(
+                    "submitted {:.1} fps, {} quads, us mean/p95/max",
+                    count as f32 / elapsed,
+                    quad_count
+                );
+                for (i, name) in ["wait_frame", "update", "wait_eye", "encode", "submit"]
+                    .iter()
+                    .enumerate()
+                {
+                    stats.sort_unstable_by_key(|s| s[i]);
+                    let mean = stats.iter().map(|s| s[i]).sum::<u64>() / count as u64;
+                    let _ = write!(
+                        line,
+                        " {name} {mean}/{}/{}",
+                        stats[(count * 95 - 1) / 100][i],
+                        stats[count - 1][i]
+                    );
+                }
+                log(false, &line);
+                stats.clear();
+                window = std::time::Instant::now();
+            }
+            frames += 1;
+            if frames == 1 || frames.is_multiple_of(720) {
+                // SAFETY: the platform owns the current context for this entire loop.
+                log(
+                    false,
+                    &format!("submitted stereo frame {frames}, GL error {:#x}", unsafe {
+                        gl.get_error()
+                    }),
+                );
+            }
         }
-        peak_submit = peak_submit.max(start.elapsed().as_micros());
-        count += 1;
-        let elapsed = window.elapsed().as_secs_f32();
-        if elapsed >= 2. {
-            log(false,&format!("submitted {:.1} fps, max update {peak_update} us, max through submit {peak_submit} us",count as f32/elapsed));
-            window = std::time::Instant::now();
-            count = 0;
-            peak_update = 0;
-            peak_submit = 0;
-        }
-        frames += 1;
-        if frames == 1 || frames.is_multiple_of(720) {
-            // SAFETY: the platform owns the current context for this entire loop.
-            log(
-                false,
-                &format!("submitted stereo frame {frames}, GL error {:#x}", unsafe {
-                    gl.get_error()
-                }),
-            );
-        }
-    }
+        Ok(())
+    })();
     game.focused(false);
-    for target in targets {
-        target.destroy(gl);
-    }
-    Ok(())
+    result
 }

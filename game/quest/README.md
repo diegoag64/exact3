@@ -21,9 +21,9 @@ A game that doesn't register XR keeps its existing save schema.
    in order. A press and release between two ticks produce both edges.
    The last pose and held buttons survive a save. See the [input tests](../xr/tests).
 4. Use `XrStage` to map world coordinates to tracking space. Positions use
-   metres with +Y up and forward along −Z. The host prefers STAGE.
-   Windows also tries LOCAL_FLOOR when available. Both hosts fall back
-   to LOCAL. LOCAL has no guaranteed floor height.
+   metres with +Y up and forward along −Z. The host prefers LOCAL_FLOOR, then STAGE.
+   When only LOCAL is available, the host estimates a floor 1.6 m below
+   the origin. Only changes to the chosen space trigger a recenter.
    Check the tracking flags before using a pose. A recenter increments
    `recenters`.
 
@@ -127,12 +127,23 @@ as `{"xr":{"hand":"right","amplitude":0.4,"seconds":0.02,"frequency":0}}`.
 For audio, pass an `AudioPull` to `audio`, forward focus changes to
 `set_foreground` and call `poll` on each update.
 
-By default the host calls `draw` twice with single-sample colour and 24-bit
-depth. Use `scene::camera` for each asymmetric frustum. The optional
+Separate eye passes use 24-bit depth. Windows requests 4× MSAA with
+2× and single-sample fallbacks. Android uses single-sample colour for
+separate passes. Use `scene::camera` for each asymmetric frustum. The optional
 `scene::Renderer` draws indexed meshes. Render the shadow map once per
 update and share it across the views. Set `Draw::opaque` only for solid
-materials. Cutouts and translucent geometry need the default alpha pass.
+materials. The default alpha pass handles cutouts. Use
+`Draw::blend` for translucent materials that need back-to-front ordering
+and depth testing without depth writes.
 Set `roughness`, `metallic` and `double_sided` from the material.
+
+### Desktop image quality
+
+Windows requests OpenXR 1.1 with a 1.0 fallback and requests 90 Hz only
+when the active runtime offers it. The default `Game::pc_eye_scale` is 1.0.
+Larger values request supersampling capped at the runtime maximum.
+The host can use multiview when both required OVR extensions are present.
+Otherwise it resolves each eye separately into a runtime texture.
 
 ### Quest stereo rendering
 
@@ -151,7 +162,8 @@ fn draw_stereo(&self, gl: &glow::Context, eyes: &[xr::View; 2]) -> Result<()> {
 ```
 
 On supported Android devices the host uses a two-layer array swapchain.
-The GPU resolves 2× MSAA into each layer. The host first tries dynamic
+The GPU resolves 2× MSAA into each layer by default. Return 4 from
+`Game::samples` to try 4× first. The host first tries dynamic
 foveation up to high and requests 1.2 times the recommended dimensions,
 capped by the runtime. It checks the attachments with an acquired image.
 If that fails it tries multiview at recommended dimensions, then separate
@@ -159,8 +171,10 @@ eye passes. OpenXR still receives a single-sample image for each eye.
 
 Where supported, the session requests sustained high CPU performance and
 72 Hz. Check `adb logcat -s exact-xr VrApi` for the selected target and
-submission rate. The reported update and submission peaks measure wall
-time on the host thread. Use the compositor counters to check stale frames.
+submission rate. Every two seconds the host reports mean, p95 and maximum
+wall times in microseconds for frame pacing, game update, eye acquisition,
+encoding (including page preparation), and total time through submission
+excluding the frame wait. Use the compositor counters to check stale frames.
 
 ### Page panels
 
@@ -174,7 +188,8 @@ For sharp text, keep logical hit coordinates and rasterize at twice that
 density. A menu and an order board can show different regions of one page.
 Increment the revision after changing the texture. The host copies each
 changed rectangle into a single-sample OpenXR quad on the GPU. Moving a
-layer or its pointer reuses the image. On Quest, distant quads can request
+layer or its pointer reuses the image. Identical pointer crops can share a
+swapchain. A bounded cache keeps recently used sizes across layout changes. On Quest, distant quads can request
 extra filtering through `XR_FB_composition_layer_settings`.
 
 Keep scene copies for captures, unsupported formats and layer limits.
@@ -182,8 +197,8 @@ When `compose_pages(true)` runs, remove the scene copies of overlays.
 For each `under` layer keep the corresponding rectangular mesh and set
 `Draw::window` to true. It writes transparent black with depth testing so
 objects in front still cover the panel. Rebuild that draw list on every
-update. On a rejected layer the host switches to scene rendering for the
-rest of the session. Check `exact-xr` for quad sizes and fallback reasons.
+update. After a rejected submission the next frame uses scene panels. Three
+consecutive rejected attempts disable quads for that session. Check `exact-xr` for quad sizes and fallback reasons.
 
 ## Quest development APK
 

@@ -9,17 +9,29 @@ import static android.opengl.EGL14.*;
 /** The session and EGL objects live on one thread, including during a system menu. */
 public final class QuestActivity extends Activity {
     static { System.loadLibrary("game"); }
+    private static final Object SESSION = new Object();
+    private Thread renderer;
     private volatile boolean destroyed;
     private native void run(long display, long config, long context);
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        new Thread(this::render, "Exact OpenXR").start();
+        renderer = new Thread(() -> {
+            synchronized (SESSION) {
+                if (!destroyed) render();
+            }
+        }, "Exact OpenXR");
+        renderer.start();
     }
 
     @Override public void onDestroy() {
         destroyed = true;
+        try {
+            if (renderer != null) renderer.join(250);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         super.onDestroy();
     }
 
@@ -44,7 +56,7 @@ public final class QuestActivity extends Activity {
             eglDestroySurface(display,surface);
             eglDestroyContext(display,context);
             eglTerminate(display);
-            finish();
+            if (!destroyed) runOnUiThread(this::finish);
         }
     }
 

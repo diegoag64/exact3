@@ -46,7 +46,10 @@ in vec2 st;
 in vec3 n,world;
 out vec4 result;
 void main(){
- vec4 c=texture(image,crop.xy+st*crop.zw)*base*tint;
+#ifdef OPAQUE
+ if(emission.w == -2.){ result=vec4(0.); return; }
+#endif
+ mediump vec4 c=texture(image,crop.xy+st*crop.zw)*base*tint;
 #ifndef OPAQUE
  if(c.a<0.04) discard;
 #endif
@@ -55,7 +58,7 @@ void main(){
  float light=max(dot(N,sunlight),0.);
  vec3 ambient=mix(vec3(.23,.20,.18),vec3(.49,.56,.61),.5+.5*N.y);
  float vis=1.;
- if(all(lessThan(abs(shadow_coord-.5),vec3(.499)))){
+ if(light>0. && all(lessThan(abs(shadow_coord-.5),vec3(.499)))){
  vec3 coord=shadow_coord-vec3(0.,0.,.0006+.0009*(1.-light));
  vec2 delta=vec2(.00045,.00045);
  vis=.25*(texture(shade,coord+vec3(delta,0.))+texture(shade,coord-vec3(delta,0.))
@@ -80,7 +83,11 @@ void main(){
  c.rgb*=mix(.68,1.,smoothstep(.0,.012,min(grid.x,grid.y)));
  }
  }
+#ifdef OPAQUE
+ result=vec4(c.rgb+emission.xyz,1.);
+#else
  result=vec4(c.rgb+emission.xyz,c.a);
+#endif
 }"#;
 
 pub struct Geometry {
@@ -114,6 +121,8 @@ pub struct Draw {
     pub metallic: f32,
     /// Opaque surfaces can use early depth rejection on tile GPUs.
     pub opaque: bool,
+    /// Transparent surfaces are sorted and tested without writing depth.
+    pub blend: bool,
     /// Write transparent black to the projection where this mesh passes depth.
     pub window: bool,
     pub double_sided: bool,
@@ -133,6 +142,7 @@ impl Draw {
             roughness: 0.8,
             metallic: 0.,
             opaque: false,
+            blend: false,
             window: false,
             double_sided: true,
         }
@@ -143,6 +153,7 @@ pub struct Renderer {
     fb: gl::Framebuffer,
     map: gl::Texture,
     sun: Mat4,
+    casters: Vec<(usize, Mat4, bool)>,
 
     shadow_view: gl::UniformLocation,
     shadow_model: gl::UniformLocation,
@@ -207,6 +218,15 @@ pub fn texture(gl: &gl::Context, w: u32, h: u32, pixels: &[u8]) -> Result<gl::Te
             gl::PixelUnpackData::Slice(Some(pixels)),
         );
         gl.generate_mipmap(gl::TEXTURE_2D);
+        if w > 1
+            && h > 1
+            && gl
+                .supported_extensions()
+                .iter()
+                .any(|s| s.ends_with("EXT_texture_filter_anisotropic"))
+        {
+            gl.tex_parameter_f32(gl::TEXTURE_2D, 0x84FE, gl.get_parameter_f32(0x84FF).min(4.));
+        }
         for k in [gl::TEXTURE_WRAP_S, gl::TEXTURE_WRAP_T] {
             gl.tex_parameter_i32(gl::TEXTURE_2D, k, gl::CLAMP_TO_EDGE as i32);
         }
@@ -227,7 +247,11 @@ impl Renderer {
                 for (kind, text) in [(gl::VERTEX_SHADER, vertex), (gl::FRAGMENT_SHADER, fragment)] {
                     let s = gl.create_shader(kind)?;
                     #[cfg(windows)]
-                    let header = "#version 430 core\n";
+                    let header = if text.starts_with("#define STEREO") {
+                        "#version 430 core\n#extension GL_OVR_multiview2 : require\n"
+                    } else {
+                        "#version 430 core\n"
+                    };
                     #[cfg(target_os = "android")]
                     let header = {
                         let extension = if text.starts_with("#define STEREO") {
@@ -289,9 +313,7 @@ impl Renderer {
             };
             let pair = |stereo| -> Result<_> { Ok([pass(stereo, true)?, pass(stereo, false)?]) };
             let mono = pair(false)?;
-            let stereo = if cfg!(target_os = "android")
-                && gl.supported_extensions().contains("GL_OVR_multiview2")
-            {
+            let stereo = if gl.supported_extensions().contains("GL_OVR_multiview2") {
                 pair(true)
                     .map_err(|e| crate::log(true, &format!("stereo shader: {e}")))
                     .ok()
@@ -327,12 +349,14 @@ impl Renderer {
             if gl.check_framebuffer_status(gl::FRAMEBUFFER) != gl::FRAMEBUFFER_COMPLETE {
                 return Err("shadow framebuffer incomplete".into());
             }
+            gl.disable(gl::CULL_FACE);
             gl.bind_framebuffer(gl::FRAMEBUFFER, before);
             Ok(Self {
                 depth,
                 fb,
                 map,
                 sun: Mat4::IDENTITY,
+                casters: vec![],
                 mono,
                 stereo,
                 shadow_view: gl.get_uniform_location(depth, "camera").unwrap(),
@@ -386,6 +410,18 @@ impl Renderer {
     }
     /// One directional shadow per frame, shared by both eyes.
     pub fn shadow(&mut self, gl: &gl::Context, sun: Mat4, list: &[Draw]) {
+        let casters = list
+            .iter()
+            .filter(|item| item.grid >= 0. && item.color[3] > 0.9 && !item.blend)
+            .map(|d| (d.mesh, d.model, d.double_sided));
+        if self.sun == sun
+            && !self.casters.is_empty()
+            && self.casters.iter().copied().eq(casters.clone())
+        {
+            return;
+        }
+        self.casters.clear();
+        self.casters.extend(casters);
         self.sun = sun;
         // SAFETY: this framebuffer has a complete depth attachment. Restore the eye target.
         unsafe {
@@ -399,16 +435,26 @@ impl Renderer {
             gl.clear(gl::DEPTH_BUFFER_BIT);
             gl.use_program(Some(self.depth));
             gl.uniform_matrix_4_f32_slice(Some(&self.shadow_view), false, &sun.to_cols_array());
-            for item in list
-                .iter()
-                .filter(|item| item.grid >= 0. && item.color[3] > 0.9)
-            {
-                let geometry = &self.meshes[item.mesh];
-                gl.bind_vertex_array(Some(geometry.vao));
+            gl.cull_face(gl::BACK);
+            let mut last = None;
+            for &(mesh, model, double_sided) in &self.casters {
+                let geometry = &self.meshes[mesh];
+                if !visible(sun * model, geometry.center, geometry.half) {
+                    continue;
+                }
+                if last != Some((mesh, double_sided)) {
+                    if double_sided {
+                        gl.disable(gl::CULL_FACE);
+                    } else {
+                        gl.enable(gl::CULL_FACE);
+                    }
+                    gl.bind_vertex_array(Some(geometry.vao));
+                    last = Some((mesh, double_sided));
+                }
                 gl.uniform_matrix_4_f32_slice(
                     Some(&self.shadow_model),
                     false,
-                    &item.model.to_cols_array(),
+                    &model.to_cols_array(),
                 );
                 gl.draw_elements(gl::TRIANGLES, geometry.count, gl::UNSIGNED_INT, 0);
             }
@@ -450,7 +496,35 @@ impl Renderer {
                 matrices[i] = camera.to_cols_array();
             }
             gl.cull_face(gl::BACK);
-            for (index, pass) in passes.iter().enumerate() {
+            let mut buckets: [Vec<&Draw>; 3] = Default::default();
+            for item in list {
+                let geometry = &self.meshes[item.mesh];
+                if cameras
+                    .iter()
+                    .any(|eye| visible(*eye * item.model, geometry.center, geometry.half))
+                {
+                    let bucket = if item.window {
+                        0
+                    } else if item.blend || item.color[3] < 1. {
+                        2
+                    } else if item.opaque {
+                        0
+                    } else {
+                        1
+                    };
+                    buckets[bucket].push(item);
+                }
+            }
+            buckets[0].sort_unstable_by_key(|d| (d.double_sided, d.texture.map(|t| t.0), d.mesh));
+            let depth =
+                |d: &&Draw| (cameras[0] * d.model * self.meshes[d.mesh].center.extend(1.)).w;
+            buckets[2].sort_by(|a, b| depth(b).total_cmp(&depth(a)));
+            for (index, items) in buckets.iter().enumerate() {
+                if items.is_empty() {
+                    continue;
+                }
+                let pass = &passes[index.min(1)];
+                gl.depth_mask(index != 2);
                 let opaque = index == 0;
                 if opaque {
                     gl.disable(gl::BLEND);
@@ -475,25 +549,29 @@ impl Renderer {
                     false,
                     matrices[..cameras.len()].as_flattened(),
                 );
-                for item in list {
-                    if (item.window || (item.opaque && item.color[3] >= 1.)) != opaque {
-                        continue;
-                    }
+                let mut vao = None;
+                let mut two_sided = None;
+                let mut texture = None;
+                for item in items {
                     let geometry = &self.meshes[item.mesh];
-                    if !cameras
-                        .iter()
-                        .any(|eye| visible(*eye * item.model, geometry.center, geometry.half))
-                    {
-                        continue;
+                    if vao != Some(geometry.vao) {
+                        vao = Some(geometry.vao);
+                        gl.bind_vertex_array(vao);
                     }
-                    gl.bind_vertex_array(Some(geometry.vao));
-                    if item.double_sided {
-                        gl.disable(gl::CULL_FACE);
-                    } else {
-                        gl.enable(gl::CULL_FACE);
+                    if two_sided != Some(item.double_sided) {
+                        two_sided = Some(item.double_sided);
+                        if item.double_sided {
+                            gl.disable(gl::CULL_FACE);
+                        } else {
+                            gl.enable(gl::CULL_FACE);
+                        }
                     }
                     gl.uniform_2_f32(Some(&pass.surface), item.roughness, item.metallic);
-                    gl.bind_texture(gl::TEXTURE_2D, Some(item.texture.unwrap_or(self.white)));
+                    let next = Some(item.texture.unwrap_or(self.white));
+                    if texture != next {
+                        gl.bind_texture(gl::TEXTURE_2D, next);
+                        texture = next;
+                    }
                     gl.uniform_matrix_4_f32_slice(
                         Some(&pass.model),
                         false,
@@ -505,10 +583,17 @@ impl Renderer {
                     );
                     gl.uniform_4_f32_slice(Some(&pass.crop), &item.crop);
                     let [r, g, b] = if item.window { [0.; 3] } else { item.emission };
-                    gl.uniform_4_f32(Some(&pass.emission), r, g, b, item.grid);
+                    gl.uniform_4_f32(
+                        Some(&pass.emission),
+                        r,
+                        g,
+                        b,
+                        if item.window { -2. } else { item.grid.max(-1.) },
+                    );
                     gl.draw_elements(gl::TRIANGLES, geometry.count, gl::UNSIGNED_INT, 0);
                 }
             }
+            gl.depth_mask(true);
             gl.disable(gl::CULL_FACE);
         }
     }

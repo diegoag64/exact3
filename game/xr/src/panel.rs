@@ -76,6 +76,10 @@ pub struct Clock {
     fraction: u64,
 }
 impl Clock {
+    /// Elapsed portion of the next simulation tick for presentation.
+    pub fn fraction(&self) -> f32 {
+        (self.fraction as f64 / 1_000_000_000.) as f32
+    }
     pub fn steps(&mut self, now: i64, hz: u32) -> u64 {
         let Some(last) = self.last.replace(now) else {
             return 1;
@@ -85,5 +89,23 @@ impl Clock {
         let ticks = self.fraction / 1_000_000_000;
         self.fraction %= 1_000_000_000;
         ticks
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+    #[test]
+    fn continuous_time_at_72_90_and_144_hz() {
+        for refresh in [72, 90, 144] {
+            let mut clock = Clock::default();
+            let mut ticks = 0;
+            for frame in 0..=refresh {
+                let now = frame * 1_000_000_000 / refresh;
+                ticks += clock.steps(now, 120);
+                let displayed = (ticks - 1) as f64 + f64::from(clock.fraction());
+                assert!((displayed - now as f64 * 120e-9).abs() < 1e-6);
+            }
+        }
     }
 }

@@ -1,5 +1,5 @@
 //! Windows PC VR through the active OpenXR runtime and a private WGL context.
-mod wgl;
+pub(crate) mod wgl;
 use crate::{host, xr, Game, Result};
 use std::path::PathBuf;
 
@@ -34,11 +34,27 @@ fn device() -> Result<(xr::Instance, xr::SystemId, Option<&'static str>)> {
     }
     let mut extensions = xr::ExtensionSet::default();
     extensions.khr_opengl_enable = true;
+    extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;
     extensions.ext_local_floor = available.ext_local_floor;
     extensions.fb_composition_layer_settings = available.fb_composition_layer_settings;
     extensions.meta_touch_controller_plus = available.meta_touch_controller_plus;
     let instance = entry
-        .create_instance(&host::application(), &extensions, &[], &())
+        .create_instance(
+            &xr::ApplicationInfo {
+                api_version: xr::Version::new(1, 1, 0),
+                ..host::application()
+            },
+            &extensions,
+            &[],
+            &(),
+        )
+        .or_else(|e| {
+            if e == xr::sys::Result::ERROR_API_VERSION_UNSUPPORTED {
+                entry.create_instance(&host::application(), &extensions, &[], &())
+            } else {
+                Err(e)
+            }
+        })
         .map_err(|e| {
             format!("OpenXR instance failed ({e}). Connect the headset to the active PC runtime.")
         })?;
@@ -91,6 +107,20 @@ pub fn run<G: Game>() -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires a Windows desktop GL driver"]
+    fn quit_is_delivered_to_the_thread() {
+        std::thread::spawn(|| {
+            let (window, _gl) = wgl::Context::open(xr::Version::new(4, 3, 0)).unwrap();
+            // SAFETY: posted only to this private test thread.
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
+            }
+            assert!(window.closed());
+        })
+        .join()
+        .unwrap();
+    }
+    #[test]
     fn choose_a_context_in_the_runtime_range() {
         let range = |min, max| xr::opengl::Requirements {
             min_api_version_supported: xr::Version::new(4, min, 0),
@@ -117,3 +147,57 @@ pub fn probe() -> Result<()> {
 
 #[cfg(test)]
 mod stereo;
+
+/// Render the application on the Windows GPU without a headset or live audio.
+pub fn smoke<G: Game>() -> Result<()> {
+    use crate::glow::{self as gl, HasContext};
+    let (_owner, gl) = wgl::Context::open(xr::Version::new(4, 3, 0))?;
+    let mut game = G::new(&gl)?;
+    let mut input = exact_game_xr::XrInput {
+        head_tracked: true,
+        ..Default::default()
+    };
+    input.head.position.y = 1.6;
+    game.update(&gl, 1, input, &mut |_| {})?;
+    let target = crate::eyes::Eye::new(&gl, 1024, 1024, gl::SRGB8_ALPHA8, 4)?;
+    // SAFETY: private desktop context and a complete 2D resolve texture.
+    unsafe {
+        let color = gl.create_texture()?;
+        gl.bind_texture(gl::TEXTURE_2D, Some(color));
+        gl.tex_storage_2d(gl::TEXTURE_2D, 1, gl::SRGB8_ALPHA8, 1024, 1024);
+        for x in [-0.032, 0.032] {
+            let eye = xr::View {
+                pose: xr::Posef {
+                    position: xr::Vector3f { x, y: 1.6, z: 0. },
+                    ..xr::Posef::IDENTITY
+                },
+                fov: xr::Fovf {
+                    angle_left: -0.8,
+                    angle_right: 0.8,
+                    angle_down: -0.8,
+                    angle_up: 0.8,
+                },
+            };
+            target.draw(color, || game.draw(&gl, &eye))?;
+            let mut pixels = vec![0u8; 1024 * 1024 * 4];
+            gl.bind_texture(gl::TEXTURE_2D, Some(color));
+            gl.get_tex_image(
+                gl::TEXTURE_2D,
+                0,
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                gl::PixelPackData::Slice(Some(&mut pixels)),
+            );
+            if pixels.as_chunks::<4>().0.iter().all(|p| p == &pixels[..4]) {
+                return Err("empty resolved eye".into());
+            }
+        }
+        gl.finish();
+        if gl.get_error() != gl::NO_ERROR {
+            return Err("Windows stereo smoke test failed".into());
+        }
+        gl.delete_texture(color);
+    }
+    log(false, "Rendered two application views through WGL");
+    Ok(())
+}

@@ -45,7 +45,7 @@ impl Drop for Context {
     }
 }
 
-fn address(name: &str) -> *const c_void {
+pub(crate) fn address(name: &str) -> *const c_void {
     let name = CString::new(name).unwrap();
     let name = name.as_ptr().cast();
     // SAFETY: called only with a current WGL context. OpenGL 1.1 entry
@@ -165,6 +165,9 @@ impl Context {
         // SAFETY: only service messages for our own window on this thread.
         unsafe {
             let mut msg = MSG::default();
+            if PeekMessageW(&mut msg, std::ptr::null_mut(), WM_QUIT, WM_QUIT, PM_REMOVE) != 0 {
+                return true;
+            }
             while PeekMessageW(&mut msg, self.window, 0, 0, PM_REMOVE) != 0 {
                 if matches!(msg.message, WM_QUIT | WM_CLOSE) {
                     return true;
