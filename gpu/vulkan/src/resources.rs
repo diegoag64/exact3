@@ -95,6 +95,8 @@ pub(super) struct Shader {
 }
 
 pub(super) enum TextureImage {
+    // The presentation owner keeps this image alive through the final drain.
+    Borrowed(vk::Image),
     Allocated(ffi::Image),
     Transient(ffi::transient::TransientImage),
 }
@@ -102,6 +104,7 @@ pub(super) enum TextureImage {
 impl TextureImage {
     pub fn raw(&self) -> vk::Image {
         match self {
+            Self::Borrowed(image) => *image,
             Self::Allocated(image) => image.raw(),
             Self::Transient(image) => image.raw(),
         }
@@ -110,7 +113,9 @@ impl TextureImage {
     pub fn allocated(&self) -> &ffi::Image {
         match self {
             Self::Allocated(image) => image,
-            Self::Transient(_) => unreachable!("transfer on transient attachment"),
+            Self::Transient(_) | Self::Borrowed(_) => {
+                unreachable!("transfer on attachment-only image")
+            }
         }
     }
 }
@@ -838,6 +843,7 @@ impl<M: Mode> GraphicsQueue<M> {
         &mut self,
         frame: &Frame,
         pass_delta: &mut legacy::Cache,
+        direct: Option<ffi::borrowed::Binding>,
     ) -> Result<Objects, Unstaged> {
         let mut passes = legacy::Passes {
             live: &self.passes,
@@ -880,6 +886,19 @@ impl<M: Mode> GraphicsQueue<M> {
                     Object::Buffer(Rc::new(
                         cx.buffer(size, cv::buffer_usage(d), false).map_err(fail)?,
                     ))
+                }
+                CreateTexture(h, d) | CreateMipTexture(h, d, 1)
+                    if direct.is_some_and(|binding| binding.texture == h.index) =>
+                {
+                    let mut desc = d.clone();
+                    if cx.view_mask != 0 {
+                        desc.layers = 2;
+                    }
+                    Object::Texture(Rc::new(Texture {
+                        raw: TextureImage::Borrowed(direct.expect("matched attachment").image),
+                        desc,
+                        levels: 1,
+                    }))
                 }
                 CreateTexture(_, d) => {
                     Object::Texture(Rc::new(Texture::new(cx, d, 1).map_err(fail)?))

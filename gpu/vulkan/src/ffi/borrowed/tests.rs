@@ -45,22 +45,30 @@ fn source() -> Frame {
 #[test]
 #[ignore = "requires a Vulkan driver"]
 fn presents_into_borrowed_srgb_and_retires_views() {
-    check_attachment(None, 1);
+    check_attachment(None, 1, false);
 }
 
 #[test]
 #[ignore = "requires a Vulkan driver with graphics timestamps"]
 fn times_a_borrowed_draw_without_a_scene_pass() {
-    check_attachment(Some(97), 1);
+    check_attachment(Some(97), 1, false);
 }
 
 #[test]
 #[ignore = "requires a Vulkan multiview driver with timestamps"]
 fn presents_both_layers_and_retires_both_views() {
-    check_attachment(Some(97), 2);
+    check_attachment(Some(97), 2, false);
 }
 
-fn check_attachment(timing: Option<u32>, layers: u32) {
+#[test]
+#[ignore = "requires a Vulkan multiview driver with timestamps"]
+fn direct_rendering_uses_only_the_acquired_image() {
+    for layers in [1, 2] {
+        check_attachment(Some(97), layers, true);
+    }
+}
+
+fn check_attachment(timing: Option<u32>, layers: u32, direct: bool) {
     let requested = timing.map_or(Capabilities::default(), |_| Capabilities::TIMESTAMP_QUERIES);
     let mut device = if layers == 2 {
         VulkanDevice::new_multiview(requested, false)
@@ -91,6 +99,90 @@ fn check_attachment(timing: Option<u32>, layers: u32) {
                 .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC),
         )
         .unwrap();
+    if direct {
+        let texture = Handle::new(0, 1);
+        let view = Handle::new(1, 1);
+        let mut frame = Frame {
+            bytes: vec![],
+            commands: vec![
+                Command::CreateTexture(
+                    texture,
+                    TextureDesc {
+                        size,
+                        format: Format::Rgba8UnormSrgb,
+                        usage: TextureUsage::RENDER_ATTACHMENT,
+                        samples: SampleCount::One,
+                        layers: 0,
+                    },
+                ),
+                Command::CreateTextureView(view, texture),
+                Command::BeginRenderPass(PassDesc {
+                    pass: 97,
+                    reads: vec![],
+                    depth: None,
+                    colors: vec![ColorAttachment {
+                        view,
+                        resolve: None,
+                        load: ColorLoad::Clear([1., 0.5, 0., 1.].map(Scalar::new)),
+                        store: Store::Store,
+                    }],
+                }),
+                Command::EndRenderPass,
+            ],
+        };
+        // SAFETY: Each call has exclusive use of this matching attachment.
+        // The queue drains before the next acquisition or external read.
+        let submit = |device: &mut VulkanDevice, frame: &Frame| unsafe {
+            device.submit_direct(SubmissionId(1), frame, image.raw(), format, size, layers)
+        };
+        if let Command::CreateTexture(_, desc) = &mut frame.commands[0] {
+            desc.size.width += 1;
+        }
+        assert!(
+            submit(&mut device, &frame)
+                .unwrap_err()
+                .contains("size or format")
+        );
+        if let Command::CreateTexture(_, desc) = &mut frame.commands[0] {
+            desc.size = size;
+        }
+        if let Command::BeginRenderPass(pass) = &mut frame.commands[2] {
+            pass.colors[0].load = ColorLoad::Load;
+        }
+        assert!(
+            submit(&mut device, &frame)
+                .unwrap_err()
+                .contains("clear-and-store")
+        );
+        if let Command::BeginRenderPass(pass) = &mut frame.commands[2] {
+            pass.colors[0].load = ColorLoad::Clear([1., 0.5, 0., 1.].map(Scalar::new));
+        }
+        assert_eq!(device.serial, 0);
+        for _ in 0..4 {
+            submit(&mut device, &frame).unwrap();
+            assert!(device.objects.is_empty());
+            assert!(device.present_drawer.is_none());
+            assert_eq!(device.retired.len(), 1);
+            device.drain_images().unwrap();
+            assert!(device.retired.is_empty());
+            let replies = device.poll();
+            assert_eq!(
+                replies
+                    .iter()
+                    .filter(|r| matches!(r.body, ReplyBody::PassTime { .. }))
+                    .count(),
+                1
+            );
+            assert!(replies.iter().any(|r| matches!(
+                r.body,
+                ReplyBody::PassTime {
+                    pass: 97,
+                    nanos: Some(_)
+                }
+            )));
+        }
+        return readback(&device, &image, extent, layers);
+    }
     let mut invalid = source();
     invalid.commands.pop();
     // SAFETY: This standalone attachment is live and exclusive until drained.
@@ -197,6 +289,11 @@ fn check_attachment(timing: Option<u32>, layers: u32) {
         .collect();
     assert_eq!(ids, expected);
 
+    readback(&device, &image, extent, layers);
+}
+
+fn readback(device: &VulkanDevice, image: &super::super::Image, extent: vk::Extent3D, layers: u32) {
+    let cx = &device.cx;
     // The backend has retired its view. The original image still belongs to us.
     let bytes = 16 * u64::from(layers);
     let output = cx

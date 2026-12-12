@@ -2,7 +2,38 @@
 use super::{Encoder, PresentDrawer, PresentRotation, PresentTransient};
 use crate::VulkanDevice;
 use ash::vk;
-use exact_gpu_device::{Command, Frame, PresentTarget, Size, SubmissionId};
+use exact_gpu_device::{
+    ColorLoad, Command, Frame, Handle, PresentTarget, ResourceChanges, Size, Store, SubmissionId,
+    TextureView,
+};
+
+pub(crate) struct Direct {
+    image: vk::Image,
+    format: vk::Format,
+    size: Size,
+    view: Handle<TextureView>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Binding {
+    pub image: vk::Image,
+    pub texture: u32,
+    pub view: u32,
+}
+
+impl Direct {
+    pub(crate) fn bind(self, changes: &mut ResourceChanges) -> Result<Binding, String> {
+        let (texture, desc) = changes.take_frame_attachment(self.view)?;
+        if desc.size != self.size || crate::convert::format(desc.format) != self.format {
+            return Err("direct attachment size or format differs from the runtime image".into());
+        }
+        Ok(Binding {
+            image: self.image,
+            texture: texture.index,
+            view: self.view.index,
+        })
+    }
+}
 
 pub(crate) struct Target {
     image: vk::Image,
@@ -12,6 +43,79 @@ pub(crate) struct Target {
 }
 
 impl VulkanDevice {
+    /// Render one clear-and-store pass into an acquired attachment. Declare
+    /// its color texture and sole view afresh on each call. No Present command,
+    /// intermediate color allocation or fullscreen draw is needed.
+    ///
+    /// # Safety
+    /// Supply an exclusively acquired, single-sample 2D color attachment on
+    /// this device. Its size, format and layer count must match the arguments
+    /// and prior contents must be discardable. Synchronize on the bound queue
+    /// and keep it live until drain_images, even on error. Successful draws
+    /// leave every layer of mip zero in COLOR_ATTACHMENT_OPTIMAL.
+    pub unsafe fn submit_direct(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        image: vk::Image,
+        format: vk::Format,
+        size: Size,
+        layers: u32,
+    ) -> Result<(), String> {
+        if image == vk::Image::null()
+            || layers != self.cx.view_mask.count_ones().max(1)
+            || !matches!(
+                format,
+                vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB
+            )
+        {
+            return Err(
+                "direct rendering requires an sRGB image matching the device view count".into(),
+            );
+        }
+        let mut selected = None;
+        for command in &frame.commands {
+            match command {
+                Command::BeginRenderPass(pass) => {
+                    let [color] = pass.colors.as_slice() else {
+                        return Err("direct rendering requires one color attachment".into());
+                    };
+                    if selected.is_some()
+                        || color.resolve.is_some()
+                        || !matches!(color.load, ColorLoad::Clear(_))
+                        || color.store != Store::Store
+                    {
+                        return Err("direct rendering requires one clear-and-store pass".into());
+                    }
+                    selected = Some(color.view);
+                }
+                Command::Present { .. } => {
+                    return Err("omit Present for a direct attachment".into());
+                }
+                _ => {}
+            }
+        }
+        let view = selected.ok_or("missing direct render pass")?;
+        let serial = self.serial;
+        self.run(
+            id,
+            frame,
+            None,
+            Some(Direct {
+                image,
+                format,
+                size,
+                view,
+            }),
+        )
+        .map_err(|r| r.reason)?;
+        self.surface_live()?;
+        if self.serial == serial {
+            return Err("direct frame was not submitted".into());
+        }
+        Ok(())
+    }
+
     /// Draw the frame's single SharedTexture presentation into a borrowed
     /// single-sample sRGB attachment. Success means submitted on the bound
     /// queue. Normal replies are available via Device::poll.
@@ -127,6 +231,7 @@ impl VulkanDevice {
                 size,
                 timing,
             }),
+            None,
         )
         .map_err(|r| r.reason)?;
         self.surface_live()?;

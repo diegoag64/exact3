@@ -1010,6 +1010,7 @@ grow = [
     [136, "LLP 1187.003 D4: Vulkan two-view devices, shader admission, layered attachments and readback."],
     [39, "LLP 1187.003 D4: present both scene layers into a borrowed array image and retain their views."],
     [28, "LLP 1187.003 D5: limit a private color attachment and its view to one frame."],
+    [131, "LLP 1187.003 D5: submit one color pass into a borrowed Vulkan attachment and retire its view."],
 ]
 
 [[piece]]

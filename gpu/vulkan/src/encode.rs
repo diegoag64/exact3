@@ -64,7 +64,9 @@ impl<'a> Recording<'a> {
                 }
                 CreateTexture(h, _) | CreateMipTexture(h, ..) => {
                     let texture = r.texture(h.index);
-                    if texture.desc.usage.contains(TextureUsage::TRANSIENT) {
+                    if texture.desc.usage.contains(TextureUsage::TRANSIENT)
+                        || matches!(texture.raw, crate::resources::TextureImage::Borrowed(_))
+                    {
                         self.access.initialize_transient_image(h.index, texture);
                     } else {
                         self.access
