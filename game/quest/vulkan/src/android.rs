@@ -1,7 +1,7 @@
 //! Android loader and activity lifetime for a standalone Vulkan session.
-use super::{xr, Capabilities, Headset};
+use super::{Capabilities, Headset, ProjectionOptions, xr};
 pub use jni_sys as jni;
-use std::ffi::{c_char, CString};
+use std::ffi::{CString, c_char};
 
 #[link(name = "log")]
 extern "C" {
@@ -115,7 +115,17 @@ pub unsafe fn run_with_mode(
     app: impl FnOnce(Headset, &[u8]) -> Result<()>,
 ) -> Result<()> {
     // SAFETY: Same JNI references and synchronous render thread.
-    unsafe { start(env, activity, shaders, requested, mode, false, app) }
+    unsafe {
+        start(
+            env,
+            activity,
+            shaders,
+            requested,
+            mode,
+            ProjectionOptions::default(),
+            app,
+        )
+    }
 }
 
 /// Request a fixed medium profile for a direct multiview scene.
@@ -138,7 +148,37 @@ pub unsafe fn run_foveated(
             shaders,
             requested,
             super::StereoMode::Multiview,
-            true,
+            ProjectionOptions {
+                fixed_medium: true,
+                ..Default::default()
+            },
+            app,
+        )
+    }
+}
+
+/// Open a direct stereo session with explicit projection requirements.
+/// Call [Headset::run_direct] or [Headset::run_direct_with_layers].
+///
+/// # Safety
+/// The calling thread and JNI lifetime requirements of [run] apply.
+pub unsafe fn run_with_projection(
+    env: *mut jni::JNIEnv,
+    activity: jni::jobject,
+    shaders: jni::jbyteArray,
+    requested: Capabilities,
+    projection: ProjectionOptions,
+    app: impl FnOnce(Headset, &[u8]) -> Result<()>,
+) -> Result<()> {
+    // SAFETY: Same JNI references and synchronous render thread.
+    unsafe {
+        start(
+            env,
+            activity,
+            shaders,
+            requested,
+            super::StereoMode::Multiview,
+            projection,
             app,
         )
     }
@@ -150,7 +190,7 @@ unsafe fn start(
     shaders: jni::jbyteArray,
     requested: Capabilities,
     mode: super::StereoMode,
-    foveated: bool,
+    projection: ProjectionOptions,
     app: impl FnOnce(Headset, &[u8]) -> Result<()>,
 ) -> Result<()> {
     // SAFETY: The VM provides these references to this native call. Only
@@ -232,9 +272,7 @@ unsafe fn start(
     extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;
     extensions.khr_vulkan_enable2 = true;
     extensions.meta_touch_controller_plus = available.meta_touch_controller_plus;
-    if foveated {
-        super::stereo::foveation::enable(&available, &mut extensions)?;
-    }
+    super::stereo::foveation::configure(projection, &available, &mut extensions)?;
     let instance = entry.create_instance(
         &xr::ApplicationInfo {
             application_name: "Exact Game",
@@ -261,7 +299,7 @@ unsafe fn start(
         requested,
         false,
         mode,
-        foveated,
+        projection,
         Some(owner),
     )?;
     drop(instance);
