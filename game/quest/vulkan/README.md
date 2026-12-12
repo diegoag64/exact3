@@ -29,6 +29,39 @@ new process for a stereo submission and the final tracking result for
 up to 60 seconds. An unconfirmed run may still be waiting for focus.
 Use `adb logcat -s exact-xr:I VrApi:I` to inspect the runtime.
 
+### Run stereo multiview
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest --multiview --profile --run
+bun game/quest/vulkan/tracking.mjs --tracking --multiview
+```
+
+The first command installs **Exact Vulkan Multiview**
+(`dev.exact.vulkan.multiview`) alongside the two-pass profile. Omit
+`--profile` to run at the runtime's default rate. The second command
+runs the same scene on a Windows OpenXR runtime. Both require two
+Vulkan views and matching recommended eye sizes. If either is unavailable,
+omit `--multiview` to build the ordinary two-pass app.
+
+For a game, choose `StereoMode::Multiview` with `Headset::open_with_mode`
+or `android::run_with_mode`. Bake a shader using `@builtin(view_index)`.
+Pass the left and right camera matrices in that order. In `run_views`,
+return `StereoDraw::Multiview` with a single frame that presents one
+shared render target. Describe the per-eye extent. The device allocates
+both color and depth layers and the host projects each layer into its eye.
+
+The dedicated queue currently supports direct draws with one instance at
+index zero. Render targets have one mip level. They can be read back as
+two vertically stacked views. Use separate textures for sampled assets,
+uploads and storage. Both presentation draws use the existing fullscreen
+pipeline. Direct rendering into the runtime image remains separate work.
+
+A multiview profile reports scene and presentation intervals **per pair**.
+The scene uses one pass and the presentation interval includes both
+fullscreen draws. The two-pass profile reports **per eye**. Compare
+runtime frame counters under matching conditions. Doubling per-eye
+percentiles does not give a per-pair percentile.
+
 ### Measure the 90 Hz path
 
 ```powershell
@@ -52,7 +85,7 @@ that 17-second window. It also requires the usual controller checks.
   times. An ineligible pair breaks the sequence. The launcher reports stale
   frames and tears separately from VrApi samples still present in the
   process log. Rotation can truncate this sample and some runtimes omit it.
-- GPU figures pool the left and right eye intervals from complete pairs.
+- In two-pass mode GPU figures pool both eyes from complete pairs.
   Each interval runs from top to bottom of the pipeline. Scene rendering
   and the final draw into the runtime image can overlap. Do not add the
   percentiles or treat a GPU interval as whole-frame time.
@@ -91,6 +124,12 @@ Vulkan driver and checks all four PNGs against the two-pass baseline. Set
 `EXACT_VK_VALIDATE=1` to require the Khronos validation layer for multiview.
 The stereo shader reads two matrices using the Vulkan view index. Both
 views share the vertex buffer, scene pass and draw call.
+
+Windows Vulkan offscreen views with synthetic tracking, left and right.
+
+| Left | Right |
+| --- | --- |
+| ![Left eye](examples/tracking/left.png) | ![Right eye](examples/tracking/right.png) |
 
 ## Windows session probe
 

@@ -47,3 +47,24 @@ fn coverage_requires_fifteen_seconds_worth_of_complete_pairs() {
         assert_eq!(profile.report().is_ok(), pairs == 1350);
     }
 }
+
+#[test]
+fn shared_submissions_count_once_including_odd_offsets() {
+    let mut profile = Profile::default();
+    for id in [4, 5, 7] {
+        profile.include([SubmissionId(id); 2]);
+    }
+    for id in [7, 6, 5, 4] {
+        for pass in [PRESENT, 0] {
+            profile.record(&Reply {
+                submission: SubmissionId(id),
+                generation: 0,
+                body: ReplyBody::PassTime {
+                    pass,
+                    nanos: (id != 7 || pass != 0).then_some(100 * id + u64::from(pass)),
+                },
+            });
+        }
+    }
+    assert_eq!(profile.timings(), (vec![400, 500], vec![402, 502]));
+}
