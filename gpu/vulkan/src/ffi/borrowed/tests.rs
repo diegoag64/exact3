@@ -198,13 +198,50 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
                 ],
             );
         }
+        let shadow = samples == SampleCount::Four && layers == 2;
+        if shadow {
+            let depth = Handle::new(5, 1);
+            let view = Handle::new(5, 1);
+            frame.commands.splice(
+                2..2,
+                [
+                    Command::CreateTexture(
+                        depth,
+                        TextureDesc {
+                            size,
+                            format: Format::Depth32Float,
+                            usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
+                            samples: SampleCount::One,
+                            layers: 0,
+                        },
+                    ),
+                    Command::CreateTextureView(view, depth),
+                ],
+            );
+            frame.commands.splice(
+                6..6,
+                [
+                    Command::BeginRenderPass(PassDesc {
+                        pass: 96,
+                        reads: vec![],
+                        colors: vec![],
+                        depth: Some(DepthAttachment {
+                            view,
+                            load: DepthLoad::Clear(Scalar::new(1.)),
+                            store: Store::Store,
+                        }),
+                    }),
+                    Command::EndRenderPass,
+                ],
+            );
+        }
         for i in 0..4 {
             submit(&mut device, &frame).unwrap();
             if samples == SampleCount::Four {
-                // Only the private multisample source and view survive a frame.
-                assert_eq!(device.objects.len(), 2);
+                // The runtime texture and view never persist.
+                assert_eq!(device.objects.len(), if shadow { 4 } else { 2 });
                 if i == 0 {
-                    frame.commands.drain(0..2);
+                    frame.commands.drain(0..if shadow { 4 } else { 2 });
                 }
             } else {
                 assert!(device.objects.is_empty());
@@ -219,7 +256,7 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
                     .iter()
                     .filter(|r| matches!(r.body, ReplyBody::PassTime { .. }))
                     .count(),
-                1
+                if shadow { 2 } else { 1 }
             );
             assert!(replies.iter().any(|r| matches!(
                 r.body,

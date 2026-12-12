@@ -1013,6 +1013,7 @@ grow = [
     [131, "LLP 1187.003 D5: submit one color pass into a borrowed Vulkan attachment and retire its view."],
     [137, "LLP 1187.003 D6: enable stereo fragment density maps and retain the borrowed map view with the direct target."],
     [7, "LLP 1187.003 D7: allow an in-pass resolve to the borrowed color image with its density map."],
+    [14, "LLP 1187.003 D8: allow a shared light depth pass before direct stereo rendering."],
 ]
 
 [[piece]]

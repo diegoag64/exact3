@@ -56,7 +56,8 @@ impl VulkanDevice {
     /// Render or resolve one clearing pass into an acquired attachment.
     /// Declare its single-sample texture and sole view afresh on each call.
     /// Store the color directly or discard the multisample source after the
-    /// in-pass resolve. Omit Present in either case.
+    /// in-pass resolve. Depth-only passes may precede this color pass.
+    /// Omit Present in either case.
     ///
     /// # Safety
     /// Supply an exclusively acquired, single-sample 2D color attachment on
@@ -124,6 +125,8 @@ impl VulkanDevice {
         let mut selected = None;
         for command in &frame.commands {
             match command {
+                Command::BeginRenderPass(pass)
+                    if selected.is_none() && pass.colors.is_empty() && pass.depth.is_some() => {}
                 Command::BeginRenderPass(pass) => {
                     let [color] = pass.colors.as_slice() else {
                         return Err("direct rendering requires one color attachment".into());
