@@ -145,6 +145,12 @@ impl Texture {
         let usage = cv::texture_usage(desc, cx.platform().is_some());
         let format = cv::format(desc.format);
         let samples = cv::samples(desc.samples);
+        // The command describes one view. A dedicated multiview queue
+        // backs every attachment with a pair of physical array layers.
+        let mut desc = desc.clone();
+        if cx.view_mask != 0 && desc.usage.contains(TextureUsage::RENDER_ATTACHMENT) {
+            desc.layers = 2;
+        }
         let layers = desc.layers.max(1);
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -161,11 +167,7 @@ impl Texture {
         } else {
             TextureImage::Allocated(cx.image(&info)?)
         };
-        Ok(Self {
-            raw,
-            desc: desc.clone(),
-            levels,
-        })
+        Ok(Self { raw, desc, levels })
     }
 }
 
@@ -542,6 +544,7 @@ struct Prepared {
     stages: Vec<(vk::ShaderStageFlags, vk::ShaderModule, CString)>,
     layout: vk::PipelineLayout,
     pass: Option<vk::RenderPass>,
+    view_mask: u32,
     /// Whether the device reports how it made each pipeline.
     feedback: bool,
     /// What a probe makes this pipeline's record match of the reference's.
@@ -571,6 +574,7 @@ impl Prepared {
         shader: &Shader,
         layout: vk::PipelineLayout,
         pass: Option<vk::RenderPass>,
+        view_mask: u32,
         feedback: bool,
     ) -> Result<(Self, crate::preflight::Minimums), ffi::Error> {
         let mut entries = Vec::new();
@@ -601,6 +605,7 @@ impl Prepared {
             stages,
             layout,
             pass,
+            view_mask,
             feedback,
             #[cfg(test)]
             matched: crate::model::matched(),
@@ -742,6 +747,7 @@ impl Prepared {
             vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states[..count]);
         let formats: Vec<_> = desc.targets.iter().map(|t| cv::format(t.format)).collect();
         let mut rendering = vk::PipelineRenderingCreateInfo::default()
+            .view_mask(self.view_mask)
             .color_attachment_formats(&formats)
             .depth_attachment_format(
                 desc.depth
@@ -943,7 +949,15 @@ impl<M: Mode> GraphicsQueue<M> {
                         .map_err(ffi::Error::from);
                     let prepared = pass.and_then(|pass| {
                         let shader = r.shader(d.shader.index);
-                        Prepared::new(frame, d, shader, layout.raw.raw, pass, feedback)
+                        Prepared::new(
+                            frame,
+                            d,
+                            shader,
+                            layout.raw.raw,
+                            pass,
+                            cx.view_mask,
+                            feedback,
+                        )
                     });
                     match prepared {
                         Ok((job, minimums)) => pending.push(Pending {
