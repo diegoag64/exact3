@@ -1,0 +1,311 @@
+//! Primary stereo projection with one single-layer swapchain per eye.
+use super::{vk, xr, Headset, VulkanDevice};
+use ash::vk::Handle;
+use exact_gpu_device::{Device, Frame, Reply, Size, SubmissionId};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const STEREO: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
+const OPAQUE: xr::EnvironmentBlendMode = xr::EnvironmentBlendMode::OPAQUE;
+
+/// One simulation update supplies two render frames, in left/right order.
+/// Both frames share a resource table. Replies refer to earlier submissions.
+pub struct StereoFrame {
+    pub time: xr::Time,
+    pub views: [xr::View; 2],
+    pub sizes: [Size; 2],
+    pub submissions: [SubmissionId; 2],
+    pub replies: Vec<Reply>,
+}
+
+struct Eye {
+    chain: xr::Swapchain<xr::Vulkan>,
+    images: Vec<vk::Image>,
+    size: Size,
+    format: vk::Format,
+}
+
+fn color(formats: &[vk::Format]) -> Result<vk::Format> {
+    formats
+        .iter()
+        .copied()
+        .find(|f| matches!(*f, vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB))
+        .ok_or_else(|| "OpenXR requires an RGBA8 or BGRA8 sRGB swapchain for this renderer".into())
+}
+
+impl Eye {
+    fn new(host: &Headset, view: &xr::ViewConfigurationView, format: vk::Format) -> Result<Self> {
+        let width = view.recommended_image_rect_width;
+        let height = view.recommended_image_rect_height;
+        let chain = host.session.create_swapchain(&xr::SwapchainCreateInfo {
+            create_flags: xr::SwapchainCreateFlags::EMPTY,
+            usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT,
+            format: format.as_raw() as _,
+            sample_count: 1,
+            width,
+            height,
+            face_count: 1,
+            array_size: 1,
+            mip_count: 1,
+        })?;
+        let images = chain
+            .enumerate_images()?
+            .into_iter()
+            .map(vk::Image::from_raw)
+            .collect();
+        Ok(Self {
+            chain,
+            images,
+            size: Size { width, height },
+            format,
+        })
+    }
+
+    #[allow(unsafe_code)]
+    fn draw(&mut self, device: &mut VulkanDevice, id: SubmissionId, frame: &Frame) -> Result<()> {
+        let index = self.chain.acquire_image()? as usize;
+        self.chain.wait_image(xr::Duration::INFINITE)?;
+        let submitted = self
+            .images
+            .get(index)
+            .ok_or_else(|| "invalid OpenXR image index".to_string())
+            .and_then(|&image| {
+                // SAFETY: The runtime has handed this exact image to our queue.
+                // Its chain stays live through the final GPU drain. Release
+                // synchronizes subsequent runtime use on that same queue.
+                unsafe { device.submit_to_image(id, frame, image, self.format, self.size) }
+            });
+        let released = self.chain.release_image();
+        submitted?;
+        released?;
+        Ok(())
+    }
+
+    fn projection(&self, view: xr::View) -> xr::CompositionLayerProjectionView<'_, xr::Vulkan> {
+        let rect = xr::Rect2Di {
+            offset: xr::Offset2Di { x: 0, y: 0 },
+            extent: xr::Extent2Di {
+                width: self.size.width as _,
+                height: self.size.height as _,
+            },
+        };
+        xr::CompositionLayerProjectionView::new()
+            .pose(view.pose)
+            .fov(view.fov)
+            .sub_image(
+                xr::SwapchainSubImage::new()
+                    .swapchain(&self.chain)
+                    .image_array_index(0)
+                    .image_rect(rect),
+            )
+    }
+}
+
+struct Active {
+    eyes: [Eye; 2],
+    space: xr::Space,
+    host: Headset,
+}
+
+// Drain on ordinary return, callback error and unwinding. If completion is
+// unknowable, quarantine the entire generation rather than freeing live images.
+struct Guard(Option<Active>);
+impl Guard {
+    fn finish(&mut self) -> Result<()> {
+        if let Some(mut active) = self.0.take() {
+            if let Err(e) = active.host.device.drain_images() {
+                std::mem::forget(active);
+                return Err(format!("Vulkan teardown failed ({e}). The session remains allocated until process exit.").into());
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+impl Headset {
+    /// Own the render loop until the runtime exits or the callback returns
+    /// None. Called once per renderable stereo pair in LOCAL space. Each
+    /// returned frame must present exactly one SharedTexture.
+    pub fn run_stereo(
+        self,
+        mut render: impl FnMut(StereoFrame) -> Result<Option<[Frame; 2]>>,
+    ) -> Result<()> {
+        let instance = self.session.instance();
+        if !instance
+            .enumerate_environment_blend_modes(self.system, STEREO)?
+            .contains(&OPAQUE)
+        {
+            return Err("opaque stereo projection unavailable".into());
+        }
+        let config = instance.enumerate_view_configuration_views(self.system, STEREO)?;
+        let [left, right] = config.as_slice() else {
+            return Err("expected two OpenXR views".into());
+        };
+        let format = color(&self.formats()?)?;
+        let eyes = [
+            Eye::new(&self, left, format)?,
+            Eye::new(&self, right, format)?,
+        ];
+        let space = self
+            .session
+            .create_reference_space(xr::ReferenceSpaceType::LOCAL, xr::Posef::IDENTITY)?;
+        let mut guard = Guard(Some(Active {
+            eyes,
+            space,
+            host: self,
+        }));
+        let result = guard.0.as_mut().unwrap().run(&mut render);
+        guard.finish()?;
+        result
+    }
+}
+
+// A failed eye still owes the runtime one end call with no projection.
+fn finish_frame<T>(
+    rendered: Result<Option<T>>,
+    end: impl FnOnce(Option<T>) -> Result<()>,
+) -> Result<()> {
+    match rendered {
+        Ok(views) => end(views),
+        Err(error) => {
+            if let Err(close) = end(None) {
+                return Err(format!("{error}; closing OpenXR frame also failed: {close}").into());
+            }
+            Err(error)
+        }
+    }
+}
+
+impl Active {
+    fn run(
+        &mut self,
+        render: &mut impl FnMut(StereoFrame) -> Result<Option<[Frame; 2]>>,
+    ) -> Result<()> {
+        let Headset {
+            session,
+            waiter,
+            stream,
+            device,
+            ..
+        } = &mut self.host;
+        let mut events = xr::EventDataBuffer::new();
+        let mut running = false;
+        let mut exiting = false;
+        let mut serial = 0;
+        loop {
+            while let Some(event) = session.instance().poll_event(&mut events)? {
+                match event {
+                    xr::Event::InstanceLossPending(_) => {
+                        return Err("OpenXR instance loss pending".into())
+                    }
+                    xr::Event::SessionStateChanged(e) if e.session() == session.as_raw() => {
+                        match e.state() {
+                            xr::SessionState::READY => {
+                                session.begin(STEREO)?;
+                                running = true;
+                            }
+                            xr::SessionState::STOPPING => {
+                                session.end()?;
+                                running = false;
+                                if exiting {
+                                    return Ok(());
+                                }
+                            }
+                            xr::SessionState::EXITING => return Ok(()),
+                            xr::SessionState::LOSS_PENDING => {
+                                return Err("OpenXR session loss pending".into())
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !running {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            }
+            let state = waiter.wait()?;
+            let time = state.predicted_display_time;
+            stream.begin()?;
+            let rendered = (|| -> Result<Option<[xr::View; 2]>> {
+                if !state.should_render || exiting {
+                    return Ok(None);
+                }
+                let (flags, views) = session.locate_views(STEREO, time, &self.space)?;
+                if !flags.contains(
+                    xr::ViewStateFlags::POSITION_VALID | xr::ViewStateFlags::ORIENTATION_VALID,
+                ) {
+                    return Ok(None);
+                }
+                let [left, right] = views.as_slice() else {
+                    return Err("missing stereo view".into());
+                };
+                let views = [*left, *right];
+                let submissions = [SubmissionId(serial + 1), SubmissionId(serial + 2)];
+                let input = StereoFrame {
+                    time,
+                    views,
+                    sizes: self.eyes.each_ref().map(|eye| eye.size),
+                    submissions,
+                    replies: device.poll(),
+                };
+                let Some(frames) = render(input)? else {
+                    session.request_exit()?;
+                    exiting = true;
+                    return Ok(None);
+                };
+                for ((eye, id), frame) in self.eyes.iter_mut().zip(submissions).zip(&frames) {
+                    eye.draw(device, id, frame)?;
+                }
+                serial += 2;
+                Ok(Some(views))
+            })();
+            finish_frame(rendered, |views| {
+                if let Some(views) = views {
+                    let projection = [
+                        self.eyes[0].projection(views[0]),
+                        self.eyes[1].projection(views[1]),
+                    ];
+                    let layer = xr::CompositionLayerProjection::new()
+                        .space(&self.space)
+                        .views(&projection);
+                    stream.end(time, OPAQUE, &[&layer])?;
+                } else {
+                    stream.end(time, OPAQUE, &[])?;
+                }
+                Ok(())
+            })?;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn requires_srgb_and_preserves_runtime_preference() {
+    use vk::Format as F;
+    assert!(color(&[F::R8G8B8A8_UNORM]).is_err());
+    assert_eq!(
+        color(&[F::R8G8B8A8_UNORM, F::B8G8R8A8_SRGB, F::R8G8B8A8_SRGB]).unwrap(),
+        F::B8G8R8A8_SRGB
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn failed_eye_and_skipped_frame_end_without_a_layer() {
+    let mut layers = Vec::new();
+    for result in [Ok(None), Ok(Some([0, 1])), Err("right eye failed".into())] {
+        let failed = result.is_err();
+        let finished = finish_frame(result, |pair| {
+            layers.push(pair);
+            Ok(())
+        });
+        assert_eq!(finished.is_err(), failed);
+    }
+    assert_eq!(layers, [None, Some([0, 1]), None]);
+}

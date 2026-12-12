@@ -1113,6 +1113,7 @@ grow = [
     [191, "Glass Hall surface separation, facial features and reflected daylight (LLP 1232.007 D3)."],
     [324, "Glass Hall live material editing, reference views and held visual comparisons (LLP 1232.007 D3)."],
     [192, "LLP 1187.003 D1: opt-in OpenXR Vulkan graphics binding and session probe."],
+    [382, "LLP 1187.003 D2: stereo swapchain submission, teardown, and opt-in eye marker probe."],
 ]
 
 [[piece]]

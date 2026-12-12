@@ -8,6 +8,9 @@ use exact_gpu_device::Capabilities;
 use exact_gpu_vulkan::{VulkanDevice, VulkanProvider};
 use openxr as xr;
 
+mod stereo;
+pub use stereo::StereoFrame;
+
 struct Runtime<'a> {
     instance: &'a xr::Instance,
     system: xr::SystemId,
@@ -106,10 +109,11 @@ unsafe impl VulkanProvider for Runtime<'_> {
 /// Keeps every session reference private and drops them before the device.
 /// The queue and all OpenXR calls stay on the owning thread.
 pub struct Headset {
+    system: xr::SystemId,
     session: xr::Session<xr::Vulkan>,
-    _waiter: xr::FrameWaiter,
-    _stream: xr::FrameStream<xr::Vulkan>,
-    _device: VulkanDevice,
+    waiter: xr::FrameWaiter,
+    stream: xr::FrameStream<xr::Vulkan>,
+    device: VulkanDevice,
 }
 
 impl Headset {
@@ -142,15 +146,21 @@ impl Headset {
         };
         // SAFETY: The provider just created this complete binding for this
         // system. No session handle escapes or outlives the owning device.
-        let (session, _waiter, _stream) =
+        let (session, waiter, stream) =
             unsafe { instance.create_session::<xr::Vulkan>(system, &binding) }
                 .map_err(|e| format!("OpenXR create Vulkan session: {e}"))?;
         Ok(Self {
             session,
-            _waiter,
-            _stream,
-            _device: device,
+            system,
+            waiter,
+            stream,
+            device,
         })
+    }
+
+    /// Register Exact's validated baked shader bundle before the frame loop.
+    pub fn register_manifest(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.device.register_manifest(bytes)
     }
 
     /// Runtime order, before intersecting with the renderer's format support.
