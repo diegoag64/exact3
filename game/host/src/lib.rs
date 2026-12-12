@@ -4,6 +4,7 @@
 
 mod anchors;
 mod audio;
+mod audio_controller;
 mod placement;
 mod queue;
 mod record;
@@ -16,6 +17,7 @@ pub use audio::{
     AudioPull, MobileAudioStream, MAX_AUDIO_SAMPLE_RATE, MIN_AUDIO_SAMPLE_RATE, PAUSE_HIDDEN,
     PAUSE_INTERRUPTED, PAUSE_OS_AUDIO, PAUSE_WORLD,
 };
+pub use audio_controller::{MobileAudioController, INITIAL_AUDIO_BACKOFF, MAX_AUDIO_BACKOFF};
 pub use exact_gpu_device::{Event, Format, Frame, Handle, Reply, Texture};
 pub use placement::place;
 pub use queue::*;

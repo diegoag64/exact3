@@ -85,7 +85,12 @@ macro_rules! vector {
                 let mask = direction_mask(length);
                 Self { $($field: f32::from_bits((self.$field / length).to_bits() & mask)),+ }
             }
-            pub const ZERO: Self = Self::splat(0.0);
+            pub fn distance(self, other:Self)->f32{(self-other).length()}
+ pub fn normalize(self)->Self{self.normalize_or_zero()}
+ pub fn try_normalize(self)->Option<Self>{let v=self.normalize_or_zero();(v!=Self::ZERO).then_some(v)}
+ pub fn min(self, other:Self)->Self{Self{$($field:self.$field.min(other.$field)),+}}
+ pub fn max(self, other:Self)->Self{Self{$($field:self.$field.max(other.$field)),+}}
+ pub const ZERO: Self = Self::splat(0.0);
             pub const ONE: Self = Self::splat(1.0);
         }
         impl Add for $name {
@@ -170,6 +175,8 @@ record! {
 vector!(Vec3 { x, y, z });
 
 impl Vec2 {
+    pub const NEG_Y: Self = Self::new(0., -1.);
+    pub const NEG_X: Self = Self::new(-1., 0.);
     pub const X: Self = Self::new(1.0, 0.0);
     pub const Y: Self = Self::new(0.0, 1.0);
 
@@ -180,7 +187,20 @@ impl Vec2 {
     }
 }
 
+impl std::ops::Index<usize> for Vec3 {
+    type Output = f32;
+    fn index(&self, i: usize) -> &f32 {
+        [&self.x, &self.y, &self.z][i]
+    }
+}
 impl Vec3 {
+    pub const NEG_X: Self = Self::new(-1., 0., 0.);
+    pub const NEG_Y: Self = Self::new(0., -1., 0.);
+    pub const NEG_Z: Self = Self::new(0., 0., -1.);
+    pub const fn to_array(self) -> [f32; 3] {
+        [self.x, self.y, self.z]
+    }
+
     pub const X: Self = Self::new(1.0, 0.0, 0.0);
     pub const Y: Self = Self::new(0.0, 1.0, 0.0);
     pub const Z: Self = Self::new(0.0, 0.0, 1.0);
@@ -236,6 +256,52 @@ fn every_near_unit_scale_matches_the_two_rounded_operations() {
 }
 
 impl Quat {
+    pub fn to_axis_angle(self) -> (Vec3, f32) {
+        let v = Vec3::new(self.x, self.y, self.z);
+        (
+            v.try_normalize().unwrap_or(Vec3::X),
+            2. * crate::atan2(v.length(), self.w),
+        )
+    }
+
+    pub const fn from_xyzw(x: f32, y: f32, z: f32, w: f32) -> Self {
+        Self { x, y, z, w }
+    }
+    pub fn from_rotation_x(a: f32) -> Self {
+        Self::from_axis_angle(Vec3::X, a)
+    }
+    pub fn from_rotation_y(a: f32) -> Self {
+        Self::from_axis_angle(Vec3::Y, a)
+    }
+    pub fn from_rotation_z(a: f32) -> Self {
+        Self::from_axis_angle(Vec3::Z, a)
+    }
+    /// Shortest rotation between unit directions. Opposite directions need a perpendicular axis.
+    pub fn from_rotation_arc(from: Vec3, to: Vec3) -> Self {
+        let w = 1. + from.dot(to);
+        if w < 1e-6 {
+            let axis = if from.x.abs() < 0.8 { Vec3::X } else { Vec3::Y };
+            return Self::from_axis_angle(from.cross(axis).normalize(), core::f32::consts::PI);
+        }
+        let v = from.cross(to);
+        Self::from_xyzw(v.x, v.y, v.z, w).normalize()
+    }
+    pub fn slerp(self, to: Self, t: f32) -> Self {
+        let dot = self.dot(to);
+        if dot.abs() > 0.9995 {
+            return self.lerp(to, t);
+        }
+        let angle = crate::acos(dot.abs());
+        let a = crate::sin((1. - t) * angle);
+        let b = crate::sin(t * angle) * dot.signum();
+        Self::from_xyzw(
+            self.x * a + to.x * b,
+            self.y * a + to.y * b,
+            self.z * a + to.z * b,
+            self.w * a + to.w * b,
+        )
+        .normalize()
+    }
     pub const IDENTITY: Self = Self {
         x: 0.0,
         y: 0.0,
@@ -351,6 +417,13 @@ impl Quat {
             q((z.x + x.z) / s, (z.y + y.z) / s, 0.25 * s, (x.y - y.x) / s)
         };
         quat.normalize()
+    }
+}
+
+impl Mul<Vec3> for Quat {
+    type Output = Vec3;
+    fn mul(self, v: Vec3) -> Vec3 {
+        self.rotate(v)
     }
 }
 
@@ -603,4 +676,16 @@ impl Data for Pose {
 
 impl SavedField for Pose {
     const INLINE: bool = true;
+}
+
+impl std::fmt::Display for Vec3 {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "({}, {}, {})", self.x, self.y, self.z)
+    }
+}
+
+impl std::fmt::Display for Vec2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "({}, {})", self.x, self.y)
+    }
 }

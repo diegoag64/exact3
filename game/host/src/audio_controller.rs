@@ -1,8 +1,8 @@
-//! Hostless Android mobile audio output lifecycle controller (`LLP 1227 D3`,
+//! Shared audio output lifecycle controller (`LLP 1227 D3`,
 //! `P9`, `P12`, `#![forbid(unsafe_code)]`).
 //!
 //! Coordinates an opt-in [`AudioPull`] mixer with a platform [`MobileAudioStream`]
-//! (`AAudio` on Android, test doubles on Linux/macOS):
+//! (AAudio on Android, WASAPI on Windows):
 //! - Opens a stream only for sounding worlds and only while foregrounded.
 //! - Configures `AudioPull` to the negotiated hardware rate before starting.
 //! - Pauses cleanly on background/loss and resumes on foreground.
@@ -10,7 +10,7 @@
 //!   (`AAUDIO_ERROR_DISCONNECTED`) with bounded exponential retry backoff.
 //! - Stops and drops the stream cleanly on shutdown or `Drop`.
 
-use exact_game_host::{AudioPull, MobileAudioStream, Refusal, PAUSE_OS_AUDIO};
+use crate::{AudioPull, MobileAudioStream, Refusal, PAUSE_OS_AUDIO};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,8 +23,8 @@ type StreamOpener = Box<
     dyn FnMut(Arc<dyn AudioPull>) -> Result<Option<Box<dyn MobileAudioStream>>, Refusal> + Send,
 >;
 
-/// Session-owned controller bridging one sounding world's [`AudioPull`] to a
-/// mobile OS output stream (`AAudio` on Android).
+/// Session-owned controller bridging one sounding world's [`AudioPull`] to an
+/// OS output stream.
 pub struct MobileAudioController {
     pull: Arc<dyn AudioPull>,
     open: StreamOpener,
