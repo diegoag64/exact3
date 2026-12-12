@@ -84,6 +84,38 @@ pub struct ResourceChanges {
     pub(super) kept: std::cell::Cell<u64>,
 }
 impl ResourceChanges {
+    /// Scope a newly declared, attachment-only texture and its sole view to
+    /// this submission. Neither handle enters the live or retired tables.
+    /// The executor provides the image and keeps its view until completion.
+    pub fn take_frame_attachment(
+        &mut self,
+        view: Handle<TextureView>,
+    ) -> Result<(Handle<Texture>, TextureDesc), String> {
+        let vk = (Kind::TextureView as u32, view.index);
+        let Some(Some(Live::View(texture, 0, 1, false))) = self.entries.get(&vk) else {
+            return Err("declare a new single-level attachment view in this frame".into());
+        };
+        let texture = *texture;
+        let tk = (Kind::Texture as u32, texture.index);
+        let Some(Some(Live::Texture(desc, 1))) = self.entries.get(&tk) else {
+            return Err("declare the attachment texture in this frame".into());
+        };
+        if view.generation != self.generation
+            || desc.usage != TextureUsage::RENDER_ATTACHMENT
+            || desc.layers != 0
+            || desc.samples != SampleCount::One
+            || self.entries.iter().any(|(key, entry)| {
+                *key != vk && matches!(entry, Some(Live::View(t, ..)) if *t == texture)
+            })
+        {
+            return Err("use one private single-sample attachment with exactly one view".into());
+        }
+        let desc = desc.clone();
+        self.entries.remove(&vk);
+        self.entries.remove(&tk);
+        Ok((texture, desc))
+    }
+
     /// Development-only count of the metadata entries the frame's checks read or copied,
     /// excluding tree key comparisons. A draw or a bind that a run answers counts the
     /// entries its answer read.
