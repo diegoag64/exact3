@@ -1,4 +1,4 @@
-//! One scene interval and one presentation interval per submission.
+//! One scene interval per submission, plus a final draw for shared textures.
 //! Collect replies by submission id. Exclude startup and allow a second for
 //! asynchronous replies to arrive before the normal session drain.
 use super::{Result, StereoFrame};
@@ -12,6 +12,7 @@ const SECOND: i64 = 1_000_000_000;
 pub struct Profile {
     base: Option<u64>,
     shared: bool,
+    direct: bool,
     eyes: Vec<Option<[Option<u64>; 2]>>,
     sizes: Option<[exact_gpu_device::Size; 2]>,
     periods: Vec<u64>,
@@ -26,6 +27,12 @@ fn at_target(hz: Option<f32>, period: i64) -> bool {
 }
 
 impl Profile {
+    pub fn new(direct: bool) -> Self {
+        Self {
+            direct,
+            ..Self::default()
+        }
+    }
     pub fn observe(&mut self, pair: &StereoFrame, elapsed: i64) {
         for reply in &pair.replies {
             self.record(reply);
@@ -84,28 +91,25 @@ impl Profile {
     fn timings(&self) -> (Vec<u64>, Vec<u64>) {
         let mut scene = Vec::new();
         let mut present = Vec::new();
-        if self.shared {
-            for [a, b] in self
-                .eyes
-                .iter()
-                .flatten()
-                .filter_map(|v| Some([v[0]?, v[1]?]))
-            {
-                scene.push(a);
-                present.push(b);
+        let width = if self.shared { 1 } else { 2 };
+        for pair in self.eyes.chunks_exact(width) {
+            if !pair.iter().all(|eye| {
+                matches!(eye, Some([Some(_), final_draw]) if final_draw.is_none() == self.direct)
+            }) {
+                continue;
             }
-            return (scene, present);
-        }
-        for pair in self.eyes.as_chunks::<2>().0 {
-            if let [Some([Some(a), Some(b)]), Some([Some(c), Some(d)])] = pair {
-                scene.extend([*a, *c]);
-                present.extend([*b, *d]);
+            for [scene_time, draw_time] in pair.iter().flatten() {
+                scene.extend(*scene_time);
+                present.extend(*draw_time);
             }
         }
         (scene, present)
     }
 
     pub fn report(self) -> Result<()> {
+        if self.direct && self.eyes.iter().flatten().any(|x| x[1].is_some()) {
+            return Err("unexpected presentation timestamp on the direct path".into());
+        }
         let (scene, present) = self.timings();
         let complete = if self.shared {
             scene.len()

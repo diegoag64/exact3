@@ -23,12 +23,17 @@ function compositor(log) {
 
 // A busy Android log can rotate the first projection record out of the buffer
 // before the last poll. Completion plus positive submitted counts also proves it.
-export function trackingStatus(log, profile = false, multiview = false) {
+export function trackingStatus(log, profile = false, multiview = false, direct = false) {
   const report = log.match(/^Profile .*$/gm) ?? [];
   const failed = log.match(/^Standalone Vulkan tracking (failed|panicked).*$/m);
   if (failed) throw Error([...report, failed[0]].join("\n"));
   const counts = log.match(/^[1-9]\d* stereo pairs,.*$/m)?.[0];
   const done = log.includes("Standalone Vulkan tracking complete");
+  if (direct && done) {
+    if (!log.includes("Tracking output direct") || report.some(line => line.startsWith("Profile presentation GPU")))
+      throw Error("Expected direct swapchain output without a presentation pass.");
+    report.unshift("Tracking output direct");
+  }
   if (multiview && done && !log.includes("Tracking mode Multiview"))
     throw Error("Expected multiview submission from the launched app.");
   if (profile && done && !report.includes("Profile 90 Hz check passed"))
@@ -40,7 +45,7 @@ export function trackingStatus(log, profile = false, multiview = false) {
   };
 }
 
-export async function verifyTracking(id, profile = false, multiview = false) {
+export async function verifyTracking(id, profile = false, multiview = false, direct = false) {
   const adb = join(process.env.ANDROID_HOME, "platform-tools", process.platform === "win32" ? "adb.exe" : "adb");
   function read(...args) {
     const r = spawnSync(adb, args, { encoding: "utf8", timeout: 5000, windowsHide: true });
@@ -57,7 +62,7 @@ export async function verifyTracking(id, profile = false, multiview = false) {
     if (pid) {
       const tags = profile ? ["exact-xr:I", "VrApi:I"] : ["exact-xr:I"];
       const log = read("logcat", "-d", "--pid=" + pid, "-v", "raw", "-s", ...tags);
-      const status = trackingStatus(log, profile, multiview);
+      const status = trackingStatus(log, profile, multiview, direct);
       if (status.complete) {
         console.log(status.complete);
         return;

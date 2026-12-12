@@ -49,3 +49,12 @@ test("the multiview launcher rejects a completed two-pass run", () => {
   expect(() => trackingStatus(log, true, true)).toThrow("Expected multiview");
   expect(trackingStatus("Tracking mode Multiview\n" + log, true, true).complete).toBeTruthy();
 });
+
+test("direct mode refuses a copied frame or a stale presentation timing", () => {
+  const done = "1700 stereo pairs, 1699 focused\nTracking mode Multiview\nProfile 90 Hz check passed\nStandalone Vulkan tracking complete";
+  const check = log => trackingStatus(log, true, true, true);
+  expect(() => check(done)).toThrow("direct swapchain");
+  const direct = "Tracking output direct\n" + done;
+  expect(() => check("Profile presentation GPU per pair ms p95=0.3\n" + direct)).toThrow("direct swapchain");
+  expect(check(direct).complete).toContain("Tracking output direct");
+});

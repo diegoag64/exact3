@@ -68,3 +68,49 @@ fn shared_submissions_count_once_including_odd_offsets() {
     }
     assert_eq!(profile.timings(), (vec![400, 500], vec![402, 502]));
 }
+
+#[test]
+fn direct_pairs_need_scene_times_and_no_final_draw() {
+    for shared in [true, false] {
+        let mut profile = Profile::new(true);
+        let ids = [SubmissionId(5), SubmissionId(if shared { 5 } else { 6 })];
+        profile.include(ids);
+        if !shared {
+            profile.record(&Reply {
+                submission: ids[1],
+                generation: 0,
+                body: ReplyBody::PassTime {
+                    pass: 1,
+                    nanos: Some(10),
+                },
+            });
+        }
+        assert!(profile.timings().0.is_empty());
+        profile.record(&Reply {
+            submission: ids[0],
+            generation: 0,
+            body: ReplyBody::PassTime {
+                pass: 0,
+                nanos: Some(10),
+            },
+        });
+        assert_eq!(
+            profile.timings(),
+            (vec![10; if shared { 1 } else { 2 }], vec![])
+        );
+        profile.record(&Reply {
+            submission: ids[0],
+            generation: 0,
+            body: ReplyBody::PassTime {
+                pass: PRESENT,
+                nanos: Some(1),
+            },
+        });
+        assert!(profile.timings().0.is_empty());
+        assert!(profile
+            .report()
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected"));
+    }
+}

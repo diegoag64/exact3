@@ -27,14 +27,26 @@ fn shader_key(bytes: &[u8]) -> Result<ShaderKey> {
 
 #[cfg(windows)]
 pub fn run(headset: Headset) -> Result<()> {
-    run_with_manifest(headset, &bundle()?, false)
+    run_with_manifest(
+        headset,
+        &bundle()?,
+        false,
+        std::env::args().any(|a| a == "--direct"),
+    )
 }
 
-pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) -> Result<()> {
-    let mut profile = profiling.then(profile::Profile::default);
+pub fn run_with_manifest(
+    mut headset: Headset,
+    bytes: &[u8],
+    profiling: bool,
+    direct: bool,
+) -> Result<()> {
+    let mut profile = profiling.then(|| profile::Profile::new(direct));
     if profiling {
         headset.prefer_refresh_rate(90.)?;
-        headset.time_presentations(profile::PRESENT);
+        if !direct {
+            headset.time_presentations(profile::PRESENT);
+        }
     }
     let key = shader_key(bytes)?;
     headset.register_manifest(bytes)?;
@@ -47,7 +59,7 @@ pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) ->
     let mut first = None;
     let mut elapsed = false;
     let mode = headset.stereo_mode();
-    headset.run_views(|pair| {
+    let mut render = |pair: StereoFrame, output: draw::Output| -> Result<Option<StereoDraw>> {
         let time = pair.time.as_nanos();
         if first.is_none() && pair.focused && pair.input.head_tracked {
             first = Some(time);
@@ -70,15 +82,21 @@ pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) ->
         let vertices = room.update(pair.input, time)?;
         let frames = match mode {
             StereoMode::Multiview => {
-                StereoDraw::Multiview(draw::multiview(key, cameras, vertices, shown == 0, false))
+                StereoDraw::Multiview(draw::multiview(key, cameras, vertices, shown == 0, output))
             }
             StereoMode::TwoPass => {
-                StereoDraw::TwoPass(draw::frames(key, cameras, vertices, shown == 0, false))
+                StereoDraw::TwoPass(draw::frames(key, cameras, vertices, shown == 0, output))
             }
         };
         shown += 1;
         Ok(Some(frames))
-    })?;
+    };
+    if direct {
+        headset.run_direct(|pair, format| render(pair, draw::Output::Direct(format)))?;
+        exact_game_quest_vulkan::log(false, "Tracking output direct");
+    } else {
+        headset.run_views(|pair| render(pair, draw::Output::Shared))?;
+    }
     exact_game_quest_vulkan::log(
         false,
         &format!(
@@ -196,10 +214,10 @@ fn readback(
     let cameras = pair.cameras(0.035)?;
     let vertices = room.update(pair.input, pair.time.as_nanos())?;
     if multiview {
-        let frame = draw::multiview(key, cameras, vertices, first, true);
+        let frame = draw::multiview(key, cameras, vertices, first, draw::Output::Readback);
         gpu.submit(pair.submissions[0], &frame);
     } else {
-        let frames = draw::frames(key, cameras, vertices, first, true);
+        let frames = draw::frames(key, cameras, vertices, first, draw::Output::Readback);
         for (id, frame) in pair.submissions.into_iter().zip(&frames) {
             gpu.submit(id, frame);
         }

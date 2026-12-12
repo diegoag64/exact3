@@ -13,6 +13,7 @@ pub unsafe extern "system" fn Java_dev_exact_quest_QuestActivity_run(
     activity: jni::jobject,
     shaders: jni::jbyteArray,
 ) {
+    let direct = option_env!("EXACT_VK_DIRECT") == Some("1");
     let profile = option_env!("EXACT_VK_PROFILE") == Some("1");
     let requested = if profile {
         exact_gpu_device::Capabilities::TIMESTAMP_QUERIES
@@ -28,7 +29,7 @@ pub unsafe extern "system" fn Java_dev_exact_quest_QuestActivity_run(
     // The shared example consumes the headset inside this call.
     let result = std::panic::catch_unwind(|| unsafe {
         android::run_with_mode(env, activity, shaders, requested, mode, |headset, bytes| {
-            tracking::run_with_manifest(headset, bytes, profile)
+            tracking::run_with_manifest(headset, bytes, profile, direct)
         })
     });
     match result {

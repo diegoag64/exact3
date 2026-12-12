@@ -62,6 +62,34 @@ fullscreen draws. The two-pass profile reports **per eye**. Compare
 runtime frame counters under matching conditions. Doubling per-eye
 percentiles does not give a per-pair percentile.
 
+### Render directly into OpenXR images
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest --multiview --direct --profile --run
+bun game/quest/vulkan/tracking.mjs --tracking --multiview --direct
+```
+
+The first command installs **Exact Vulkan Direct** (`dev.exact.vulkan.direct`).
+The second uses the Windows OpenXR runtime. Omit `--multiview` to use
+separate eye swapchains. Omit `--direct` to compare the same scene with
+the existing shared texture path. The offscreen example has no runtime
+swapchain. The Vulkan driver test `direct_rendering_uses_only_the_acquired_image`
+checks direct attachment readback on a local GPU.
+
+Call `Headset::run_direct` with a callback that accepts the stereo frame
+and the runtime color format. Match the pipeline and texture to that format
+and the eye extent. For each submission declare a new single-sample color
+texture with only `TextureUsage::RENDER_ATTACHMENT` and a single view.
+Clear and store that view in one render pass without a resolve or a
+`Present` command. The color handles are local to the submission. They may
+use the same indices on the next frame. Keep the depth buffer and pipeline
+as ordinary persistent resources.
+
+The runtime supplies the color storage. The host retains the view through
+queue completion and returns the image to OpenXR in color attachment
+layout. The profile checks scene intervals alone on this path. Do not
+request `time_presentations` because there is no final draw.
+
 ### Measure the 90 Hz path
 
 ```powershell

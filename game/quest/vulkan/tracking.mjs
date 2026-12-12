@@ -11,6 +11,8 @@ const mode = process.argv[2] ?? "--tracking";
 const android = mode === "--quest";
 const profile = process.argv.includes("--profile");
 const multiview = process.argv.includes("--multiview");
+const direct = process.argv.includes("--direct");
+if (direct && mode === "--offscreen") throw Error("Direct rendering needs a live swapchain. Use --quest or --tracking.");
 const views = multiview ? ["--multiview"] : [];
 if (profile && !android) throw Error("Use --quest --profile for the 90 Hz device check.");
 if (!android && (process.platform !== "win32" || !["--offscreen", "--tracking"].includes(mode)))
@@ -47,22 +49,23 @@ if (android) {
   process.chdir(game);
   process.env.EXACT_VK_PROFILE = profile ? "1" : "0";
   process.env.EXACT_VK_MULTIVIEW = multiview ? "1" : "0";
-  const id = multiview ? "dev.exact.vulkan.multiview" :
+  process.env.EXACT_VK_DIRECT = direct ? "1" : "0";
+  const id = direct ? "dev.exact.vulkan.direct" : multiview ? "dev.exact.vulkan.multiview" :
     profile ? "dev.exact.vulkan.profile" : "dev.exact.vulkan.tracking";
   const launch = process.argv.includes("--run");
   await quest({
     id,
-    title: multiview ? "Exact Vulkan Multiview" : profile ? "Exact Vulkan Profile" : "Exact Vulkan Tracking",
+    title: direct ? "Exact Vulkan Direct" : multiview ? "Exact Vulkan Multiview" : profile ? "Exact Vulkan Profile" : "Exact Vulkan Tracking",
     library: "vk_quest",
     examplePackage: "exact-game-quest-vulkan",
     vulkanManifest: bundle,
     run: launch,
   });
-  if (launch) await verifyTracking(id, profile, multiview);
+  if (launch) await verifyTracking(id, profile, multiview, direct);
 } else {
   desktop(views);
   if (mode === "--tracking") await stagePcVr(executable);
-  run([executable, mode, ...views]);
+  run([executable, mode, ...views, ...(direct ? ["--direct"] : [])]);
   if (mode === "--offscreen" && multiview) {
     for (const name of ["tracking-0", "tracking-1", "moved-0", "moved-1"]) {
       const image = prefix => readFileSync(join(examples, prefix + name + ".png"));
