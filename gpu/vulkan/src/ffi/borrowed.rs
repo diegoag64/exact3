@@ -14,7 +14,16 @@ fn covers(size: Size, map: Size, texel: vk::Extent2D) -> bool {
         && map.height >= size.height.div_ceil(texel.height)
 }
 
-pub(crate) struct Direct {
+/// One full, unscaled RGBA8 sRGB copy into a borrowed single-layer image.
+#[derive(Clone)]
+pub struct ImageCrop {
+    pub source: Handle<exact_gpu_device::Texture>,
+    pub region: exact_gpu_device::Rect,
+    pub destination: vk::Image,
+}
+
+pub(crate) struct Direct<'a> {
+    pub crops: &'a [ImageCrop],
     density: Option<vk::Image>,
     image: vk::Image,
     format: vk::Format,
@@ -30,7 +39,7 @@ pub(crate) struct Binding {
     pub view: u32,
 }
 
-impl Direct {
+impl Direct<'_> {
     pub(crate) fn bind(self, changes: &mut ResourceChanges) -> Result<Binding, String> {
         let (texture, desc) = changes.take_frame_attachment(self.view)?;
         if desc.size != self.size || crate::convert::format(desc.format) != self.format {
@@ -56,7 +65,8 @@ impl VulkanDevice {
     /// Render or resolve one clearing pass into an acquired attachment.
     /// Declare its single-sample texture and sole view afresh on each call.
     /// Store the color directly or discard the multisample source after the
-    /// in-pass resolve. Omit Present in either case.
+    /// in-pass resolve. Depth-only passes may precede this color pass.
+    /// Omit Present in either case.
     ///
     /// # Safety
     /// Supply an exclusively acquired, single-sample 2D color attachment on
@@ -73,7 +83,7 @@ impl VulkanDevice {
         size: Size,
         layers: u32,
     ) -> Result<(), String> {
-        self.direct_pass(id, frame, (image, format, size, layers), None)
+        self.direct_pass(id, frame, (image, format, size, layers), None, &[])
     }
 
     /// Render to a two-layer attachment with a matching fragment density map.
@@ -92,14 +102,26 @@ impl VulkanDevice {
         size: Size,
         map: (vk::Image, Size),
     ) -> Result<(), String> {
-        let texel = self
-            .cx
-            .density_texel
-            .ok_or("fragment density maps were not enabled")?;
-        if map.0 == vk::Image::null() || map.0 == image || !covers(size, map.1, texel) {
-            return Err("missing or undersized fragment density map".into());
-        }
-        self.direct_pass(id, frame, (image, format, size, 2), Some(map.0))
+        self.direct_pass(id, frame, (image, format, size, 2), Some(map), &[])
+    }
+
+    /// Submit the projection and any changed mono images together on the bound queue.
+    ///
+    /// # Safety
+    /// Follow the color and optional map contracts of [Self::submit_direct] and
+    /// [Self::submit_with_density]. Each destination must be exclusive, disjoint
+    /// from all other images, single-sampled RGBA8 sRGB, and exactly the size
+    /// of its region. It needs TRANSFER_DST and COLOR_ATTACHMENT usage. Retain
+    /// it until drain_images. Success leaves it in COLOR_ATTACHMENT_OPTIMAL.
+    pub unsafe fn submit_direct_with_crops(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        target: (vk::Image, vk::Format, Size, u32),
+        density: Option<(vk::Image, Size)>,
+        crops: &[ImageCrop],
+    ) -> Result<(), String> {
+        self.direct_pass(id, frame, target, density, crops)
     }
 
     fn direct_pass(
@@ -107,7 +129,8 @@ impl VulkanDevice {
         id: SubmissionId,
         frame: &Frame,
         target: (vk::Image, vk::Format, Size, u32),
-        density: Option<vk::Image>,
+        map: Option<(vk::Image, Size)>,
+        crops: &[ImageCrop],
     ) -> Result<(), String> {
         let (image, format, size, layers) = target;
         if image == vk::Image::null()
@@ -121,9 +144,39 @@ impl VulkanDevice {
                 "direct rendering requires an sRGB image matching the device view count".into(),
             );
         }
+        if let Some((density, extent)) = map {
+            let texel = self
+                .cx
+                .density_texel
+                .ok_or("fragment density maps were not enabled")?;
+            if layers != 2
+                || density == vk::Image::null()
+                || density == image
+                || !covers(size, extent, texel)
+            {
+                return Err("missing or undersized fragment density map".into());
+            }
+        }
+        let density = map.map(|m| m.0);
+        for (i, crop) in crops.iter().enumerate() {
+            let dst = crop.destination;
+            if dst == vk::Image::null()
+                || dst == image
+                || Some(dst) == density
+                || crops[..i].iter().any(|c| c.destination == dst)
+            {
+                return Err("invalid or duplicate borrowed destination".into());
+            }
+            if crop.source.generation != self.table.generation ||
+                frame.commands.iter().any(|c| matches!(c, Command::Destroy(exact_gpu_device::Kind::Texture, h) if h.index == crop.source.index)) {
+                return Err("stale crop source".into());
+            }
+        }
         let mut selected = None;
         for command in &frame.commands {
             match command {
+                Command::BeginRenderPass(pass)
+                    if selected.is_none() && pass.colors.is_empty() && pass.depth.is_some() => {}
                 Command::BeginRenderPass(pass) => {
                     let [color] = pass.colors.as_slice() else {
                         return Err("direct rendering requires one color attachment".into());
@@ -153,6 +206,7 @@ impl VulkanDevice {
             frame,
             None,
             Some(Direct {
+                crops,
                 density,
                 image,
                 format,

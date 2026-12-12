@@ -12,6 +12,10 @@ const android = mode === "--quest";
 const profile = process.argv.includes("--profile");
 const multiview = process.argv.includes("--multiview");
 const direct = process.argv.includes("--direct");
+const msaa4 = process.argv.includes("--msaa4");
+if (msaa4 && mode !== "--offscreen" && !direct)
+  throw Error("Use --msaa4 with --offscreen or --direct.");
+const samples = msaa4 ? ["--msaa4"] : [];
 const foveated = process.argv.includes("--foveated");
 if (foveated && !(android && direct && multiview))
   throw Error("Fixed foveation needs --quest --multiview --direct.");
@@ -36,6 +40,15 @@ function run(cmd, env = {}) {
   if (result.exitCode !== 0) process.exit(result.exitCode ?? 1);
 }
 
+function questVariant() {
+  if (msaa4) return ["msaa4", "MSAA 4x"];
+  if (foveated) return ["foveated", "Foveated"];
+  if (direct) return ["direct", "Direct"];
+  if (multiview) return ["multiview", "Multiview"];
+  if (profile) return ["profile", "Profile"];
+  return ["tracking", "Tracking"];
+}
+
 function desktop(options) {
   run(["cargo", "run", ...cargo, "vk_bake", "--", bundle, ...options]);
   run(["cargo", "build", ...cargo, "vk_session"], {
@@ -45,7 +58,8 @@ function desktop(options) {
 
 if (mode === "--offscreen" && multiview) {
   desktop([]);
-  run([executable, mode]);
+  if (msaa4) run([executable, mode]);
+  run([executable, mode, ...samples]);
 }
 if (android) {
   run(["cargo", "run", ...cargo, "vk_bake", "--", bundle, ...views]);
@@ -54,25 +68,28 @@ if (android) {
   process.env.EXACT_VK_MULTIVIEW = multiview ? "1" : "0";
   process.env.EXACT_VK_DIRECT = direct ? "1" : "0";
   process.env.EXACT_VK_FOVEATED = foveated ? "1" : "0";
-  const id = foveated ? "dev.exact.vulkan.foveated" : direct ? "dev.exact.vulkan.direct" : multiview ? "dev.exact.vulkan.multiview" :
-    profile ? "dev.exact.vulkan.profile" : "dev.exact.vulkan.tracking";
+  process.env.EXACT_VK_MSAA4 = msaa4 ? "1" : "0";
+  const [variant, label] = questVariant();
+  const id = "dev.exact.vulkan." + variant;
   const launch = process.argv.includes("--run");
   await quest({
     id,
-    title: foveated ? "Exact Vulkan Foveated" : direct ? "Exact Vulkan Direct" : multiview ? "Exact Vulkan Multiview" : profile ? "Exact Vulkan Profile" : "Exact Vulkan Tracking",
+    title: "Exact Vulkan " + label,
     library: "vk_quest",
     examplePackage: "exact-game-quest-vulkan",
     vulkanManifest: bundle,
     run: launch,
   });
-  if (launch) await verifyTracking(id, profile, multiview, direct, foveated);
+  if (launch) await verifyTracking(id, { profile, multiview, direct, foveated, msaa4 });
 } else {
   desktop(views);
   if (mode === "--tracking") await stagePcVr(executable);
-  run([executable, mode, ...views, ...(direct ? ["--direct"] : [])]);
+  run([executable, mode, ...views, ...samples, ...(direct ? ["--direct"] : [])]);
   if (mode === "--offscreen" && multiview) {
     for (const name of ["tracking-0", "tracking-1", "moved-0", "moved-1"]) {
-      const image = prefix => readFileSync(join(examples, prefix + name + ".png"));
+      const image = prefix => readFileSync(join(examples, (msaa4 ? "msaa4-" : "") + prefix + name + ".png"));
+      if (msaa4 && image("").equals(readFileSync(join(examples, name + ".png"))))
+        throw Error("Expected resolved edges to differ from the single-sample scene for " + name);
       if (!image("").equals(image("multiview-"))) throw Error("Multiview mismatch for " + name);
     }
     console.log("Both poses match both two-pass reference eyes byte for byte.");
