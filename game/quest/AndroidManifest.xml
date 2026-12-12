@@ -13,7 +13,7 @@
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest3|quest3s|questpro"/>
         <meta-data android:name="dev.exact.quest.performanceLog" android:value="PERFORMANCE_LOG"/>
         <activity android:name="dev.exact.quest.QuestActivity" android:exported="true" android:launchMode="singleTask"
-            android:screenOrientation="landscape" android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+            android:screenOrientation="landscape" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

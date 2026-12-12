@@ -37,7 +37,7 @@ impl Rig {
         Self {
             input,
             focused: true,
-            epoch: 0,
+            epoch: 1,
             paused: false,
             guides: false,
             single: false,
@@ -48,6 +48,12 @@ impl Rig {
             prev: [false; 128],
             mouse: None,
             bookmark: None,
+        }
+    }
+    pub fn set_focus(&mut self, active: bool) {
+        if self.focused != active {
+            self.focused = active;
+            self.epoch += 1;
         }
     }
     fn pose(&mut self, n: usize) -> &mut XrPose {
@@ -96,13 +102,7 @@ impl Rig {
             }
         };
         match args {
-            ["focus", v] => {
-                let active = state(v)?;
-                if active != self.focused {
-                    self.focused = active;
-                    self.epoch += 1;
-                }
-            }
+            ["focus", v] => self.set_focus(state(v)?),
             ["guides", v] => self.guides = state(v)?,
             ["recenter"] => self.input.recenters += 1,
             [name, "at", x, y, z] => {
@@ -290,7 +290,7 @@ fn independent_controllers_and_focus() {
     rig.command(&["right", "aim", "1", "1", "-1"]).unwrap();
     rig.command(&["focus", "off"]).unwrap();
     rig.command(&["focus", "on"]).unwrap();
-    assert_eq!(rig.epoch, 2);
+    assert_eq!(rig.epoch, 3);
     assert!(rig.input.hands[0].down(XrButton::Squeeze));
     assert!(!rig.input.hands[1].down(XrButton::Squeeze));
     assert!(rig.input.hands[1].aim.forward().x > 0.);
