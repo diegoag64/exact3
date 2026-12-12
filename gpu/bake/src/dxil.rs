@@ -246,6 +246,8 @@ fn translate(shader: &Shader, index: usize) -> Result<(String, String), String> 
     let options = options(&shader.module)?;
     let pipeline = hlsl::PipelineOptions {
         entry_point: Some((entry.stage, entry.name.clone())),
+        // One module serves every sample count. Avoid single-sample-only depth semantics.
+        multisampled: true,
     };
     let mut text = String::new();
     let reflection = hlsl::Writer::new(&mut text, &options, &pipeline)
