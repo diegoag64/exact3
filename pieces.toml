@@ -1134,6 +1134,7 @@ grow = [
     [48, "LLP 1187.003 D4: run the multiview tracking scene and measure complete stereo submissions."],
     [54, "LLP 1187.003 D5: bind the acquired OpenXR image and expose its negotiated color format."],
     [45, "LLP 1187.003 D5: direct tracking example, mode checks and GPU timing coverage."],
+    [237, "LLP 1187.003 D6: request a fixed profile and pair the OpenXR color and density images on Android."],
 ]
 
 [[piece]]

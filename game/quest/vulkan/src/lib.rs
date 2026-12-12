@@ -37,6 +37,7 @@ pub enum StereoMode {
 }
 
 struct Runtime<'a> {
+    foveated: bool,
     mode: StereoMode,
     instance: &'a xr::Instance,
     system: xr::SystemId,
@@ -77,6 +78,10 @@ fn created<T>(kind: &str, result: xr::Result<Result<T, i32>>) -> Result<T, Strin
 unsafe impl VulkanProvider for Runtime<'_> {
     fn stereo_multiview(&self) -> bool {
         self.mode == StereoMode::Multiview
+    }
+
+    fn fragment_density_map(&self) -> bool {
+        self.foveated
     }
 
     fn api_version(&self, ceiling: u32) -> Result<u32, String> {
@@ -139,6 +144,7 @@ unsafe impl VulkanProvider for Runtime<'_> {
 /// Keeps every session reference private and drops them before the device.
 /// The queue and all OpenXR calls stay on the owning thread.
 pub struct Headset {
+    foveated: bool,
     mode: StereoMode,
     system: xr::SystemId,
     session: xr::Session<xr::Vulkan>,
@@ -167,13 +173,24 @@ impl Headset {
     }
 
     /// Multiview requires a compatible Vulkan adapter and equal eye extents.
-    #[allow(unsafe_code)]
     pub fn open_with_mode(
         instance: &xr::Instance,
         system: xr::SystemId,
         requested: Capabilities,
         validation: bool,
         mode: StereoMode,
+    ) -> Result<Self, String> {
+        Self::configured(instance, system, requested, validation, mode, false)
+    }
+
+    #[allow(unsafe_code)]
+    fn configured(
+        instance: &xr::Instance,
+        system: xr::SystemId,
+        requested: Capabilities,
+        validation: bool,
+        mode: StereoMode,
+        foveated: bool,
     ) -> Result<Self, String> {
         if instance.exts().khr_vulkan_enable2.is_none() {
             return Err("enable XR_KHR_vulkan_enable2 before opening the headset".into());
@@ -182,6 +199,7 @@ impl Headset {
             .graphics_requirements::<xr::Vulkan>(system)
             .map_err(|e| format!("OpenXR Vulkan requirements: {e}"))?;
         let runtime = Runtime {
+            foveated,
             mode,
             instance,
             system,
@@ -201,6 +219,7 @@ impl Headset {
             unsafe { instance.create_session::<xr::Vulkan>(system, &binding) }
                 .map_err(|e| format!("OpenXR create Vulkan session: {e}"))?;
         Ok(Self {
+            foveated,
             mode,
             session,
             system,

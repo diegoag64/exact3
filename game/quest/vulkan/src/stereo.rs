@@ -4,6 +4,14 @@ use ash::vk::Handle;
 use exact_game_xr::XrInput;
 use exact_gpu_device::{Device, Format, Frame, Reply, Size, SubmissionId};
 
+#[allow(unsafe_code)]
+pub(super) mod foveation;
+
+struct Image {
+    color: vk::Image,
+    density: Option<(vk::Image, Size)>,
+}
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const STEREO: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
 const OPAQUE: xr::EnvironmentBlendMode = xr::EnvironmentBlendMode::OPAQUE;
@@ -45,7 +53,7 @@ struct Eye {
     direct: bool,
     layers: u32,
     chain: xr::Swapchain<xr::Vulkan>,
-    images: Vec<vk::Image>,
+    images: Vec<Image>,
     size: Size,
     format: vk::Format,
 }
@@ -80,6 +88,21 @@ impl Eye {
         } else {
             1
         };
+        if host.foveated {
+            if !direct || layers != 2 {
+                return Err("fixed foveation requires direct multiview rendering".into());
+            }
+            let size = Size { width, height };
+            let (chain, images) = foveation::create(&host.session, format, size)?;
+            return Ok(Self {
+                direct,
+                layers,
+                chain,
+                images,
+                size,
+                format,
+            });
+        }
         let chain = host.session.create_swapchain(&xr::SwapchainCreateInfo {
             create_flags: xr::SwapchainCreateFlags::EMPTY,
             usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT,
@@ -94,7 +117,10 @@ impl Eye {
         let images = chain
             .enumerate_images()?
             .into_iter()
-            .map(vk::Image::from_raw)
+            .map(|raw| Image {
+                color: vk::Image::from_raw(raw),
+                density: None,
+            })
             .collect();
         Ok(Self {
             direct,
@@ -120,11 +146,22 @@ impl Eye {
             .images
             .get(index)
             .ok_or_else(|| "invalid OpenXR image index".to_string())
-            .and_then(|&image| {
+            .and_then(|target| {
+                let image = target.color;
                 // SAFETY: The runtime has handed this exact image to our queue.
                 // Its chain stays live through the final GPU drain. Release
                 // synchronizes subsequent runtime use on that same queue.
                 unsafe {
+                    if let Some(map) = target.density {
+                        return device.submit_with_density(
+                            id,
+                            frame,
+                            image,
+                            self.format,
+                            self.size,
+                            map,
+                        );
+                    }
                     if self.direct {
                         return device.submit_direct(
                             id,
@@ -264,6 +301,7 @@ impl Headset {
         let space = self
             .session
             .create_reference_space(xr::ReferenceSpaceType::LOCAL, xr::Posef::IDENTITY)?;
+        let foveated = self.foveated;
         let mut guard = Guard(Some(Active {
             eyes,
             space,
@@ -275,6 +313,9 @@ impl Headset {
             .unwrap()
             .run(&mut |pair| render(pair, color_format));
         guard.finish()?;
+        if foveated && result.is_ok() {
+            super::log(false, "Vulkan fixed foveation medium complete");
+        }
         result
     }
 }
