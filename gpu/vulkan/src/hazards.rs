@@ -213,7 +213,7 @@ impl<'a> Accesses<'a> {
         }
     }
 
-    fn image_barrier(
+    pub(super) fn image_barrier(
         &mut self,
         image: vk::Image,
         range: vk::ImageSubresourceRange,

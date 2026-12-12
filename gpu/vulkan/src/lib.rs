@@ -24,6 +24,7 @@ mod convert;
 mod encode;
 mod ffi;
 pub use cache::{PIPELINE_CACHE_LIMIT, PipelineCacheReport, read_saved_pipeline_cache};
+pub use ffi::borrowed::ImageCrop;
 #[cfg(target_os = "android")]
 pub use ffi::pacing::{AndroidUpdateSource, AndroidWindow};
 pub use ffi::provider::{VulkanBinding, VulkanProvider};
@@ -581,7 +582,7 @@ impl<M: Mode> GraphicsQueue<M> {
         id: SubmissionId,
         frame: &Frame,
         work: encode::Work,
-        target: Option<ffi::borrowed::Target>,
+        (target, crops): (Option<ffi::borrowed::Target>, &[ImageCrop]),
         staged: &Objects,
         pass_delta: &mut legacy::Cache,
     ) -> Result<present::Presentation, (Refusal, bool)> {
@@ -684,6 +685,7 @@ impl<M: Mode> GraphicsQueue<M> {
             &mut self.present_drawer,
             target.map(|target| (target, &self.formats)),
             ts_sub.as_mut(),
+            crops,
             &mut self.counters,
         );
         let encode::Recording {
@@ -770,10 +772,11 @@ impl<M: Mode> GraphicsQueue<M> {
         id: SubmissionId,
         frame: &Frame,
         target: Option<ffi::borrowed::Target>,
-        direct: Option<ffi::borrowed::Direct>,
+        direct: Option<ffi::borrowed::Direct<'_>>,
     ) -> Result<(), Refusal> {
         self.heed();
         let mut changes = self.check(frame)?;
+        let crops = direct.as_ref().map_or(&[][..], |d| d.crops);
         let direct = direct
             .map(|d| d.bind(&mut changes))
             .transpose()
@@ -816,7 +819,7 @@ impl<M: Mode> GraphicsQueue<M> {
             shown && (windows_only || self.surfaces.contains_key(&id.0))
         });
         if work != encode::Work::None {
-            match self.submit_work(id, frame, work, target, &staged, &mut pass_delta) {
+            match self.submit_work(id, frame, work, (target, crops), &staged, &mut pass_delta) {
                 Ok(b) => batch = b,
                 Err((refusal, submitted)) => {
                     if submitted {
@@ -838,7 +841,7 @@ impl<M: Mode> GraphicsQueue<M> {
                     id,
                     &empty,
                     encode::Work::Commands,
-                    None,
+                    (None, &[]),
                     &staged,
                     &mut pass_delta,
                 )

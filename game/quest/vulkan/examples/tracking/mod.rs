@@ -26,12 +26,21 @@ fn shader_key(bytes: &[u8]) -> Result<ShaderKey> {
 }
 
 #[cfg(windows)]
+fn samples() -> SampleCount {
+    if std::env::args().any(|a| a == "--msaa4") {
+        SampleCount::Four
+    } else {
+        SampleCount::One
+    }
+}
+
+#[cfg(windows)]
 pub fn run(headset: Headset) -> Result<()> {
     run_with_manifest(
         headset,
         &bundle()?,
         false,
-        std::env::args().any(|a| a == "--direct"),
+        std::env::args().any(|a| a == "--direct").then(samples),
     )
 }
 
@@ -39,12 +48,12 @@ pub fn run_with_manifest(
     mut headset: Headset,
     bytes: &[u8],
     profiling: bool,
-    direct: bool,
+    direct: Option<SampleCount>,
 ) -> Result<()> {
     let mut profile = profiling.then(|| profile::Profile::new(direct));
     if profiling {
         headset.prefer_refresh_rate(90.)?;
-        if !direct {
+        if direct.is_none() {
             headset.time_presentations(profile::PRESENT);
         }
     }
@@ -91,8 +100,11 @@ pub fn run_with_manifest(
         shown += 1;
         Ok(Some(frames))
     };
-    if direct {
-        headset.run_direct(|pair, format| render(pair, draw::Output::Direct(format)))?;
+    if let Some(samples) = direct {
+        headset.run_direct(|pair, format| render(pair, draw::Output::Direct(format, samples)))?;
+        if samples == SampleCount::Four {
+            exact_game_quest_vulkan::log(false, "Tracking resolve 4x");
+        }
         exact_game_quest_vulkan::log(false, "Tracking output direct");
     } else {
         headset.run_views(|pair| render(pair, draw::Output::Shared))?;
@@ -178,7 +190,8 @@ pub fn offscreen(multiview: bool) -> Result<()> {
         replies: vec![],
     };
     let mut room = room::Room::new()?;
-    let start = readback(&mut gpu, key, &pair, &mut room, true, multiview)?;
+    let samples = samples();
+    let start = readback(&mut gpu, key, &pair, &mut room, true, multiview, samples)?;
     // Move both eyes right in the same room and release the trigger. The
     // fixed target must move left in both images without re-creating resources.
     pair.input.head.position.x += 0.1;
@@ -188,7 +201,7 @@ pub fn offscreen(multiview: bool) -> Result<()> {
     for view in &mut pair.views {
         view.pose.position.x += 0.1;
     }
-    let moved = readback(&mut gpu, key, &pair, &mut room, false, multiview)?;
+    let moved = readback(&mut gpu, key, &pair, &mut room, false, multiview, samples)?;
     for (a, b) in start.into_iter().zip(moved) {
         if !(30..=40).contains(&a.saturating_sub(b)) {
             return Err(format!("unexpected head-motion response: {a} to {b}").into());
@@ -210,14 +223,27 @@ fn readback(
     room: &mut room::Room,
     first: bool,
     multiview: bool,
+    samples: SampleCount,
 ) -> Result<[usize; 2]> {
     let cameras = pair.cameras(0.035)?;
     let vertices = room.update(pair.input, pair.time.as_nanos())?;
     if multiview {
-        let frame = draw::multiview(key, cameras, vertices, first, draw::Output::Readback);
+        let frame = draw::multiview(
+            key,
+            cameras,
+            vertices,
+            first,
+            draw::Output::Readback(samples),
+        );
         gpu.submit(pair.submissions[0], &frame);
     } else {
-        let frames = draw::frames(key, cameras, vertices, first, draw::Output::Readback);
+        let frames = draw::frames(
+            key,
+            cameras,
+            vertices,
+            first,
+            draw::Output::Readback(samples),
+        );
         for (id, frame) in pair.submissions.into_iter().zip(&frames) {
             gpu.submit(id, frame);
         }
@@ -264,9 +290,14 @@ fn readback(
                     }
                     centers[eye] = Some(sum / count);
                     let label = if first { "tracking" } else { "moved" };
+                    let aa = if samples == SampleCount::Four {
+                        "msaa4-"
+                    } else {
+                        ""
+                    };
                     let prefix = if multiview { "multiview-" } else { "" };
                     let path = std::env::current_exe()?
-                        .with_file_name(format!("{prefix}{label}-{eye}.png"));
+                        .with_file_name(format!("{aa}{prefix}{label}-{eye}.png"));
                     let mut png = png::Encoder::new(std::fs::File::create(&path)?, width, height);
                     png.set_color(png::ColorType::Rgba);
                     png.write_header()?.write_image_data(bytes)?;
