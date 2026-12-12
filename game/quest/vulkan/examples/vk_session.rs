@@ -1,8 +1,14 @@
 //! Windows session probe. Stage the pinned Khronos DLL as described in README.md.
 #[cfg(windows)]
+mod tracking;
+
+#[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use exact_game_quest_vulkan::Headset;
     use openxr as xr;
+    if std::env::args().any(|a| a == "--offscreen") {
+        return tracking::offscreen();
+    }
     let loader = std::env::current_exe()?.with_file_name("openxr_loader.dll");
     if !loader.is_file() {
         return Err(format!("stage the pinned Khronos loader at {}", loader.display()).into());
@@ -39,6 +45,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Vulkan session opened. Swapchain formats: {:?}",
         headset.formats()?
     );
+    if std::env::args().any(|a| a == "--tracking") {
+        return tracking::run(headset);
+    }
     if std::env::args().any(|arg| arg == "--stereo") {
         let mut shown = 0;
         headset.run_stereo(|_| {

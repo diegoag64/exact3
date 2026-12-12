@@ -1,0 +1,189 @@
+mod draw;
+mod layout;
+mod room;
+
+use exact_game_quest_vulkan::{Headset, StereoFrame};
+use exact_game_xr::XrInput;
+use exact_gpu_device::*;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn bundle() -> Result<(Vec<u8>, ShaderKey)> {
+    let bytes = std::fs::read(std::env::current_exe()?.with_file_name("tracking.vk"))?;
+    let shaders = exact_gpu_manifest::decode_vulkan_manifest(&bytes)?;
+    let [shader] = shaders.as_slice() else {
+        return Err("expected one tracking shader".into());
+    };
+    Ok((bytes, shader.reflection.key))
+}
+
+pub fn run(mut headset: Headset) -> Result<()> {
+    let (bytes, key) = bundle()?;
+    headset.register_manifest(&bytes)?;
+    let mut room = room::Room::new()?;
+    let mut shown = 0;
+    let mut focused = 0;
+    let mut head = 0;
+    let mut tracked = [0; 2];
+    let mut triggered = [0; 2];
+    let mut first = None;
+    headset.run_stereo(|pair| {
+        let time = pair.time.as_nanos();
+        let start = *first.get_or_insert(time);
+        if time - start >= 20_000_000_000 {
+            return Ok(None);
+        }
+        focused += u32::from(pair.focused);
+        head += u32::from(pair.input.head_tracked);
+        let cameras = pair.cameras(0.035)?;
+        for (i, h) in pair.input.hands.iter().enumerate() {
+            tracked[i] += u32::from(h.tracked && h.active);
+            triggered[i] += u32::from(h.tracked && h.active && h.trigger > 0.5);
+        }
+        let vertices = room.update(pair.input, time)?;
+        let frames = draw::frames(key, cameras, vertices, shown == 0, false);
+        shown += 1;
+        Ok(Some(frames))
+    })?;
+    println!("{shown} stereo pairs, {focused} focused, {head} head tracked, tracked hands {tracked:?}, trigger over half {triggered:?} (left, right)");
+    if focused == 0 || head == 0 || tracked.contains(&0) || triggered.contains(&0) {
+        return Err(
+            "incomplete tracking check: wear the headset, focus the scene and press both triggers"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Submit the same passes on a local Vulkan device with fixed head and hand poses.
+pub fn offscreen() -> Result<()> {
+    use openxr as xr;
+    let (bytes, key) = bundle()?;
+    let mut gpu = exact_gpu_vulkan::VulkanDevice::new(Default::default())?;
+    gpu.register_manifest(&bytes)?;
+    let mut input = XrInput {
+        head_tracked: true,
+        ..Default::default()
+    };
+    for (i, hand) in input.hands.iter_mut().enumerate() {
+        hand.active = true;
+        hand.tracked = true;
+        hand.grip.position =
+            exact_game_core::math::Vec3::new(if i == 0 { -0.22 } else { 0.22 }, -0.18, -0.5);
+        hand.aim = hand.grip;
+    }
+    input.hands[1].trigger = 1.;
+    let mut pair = StereoFrame {
+        input,
+        focused: true,
+        time: xr::Time::from_nanos(0),
+        views: [-0.032, 0.032].map(|x| {
+            let mut pose = xr::Posef::IDENTITY;
+            pose.position.x = x;
+            xr::View {
+                pose,
+                fov: xr::Fovf {
+                    angle_left: -0.75,
+                    angle_right: 0.75,
+                    angle_down: -0.75,
+                    angle_up: 0.75,
+                },
+            }
+        }),
+        sizes: [Size {
+            width: 640,
+            height: 640,
+        }; 2],
+        submissions: [SubmissionId(1), SubmissionId(2)],
+        replies: vec![],
+    };
+    let mut room = room::Room::new()?;
+    let start = readback(&mut gpu, key, &pair, &mut room, true)?;
+    // Move both eyes right in the same room and release the trigger. The
+    // fixed target must move left in both images without re-creating resources.
+    pair.input.head.position.x += 0.1;
+    pair.input.hands[1].trigger = 0.;
+    pair.time = xr::Time::from_nanos(12_000_000);
+    pair.submissions = [SubmissionId(3), SubmissionId(4)];
+    for view in &mut pair.views {
+        view.pose.position.x += 0.1;
+    }
+    let moved = readback(&mut gpu, key, &pair, &mut room, false)?;
+    for (a, b) in start.into_iter().zip(moved) {
+        if !(30..=40).contains(&a.saturating_sub(b)) {
+            return Err(format!("unexpected head-motion response: {a} to {b}").into());
+        }
+    }
+    println!("Amber target moved from {start:?} to {moved:?} pixels");
+    Ok(())
+}
+
+fn readback(
+    gpu: &mut exact_gpu_vulkan::VulkanDevice,
+    key: ShaderKey,
+    pair: &StereoFrame,
+    room: &mut room::Room,
+    first: bool,
+) -> Result<[usize; 2]> {
+    let frames = draw::frames(
+        key,
+        pair.cameras(0.035)?,
+        room.update(pair.input, pair.time.as_nanos())?,
+        first,
+        true,
+    );
+    for (id, frame) in pair.submissions.into_iter().zip(&frames) {
+        gpu.submit(id, frame);
+    }
+    gpu.drain_images()?;
+    let mut centers = [None; 2];
+    for reply in gpu.poll() {
+        match reply.body {
+            ReplyBody::Readback {
+                id,
+                width,
+                height,
+                bytes,
+                ..
+            } => {
+                let eye = id as usize;
+                let green = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[1] > 170 && p[0] < 130 && p[2] < 165);
+                if green != first {
+                    return Err("trigger highlight failed to switch on or release".into());
+                }
+                let mut sum = 0usize;
+                let mut count = 0;
+                for (i, p) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                    if p[0] > 175 && p[1] > 140 && p[2] < 125 {
+                        sum += i % width as usize;
+                        count += 1;
+                    }
+                }
+                if count < 100 {
+                    return Err("missing amber target in Vulkan readback".into());
+                }
+                centers[eye] = Some(sum / count);
+                let label = if first { "tracking" } else { "moved" };
+                let path = std::env::current_exe()?.with_file_name(format!("{label}-{eye}.png"));
+                let mut png = png::Encoder::new(std::fs::File::create(&path)?, width, height);
+                png.set_color(png::ColorType::Rgba);
+                png.write_header()?.write_image_data(&bytes)?;
+                println!("{}", path.display());
+            }
+            ReplyBody::Refused(r) => return Err(r.reason.into()),
+            ReplyBody::Fault { reason, .. } => return Err(reason.into()),
+            _ => {}
+        }
+    }
+    let [Some(left), Some(right)] = centers else {
+        return Err("missing eye readback".into());
+    };
+    if !(18..=26).contains(&left.saturating_sub(right)) {
+        return Err("reversed or absent stereo disparity".into());
+    }
+    println!("Amber target disparity: {} pixels", left - right);
+    Ok([left, right])
+}

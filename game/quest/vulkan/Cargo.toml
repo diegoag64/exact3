@@ -12,3 +12,8 @@ exact-game-render-core.workspace = true
 exact-gpu-device.workspace = true
 exact-gpu-vulkan = { path = "../../../gpu/vulkan" }
 openxr = { version = "0.22", default-features = false, features = ["loaded"] }
+
+[dev-dependencies]
+exact-gpu-bake = { path = "../../../gpu/bake", features = ["vulkan"] }
+exact-gpu-manifest.workspace = true
+png = "0.18"
