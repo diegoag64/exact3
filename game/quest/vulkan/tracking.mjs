@@ -12,6 +12,10 @@ const android = mode === "--quest";
 const profile = process.argv.includes("--profile");
 const multiview = process.argv.includes("--multiview");
 const direct = process.argv.includes("--direct");
+const msaa4 = process.argv.includes("--msaa4");
+if (msaa4 && (android || (mode !== "--offscreen" && !direct)))
+  throw Error("Use --msaa4 with --offscreen or --tracking --direct.");
+const samples = msaa4 ? ["--msaa4"] : [];
 const foveated = process.argv.includes("--foveated");
 if (foveated && !(android && direct && multiview))
   throw Error("Fixed foveation needs --quest --multiview --direct.");
@@ -45,7 +49,8 @@ function desktop(options) {
 
 if (mode === "--offscreen" && multiview) {
   desktop([]);
-  run([executable, mode]);
+  if (msaa4) run([executable, mode]);
+  run([executable, mode, ...samples]);
 }
 if (android) {
   run(["cargo", "run", ...cargo, "vk_bake", "--", bundle, ...views]);
@@ -69,10 +74,12 @@ if (android) {
 } else {
   desktop(views);
   if (mode === "--tracking") await stagePcVr(executable);
-  run([executable, mode, ...views, ...(direct ? ["--direct"] : [])]);
+  run([executable, mode, ...views, ...samples, ...(direct ? ["--direct"] : [])]);
   if (mode === "--offscreen" && multiview) {
     for (const name of ["tracking-0", "tracking-1", "moved-0", "moved-1"]) {
-      const image = prefix => readFileSync(join(examples, prefix + name + ".png"));
+      const image = prefix => readFileSync(join(examples, (msaa4 ? "msaa4-" : "") + prefix + name + ".png"));
+      if (msaa4 && image("").equals(readFileSync(join(examples, name + ".png"))))
+        throw Error("Expected resolved edges to differ from the single-sample scene for " + name);
       if (!image("").equals(image("multiview-"))) throw Error("Multiview mismatch for " + name);
     }
     console.log("Both poses match both two-pass reference eyes byte for byte.");

@@ -8,15 +8,21 @@ use Command::*;
 pub enum Output {
     Shared,
     #[cfg(windows)]
-    Readback,
-    Direct(Format),
+    Readback(SampleCount),
+    Direct(Format, SampleCount),
 }
 const MAX_BYTES: u64 = 128 * 36 * 24;
 fn h<T>(index: u32) -> Handle<T> {
     Handle::new(index, 1)
 }
 
-fn setup(commands: &mut Vec<Command>, key: ShaderKey, uniform_size: u64, format: Format) {
+fn setup(
+    commands: &mut Vec<Command>,
+    key: ShaderKey,
+    uniform_size: u64,
+    format: Format,
+    samples: SampleCount,
+) {
     commands.extend([
         CreateBuffer(
             h(0),
@@ -79,7 +85,7 @@ fn setup(commands: &mut Vec<Command>, key: ShaderKey, uniform_size: u64, format:
                 }),
                 topology: Topology::TriangleList,
                 strip_index: None,
-                samples: SampleCount::One,
+                samples,
                 cull: Cull::None,
                 front: FrontFace::Ccw,
             },
@@ -116,41 +122,50 @@ fn frame(
     eye: u32,
 ) -> Frame {
     let length = 64 * cameras.len() as u32;
-    let color = eye * 2;
+    let color = eye * 3;
     let depth = color + 1;
+    let multisample = color + 2;
     let [width, height] = cameras[0].size();
     let mut commands = Vec::new();
     let mut bytes = Vec::new();
     let attachment = TextureUsage::RENDER_ATTACHMENT;
     let sampled = attachment | TextureUsage::TEXTURE_BINDING;
-    let (format, usage) = match output {
-        Output::Direct(format) => (format, attachment),
-        Output::Shared => (Format::Rgba8UnormSrgb, sampled),
+    let (format, usage, samples) = match output {
+        Output::Direct(format, samples) => (format, attachment, samples),
+        Output::Shared => (Format::Rgba8UnormSrgb, sampled, SampleCount::One),
         #[cfg(windows)]
-        Output::Readback => (Format::Rgba8UnormSrgb, sampled | TextureUsage::COPY_SRC),
+        Output::Readback(samples) => (
+            Format::Rgba8UnormSrgb,
+            sampled | TextureUsage::COPY_SRC,
+            samples,
+        ),
     };
+    let resolve = samples != SampleCount::One;
     if first && eye == 0 {
         bytes.extend(b"vsfs");
-        setup(&mut commands, key, u64::from(length), format);
+        setup(&mut commands, key, u64::from(length), format, samples);
     }
-    let mut declare = |id, format, usage| {
+    let mut declare = |id, format, usage, samples| {
         commands.push(CreateTexture(
             h(id),
             TextureDesc {
                 size: Size { width, height },
                 format,
                 usage,
-                samples: SampleCount::One,
+                samples,
                 layers: 0,
             },
         ));
         commands.push(CreateTextureView(h(id), h(id)));
     };
-    if first || matches!(output, Output::Direct(_)) {
-        declare(color, format, usage);
+    if first || matches!(output, Output::Direct(..)) {
+        declare(color, format, usage, SampleCount::One);
     }
     if first {
-        declare(depth, Format::Depth32Float, attachment);
+        declare(depth, Format::Depth32Float, attachment, samples);
+        if resolve {
+            declare(multisample, format, attachment, samples);
+        }
     }
     let offset = bytes.len() as u32;
     for camera in cameras {
@@ -176,10 +191,14 @@ fn frame(
         pass: eye,
         reads: vec![],
         colors: vec![ColorAttachment {
-            view: h(color),
-            resolve: None,
+            view: h(if resolve { multisample } else { color }),
+            resolve: resolve.then(|| h(color)),
             load: ColorLoad::Clear([0.012, 0.024, 0.054, 1.].map(Scalar::new)),
-            store: Store::Store,
+            store: if resolve {
+                Store::Discard
+            } else {
+                Store::Store
+            },
         }],
         depth: Some(DepthAttachment {
             view: h(depth),
@@ -203,16 +222,20 @@ fn frame(
     }
     commands.push(EndRenderPass);
     #[cfg(windows)]
-    if matches!(output, Output::Readback) {
+    if matches!(output, Output::Readback(_)) {
         commands.push(ReadTexture {
             texture: h(color),
             into: u64::from(eye),
         });
     }
-    if !matches!(output, Output::Direct(_)) {
+    if !matches!(output, Output::Direct(..)) {
         commands.push(Present {
             target: PresentTarget::SharedTexture(h(color)),
         });
     }
     Frame { commands, bytes }
 }
+
+#[cfg(test)]
+#[path = "draw_tests.rs"]
+mod tests;

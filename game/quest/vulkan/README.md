@@ -80,8 +80,10 @@ Call `Headset::run_direct` with a callback that accepts the stereo frame
 and the runtime color format. Match the pipeline and texture to that format
 and the eye extent. For each submission declare a new single-sample color
 texture with only `TextureUsage::RENDER_ATTACHMENT` and a single view.
-Clear and store that view in one render pass without a resolve or a
-`Present` command. The color handles are local to the submission. They may
+For single-sample drawing, clear and store that view directly. For MSAA,
+use it as the resolve destination of a clearing pass and discard the
+multisample source. Omit the `Present` command in both cases. The runtime
+color handles are local to the submission. They may
 use the same indices on the next frame. Keep the depth buffer and pipeline
 as ordinary persistent resources.
 
@@ -89,6 +91,23 @@ The runtime supplies the color storage. The host retains the view through
 queue completion and returns the image to OpenXR in color attachment
 layout. The profile checks scene intervals alone on this path. Do not
 request `time_presentations` because there is no final draw.
+
+### Check 4x MSAA on Windows
+
+    bun game/quest/vulkan/tracking.mjs --offscreen --multiview --msaa4
+    bun game/quest/vulkan/tracking.mjs --tracking --multiview --direct --msaa4
+
+The offscreen check compares the resolved images from both stereo modes
+at two poses. It also checks that each image differs from the single-sample
+reference rendered in the same run. The second command runs the direct
+resolve on a Windows headset. Omit `--multiview` to use two eye swapchains.
+
+Windows Vulkan offscreen views, same synthetic poses and shader.
+
+| Scene samples | Left | Right |
+|---|---|---|
+| 1x | ![Left](examples/tracking/left.png) | ![Right](examples/tracking/right.png) |
+| 4x | ![Left resolved](examples/tracking/left-4x.png) | ![Right resolved](examples/tracking/right-4x.png) |
 
 ### Fixed foveation on standalone Quest
 

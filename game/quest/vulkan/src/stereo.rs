@@ -261,7 +261,8 @@ impl Headset {
 
     /// Draw into the acquired swapchain image. Use the supplied color format
     /// for both the pipeline and a fresh, attachment-only texture declaration.
-    /// Return one clearing, storing color pass without a Present command.
+    /// Clear one color pass. Store directly, or resolve a multisample
+    /// color source into that view and discard the source. Omit Present.
     pub fn run_direct(
         self,
         render: impl FnMut(StereoFrame, Format) -> Result<Option<StereoDraw>>,
