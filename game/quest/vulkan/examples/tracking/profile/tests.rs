@@ -72,7 +72,7 @@ fn shared_submissions_count_once_including_odd_offsets() {
 #[test]
 fn direct_pairs_need_scene_times_and_no_final_draw() {
     for shared in [true, false] {
-        let mut profile = Profile::new(true);
+        let mut profile = Profile::new(Some(SampleCount::Four));
         let ids = [SubmissionId(5), SubmissionId(if shared { 5 } else { 6 })];
         profile.include(ids);
         if !shared {

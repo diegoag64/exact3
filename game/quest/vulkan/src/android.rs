@@ -83,6 +83,45 @@ pub unsafe fn run_with_mode(
     mode: super::StereoMode,
     app: impl FnOnce(Headset, &[u8]) -> Result<()>,
 ) -> Result<()> {
+    // SAFETY: Same JNI references and synchronous render thread.
+    unsafe { start(env, activity, shaders, requested, mode, false, app) }
+}
+
+/// Request a fixed medium profile for a direct multiview scene.
+/// Call [Headset::run_direct] in the callback.
+///
+/// # Safety
+/// The calling thread and JNI lifetime requirements of [run] apply.
+pub unsafe fn run_foveated(
+    env: *mut jni::JNIEnv,
+    activity: jni::jobject,
+    shaders: jni::jbyteArray,
+    requested: Capabilities,
+    app: impl FnOnce(Headset, &[u8]) -> Result<()>,
+) -> Result<()> {
+    // SAFETY: Same JNI references and synchronous render thread.
+    unsafe {
+        start(
+            env,
+            activity,
+            shaders,
+            requested,
+            super::StereoMode::Multiview,
+            true,
+            app,
+        )
+    }
+}
+
+unsafe fn start(
+    env: *mut jni::JNIEnv,
+    activity: jni::jobject,
+    shaders: jni::jbyteArray,
+    requested: Capabilities,
+    mode: super::StereoMode,
+    foveated: bool,
+    app: impl FnOnce(Headset, &[u8]) -> Result<()>,
+) -> Result<()> {
     // SAFETY: The VM provides these references to this native call. Only
     // the global reference can cross the OpenXR loader boundary.
     let (owner, platform, manifest) = unsafe {
@@ -133,9 +172,13 @@ pub unsafe fn run_with_mode(
     }
     let mut extensions = xr::ExtensionSet::default();
     extensions.khr_android_create_instance = true;
+    extensions.ext_local_floor = available.ext_local_floor;
     extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;
     extensions.khr_vulkan_enable2 = true;
     extensions.meta_touch_controller_plus = available.meta_touch_controller_plus;
+    if foveated {
+        super::stereo::foveation::enable(&available, &mut extensions)?;
+    }
     let instance = entry.create_instance(
         &xr::ApplicationInfo {
             application_name: "Exact Game",
@@ -156,7 +199,7 @@ pub unsafe fn run_with_mode(
             instance.properties()?.runtime_name
         ),
     );
-    let mut headset = Headset::open_with_mode(&instance, system, requested, false, mode)?;
+    let mut headset = Headset::configured(&instance, system, requested, false, mode, foveated)?;
     drop(instance);
     drop(entry);
     headset.activity = Some(owner);

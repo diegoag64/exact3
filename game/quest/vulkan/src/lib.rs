@@ -12,6 +12,8 @@ use openxr as xr;
 // host has to link the other graphics API.
 #[path = "../../src/controls.rs"]
 mod controls;
+#[path = "../../src/pulse.rs"]
+mod pulse;
 
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
@@ -25,6 +27,8 @@ pub fn log(error: bool, message: &str) {
     eprintln!("[exact-xr] {level} {message}");
 }
 
+mod layers;
+pub use layers::Layers;
 mod refresh;
 mod stereo;
 pub use stereo::{StereoDraw, StereoFrame};
@@ -37,6 +41,7 @@ pub enum StereoMode {
 }
 
 struct Runtime<'a> {
+    foveated: bool,
     mode: StereoMode,
     instance: &'a xr::Instance,
     system: xr::SystemId,
@@ -77,6 +82,10 @@ fn created<T>(kind: &str, result: xr::Result<Result<T, i32>>) -> Result<T, Strin
 unsafe impl VulkanProvider for Runtime<'_> {
     fn stereo_multiview(&self) -> bool {
         self.mode == StereoMode::Multiview
+    }
+
+    fn fragment_density_map(&self) -> bool {
+        self.foveated
     }
 
     fn api_version(&self, ceiling: u32) -> Result<u32, String> {
@@ -139,6 +148,8 @@ unsafe impl VulkanProvider for Runtime<'_> {
 /// Keeps every session reference private and drops them before the device.
 /// The queue and all OpenXR calls stay on the owning thread.
 pub struct Headset {
+    floor: bool,
+    foveated: bool,
     mode: StereoMode,
     system: xr::SystemId,
     session: xr::Session<xr::Vulkan>,
@@ -162,18 +173,35 @@ impl Headset {
         Self::open_with_mode(instance, system, requested, validation, StereoMode::TwoPass)
     }
 
+    /// Track hands, cameras and recenter events in the same floor space.
+    /// Prefer LOCAL_FLOOR, then STAGE, then LOCAL with a 1.6 metre offset.
+    pub fn use_floor(&mut self) {
+        self.floor = true;
+    }
+
     pub fn stereo_mode(&self) -> StereoMode {
         self.mode
     }
 
     /// Multiview requires a compatible Vulkan adapter and equal eye extents.
-    #[allow(unsafe_code)]
     pub fn open_with_mode(
         instance: &xr::Instance,
         system: xr::SystemId,
         requested: Capabilities,
         validation: bool,
         mode: StereoMode,
+    ) -> Result<Self, String> {
+        Self::configured(instance, system, requested, validation, mode, false)
+    }
+
+    #[allow(unsafe_code)]
+    fn configured(
+        instance: &xr::Instance,
+        system: xr::SystemId,
+        requested: Capabilities,
+        validation: bool,
+        mode: StereoMode,
+        foveated: bool,
     ) -> Result<Self, String> {
         if instance.exts().khr_vulkan_enable2.is_none() {
             return Err("enable XR_KHR_vulkan_enable2 before opening the headset".into());
@@ -182,6 +210,7 @@ impl Headset {
             .graphics_requirements::<xr::Vulkan>(system)
             .map_err(|e| format!("OpenXR Vulkan requirements: {e}"))?;
         let runtime = Runtime {
+            foveated,
             mode,
             instance,
             system,
@@ -201,6 +230,8 @@ impl Headset {
             unsafe { instance.create_session::<xr::Vulkan>(system, &binding) }
                 .map_err(|e| format!("OpenXR create Vulkan session: {e}"))?;
         Ok(Self {
+            floor: false,
+            foveated,
             mode,
             session,
             system,
