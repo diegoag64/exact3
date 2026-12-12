@@ -28,6 +28,7 @@ pub(crate) struct Selection {
     browser: bool,
     dialog: bool,
     pub(crate) focus: bool,
+    reveal: bool,
     blur: bool,
     pub(crate) scheme: bool,
     pub window: bool,
@@ -124,7 +125,8 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 _ => {
                     seen.browser = true;
                     seen.dialog |= name == "showModal";
-                    seen.focus |= name == "focus";
+                    seen.focus |= matches!(name, "focus" | "scrollIntoView");
+                    seen.reveal |= name == "scrollIntoView";
                     seen.blur |= name == "blur";
                 }
             }
@@ -147,7 +149,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
         seen.activation_gated_handler = reached(plan, sync_handler_codes).any(|name| {
             !matches!(
                 name,
-                "setMode" | "setScheme" | "showModal" | "close" | "blur"
+                "setMode" | "setScheme" | "showModal" | "close" | "blur" | "scrollIntoView"
             )
         });
         seen
@@ -265,9 +267,17 @@ pub(crate) fn lower(
         ));
     }
     match (name, args) {
+        ("scrollIntoView", [id, block, inline, behavior]) => {
+            if let Ok(target) = serde_json::from_str::<String>(id) {
+                crate::focus::validate(plan, handler.map(|site| site.node), &target, name)?;
+            }
+            return Ok(format!(
+                "browserCommands.push([revealById,[{id},{block},{inline},{behavior}],k]);"
+            ));
+        }
         ("focus", [id]) => {
             if let Ok(name) = serde_json::from_str::<String>(id) {
-                crate::focus::validate(plan, handler.map(|site| site.node), &name)?;
+                crate::focus::validate(plan, handler.map(|site| site.node), &name, "focus")?;
             }
             return Ok(format!("browserCommands.push([focusById,{id},k]);"));
         }
@@ -449,7 +459,7 @@ pub(crate) fn wire(
         }
     }
     if selection.focus {
-        script.push_str(&crate::focus::runtime(development)?);
+        script.push_str(&crate::focus::runtime(development, selection.reveal)?);
     }
     if selection.blur {
         script.push_str(include_str!("blur-target.js"));

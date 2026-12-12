@@ -73,7 +73,12 @@ fn mounted_count(plan: &Plan, site: usize, within: bool) -> usize {
     })
 }
 
-pub(crate) fn validate(plan: &Plan, from: Option<usize>, id: &str) -> Result<(), String> {
+pub(crate) fn validate(
+    plan: &Plan,
+    from: Option<usize>,
+    id: &str,
+    command: &str,
+) -> Result<(), String> {
     if from.is_some_and(|site| !reachable(plan, site)) {
         return Ok(());
     }
@@ -106,7 +111,7 @@ pub(crate) fn validate(plan: &Plan, from: Option<usize>, id: &str) -> Result<(),
         mounted > 1
     };
     if ambiguous {
-        return Err(format!("browser Command focus target {id:?} is ambiguous; use an id unique to the mount or call focus from its keyed row"));
+        return Err(format!("browser Command {command} target {id:?} is ambiguous; use an id unique to the mount or call {command} from its keyed row"));
     }
     Ok(())
 }
@@ -124,10 +129,19 @@ pub(crate) fn row(plan: &Plan, site: usize) -> String {
     format!(",focus:[{alias},k]")
 }
 
-pub(crate) fn runtime(development: bool) -> Result<String, String> {
+pub(crate) fn runtime(development: bool, reveal: bool) -> Result<String, String> {
     let mut script = crate::control_emission::parts(
         include_str!("focus-target.js"),
         &[
+            ("focus-options", if reveal { ",options" } else { "" }),
+            (
+                "focus-apply",
+                if reveal {
+                    "if(options)return node.scrollIntoView(options);"
+                } else {
+                    ""
+                },
+            ),
             (
                 "focus-missing",
                 if development {
@@ -162,6 +176,9 @@ pub(crate) fn runtime(development: bool) -> Result<String, String> {
             ),
         ],
     )?;
+    if reveal {
+        script.push_str("function revealById([id,block,inline,behavior],key){focusById(id,key,{block:block??undefined,inline:inline??undefined,behavior:behavior??undefined});}");
+    }
     if development {
         script.push_str("function warnFocus(id,reason){console.warn('Focus target '+id+' is '+reason+'. Use a visible, unique id inside the mount.');}\n");
     }
