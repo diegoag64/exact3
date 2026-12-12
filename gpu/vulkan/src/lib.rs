@@ -324,6 +324,16 @@ impl<M: Mode> GraphicsQueue<M> {
         let mut checked: BTreeMap<_, BakedVulkanShader> = BTreeMap::new();
         for artifact in artifacts {
             artifact.verify()?;
+            if self.cx.view_mask == 0
+                && artifact
+                    .modules
+                    .iter()
+                    .any(|m| exact_gpu_manifest::vulkan::spirv_uses_multiview(m))
+            {
+                return Err(
+                    "open a multiview device before registering a view-index shader".into(),
+                );
+            }
             preflight::check_shader_capabilities(&artifact, self.capabilities())?;
             let key = artifact.reflection.key;
             let previous = checked
@@ -435,6 +445,9 @@ impl<M: Mode> GraphicsQueue<M> {
     }
 
     fn replacement(&self) -> Result<Self, String> {
+        if self.cx.view_mask != 0 {
+            return Err("reopen the multiview device with its presentation owner".into());
+        }
         let failed = |e: String| {
             format!("Vulkan recovery failed to open a device ({e}); fix: retry recover_device")
         };
@@ -568,6 +581,7 @@ impl<M: Mode> GraphicsQueue<M> {
         id: SubmissionId,
         frame: &Frame,
         work: encode::Work,
+        target: Option<ffi::borrowed::Target>,
         staged: &Objects,
         pass_delta: &mut legacy::Cache,
     ) -> Result<present::Presentation, (Refusal, bool)> {
@@ -646,7 +660,8 @@ impl<M: Mode> GraphicsQueue<M> {
                     Command::BeginRenderPass(..) | Command::BeginComputePass(..)
                 )
             })
-            .count();
+            .count()
+            + usize::from(target.as_ref().is_some_and(|t| t.timing.is_some()));
         let mut ts_sub = if pass_count > 0
             && let Some(ts) = &mut self.timestamps
         {
@@ -667,6 +682,7 @@ impl<M: Mode> GraphicsQueue<M> {
             &mut self.belt,
             &mut passes,
             &mut self.present_drawer,
+            target.map(|target| (target, &self.formats)),
             ts_sub.as_mut(),
             &mut self.counters,
         );
@@ -749,7 +765,12 @@ impl<M: Mode> GraphicsQueue<M> {
 
     /// Runs one frame. `Err` is the refusal its caller enqueues; `Ok` is a frame whose every
     /// reply is already enqueued.
-    fn run(&mut self, id: SubmissionId, frame: &Frame) -> Result<(), Refusal> {
+    fn run(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        target: Option<ffi::borrowed::Target>,
+    ) -> Result<(), Refusal> {
         self.heed();
         let changes = self.check(frame)?;
         lap!(self.cx, Check);
@@ -787,7 +808,7 @@ impl<M: Mode> GraphicsQueue<M> {
             shown && (windows_only || self.surfaces.contains_key(&id.0))
         });
         if work != encode::Work::None {
-            match self.submit_work(id, frame, work, &staged, &mut pass_delta) {
+            match self.submit_work(id, frame, work, target, &staged, &mut pass_delta) {
                 Ok(b) => batch = b,
                 Err((refusal, submitted)) => {
                     if submitted {
@@ -805,8 +826,15 @@ impl<M: Mode> GraphicsQueue<M> {
                     commands: vec![],
                     bytes: vec![],
                 };
-                self.submit_work(id, &empty, encode::Work::Commands, &staged, &mut pass_delta)
-                    .map_err(|(r, _)| r)?;
+                self.submit_work(
+                    id,
+                    &empty,
+                    encode::Work::Commands,
+                    None,
+                    &staged,
+                    &mut pass_delta,
+                )
+                .map_err(|(r, _)| r)?;
             }
         }
         self.passes.commit(pass_delta, self.serial);
@@ -885,7 +913,7 @@ impl<M: Mode> Device for GraphicsQueue<M> {
     fn submit(&mut self, submission: SubmissionId, frame: &Frame) {
         #[cfg(test)]
         self.cx.laps.mark();
-        if let Err(refusal) = self.run(submission, frame) {
+        if let Err(refusal) = self.run(submission, frame, None) {
             self.reply(submission, ReplyBody::Refused(refusal));
         }
         lap!(self.cx, Commit);

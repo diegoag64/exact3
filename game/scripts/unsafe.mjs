@@ -20,6 +20,12 @@ export const rules = {
   exempt: ['exact-game-store', 'exact-game-bench', 'exact-game-compare'],
   // An allowed item: its file, then its whole attribute list and header, whitespace collapsed.
   deny: {
+    'exact-game-quest-vulkan': [
+      'quest/vulkan/src/lib.rs: #[cfg(target_os = "android")] #[allow(unsafe_code)] pub mod android',
+      'quest/vulkan/src/stereo.rs: #[allow(unsafe_code)] fn draw(&mut self, device: &mut VulkanDevice, id: SubmissionId, frame: &Frame) -> Result<()>',
+      'quest/vulkan/src/lib.rs: #[allow(unsafe_code)] pub fn open(instance: &xr::Instance, system: xr::SystemId, requested: Capabilities, validation: bool,) -> Result<Self, String>',
+      "quest/vulkan/src/lib.rs: #[allow(unsafe_code)] unsafe impl VulkanProvider for Runtime<'_>",
+    ],
     'exact-game-core': [
       'core/src/pose.rs: #[allow(unsafe_code)] pub(crate) fn bind_fallback(store: &mut exact_game_store::Store)',
       'core/src/sim.rs: #[doc(hidden)] #[cfg(debug_assertions)] #[allow(unsafe_code)] pub unsafe fn inject_unsound(&self, fault: Fault)',

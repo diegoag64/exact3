@@ -1,4 +1,4 @@
-use super::{controls, log};
+use super::{controls, controls::apply_recenters, log, pulse::Pulse};
 pub use exact_game_host::{AudioPull, Refusal};
 use exact_game_xr::XrInput;
 pub use glow;
@@ -272,7 +272,7 @@ pub(crate) fn render<G: Game>(
     recording: Option<std::fs::File>,
     mut stopped: impl FnMut() -> bool,
 ) -> Result<()> {
-    let mut controls = controls::Controls::new(instance, &session, touch_plus)?;
+    let (mut controls, haptic) = controls::Controls::new(instance, &session, touch_plus)?;
     let spaces = session.enumerate_reference_spaces()?;
     let mut choice = None;
     for ty in reference_spaces(&spaces) {
@@ -484,7 +484,7 @@ pub(crate) fn render<G: Game>(
                     return Ok(None);
                 }
                 game.update(gl, time.as_nanos(), input, &mut |request| {
-                    controls.vibrate(&session, request)
+                    controls.vibrate(&haptic, &session, request)
                 })?;
                 if let Some(writer) = &mut capture {
                     writer.frame(&game, time.as_nanos(), input, perf.focused, epoch);
@@ -695,16 +695,30 @@ fn reference_spaces(
     .filter(|ty| spaces.contains(ty))
 }
 
-// Events can arrive several predictions early. Invalidate held poses at the
-// same time that locating the head and hands starts returning the new space.
-fn apply_recenters(pending: &mut Vec<xr::Time>, time: xr::Time, mut recenter: impl FnMut()) {
-    pending.retain(|change| {
-        if change.as_nanos() > time.as_nanos() {
-            return true;
+impl controls::Controls {
+    /// Vibrate a controller as the game asked: `request` is the JSON of
+    /// `xr`. A request that does not parse, or
+    /// a hand with no controller, plays nothing.
+    fn vibrate<G>(&self, haptic: &xr::Action<xr::Haptic>, session: &xr::Session<G>, request: &str) {
+        let Some(pulse) = Pulse::parse(request) else {
+            log(
+                true,
+                "controllers: expected one xr pulse with hand, amplitude and seconds",
+            );
+            return;
+        };
+        let vibration = xr::HapticVibration::new()
+            .amplitude(pulse.amplitude)
+            .duration(xr::Duration::from_nanos((pulse.seconds * 1e9) as i64))
+            .frequency(if pulse.frequency > 0.0 {
+                pulse.frequency
+            } else {
+                xr::FREQUENCY_UNSPECIFIED
+            });
+        if let Err(e) = haptic.apply_feedback(session, self.hands[pulse.hand], &vibration) {
+            log(true, &format!("controllers: vibration: {e}"));
         }
-        recenter();
-        false
-    });
+    }
 }
 
 #[test]

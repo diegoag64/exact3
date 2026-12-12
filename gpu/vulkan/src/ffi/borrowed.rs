@@ -1,0 +1,203 @@
+//! A runtime lends a color attachment for one queue submission.
+use super::{Encoder, PresentDrawer, PresentRotation, PresentTransient};
+use crate::VulkanDevice;
+use ash::vk;
+use exact_gpu_device::{Command, Frame, PresentTarget, Size, SubmissionId};
+
+pub(crate) struct Target {
+    image: vk::Image,
+    format: vk::Format,
+    size: Size,
+    pub(crate) timing: Option<u32>,
+}
+
+impl VulkanDevice {
+    /// Draw the frame's single SharedTexture presentation into a borrowed
+    /// single-sample sRGB attachment. Success means submitted on the bound
+    /// queue. Normal replies are available via Device::poll.
+    ///
+    /// # Safety
+    /// Supply a live non-aliasing 2D color attachment on this device with
+    /// exactly this size and format. Mip and layer zero must be exclusively
+    /// acquired for the graphics queue, with prior contents discardable.
+    /// Synchronize subsequent access with that queue. Keep the image alive
+    /// through drain_images, including on error. On success the final layout
+    /// is COLOR_ATTACHMENT_OPTIMAL.
+    pub unsafe fn submit_to_image(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        image: vk::Image,
+        format: vk::Format,
+        size: Size,
+    ) -> Result<(), String> {
+        // SAFETY: The attachment contract is identical for both entry points.
+        unsafe { self.submit_to_image_with_timing(id, frame, image, format, size, None) }
+    }
+
+    /// With a timing id, emit an additional PassTime reply for the final
+    /// presentation draw. The id must be distinct within this submission.
+    ///
+    /// # Safety
+    /// The caller must uphold the attachment and synchronization contract of
+    /// [Self::submit_to_image].
+    pub unsafe fn submit_to_image_with_timing(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        image: vk::Image,
+        format: vk::Format,
+        size: Size,
+        timing: Option<u32>,
+    ) -> Result<(), String> {
+        if self.cx.view_mask != 0 {
+            return Err("a multiview device requires a two-layer destination".into());
+        }
+        self.submit_attachment(id, frame, image, format, size, timing)
+    }
+
+    /// Submit one two-view scene and draw each layer into its corresponding
+    /// layer of the runtime image. The optional timestamp covers both draws.
+    ///
+    /// # Safety
+    /// As for [Self::submit_to_image], with an exclusive two-layer image.
+    /// Both layers must satisfy the lifetime and synchronization contract.
+    pub unsafe fn submit_to_stereo_image(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        image: vk::Image,
+        format: vk::Format,
+        size: Size,
+        timing: Option<u32>,
+    ) -> Result<(), String> {
+        if self.cx.view_mask != 3 {
+            return Err("open a two-view Vulkan device for stereo presentation".into());
+        }
+        self.submit_attachment(id, frame, image, format, size, timing)
+    }
+
+    fn submit_attachment(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        image: vk::Image,
+        format: vk::Format,
+        size: Size,
+        timing: Option<u32>,
+    ) -> Result<(), String> {
+        if let Some(pass) = timing {
+            if self.timestamps.is_none() {
+                return Err("presentation timing requires TIMESTAMP_QUERIES".into());
+            }
+            if frame.commands.iter().any(|cmd| match cmd {
+                Command::BeginRenderPass(p) => p.pass == pass,
+                Command::BeginComputePass(p) => p.pass == pass,
+                _ => false,
+            }) {
+                return Err("presentation timing id conflicts with an existing pass".into());
+            }
+        }
+        if image == vk::Image::null()
+            || size.width == 0
+            || size.height == 0
+            || !matches!(
+                format,
+                vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB
+            )
+        {
+            return Err("provide a nonempty RGBA8 or BGRA8 sRGB color attachment".into());
+        }
+        let mut targets = frame.commands.iter().filter_map(|c| match c {
+            Command::Present { target } => Some(target),
+            _ => None,
+        });
+        if !matches!(targets.next(), Some(PresentTarget::SharedTexture(_)))
+            || targets.next().is_some()
+        {
+            return Err("present exactly one shared texture to the borrowed image".into());
+        }
+        let serial = self.serial;
+        self.run(
+            id,
+            frame,
+            Some(Target {
+                image,
+                format,
+                size,
+                timing,
+            }),
+        )
+        .map_err(|r| r.reason)?;
+        self.surface_live()?;
+        if self.serial == serial {
+            return Err("borrowed image was not submitted".into());
+        }
+        Ok(())
+    }
+
+    /// Wait for outstanding submissions and release their attachment views
+    /// before the owner destroys the images. Do this at teardown, once.
+    pub fn drain_images(&mut self) -> Result<(), String> {
+        while !self.flight.is_empty() {
+            let pending = self.flight.len();
+            self.wait_oldest()?;
+            self.reap()
+                .map_err(|e| format!("retire Vulkan image views: {e:?}"))?;
+            if self.flight.len() == pending {
+                return Err("Vulkan completion did not retire the oldest image".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Target {
+    pub(crate) fn draw(
+        self,
+        encoder: &Encoder,
+        drawer: &mut PresentDrawer,
+        src: vk::Image,
+        format: vk::Format,
+        held: &mut Vec<PresentTransient>,
+    ) -> super::Result<u64> {
+        let layers = encoder.cx.view_mask.count_ones().max(1);
+        let attachment = vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+            .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+            .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(self.image)
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .level_count(1)
+                    .layer_count(layers),
+            );
+        let barriers = encoder.barrier(&[], &[attachment]);
+        for layer in 0..layers {
+            let view = encoder.cx.color_layer(self.image, self.format, layer)?;
+            drawer.draw(
+                encoder,
+                src,
+                layer,
+                format,
+                view.raw,
+                self.format,
+                self.size,
+                PresentRotation::Deg0,
+                held,
+            )?;
+            held.last_mut()
+                .expect("draw retains one descriptor lease")
+                .destination = Some(view);
+        }
+        Ok(barriers)
+    }
+}
+
+#[cfg(test)]
+mod tests;
