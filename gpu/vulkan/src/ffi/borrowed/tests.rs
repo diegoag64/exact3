@@ -209,3 +209,63 @@ fn check_attachment(timing: Option<u32>) {
         );
     }
 }
+
+#[test]
+#[ignore = "requires a Vulkan multiview driver"]
+fn stereo_clears_and_reads_both_layers() {
+    let mut device = VulkanDevice::new_multiview(Capabilities::default(), false).unwrap();
+    let h = Handle::new(0, 1);
+    let view = Handle::new(0, 1);
+    let mut frame = Frame {
+        commands: vec![
+            Command::CreateTexture(
+                h,
+                TextureDesc {
+                    size: Size {
+                        width: 2,
+                        height: 3,
+                    },
+                    format: Format::Rgba8Unorm,
+                    usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC,
+                    samples: SampleCount::One,
+                    layers: 0,
+                },
+            ),
+            Command::CreateTextureView(view, h),
+            Command::BeginRenderPass(PassDesc {
+                pass: 0,
+                reads: vec![],
+                colors: vec![ColorAttachment {
+                    view,
+                    resolve: None,
+                    load: ColorLoad::Clear([1., 0., 0., 1.].map(Scalar::new)),
+                    store: Store::Store,
+                }],
+                depth: None,
+            }),
+            Command::EndRenderPass,
+            Command::ReadTexture {
+                texture: h,
+                into: 0,
+            },
+        ],
+        bytes: vec![],
+    };
+    if let Command::CreateTexture(_, d) = &mut frame.commands[0] {
+        d.usage = d.usage | TextureUsage::COPY_DST;
+    }
+    device.submit(SubmissionId(1), &frame);
+    assert!(
+        device
+            .poll()
+            .iter()
+            .any(|r| matches!(&r.body, ReplyBody::Refused(e) if e.reason.contains("multiview")))
+    );
+    if let Command::CreateTexture(_, d) = &mut frame.commands[0] {
+        d.usage = TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC;
+    }
+    device.submit(SubmissionId(2), &frame);
+    device.drain_images().unwrap();
+    let replies = device.poll();
+    assert!(replies.iter().any(|r| matches!(&r.body, ReplyBody::Readback {width: 2, height: 6, bytes, ..} if *bytes == [255,0,0,255].repeat(12))), "{replies:?}");
+}

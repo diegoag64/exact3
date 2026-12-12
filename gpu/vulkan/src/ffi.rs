@@ -292,6 +292,7 @@ pub(super) struct Context {
     memory: RefCell<Option<MemoryPools>>,
     extensions: Extensions,
     pub profile: Profile,
+    pub view_mask: u32,
     pub properties: vk::PhysicalDeviceProperties,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
@@ -460,6 +461,7 @@ impl Context {
             native_loss: Default::default(),
             physical: a.physical,
             profile: a.profile,
+            view_mask: a.view_mask,
             properties: a.properties,
             max_buffer_size: a.max_buffer_size,
             #[cfg(all(test, feature = "corpus"))]

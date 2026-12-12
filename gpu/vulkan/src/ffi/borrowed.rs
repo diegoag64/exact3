@@ -50,6 +50,9 @@ impl VulkanDevice {
         size: Size,
         timing: Option<u32>,
     ) -> Result<(), String> {
+        if self.cx.view_mask != 0 {
+            return Err("a multiview device requires a two-layer destination".into());
+        }
         if let Some(pass) = timing {
             if self.timestamps.is_none() {
                 return Err("presentation timing requires TIMESTAMP_QUERIES".into());

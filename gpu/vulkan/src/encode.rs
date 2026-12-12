@@ -189,12 +189,13 @@ impl<'a> Recording<'a> {
                 }
                 ReadTexture { texture: h, into } => {
                     let texture = r.texture(h.index);
-                    self.access
-                        .define(encoder, count, h.index, texture, texture.range(0, 1, 0, 1));
+                    let layers = texture.desc.layers.max(1);
+                    let range = texture.range(0, 1, 0, layers);
+                    self.access.define(encoder, count, h.index, texture, range);
                     let size = texture.desc.size;
                     let format = texture.desc.format;
                     let pixel = format.bytes_per_pixel() as usize;
-                    let len = size.width as usize * size.height as usize * pixel;
+                    let len = size.width as usize * size.height as usize * pixel * layers as usize;
                     let span = self
                         .transfers
                         .reserve(&encoder.cx, belt, len, pixel.max(4), count)
@@ -209,17 +210,19 @@ impl<'a> Recording<'a> {
                     self.access.image(
                         h.index,
                         texture,
-                        texture.range(0, 1, 0, 1),
+                        range,
                         Layout::TRANSFER_SRC_OPTIMAL,
                         TRANSFER_READ,
                         false,
                     );
                     self.access.flush(encoder, count);
-                    encoder.read_image(
-                        texture.raw.raw(),
-                        self.transfers.buffer(span),
-                        copy(texture, span.offset, &area, 0, 0),
-                    );
+                    let mut region = copy(texture, span.offset, &area, 0, 0);
+                    region.image_subresource.layer_count = layers;
+                    encoder.read_image(texture.raw.raw(), self.transfers.buffer(span), region);
+                    let size = Size {
+                        height: size.height * layers,
+                        ..size
+                    };
                     self.transfers.reads.push(Read::Texture {
                         slice: span,
                         id: *into,

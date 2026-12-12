@@ -298,7 +298,7 @@ impl PresentDrawer {
                 attachment: 0,
                 layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
             }];
-            Some(cx.render_pass(&attach, &color_ref, &[], None)?)
+            Some(cx.render_pass(&attach, &color_ref, &[], None, 0)?)
         } else {
             None
         };
