@@ -3,8 +3,8 @@ mod layout;
 mod profile;
 mod room;
 
-use exact_game_quest_vulkan::Headset;
 use exact_game_quest_vulkan::StereoFrame;
+use exact_game_quest_vulkan::{Headset, StereoDraw, StereoMode};
 #[cfg(windows)]
 use exact_game_xr::XrInput;
 use exact_gpu_device::*;
@@ -46,7 +46,8 @@ pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) ->
     let mut triggered = [0; 2];
     let mut first = None;
     let mut elapsed = false;
-    headset.run_stereo(|pair| {
+    let mode = headset.stereo_mode();
+    headset.run_views(|pair| {
         let time = pair.time.as_nanos();
         if first.is_none() && pair.focused && pair.input.head_tracked {
             first = Some(time);
@@ -67,7 +68,14 @@ pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) ->
             triggered[i] += u32::from(h.tracked && h.active && h.trigger > 0.5);
         }
         let vertices = room.update(pair.input, time)?;
-        let frames = draw::frames(key, cameras, vertices, shown == 0, false);
+        let frames = match mode {
+            StereoMode::Multiview => {
+                StereoDraw::Multiview(draw::multiview(key, cameras, vertices, shown == 0, false))
+            }
+            StereoMode::TwoPass => {
+                StereoDraw::TwoPass(draw::frames(key, cameras, vertices, shown == 0, false))
+            }
+        };
         shown += 1;
         Ok(Some(frames))
     })?;
@@ -78,6 +86,7 @@ pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) ->
              tracked hands {tracked:?}, trigger over half {triggered:?} (left, right)"
         ),
     );
+    exact_game_quest_vulkan::log(false, &format!("Tracking mode {mode:?}"));
     if !elapsed {
         return Err("tracking session ended before the 20-second check completed".into());
     }

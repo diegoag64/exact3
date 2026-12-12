@@ -1,4 +1,4 @@
-//! The example submits one scene pass and one presentation draw per eye.
+//! One scene interval and one presentation interval per submission.
 //! Collect replies by submission id. Exclude startup and allow a second for
 //! asynchronous replies to arrive before the normal session drain.
 use super::{Result, StereoFrame};
@@ -11,6 +11,7 @@ const SECOND: i64 = 1_000_000_000;
 #[derive(Default)]
 pub struct Profile {
     base: Option<u64>,
+    shared: bool,
     eyes: Vec<Option<[Option<u64>; 2]>>,
     sizes: Option<[exact_gpu_device::Size; 2]>,
     periods: Vec<u64>,
@@ -49,10 +50,14 @@ impl Profile {
 
     fn include(&mut self, [left, right]: [SubmissionId; 2]) {
         let base = *self.base.get_or_insert(left.0);
-        // Two adjacent submissions per pair. Leave holes for excluded pairs.
+        // Excluded pairs leave holes in the submission sequence.
+        self.shared = left == right;
         self.eyes.resize((left.0 - base) as usize, None);
-        debug_assert_eq!(right.0, left.0 + 1);
-        self.eyes.extend([Some([None; 2]); 2]);
+        self.eyes.push(Some([None; 2]));
+        if !self.shared {
+            debug_assert_eq!(right.0, left.0 + 1);
+            self.eyes.push(Some([None; 2]));
+        }
     }
 
     fn record(&mut self, reply: &Reply) {
@@ -68,9 +73,10 @@ impl Profile {
         let ReplyBody::PassTime { pass, nanos } = reply.body else {
             return;
         };
+        let scene_pass = if self.shared { 0 } else { (index % 2) as u32 };
         if pass == PRESENT {
             eye[1] = nanos;
-        } else if pass == (index % 2) as u32 {
+        } else if pass == scene_pass {
             eye[0] = nanos;
         }
     }
@@ -78,6 +84,18 @@ impl Profile {
     fn timings(&self) -> (Vec<u64>, Vec<u64>) {
         let mut scene = Vec::new();
         let mut present = Vec::new();
+        if self.shared {
+            for [a, b] in self
+                .eyes
+                .iter()
+                .flatten()
+                .filter_map(|v| Some([v[0]?, v[1]?]))
+            {
+                scene.push(a);
+                present.push(b);
+            }
+            return (scene, present);
+        }
         for pair in self.eyes.as_chunks::<2>().0 {
             if let [Some([Some(a), Some(b)]), Some([Some(c), Some(d)])] = pair {
                 scene.extend([*a, *c]);
@@ -89,7 +107,16 @@ impl Profile {
 
     pub fn report(self) -> Result<()> {
         let (scene, present) = self.timings();
-        let complete = scene.len() / 2;
+        let complete = if self.shared {
+            scene.len()
+        } else {
+            scene.len() / 2
+        };
+        let labels = if self.shared {
+            ["scene GPU per pair", "presentation GPU per pair"]
+        } else {
+            ["scene GPU per eye", "presentation GPU per eye"]
+        };
         if let Some([l, r]) = self.sizes {
             log(
                 false,
@@ -114,8 +141,8 @@ impl Profile {
         for (label, values) in [
             ("predicted period", self.periods),
             ("predicted time gap", self.gaps),
-            ("scene GPU per eye", scene),
-            ("presentation GPU per eye", present),
+            (labels[0], scene),
+            (labels[1], present),
         ] {
             if let Some([p95, p99, max]) = distribution(values) {
                 log(

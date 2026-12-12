@@ -91,7 +91,6 @@ pub fn frames(
     std::array::from_fn(|i| frame(key, &views[i..=i], vertices, first, readback, i as u32))
 }
 
-#[cfg(windows)]
 pub fn multiview(
     key: ShaderKey,
     views: [ViewMath; 2],
