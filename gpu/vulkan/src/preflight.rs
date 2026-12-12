@@ -157,6 +157,9 @@ impl<'a> Preflight<'a> {
     #[inline(always)]
     pub fn command(&mut self, c: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
+        if self.cx.view_mask != 0 {
+            check_multiview(c, &view)?;
+        }
         match c {
             SetBindGroup(slot, h) => {
                 if *slot >= self.cx.properties.limits.max_bound_descriptor_sets {
@@ -425,7 +428,14 @@ impl<'a> Preflight<'a> {
             }
             ReadTexture { texture, .. } => {
                 let d = view.texture(texture)?;
-                footprint(d.size, d.format, self.cx.max_buffer_size)?;
+                let mut size = d.size;
+                if self.cx.view_mask != 0 && d.usage.contains(TextureUsage::RENDER_ATTACHMENT) {
+                    size.height = size
+                        .height
+                        .checked_mul(2)
+                        .ok_or("multiview readback too large")?;
+                }
+                footprint(size, d.format, self.cx.max_buffer_size)?;
             }
             _ => {}
         }
@@ -651,3 +661,44 @@ pub(super) use tests::held_to_the_whole_check;
 #[cfg(test)]
 #[path = "../tests/support/preflight_tests.rs"]
 mod tests;
+
+fn check_multiview(c: &Command, view: &ValidationView<'_, '_>) -> Result<(), String> {
+    use Command::*;
+    let target = |d: &TextureDesc| d.usage.contains(TextureUsage::RENDER_ATTACHMENT);
+    match c {
+        CreateTexture(_, d)
+            if target(d)
+                && (d.usage.contains(TextureUsage::COPY_DST)
+                    || d.usage.contains(TextureUsage::STORAGE_BINDING)) =>
+        {
+            return Err("multiview targets cannot be upload or storage destinations".into());
+        }
+        CreateMipTexture(_, d, _) if target(d) => {
+            return Err("use single-level multiview targets".into());
+        }
+        CreateBindGroup(_, _, entries) => {
+            for entry in entries {
+                if let BindingResource::Texture(h) = entry.resource
+                    && target(view.attachment(&h)?)
+                {
+                    return Err("a multiview target cannot be bound as a single 2D texture".into());
+                }
+            }
+        }
+        CopyTexture { source, .. } if target(view.texture(source)?) => {
+            return Err("use ReadTexture to read both multiview layers".into());
+        }
+        Present {
+            target: PresentTarget::SharedTexture(h),
+        } if target(view.texture(h)?) => {}
+        Present { .. } => return Err("present a shared multiview render target".into()),
+        Draw(_, span) | DrawIndexed(_, _, span) if span.end > 1 => {
+            return Err("multiview requires a single instance at index zero".into());
+        }
+        DrawIndirect(..) | DrawIndexedIndirect(..) => {
+            return Err("multiview requires direct draws".into());
+        }
+        _ => {}
+    }
+    Ok(())
+}
