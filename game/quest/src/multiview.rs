@@ -69,10 +69,12 @@ impl<'a> Surface<'a> {
             })
         }
     }
+    pub(crate) fn viewport(&self, scale: f32) -> xr::Rect2Di {
+        viewport(self.width, self.height, scale)
+    }
     pub(crate) fn bind(&self, gl: &gl::Context, color: gl::Texture) -> bool {
         // SAFETY: level zero of each array has two layers on the current context.
         unsafe {
-            gl.viewport(0, 0, self.width, self.height);
             let mut cache = self.framebuffers.borrow_mut();
             if let Some(&fb) = cache.get(&color) {
                 gl.bind_framebuffer(gl::FRAMEBUFFER, Some(fb));
@@ -106,7 +108,21 @@ impl<'a> Surface<'a> {
         game: &impl Game,
         eyes: &[xr::View; 2],
     ) -> Result<()> {
+        self.draw_region(gl, color, game, eyes, self.viewport(1.))
+    }
+    pub(crate) fn draw_region(
+        &self,
+        gl: &gl::Context,
+        color: gl::Texture,
+        game: &impl Game,
+        eyes: &[xr::View; 2],
+        r: xr::Rect2Di,
+    ) -> Result<()> {
         let result = if self.bind(gl, color) {
+            // SAFETY: use the same centered subimage that the host submits for both eyes.
+            unsafe {
+                gl.viewport(r.offset.x, r.offset.y, r.extent.width, r.extent.height);
+            }
             let result = game.draw_stereo(gl, eyes);
             // SAFETY: depth is transient. Colour must survive the resolve.
             unsafe {
@@ -134,6 +150,42 @@ impl Drop for Surface<'_> {
                 self.gl.delete_framebuffer(*fb);
             }
             self.gl.delete_texture(self.depth);
+        }
+    }
+}
+
+fn viewport(width: i32, height: i32, scale: f32) -> xr::Rect2Di {
+    // Symmetric insets keep the optical center fixed even on foveated images.
+    let scale = if scale.is_finite() {
+        scale.clamp(0.5, 1.)
+    } else {
+        1.
+    };
+    let inset = |size: i32| ((size as f32 * (1. - scale) * 0.5) as i32 / 4) * 4;
+    let x = inset(width);
+    let y = inset(height);
+    xr::Rect2Di {
+        offset: xr::Offset2Di { x, y },
+        extent: xr::Extent2Di {
+            width: width - 2 * x,
+            height: height - 2 * y,
+        },
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::viewport;
+
+    #[test]
+    fn viewport_stays_centered_and_recovers_full_resolution() {
+        for scale in [-1., 0.6, 0.85, 1., 2., f32::NAN] {
+            let r = viewport(2016, 2112, scale);
+            assert_eq!(2 * r.offset.x + r.extent.width, 2016);
+            assert_eq!(2 * r.offset.y + r.extent.height, 2112);
+            assert!(r.extent.width >= 1008 && r.extent.height >= 1056);
+            if !scale.is_finite() || scale >= 1. {
+                assert_eq!((r.offset.x, r.offset.y), (0, 0));
+            }
         }
     }
 }

@@ -205,6 +205,13 @@ and rate changes end a timing window. The reported CPU over-budget count
 uses host time from update through submission, excluding the frame wait.
 Use VrApi to measure actual compositor staleness and tears.
 
+### Multiview viewport
+
+`Game::viewport_scale` defaults to 1. A game can temporarily use a centered
+subregion of the multiview texture without changing its FOV or reallocating
+the swapchain. The host clamps each dimension to 50–100% and submits the
+same rectangle that GL drew. Separate eye passes and page layers stay full size.
+
 ### Page panels
 
 Use `Game::page_layers` to return a slice of `pages::PageLayer`. Each layer
@@ -220,6 +227,12 @@ changed rectangle into a single-sample OpenXR quad on the GPU. Moving a
 layer or its pointer reuses the image. Identical pointer crops can share a
 swapchain. A bounded cache keeps recently used sizes across layout changes. On Quest, distant quads can request
 extra filtering through `XR_FB_composition_layer_settings`.
+
+Use `Game::reserve_pages` to allocate common quad dimensions before the frame
+loop. The host tries up to eight entries and retries failed allocations on
+demand. Only set `PageLayer::opaque` for crops whose pixels all have full
+alpha. The host keeps a margin for head motion and omits quads wholly outside
+both views. When no underlay is visible it submits an opaque projection.
 
 Keep scene copies for captures, unsupported formats and layer limits.
 When `compose_pages(true)` runs, remove the scene copies of overlays.

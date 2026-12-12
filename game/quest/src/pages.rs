@@ -1,6 +1,7 @@
 //! Display page regions at compositor resolution, independent of eye scale.
 use crate::{host::Api, log, xr, Result};
 use exact_game_xr::Panel;
+use glam::{Mat4, Quat, Vec3};
 use glow::{self as gl, HasContext};
 
 /// A cropped region of an sRGB GL texture with straight alpha. Row zero
@@ -15,6 +16,23 @@ pub struct PageLayer {
     pub rect: [i32; 4],
     /// Draw below the projection. The game must leave a transparent opening.
     pub under: bool,
+    /// The entire crop has alpha 1. The compositor can skip source-alpha blending.
+    pub opaque: bool,
+}
+
+// Keep an extra margin for late head rotation. Only the side planes
+// matter for quads, which need not share the game's near and far clips.
+fn in_view(clip: Mat4) -> bool {
+    let w = clip.row(3) * 1.15;
+    for axis in [clip.row(0), clip.row(1)] {
+        for plane in [w + axis, w - axis] {
+            // Maximum over the local unit rectangle at z=0.
+            if plane.w + 0.5 * (plane.x.abs() + plane.y.abs()) < 0. {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Copy a top-down region into a GL quad swapchain image without CPU readback.
@@ -225,6 +243,22 @@ impl<'g> Pages<'g> {
             settings,
         })
     }
+    // Allocate likely page sizes before the first frame, without acquiring
+    // or submitting an image. Failed hints can retry through normal prepare.
+    pub(crate) fn reserve(&mut self, session: &xr::Session<Api>, sizes: &[[i32; 2]]) {
+        if self.disabled || self.limit == 0 {
+            return;
+        }
+        for &size in sizes.iter().take(8) {
+            if size[0] <= 0 || size[1] <= 0 {
+                continue;
+            }
+            match Image::new(session, size) {
+                Ok(image) => self.images.push(image),
+                Err(e) => log(false, &format!("page reservation {size:?} skipped: {e}")),
+            }
+        }
+    }
     pub(crate) fn rejected(&mut self, reason: &dyn std::fmt::Display) {
         self.refusals += 1;
         if self.refusals >= 3 {
@@ -311,22 +345,36 @@ impl<'g> Pages<'g> {
         &'a self,
         space: &'a xr::Space,
         pages: &[PageLayer],
-    ) -> Vec<xr::CompositionLayerQuad<'a, Api>> {
+        eyes: &[xr::View; 2],
+    ) -> Vec<(bool, xr::CompositionLayerQuad<'a, Api>)> {
+        let views = eyes
+            .each_ref()
+            .map(|eye| crate::scene::camera(eye, 0.01, 100.));
         pages
             .iter()
             .zip(self.slots.iter().map(|&slot| &self.images[slot]))
-            .map(|(page, image)| {
+            .filter_map(|(page, image)| {
                 let p = page.panel;
                 let t = p.pose.position;
                 let q = p.pose.rotation.normalize();
+                let model = Mat4::from_scale_rotation_translation(
+                    Vec3::new(p.size.x, p.size.y, 1.),
+                    Quat::from_xyzw(q.x, q.y, q.z, q.w),
+                    Vec3::new(t.x, t.y, t.z),
+                );
+                if !views.iter().any(|v| in_view(*v * model)) {
+                    return None;
+                }
                 let [width, height] = image.size;
                 let quad = xr::CompositionLayerQuad::new()
                     .space(space)
                     .eye_visibility(xr::EyeVisibility::BOTH)
-                    .layer_flags(
+                    .layer_flags(if page.opaque {
+                        xr::CompositionLayerFlags::EMPTY
+                    } else {
                         xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA
-                            | xr::CompositionLayerFlags::UNPREMULTIPLIED_ALPHA,
-                    )
+                            | xr::CompositionLayerFlags::UNPREMULTIPLIED_ALPHA
+                    })
                     .pose(xr::Posef {
                         position: xr::Vector3f {
                             x: t.x,
@@ -352,15 +400,34 @@ impl<'g> Pages<'g> {
                                 extent: xr::Extent2Di { width, height },
                             }),
                     );
-                if let Some(extra) = self.settings.as_ref().filter(|_| image.filtered) {
+                let quad = if let Some(extra) = self.settings.as_ref().filter(|_| image.filtered) {
                     let mut raw = quad.into_raw();
                     raw.next = std::ptr::from_ref(extra).cast();
                     // SAFETY: settings, space and swapchain outlive this submission.
                     unsafe { xr::CompositionLayerQuad::from_raw(raw) }
                 } else {
                     quad
-                }
+                };
+                Some((page.under, quad))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_partial_panels_and_a_margin_for_timewarp() {
+        let clip =
+            glam::camera::rh::proj::opengl::perspective(std::f32::consts::FRAC_PI_2, 1., 0.1, 10.);
+        let at = |x, y, z| clip * Mat4::from_translation(Vec3::new(x, y, z));
+        assert!(in_view(at(1.49, 0., -1.)));
+        assert!(in_view(at(0., 1.6, -1.)));
+        assert!(!in_view(at(1.7, 0., -1.)));
+        assert!(!in_view(at(0., -2., -1.)));
+        assert!(!in_view(at(0., 0., 1.)));
+        assert!(in_view(at(0., 0., -30.)));
     }
 }

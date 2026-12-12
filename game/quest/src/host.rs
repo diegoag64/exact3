@@ -35,6 +35,10 @@ pub trait Game: Sized {
         input: XrInput,
         vibrate: &mut dyn FnMut(&str),
     ) -> Result<()>;
+    /// Optional pixel extents to cache before entering the frame loop.
+    fn reserve_pages(&self) -> &[[i32; 2]] {
+        &[]
+    }
     /// Optional compositor quads, in back-to-front order within each group.
     fn page_layers(&self) -> &[crate::pages::PageLayer] {
         &[]
@@ -53,6 +57,11 @@ pub trait Game: Sized {
     /// Stable label for distinguishing menus, gameplay and pauses in frame logs.
     fn performance_scene(&self) -> &'static str {
         "app"
+    }
+    /// Fraction of each multiview eye dimension to render this frame (0.5 to 1).
+    /// The image stays centered and the field of view does not change.
+    fn viewport_scale(&self) -> f32 {
+        1.
     }
     /// Preferred tile-local sample count on Quest.
     fn samples(&self) -> i32 {
@@ -218,7 +227,10 @@ impl<'a> Target<'a> {
         *wait += start.elapsed().as_micros() as u64;
         let image = std::num::NonZeroU32::new(self.images[index as usize]).map(glow::NativeTexture);
         let result = match (&self.surface, image) {
-            (Surface::Stereo(s), Some(color)) => s.draw(gl, color, game, eyes),
+            (Surface::Stereo(s), Some(color)) => {
+                self.rect = s.viewport(game.viewport_scale());
+                s.draw_region(gl, color, game, eyes, self.rect)
+            }
             (Surface::Single(s), Some(color)) => s.draw(color, || game.draw(gl, &eyes[i])),
             (_, None) => Err("null swapchain texture".into()),
         };
@@ -339,6 +351,7 @@ pub(crate) fn render<G: Game>(
         });
         targets = eyes?;
     }
+    pages.reserve(&session, game.reserve_pages());
     let mut buffer = xr::EventDataBuffer::new();
     let mut running = false;
     let mut frames = 0u64;
@@ -508,7 +521,8 @@ pub(crate) fn render<G: Game>(
                 })
                 .collect();
             let shown = if active { game.page_layers() } else { &[] };
-            let windows = shown.iter().any(|p| p.under);
+            let quads = pages.quads(&space, shown, &eyes);
+            let windows = quads.iter().any(|(under, _)| *under);
             let projection = xr::CompositionLayerProjection::new()
                 .space(&space)
                 .views(&views)
@@ -517,17 +531,16 @@ pub(crate) fn render<G: Game>(
                 } else {
                     xr::CompositionLayerFlags::EMPTY
                 });
-            let quads = pages.quads(&space, shown);
             let mut layers: Vec<&xr::CompositionLayerBase<'_, Api>> =
                 Vec::with_capacity(quads.len() + 1);
-            for (p, quad) in shown.iter().zip(&quads) {
-                if p.under {
+            for (under, quad) in &quads {
+                if *under {
                     layers.push(quad);
                 }
             }
             layers.push(&projection);
-            for (p, quad) in shown.iter().zip(&quads) {
-                if !p.under {
+            for (under, quad) in &quads {
+                if !*under {
                     layers.push(quad);
                 }
             }
