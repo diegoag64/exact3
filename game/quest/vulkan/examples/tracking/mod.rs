@@ -2,23 +2,37 @@ mod draw;
 mod layout;
 mod room;
 
-use exact_game_quest_vulkan::{Headset, StereoFrame};
+use exact_game_quest_vulkan::Headset;
+#[cfg(windows)]
+use exact_game_quest_vulkan::StereoFrame;
+#[cfg(windows)]
 use exact_game_xr::XrInput;
 use exact_gpu_device::*;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn bundle() -> Result<(Vec<u8>, ShaderKey)> {
-    let bytes = std::fs::read(std::env::current_exe()?.with_file_name("tracking.vk"))?;
-    let shaders = exact_gpu_manifest::decode_vulkan_manifest(&bytes)?;
+#[cfg(windows)]
+fn bundle() -> Result<Vec<u8>> {
+    Ok(std::fs::read(
+        std::env::current_exe()?.with_file_name("tracking.vk"),
+    )?)
+}
+
+fn shader_key(bytes: &[u8]) -> Result<ShaderKey> {
+    let shaders = exact_gpu_manifest::decode_vulkan_manifest(bytes)?;
     let [shader] = shaders.as_slice() else {
         return Err("expected one tracking shader".into());
     };
-    Ok((bytes, shader.reflection.key))
+    Ok(shader.reflection.key)
 }
 
-pub fn run(mut headset: Headset) -> Result<()> {
-    let (bytes, key) = bundle()?;
-    headset.register_manifest(&bytes)?;
+#[cfg(windows)]
+pub fn run(headset: Headset) -> Result<()> {
+    run_with_manifest(headset, &bundle()?)
+}
+
+pub fn run_with_manifest(mut headset: Headset, bytes: &[u8]) -> Result<()> {
+    let key = shader_key(bytes)?;
+    headset.register_manifest(bytes)?;
     let mut room = room::Room::new()?;
     let mut shown = 0;
     let mut focused = 0;
@@ -26,10 +40,15 @@ pub fn run(mut headset: Headset) -> Result<()> {
     let mut tracked = [0; 2];
     let mut triggered = [0; 2];
     let mut first = None;
+    let mut elapsed = false;
     headset.run_stereo(|pair| {
         let time = pair.time.as_nanos();
-        let start = *first.get_or_insert(time);
-        if time - start >= 20_000_000_000 {
+        if first.is_none() && pair.focused && pair.input.head_tracked {
+            first = Some(time);
+            exact_game_quest_vulkan::log(false, "Tracking check started (20 seconds)");
+        }
+        if first.is_some_and(|start| time - start >= 20_000_000_000) {
+            elapsed = true;
             return Ok(None);
         }
         focused += u32::from(pair.focused);
@@ -44,7 +63,16 @@ pub fn run(mut headset: Headset) -> Result<()> {
         shown += 1;
         Ok(Some(frames))
     })?;
-    println!("{shown} stereo pairs, {focused} focused, {head} head tracked, tracked hands {tracked:?}, trigger over half {triggered:?} (left, right)");
+    exact_game_quest_vulkan::log(
+        false,
+        &format!(
+            "{shown} stereo pairs, {focused} focused, {head} head tracked, \
+             tracked hands {tracked:?}, trigger over half {triggered:?} (left, right)"
+        ),
+    );
+    if !elapsed {
+        return Err("tracking session ended before the 20-second check completed".into());
+    }
     if focused == 0 || head == 0 || tracked.contains(&0) || triggered.contains(&0) {
         return Err(
             "incomplete tracking check: wear the headset, focus the scene and press both triggers"
@@ -55,9 +83,11 @@ pub fn run(mut headset: Headset) -> Result<()> {
 }
 
 /// Submit the same passes on a local Vulkan device with fixed head and hand poses.
+#[cfg(windows)]
 pub fn offscreen() -> Result<()> {
     use openxr as xr;
-    let (bytes, key) = bundle()?;
+    let bytes = bundle()?;
+    let key = shader_key(&bytes)?;
     let mut gpu = exact_gpu_vulkan::VulkanDevice::new(Default::default())?;
     gpu.register_manifest(&bytes)?;
     let mut input = XrInput {
@@ -117,6 +147,7 @@ pub fn offscreen() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn readback(
     gpu: &mut exact_gpu_vulkan::VulkanDevice,
     key: ShaderKey,

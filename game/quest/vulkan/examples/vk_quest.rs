@@ -1,0 +1,32 @@
+//! Standalone development probe. Activity and JNI references live for this call.
+#![cfg(target_os = "android")]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+mod tracking;
+use exact_game_quest_vulkan::android::{self, jni, log};
+
+/// # Safety
+/// Called only by the packaged QuestActivity on its attached rendering thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_exact_quest_QuestActivity_run(
+    env: *mut jni::JNIEnv,
+    activity: jni::jobject,
+    shaders: jni::jbyteArray,
+) {
+    // SAFETY: Java owns this thread and all three arguments until we return.
+    // The shared example consumes the headset inside this call.
+    let result = std::panic::catch_unwind(|| unsafe {
+        android::run(
+            env,
+            activity,
+            shaders,
+            Default::default(),
+            tracking::run_with_manifest,
+        )
+    });
+    match result {
+        Ok(Ok(())) => log(false, "Standalone Vulkan tracking complete"),
+        Ok(Err(e)) => log(true, &format!("Standalone Vulkan tracking failed: {e}")),
+        Err(_) => log(true, "Standalone Vulkan tracking panicked"),
+    }
+}

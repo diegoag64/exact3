@@ -4,10 +4,13 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { stagePcVr } from "../pcvr.mjs";
+import { quest } from "../build.mjs";
+import { verifyTracking } from "./verify-tracking.mjs";
 
 const mode = process.argv[2] ?? "--tracking";
-if (process.platform !== "win32" || !["--offscreen", "--tracking"].includes(mode))
-  throw Error("Use tracking.mjs [--tracking|--offscreen] on Windows.");
+const android = mode === "--quest";
+if (!android && (process.platform !== "win32" || !["--offscreen", "--tracking"].includes(mode)))
+  throw Error("Use --quest [--run] for Android or --tracking / --offscreen on Windows.");
 const game = resolve(import.meta.dir, "../..");
 const target = join(game, "target");
 const examples = join(target, "debug", "examples");
@@ -25,8 +28,23 @@ function run(cmd, env = {}) {
 }
 
 run(["cargo", "run", ...cargo, "vk_bake", "--", bundle]);
-run(["cargo", "build", ...cargo, "vk_session"], {
-  EXACT_VULKAN_MANIFEST_SHA256: createHash("sha256").update(readFileSync(bundle)).digest("hex"),
-});
-if (mode === "--tracking") await stagePcVr(executable);
-run([executable, mode]);
+if (android) {
+  process.chdir(game);
+  const id = "dev.exact.vulkan.tracking";
+  const launch = process.argv.includes("--run");
+  await quest({
+    id,
+    title: "Exact Vulkan Tracking",
+    library: "vk_quest",
+    examplePackage: "exact-game-quest-vulkan",
+    vulkanManifest: bundle,
+    run: launch,
+  });
+  if (launch) await verifyTracking(id);
+} else {
+  run(["cargo", "build", ...cargo, "vk_session"], {
+    EXACT_VULKAN_MANIFEST_SHA256: createHash("sha256").update(readFileSync(bundle)).digest("hex"),
+  });
+  if (mode === "--tracking") await stagePcVr(executable);
+  run([executable, mode]);
+}
