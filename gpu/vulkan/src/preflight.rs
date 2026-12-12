@@ -678,10 +678,16 @@ fn check_multiview(c: &Command, view: &ValidationView<'_, '_>) -> Result<(), Str
         }
         CreateBindGroup(_, _, entries) => {
             for entry in entries {
-                if let BindingResource::Texture(h) = entry.resource
-                    && target(view.attachment(&h)?)
-                {
-                    return Err("a multiview target cannot be bound as a single 2D texture".into());
+                if let BindingResource::Texture(h) = entry.resource {
+                    let d = view.attachment(&h)?;
+                    if target(d)
+                        && (d.format != Format::Depth32Float || d.samples != SampleCount::One)
+                    {
+                        return Err(
+                            "only single-sample depth can be sampled from a multiview target"
+                                .into(),
+                        );
+                    }
                 }
             }
         }

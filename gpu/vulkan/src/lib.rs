@@ -24,6 +24,7 @@ mod convert;
 mod encode;
 mod ffi;
 pub use cache::{PIPELINE_CACHE_LIMIT, PipelineCacheReport, read_saved_pipeline_cache};
+pub use ffi::borrowed::ImageCrop;
 #[cfg(target_os = "android")]
 pub use ffi::pacing::{AndroidUpdateSource, AndroidWindow};
 pub use ffi::provider::{VulkanBinding, VulkanProvider};
@@ -581,7 +582,7 @@ impl<M: Mode> GraphicsQueue<M> {
         id: SubmissionId,
         frame: &Frame,
         work: encode::Work,
-        target: Option<ffi::borrowed::Target>,
+        (target, crops): (Option<ffi::borrowed::Target>, &[ImageCrop]),
         staged: &Objects,
         pass_delta: &mut legacy::Cache,
     ) -> Result<present::Presentation, (Refusal, bool)> {
@@ -684,6 +685,7 @@ impl<M: Mode> GraphicsQueue<M> {
             &mut self.present_drawer,
             target.map(|target| (target, &self.formats)),
             ts_sub.as_mut(),
+            crops,
             &mut self.counters,
         );
         let encode::Recording {
@@ -770,9 +772,18 @@ impl<M: Mode> GraphicsQueue<M> {
         id: SubmissionId,
         frame: &Frame,
         target: Option<ffi::borrowed::Target>,
+        direct: Option<ffi::borrowed::Direct<'_>>,
     ) -> Result<(), Refusal> {
         self.heed();
-        let changes = self.check(frame)?;
+        let mut changes = self.check(frame)?;
+        let crops = direct.as_ref().map_or(&[][..], |d| d.crops);
+        let direct = direct
+            .map(|d| d.bind(&mut changes))
+            .transpose()
+            .map_err(|reason| Refusal {
+                command_index: 0,
+                reason,
+            })?;
         lap!(self.cx, Check);
         #[cfg(debug_assertions)]
         {
@@ -780,7 +791,7 @@ impl<M: Mode> GraphicsQueue<M> {
             self.counters.validation_entries_kept += changes.entries_kept();
         }
         let mut pass_delta = legacy::Cache::default();
-        let staged = match self.stage(frame, &mut pass_delta) {
+        let mut staged = match self.stage(frame, &mut pass_delta, direct) {
             Ok(staged) => staged,
             Err(failed) => {
                 // The earliest failure is the frame's answer. Where that failure is itself
@@ -808,7 +819,7 @@ impl<M: Mode> GraphicsQueue<M> {
             shown && (windows_only || self.surfaces.contains_key(&id.0))
         });
         if work != encode::Work::None {
-            match self.submit_work(id, frame, work, target, &staged, &mut pass_delta) {
+            match self.submit_work(id, frame, work, (target, crops), &staged, &mut pass_delta) {
                 Ok(b) => batch = b,
                 Err((refusal, submitted)) => {
                     if submitted {
@@ -830,7 +841,7 @@ impl<M: Mode> GraphicsQueue<M> {
                     id,
                     &empty,
                     encode::Work::Commands,
-                    None,
+                    (None, &[]),
                     &staged,
                     &mut pass_delta,
                 )
@@ -838,6 +849,18 @@ impl<M: Mode> GraphicsQueue<M> {
             }
         }
         self.passes.commit(pass_delta, self.serial);
+        if let Some(binding) = direct {
+            let view = staged
+                .remove(&(Kind::TextureView as u32, binding.view))
+                .expect("validated frame view");
+            self.retired.push_back((self.serial, view));
+            let Some(Object::Texture(texture)) =
+                staged.remove(&(Kind::Texture as u32, binding.texture))
+            else {
+                unreachable!("validated frame attachment")
+            };
+            self.hazards.remove_image(binding.texture, &texture);
+        }
         self.objects.extend(staged);
         self.table.commit(changes);
         let mut picture = None;
@@ -913,7 +936,7 @@ impl<M: Mode> Device for GraphicsQueue<M> {
     fn submit(&mut self, submission: SubmissionId, frame: &Frame) {
         #[cfg(test)]
         self.cx.laps.mark();
-        if let Err(refusal) = self.run(submission, frame, None) {
+        if let Err(refusal) = self.run(submission, frame, None, None) {
             self.reply(submission, ReplyBody::Refused(refusal));
         }
         lap!(self.cx, Commit);

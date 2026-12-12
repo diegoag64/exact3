@@ -1,24 +1,9 @@
 //! Display page regions at compositor resolution, independent of eye scale.
 use crate::{host::Api, log, xr, Result};
-use exact_game_xr::Panel;
 use glam::{Mat4, Quat, Vec3};
 use glow::{self as gl, HasContext};
 
-/// A cropped region of an sRGB GL texture with straight alpha. Row zero
-/// contains the top of the page. Increment revision when the pixels change.
-/// Pose changes alone do not require a new image.
-#[derive(Clone, Copy)]
-pub struct PageLayer {
-    pub panel: Panel,
-    pub texture: gl::Texture,
-    pub revision: u64,
-    /// Left, top, width and height in texture pixels.
-    pub rect: [i32; 4],
-    /// Draw below the projection. The game must leave a transparent opening.
-    pub under: bool,
-    /// The entire crop has alpha 1. The compositor can skip source-alpha blending.
-    pub opaque: bool,
-}
+pub type PageLayer<T = gl::Texture> = exact_game_xr::PageLayer<T>;
 
 // Keep an extra margin for late head rotation. Only the side planes
 // matter for quads, which need not share the game's near and far clips.

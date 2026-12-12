@@ -95,6 +95,8 @@ pub(super) struct Shader {
 }
 
 pub(super) enum TextureImage {
+    // The presentation owner keeps this image alive through the final drain.
+    Borrowed(vk::Image, Option<ffi::Owned<vk::ImageView>>),
     Allocated(ffi::Image),
     Transient(ffi::transient::TransientImage),
 }
@@ -102,6 +104,7 @@ pub(super) enum TextureImage {
 impl TextureImage {
     pub fn raw(&self) -> vk::Image {
         match self {
+            Self::Borrowed(image, _) => *image,
             Self::Allocated(image) => image.raw(),
             Self::Transient(image) => image.raw(),
         }
@@ -110,7 +113,9 @@ impl TextureImage {
     pub fn allocated(&self) -> &ffi::Image {
         match self {
             Self::Allocated(image) => image,
-            Self::Transient(_) => unreachable!("transfer on transient attachment"),
+            Self::Transient(_) | Self::Borrowed(..) => {
+                unreachable!("transfer on attachment-only image")
+            }
         }
     }
 }
@@ -203,7 +208,12 @@ impl View {
     ) -> Result<Self, ffi::Error> {
         let usage = texture.desc.usage;
         let layers = texture.desc.layers;
-        let create = |levels, counters: &mut Counters| {
+        // A shadow shader writes the same depth in both views. Give its
+        // comparison sampler a 2D view of layer zero and attach both layers.
+        let shadow = cx.view_mask != 0
+            && texture.desc.format == Format::Depth32Float
+            && usage.contains(TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING);
+        let create = |levels, layers: u32, counters: &mut Counters| {
             let info = vk::ImageViewCreateInfo::default()
                 .view_type(if layers == 0 {
                     vk::ImageViewType::TYPE_2D
@@ -219,11 +229,11 @@ impl View {
         };
         let sampled = (usage.contains(TextureUsage::TEXTURE_BINDING)
             || usage.contains(TextureUsage::STORAGE_BINDING))
-        .then(|| create(texture.levels, counters))
+        .then(|| create(texture.levels, if shadow { 0 } else { layers }, counters))
         .transpose()?;
         let attachment = (usage.contains(TextureUsage::RENDER_ATTACHMENT)
-            && (sampled.is_none() || texture.levels > 1))
-            .then(|| create(1, counters))
+            && (sampled.is_none() || texture.levels > 1 || shadow))
+            .then(|| create(1, layers, counters))
             .transpose()?;
         let mip_count = texture.levels;
         Ok(Self {
@@ -249,6 +259,10 @@ impl View {
         id: legacy::ViewId,
         counters: &mut Counters,
     ) -> Result<Self, ffi::Error> {
+        if cx.view_mask != 0 && texture.desc.usage.contains(TextureUsage::RENDER_ATTACHMENT) {
+            // Multiview attachments have exactly one level.
+            return Self::new(cx, texture, texture_index, id, counters);
+        }
         let layers = texture.desc.layers;
         let info = vk::ImageViewCreateInfo::default()
             .view_type(if layers == 0 {
@@ -838,6 +852,7 @@ impl<M: Mode> GraphicsQueue<M> {
         &mut self,
         frame: &Frame,
         pass_delta: &mut legacy::Cache,
+        direct: Option<ffi::borrowed::Binding>,
     ) -> Result<Objects, Unstaged> {
         let mut passes = legacy::Passes {
             live: &self.passes,
@@ -880,6 +895,38 @@ impl<M: Mode> GraphicsQueue<M> {
                     Object::Buffer(Rc::new(
                         cx.buffer(size, cv::buffer_usage(d), false).map_err(fail)?,
                     ))
+                }
+                CreateTexture(h, d) | CreateMipTexture(h, d, 1)
+                    if direct.is_some_and(|binding| binding.texture == h.index) =>
+                {
+                    let mut desc = d.clone();
+                    if cx.view_mask != 0 {
+                        desc.layers = 2;
+                    }
+                    let binding = direct.expect("matched attachment");
+                    let density = binding
+                        .density
+                        .map(|map| {
+                            let info = vk::ImageViewCreateInfo::default()
+                                .image(map)
+                                .format(vk::Format::R8G8_UNORM)
+                                .view_type(vk::ImageViewType::TYPE_2D_ARRAY)
+                                .subresource_range(
+                                    vk::ImageSubresourceRange::default()
+                                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                        .level_count(1)
+                                        .layer_count(2),
+                                );
+                            self.counters.views(1);
+                            cx.view(&info).map_err(ffi::Error::from)
+                        })
+                        .transpose()
+                        .map_err(fail)?;
+                    Object::Texture(Rc::new(Texture {
+                        raw: TextureImage::Borrowed(binding.image, density),
+                        desc,
+                        levels: 1,
+                    }))
                 }
                 CreateTexture(_, d) => {
                     Object::Texture(Rc::new(Texture::new(cx, d, 1).map_err(fail)?))

@@ -377,4 +377,4 @@ impl XrStage {
 }
 
 mod panel;
-pub use panel::{Clock, Panel, Pointers};
+pub use panel::{Clock, PageLayer, Panel, Pointers};

@@ -1,4 +1,4 @@
-use super::{controls, controls::apply_recenters, log, pulse::Pulse};
+use super::{controls, controls::apply_recenters, log};
 pub use exact_game_host::{AudioPull, Refusal};
 use exact_game_xr::XrInput;
 pub use glow;
@@ -273,19 +273,7 @@ pub(crate) fn render<G: Game>(
     mut stopped: impl FnMut() -> bool,
 ) -> Result<()> {
     let (mut controls, haptic) = controls::Controls::new(instance, &session, touch_plus)?;
-    let spaces = session.enumerate_reference_spaces()?;
-    let mut choice = None;
-    for ty in reference_spaces(&spaces) {
-        let mut pose = xr::Posef::IDENTITY;
-        if ty == xr::ReferenceSpaceType::LOCAL {
-            pose.position.y = -1.6;
-        }
-        if let Ok(space) = session.create_reference_space(ty, pose) {
-            choice = Some((ty, space));
-            break;
-        }
-    }
-    let (reference, space) = choice.ok_or("no usable reference space")?;
+    let (reference, space) = controls::floor_space(&session)?;
     log(false, &format!("reference {reference:?}"));
     let stereo = xr::ViewConfigurationType::PRIMARY_STEREO;
     let formats = session.enumerate_swapchain_formats()?;
@@ -683,46 +671,9 @@ impl FrameStats {
 }
 
 // The session enumerates usable spaces. LOCAL_FLOOR is also core in OpenXR 1.1.
-fn reference_spaces(
-    spaces: &[xr::ReferenceSpaceType],
-) -> impl Iterator<Item = xr::ReferenceSpaceType> + '_ {
-    [
-        xr::ReferenceSpaceType::LOCAL_FLOOR_EXT,
-        xr::ReferenceSpaceType::STAGE,
-        xr::ReferenceSpaceType::LOCAL,
-    ]
-    .into_iter()
-    .filter(|ty| spaces.contains(ty))
-}
-
-impl controls::Controls {
-    /// Vibrate a controller as the game asked: `request` is the JSON of
-    /// `xr`. A request that does not parse, or
-    /// a hand with no controller, plays nothing.
-    fn vibrate<G>(&self, haptic: &xr::Action<xr::Haptic>, session: &xr::Session<G>, request: &str) {
-        let Some(pulse) = Pulse::parse(request) else {
-            log(
-                true,
-                "controllers: expected one xr pulse with hand, amplitude and seconds",
-            );
-            return;
-        };
-        let vibration = xr::HapticVibration::new()
-            .amplitude(pulse.amplitude)
-            .duration(xr::Duration::from_nanos((pulse.seconds * 1e9) as i64))
-            .frequency(if pulse.frequency > 0.0 {
-                pulse.frequency
-            } else {
-                xr::FREQUENCY_UNSPECIFIED
-            });
-        if let Err(e) = haptic.apply_feedback(session, self.hands[pulse.hand], &vibration) {
-            log(true, &format!("controllers: vibration: {e}"));
-        }
-    }
-}
-
 #[test]
 fn prefer_an_enumerated_floor_even_without_the_extension() {
+    use controls::reference_spaces;
     use xr::ReferenceSpaceType as Space;
     let spaces = [Space::LOCAL, Space::STAGE, Space::LOCAL_FLOOR_EXT];
     assert_eq!(
