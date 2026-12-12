@@ -293,6 +293,7 @@ pub(super) struct Context {
     extensions: Extensions,
     pub profile: Profile,
     pub view_mask: u32,
+    pub density_texel: Option<vk::Extent2D>,
     pub properties: vk::PhysicalDeviceProperties,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
@@ -462,6 +463,7 @@ impl Context {
             physical: a.physical,
             profile: a.profile,
             view_mask: a.view_mask,
+            density_texel: a.density_texel,
             properties: a.properties,
             max_buffer_size: a.max_buffer_size,
             #[cfg(all(test, feature = "corpus"))]
@@ -470,7 +472,7 @@ impl Context {
             trace: Default::default(),
             #[cfg(test)]
             laps: Default::default(),
-            compiler: Arc::new(Compiler::new(raw.clone(), vk::PipelineCache::null())),
+            compiler: Arc::new(Compiler::new(raw.clone(), vk::PipelineCache::null(), false)),
             raw,
             family: a.family,
             commands: RefCell::new(SharedPool::new(vk::CommandPool::null())),
@@ -482,7 +484,11 @@ impl Context {
         let refused = device
             .prepare::<M>(cache)
             .map_err(|e| format!("initialize Vulkan queue: {e:?}"))?;
-        device.compiler = Arc::new(Compiler::new(device.raw.clone(), device.cache));
+        device.compiler = Arc::new(Compiler::new(
+            device.raw.clone(),
+            device.cache,
+            device.density_texel.is_some(),
+        ));
         let allocator = || {
             Allocator::new(&AllocatorCreateDesc {
                 instance: device.instance.raw.clone(),
