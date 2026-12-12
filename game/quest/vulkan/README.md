@@ -1,9 +1,137 @@
 # OpenXR Vulkan binding
 
 The opt-in crate opens an OpenXR session on Exact's Vulkan executor.
-An Android host supplies an initialized OpenXR instance with
-`XR_KHR_vulkan_enable2` enabled. The existing Quest and Windows hosts still
-use their original graphics paths.
+Both Android and Windows can run the tracked 3D example. Existing games keep their current graphics paths unless they opt in.
+
+## Standalone Quest 3
+
+Build from the engine root with the Android SDK, NDK and JDK configured
+as in [the Quest host](../README.md). Point `SPIRV_VAL` at SPIRV-Tools v2025.1
+or put that version on PATH. The copy in an older Android NDK may be too old.
+The build uses the local debug keystore.
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest
+bun game/quest/vulkan/tracking.mjs --quest --run
+```
+
+The first command writes `game/target/quest-vulkan/game.apk`. The second
+also installs and starts **Exact Vulkan Tracking** (`dev.exact.vulkan.tracking`)
+on the connected headset. Wear the headset in Quest Home. This path uses
+the device's Android OpenXR runtime and Vulkan GPU. The PC only builds,
+installs and reads logs.
+
+Once focused and head tracked, the scene runs for 20 seconds. Lean and
+turn to check that the towers remain in place. Move both controllers and
+press each index trigger past halfway. The hand and ray should turn green
+and return to their original color on release. The launcher checks the
+new process for a stereo submission and the final tracking result for
+up to 60 seconds. An unconfirmed run may still be waiting for focus.
+Use `adb logcat -s exact-xr:I VrApi:I` to inspect the runtime.
+
+### Run stereo multiview
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest --multiview --profile --run
+bun game/quest/vulkan/tracking.mjs --tracking --multiview
+```
+
+The first command installs **Exact Vulkan Multiview**
+(`dev.exact.vulkan.multiview`) alongside the two-pass profile. Omit
+`--profile` to run at the runtime's default rate. The second command
+runs the same scene on a Windows OpenXR runtime. Both require two
+Vulkan views and matching recommended eye sizes. If either is unavailable,
+omit `--multiview` to build the ordinary two-pass app.
+
+For a game, choose `StereoMode::Multiview` with `Headset::open_with_mode`
+or `android::run_with_mode`. Bake a shader using `@builtin(view_index)`.
+Pass the left and right camera matrices in that order. In `run_views`,
+return `StereoDraw::Multiview` with a single frame that presents one
+shared render target. Describe the per-eye extent. The device allocates
+both color and depth layers and the host projects each layer into its eye.
+
+The dedicated queue currently supports direct draws with one instance at
+index zero. Render targets have one mip level. They can be read back as
+two vertically stacked views. Use separate textures for sampled assets,
+uploads and storage. Both presentation draws use the existing fullscreen
+pipeline. Direct rendering into the runtime image remains separate work.
+
+A multiview profile reports scene and presentation intervals **per pair**.
+The scene uses one pass and the presentation interval includes both
+fullscreen draws. The two-pass profile reports **per eye**. Compare
+runtime frame counters under matching conditions. Doubling per-eye
+percentiles does not give a per-pair percentile.
+
+### Measure the 90 Hz path
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest --profile --run
+```
+
+This builds **Exact Vulkan Profile** (`dev.exact.vulkan.profile`) as a
+separate development app. Repeat the same gestures as in the tracking
+check. The profile requests an advertised rate near 90 Hz after session
+begin, and requires Vulkan timestamp support. Other apps and the ordinary
+tracking check keep the runtime default.
+
+The 20-second run excludes the first two seconds from the measurements
+and reserves the last second for asynchronous GPU replies. The report
+includes focused, head-tracked pairs with a runtime display rate within
+0.1 Hz of 90 and a predicted period within 0.1 ms of 11.11 ms. The check
+requires at least 1,350 complete timed pairs (15 seconds' worth) during
+that 17-second window. It also requires the usual controller checks.
+
+- Predicted time gaps are differences between consecutive eligible display
+  times. An ineligible pair breaks the sequence. The launcher reports stale
+  frames and tears separately from VrApi samples still present in the
+  process log. Rotation can truncate this sample and some runtimes omit it.
+- In two-pass mode GPU figures pool both eyes from complete pairs.
+  Each interval runs from top to bottom of the pipeline. Scene rendering
+  and the final draw into the runtime image can overlap. Do not add the
+  percentiles or treat a GPU interval as whole-frame time.
+- The report gives nearest-rank p95, p99 and maximum values in milliseconds.
+  It checks measurement coverage. It sets no performance regression limit.
+
+For another app, open the headset with `Capabilities::TIMESTAMP_QUERIES`
+and call `Headset::time_presentations` with a pass id distinct from any
+render or compute pass in the frame. Match each `ReplyBody::PassTime`
+against the original eye submission in `StereoFrame::submissions`.
+`Headset::prefer_refresh_rate` is independent of timing. The runtime
+can decline a request. Read `StereoFrame::display_hz` and `period` to
+check the reported display rate and predicted app cadence.
+
+### Using the Android host in another game
+
+Build an arm64 `cdylib` exporting the JNI entry in
+[`examples/vk_quest.rs`](examples/vk_quest.rs). Call `android::run` synchronously
+from the activity's render thread. Its callback receives the headset and
+the packaged manifest bytes. Register the manifest on that headset and
+consume it with `run_stereo` before returning. The activity owns the thread.
+Destruction requests exit even between renderable frames.
+
+Pass `vulkanManifest` to `quest()` in [the development APK builder](../build.mjs).
+It must be a manifest from a trusted Exact Vulkan bake. The builder pins
+its SHA-256 at compile time and packages the same bytes as `assets/shaders.vk`.
+Omit `examplePackage` for a regular game library. Omitting `vulkanManifest`
+keeps the GLES entry point and packaging. This Vulkan example uses two
+single-sample eye targets and the runtime's default refresh rate.
+
+### Check Vulkan multiview offscreen
+
+On Windows, run `bun game/quest/vulkan/tracking.mjs --offscreen --multiview`.
+This bakes each shader separately, renders the same poses on the same local
+Vulkan driver and checks all four PNGs against the two-pass baseline. Set
+`EXACT_VK_VALIDATE=1` to require the Khronos validation layer for multiview.
+The stereo shader reads two matrices using the Vulkan view index. Both
+views share the vertex buffer, scene pass and draw call.
+
+Windows Vulkan offscreen views with synthetic tracking, left and right.
+
+| Left | Right |
+| --- | --- |
+| ![Left eye](examples/tracking/left.png) | ![Right eye](examples/tracking/right.png) |
+
+## Windows session probe
 
 From the engine root on Windows x64, connect a headset to the active runtime
 and run the session probe in a development build.
@@ -22,3 +150,62 @@ incompatible Vulkan device fails the probe without switching GPUs.
 cargo test --locked -j4 --manifest-path game/Cargo.toml -p exact-game-quest-vulkan
 cargo check --locked -j4 --manifest-path game/Cargo.toml -p exact-game-quest-vulkan --target aarch64-linux-android
 ```
+
+## Stereo projection probe
+
+After the session probe works, run
+`game/target/debug/examples/vk_session.exe --stereo`. Check each eye separately.
+The left eye should see an upright L and the right eye an upright R. The probe
+requests exit after 180 submitted stereo pairs. It uses a static image in each
+eye. It exercises acquisition, presentation and composition without testing a
+tracked 3D camera or controller input.
+
+`Headset::run_stereo` calls the renderer once per renderable pair. Both eyes
+share the device resource table. Supply one command frame ending in a
+`SharedTexture` presentation per eye. Use the supplied predicted time, LOCAL
+poses and fields of view. Returning `None` requests session exit. The first
+implementation supports opaque stereo and single-sample sRGB attachments.
+If teardown cannot confirm GPU completion it retains that session and its
+resources until process exit. Treat this as a terminal error.
+
+Run the marker submission test on Windows without a headset using
+`cargo test --locked -j4 --manifest-path game/Cargo.toml -p exact-game-quest-vulkan --example vk_session -- --ignored`.
+
+## Tracked 3D room on Windows
+
+Use SPIRV-Tools v2025.1. Set `SPIRV_VAL` to its `spirv-val.exe` or put
+that version on PATH. From the engine root, run the local development checks.
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --offscreen
+bun game/quest/vulkan/tracking.mjs --tracking
+```
+
+Each invocation validates and bakes the example shader with Exact's Vulkan
+baker, then pins the manifest digest in a development build. The host loads
+the binary manifest beside the executable. No source shader is compiled in
+the frame loop. Use the launcher after changing the shader or rebuilding
+the example without its pin.
+
+The offscreen check uses synthetic poses and real Vulkan readback. It checks
+the center cube's stereo disparity, the shift when both eyes move 10 cm to
+the right and the trigger highlight turning off. The initial and translated
+pairs are saved under `game/target/debug/examples/` as `tracking-{0,1}.png`
+and `moved-{0,1}.png`.
+
+![Left eye, offscreen Vulkan, right trigger held](examples/tracking/left.png)
+
+For the live check, connect a headset to the active Windows OpenXR runtime,
+wear it and hold both controllers. During the 20-second run, turn and lean.
+The three towers should stay fixed. The floor is a visual reference placed
+1.6 metres below the initial head pose. Each grip has a block and each aim
+pose has a ray. Press both index triggers past halfway, then release. The
+corresponding hand and ray should turn green and return to their original
+color. The probe reports submitted stereo pairs, focus, tracked poses and
+trigger samples. It fails if either hand or trigger was never observed.
+These counts do not measure compositor delivery or dropped frames.
+
+The demo queues one head and controller sample into an Exact simulation per
+pair and steps it at 120 Hz. Both eyes share the resulting scene geometry.
+The final per-eye cameras use the predicted OpenXR poses and fields of view
+directly. This example exercises the Windows Vulkan host. For the Android development APK use the standalone commands above.

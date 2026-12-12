@@ -18,6 +18,7 @@ pub(super) struct Adapter {
     pub properties: vk::PhysicalDeviceProperties,
     pub driver_id: Option<vk::DriverId>,
     pub profile: Profile,
+    pub view_mask: u32,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
     pub driver: vk::PhysicalDeviceDriverProperties<'static>,
@@ -191,6 +192,7 @@ impl Adapter {
             }
             Ok(Self {
                 physical,
+                view_mask: 0,
                 family,
                 properties,
                 driver_id: (about.driver_id.as_raw() != 0).then_some(about.driver_id),
@@ -208,6 +210,27 @@ impl Adapter {
                 reported: (features.core, features.robustness.robust_image_access2),
             })
         }
+    }
+
+    pub(super) fn enable_stereo(&mut self, instance: &Instance) -> std::result::Result<(), String> {
+        let mut mv = vk::PhysicalDeviceMultiviewFeatures::default();
+        let mut limits = vk::PhysicalDeviceMultiviewProperties::default();
+        // SAFETY: The selected Vulkan 1.1 adapter belongs to this live instance.
+        unsafe {
+            instance.raw.get_physical_device_features2(
+                self.physical,
+                &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut mv),
+            );
+            instance.raw.get_physical_device_properties2(
+                self.physical,
+                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut limits),
+            );
+        }
+        if mv.multiview == vk::FALSE || limits.max_multiview_view_count < 2 {
+            return Err("Vulkan stereo requires two multiview views".into());
+        }
+        self.view_mask = 0b11;
+        Ok(())
     }
 
     pub fn create<M: crate::Mode>(
@@ -302,6 +325,10 @@ impl Adapter {
                 p.maintenance5,
             )
         });
+        let mut multiview = vk::PhysicalDeviceMultiviewFeatures::default().multiview(true);
+        if self.view_mask != 0 {
+            info = info.push_next(&mut multiview);
+        }
         if self.present_fences {
             info = info.push_next(&mut maintenance1);
         }
