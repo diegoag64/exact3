@@ -320,6 +320,7 @@ impl<'a> Recording<'a> {
                                 .draw(
                                     encoder,
                                     src.raw.raw(),
+                                    0,
                                     crate::convert::format(src.desc.format),
                                     dst_view,
                                     crate::convert::format(picture.format),
@@ -372,7 +373,7 @@ impl<'a> Recording<'a> {
                     target: PresentTarget::SharedTexture(h),
                 } => {
                     let image = r.texture(h.index);
-                    let range = image.range(0, image.levels, 0, 1);
+                    let range = image.range(0, image.levels, 0, image.desc.layers.max(1));
                     self.access.define(encoder, count, h.index, image, range);
                     self.access.image(
                         h.index,

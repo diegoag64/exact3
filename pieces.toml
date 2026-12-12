@@ -1008,6 +1008,7 @@ grow = [
     [1, "Declare the sample-count policy required by the pinned Naga HLSL writer on Windows."],
     [32, "LLP 1187.003 D3: opt-in GPU timestamps for presentation into a borrowed attachment."],
     [136, "LLP 1187.003 D4: Vulkan two-view devices, shader admission, layered attachments and readback."],
+    [39, "LLP 1187.003 D4: present both scene layers into a borrowed array image and retain their views."],
 ]
 
 [[piece]]
