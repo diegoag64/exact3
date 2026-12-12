@@ -324,6 +324,16 @@ impl<M: Mode> GraphicsQueue<M> {
         let mut checked: BTreeMap<_, BakedVulkanShader> = BTreeMap::new();
         for artifact in artifacts {
             artifact.verify()?;
+            if self.cx.view_mask == 0
+                && artifact
+                    .modules
+                    .iter()
+                    .any(|m| exact_gpu_manifest::vulkan::spirv_uses_multiview(m))
+            {
+                return Err(
+                    "open a multiview device before registering a view-index shader".into(),
+                );
+            }
             preflight::check_shader_capabilities(&artifact, self.capabilities())?;
             let key = artifact.reflection.key;
             let previous = checked
@@ -435,6 +445,9 @@ impl<M: Mode> GraphicsQueue<M> {
     }
 
     fn replacement(&self) -> Result<Self, String> {
+        if self.cx.view_mask != 0 {
+            return Err("reopen the multiview device with its presentation owner".into());
+        }
         let failed = |e: String| {
             format!("Vulkan recovery failed to open a device ({e}); fix: retry recover_device")
         };
@@ -647,7 +660,8 @@ impl<M: Mode> GraphicsQueue<M> {
                     Command::BeginRenderPass(..) | Command::BeginComputePass(..)
                 )
             })
-            .count();
+            .count()
+            + usize::from(target.as_ref().is_some_and(|t| t.timing.is_some()));
         let mut ts_sub = if pass_count > 0
             && let Some(ts) = &mut self.timestamps
         {

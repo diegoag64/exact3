@@ -1005,6 +1005,10 @@ grow = [
     [5, "Reconcile LLP 1232.001/1232.002 with LLP 1226.001/1226.002 Vulkan present drawer and zero_compressed_image plus MetalStageSlots workgroup_size in quads manifest."],
     [99, "LLP 1187.003 D1: optional runtime creation hooks with mandatory Vulkan adapter selection."],
     [153, "LLP 1187.003 D2: draw shared textures into borrowed color attachments and retire views on completion."],
+    [1, "Declare the sample-count policy required by the pinned Naga HLSL writer on Windows."],
+    [32, "LLP 1187.003 D3: opt-in GPU timestamps for presentation into a borrowed attachment."],
+    [136, "LLP 1187.003 D4: Vulkan two-view devices, shader admission, layered attachments and readback."],
+    [39, "LLP 1187.003 D4: present both scene layers into a borrowed array image and retain their views."],
 ]
 
 [[piece]]
@@ -1114,6 +1118,17 @@ grow = [
     [324, "Glass Hall live material editing, reference views and held visual comparisons (LLP 1232.007 D3)."],
     [192, "LLP 1187.003 D1: opt-in OpenXR Vulkan graphics binding and session probe."],
     [382, "LLP 1187.003 D2: stereo swapchain submission, teardown, and opt-in eye marker probe."],
+    [84, "LLP 1187.003 D2: render-core asymmetric frustum and predicted OpenXR eye cameras."],
+    [46, "LLP 1187.003 D2: share OpenXR actions, pose validation and recenter timing across graphics hosts."],
+    [640, "LLP 1187.003 D3: tracked stereo scene, baked shader, local readback and controller checks."],
+    [140, "LLP 1187.003 D1-D2: initialize the standalone Android Vulkan loader and retain its activity until teardown."],
+    [64, "LLP 1187.003 D1: package the pinned Vulkan shader manifest and an EGL-free Quest activity."],
+    [124, "LLP 1187.003 D3: standalone tracking example, launch verification and host tests."],
+    [70, "LLP 1187.003 D3: optional runtime refresh requests and reported display cadence."],
+    [191, "LLP 1187.003 D3: match asynchronous eye timings and report 90 Hz coverage in the standalone example."],
+    [70, "LLP 1187.003 D4: bake the two-camera tracking shader and compare both views offscreen."],
+    [88, "LLP 1187.003 D4: share one OpenXR swapchain and submission across both views."],
+    [48, "LLP 1187.003 D4: run the multiview tracking scene and measure complete stereo submissions."],
 ]
 
 [[piece]]

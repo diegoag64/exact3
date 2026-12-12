@@ -108,6 +108,7 @@ pub fn bake_vulkan(
         capabilities: Some(
             [
                 Capability::Shader,
+                Capability::MultiView,
                 Capability::Float16,
                 Capability::ImageQuery,
                 Capability::DerivativeControl,

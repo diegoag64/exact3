@@ -6,6 +6,23 @@ license.workspace = true
 
 [target.'cfg(any(target_os = "android", target_os = "linux", windows))'.dependencies]
 ash = "0.38"
+exact-game-core.workspace = true
+exact-game-xr = { path = "../../xr" }
+exact-game-render-core.workspace = true
 exact-gpu-device.workspace = true
 exact-gpu-vulkan = { path = "../../../gpu/vulkan" }
 openxr = { version = "0.22", default-features = false, features = ["loaded"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.3"
+
+[dev-dependencies]
+exact-gpu-manifest.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+exact-gpu-bake = { path = "../../../gpu/bake", features = ["vulkan"] }
+png = "0.18"
+
+[[example]]
+name = "vk_quest"
+crate-type = ["cdylib"]
