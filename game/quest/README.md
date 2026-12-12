@@ -127,12 +127,40 @@ as `{"xr":{"hand":"right","amplitude":0.4,"seconds":0.02,"frequency":0}}`.
 For audio, pass an `AudioPull` to `audio`, forward focus changes to
 `set_foreground` and call `poll` on each update.
 
-The host calls `draw` twice with the eye framebuffer and viewport bound.
-Use `scene::camera` for each asymmetric frustum. The optional
-`scene::Renderer` draws indexed meshes. Render its shadow pass once per
-update and share the resulting map across the views. The host uses
-single-sample colour and 24-bit depth. The renderer's objects live until
-the GL context is destroyed.
+By default the host calls `draw` twice with single-sample colour and 24-bit
+depth. Use `scene::camera` for each asymmetric frustum. The optional
+`scene::Renderer` draws indexed meshes. Render the shadow map once per
+update and share it across the views. Set `Draw::opaque` only for solid
+materials. Cutouts and translucent geometry need the default alpha pass.
+Set `roughness`, `metallic` and `double_sided` from the material.
+
+### Quest stereo rendering
+
+Keep `draw` for Windows and the Android fallback. For single-pass stereo,
+implement two more methods on your game.
+
+```rust
+fn multiview(&self) -> bool {
+    self.renderer.supports_multiview()
+}
+
+fn draw_stereo(&self, gl: &glow::Context, eyes: &[xr::View; 2]) -> Result<()> {
+    let views = eyes.each_ref().map(|eye| scene::camera(eye, 0.025, 35.));
+    self.renderer.draw_stereo(gl, views, &self.draws)
+}
+```
+
+On supported Android devices the host uses a two-layer array swapchain.
+The GPU resolves 2× MSAA into each layer. The host first tries dynamic
+foveation up to high and requests 1.2 times the recommended dimensions,
+capped by the runtime. It checks the attachments with an acquired image.
+If that fails it tries multiview at recommended dimensions, then separate
+eye passes. OpenXR still receives a single-sample image for each eye.
+
+Where supported, the session requests sustained high CPU performance and
+72 Hz. Check `adb logcat -s exact-xr VrApi` for the selected target and
+submission rate. The reported update and submission peaks measure wall
+time on the host thread. Use the compositor counters to check stale frames.
 
 ## Quest development APK
 

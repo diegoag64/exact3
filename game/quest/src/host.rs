@@ -35,6 +35,13 @@ pub trait Game: Sized {
         input: XrInput,
         vibrate: &mut dyn FnMut(&str),
     ) -> Result<()>;
+    /// Opt in only when the current shader can select a camera per view.
+    fn multiview(&self) -> bool {
+        false
+    }
+    fn draw_stereo(&self, _gl: &glow::Context, _eyes: &[xr::View; 2]) -> Result<()> {
+        Err("multiview not implemented".into())
+    }
     /// The host has bound a colour and depth target and set its viewport.
     fn draw(&self, gl: &glow::Context, eye: &xr::View) -> Result<()>;
 }
@@ -43,8 +50,12 @@ struct Target {
     chain: xr::Swapchain<Api>,
     images: Vec<u32>,
     rect: xr::Rect2Di,
-    framebuffer: glow::Framebuffer,
-    depth: glow::Renderbuffer,
+    surface: Surface,
+}
+enum Surface {
+    Single(glow::Framebuffer, glow::Renderbuffer),
+    #[cfg(target_os = "android")]
+    Stereo(crate::multiview::Surface),
 }
 impl Target {
     fn new(
@@ -96,35 +107,142 @@ impl Target {
                 chain,
                 images,
                 rect,
-                framebuffer,
-                depth,
+                surface: Surface::Single(framebuffer, depth),
             })
         }
     }
-    fn render(&mut self, gl: &glow::Context, game: &impl Game, eye: &xr::View) -> Result<()> {
+
+    #[cfg(target_os = "android")]
+    fn stereo(
+        gl: &glow::Context,
+        session: &xr::Session<Api>,
+        v: xr::ViewConfigurationView,
+        format: u32,
+        scaled: bool,
+    ) -> Result<Self> {
+        let (width, height, chain) = if scaled {
+            let width = (v.recommended_image_rect_width * 6 / 5).min(v.max_image_rect_width);
+            let height = (v.recommended_image_rect_height * 6 / 5).min(v.max_image_rect_height);
+            (
+                width,
+                height,
+                crate::android::foveated(session, format, width, height)?,
+            )
+        } else {
+            let width = v.recommended_image_rect_width;
+            let height = v.recommended_image_rect_height;
+            (
+                width,
+                height,
+                session.create_swapchain(&xr::SwapchainCreateInfo {
+                    create_flags: xr::SwapchainCreateFlags::EMPTY,
+                    usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT,
+                    format,
+                    sample_count: 1,
+                    width,
+                    height,
+                    face_count: 1,
+                    array_size: 2,
+                    mip_count: 1,
+                })?,
+            )
+        };
+        let images = chain.enumerate_images()?;
+        let rect = xr::Rect2Di {
+            offset: xr::Offset2Di { x: 0, y: 0 },
+            extent: xr::Extent2Di {
+                width: width as i32,
+                height: height as i32,
+            },
+        };
+        let surface = crate::multiview::Surface::new(gl, width as i32, height as i32)?;
+        // Validate with an acquired image. Fall back before submitting any views.
+        let mut target = Self {
+            chain,
+            images,
+            rect,
+            surface: Surface::Stereo(surface),
+        };
+        let index = target.chain.acquire_image()?;
+        target.chain.wait_image(xr::Duration::INFINITE)?;
+        let valid = match &target.surface {
+            Surface::Stereo(s) => s.bind(
+                gl,
+                glow::NativeTexture(
+                    std::num::NonZeroU32::new(target.images[index as usize])
+                        .ok_or("null eye texture")?,
+                ),
+            ),
+            _ => false,
+        };
+        // SAFETY: detach the test framebuffer before returning the image.
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.flush();
+        }
+        target.chain.release_image()?;
+        if !valid {
+            target.destroy(gl);
+            return Err("unsupported multiview attachments".into());
+        }
+        log(
+            false,
+            &format!("multiview 2x MSAA {width}x{height} dynamic foveation={scaled}"),
+        );
+        Ok(target)
+    }
+    fn destroy(self, gl: &glow::Context) {
+        match self.surface {
+            // SAFETY: called before the owning context is released.
+            Surface::Single(fb, depth) => unsafe {
+                gl.delete_framebuffer(fb);
+                gl.delete_renderbuffer(depth);
+            },
+            #[cfg(target_os = "android")]
+            Surface::Stereo(s) => s.destroy(gl),
+        }
+    }
+    fn render(
+        &mut self,
+        gl: &glow::Context,
+        game: &impl Game,
+        eyes: &[xr::View; 2],
+        i: usize,
+    ) -> Result<()> {
         let index = self.chain.acquire_image()?;
         self.chain.wait_image(xr::Duration::INFINITE)?;
         // SAFETY: the acquired texture belongs to this context until release.
         let result = unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
             let image =
                 std::num::NonZeroU32::new(self.images[index as usize]).map(glow::NativeTexture);
-            gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                image,
-                0,
-            );
-            gl.viewport(0, 0, self.rect.extent.width, self.rect.extent.height);
-            let result =
-                if gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE {
-                    game.draw(gl, eye)
-                } else {
-                    Err("incomplete eye framebuffer".into())
-                };
-            gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT]);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            let result = match &self.surface {
+                #[cfg(target_os = "android")]
+                Surface::Stereo(s) => match image {
+                    Some(color) => s.draw(gl, color, game, eyes),
+                    None => Err("null stereo image".into()),
+                },
+                Surface::Single(fb, _) => {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(*fb));
+                    gl.framebuffer_texture_2d(
+                        glow::FRAMEBUFFER,
+                        glow::COLOR_ATTACHMENT0,
+                        glow::TEXTURE_2D,
+                        image,
+                        0,
+                    );
+                    gl.viewport(0, 0, self.rect.extent.width, self.rect.extent.height);
+                    let result = if gl.check_framebuffer_status(glow::FRAMEBUFFER)
+                        == glow::FRAMEBUFFER_COMPLETE
+                    {
+                        game.draw(gl, &eyes[i])
+                    } else {
+                        Err("incomplete eye framebuffer".into())
+                    };
+                    gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH_ATTACHMENT]);
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                    result
+                }
+            };
             gl.flush();
             result
         };
@@ -163,18 +281,43 @@ pub(crate) fn render<G: Game>(
         .into_iter()
         .find(|f| formats.contains(f))
         .ok_or("no RGBA swapchain")?;
-    let mut targets = instance
-        .enumerate_view_configuration_views(system, stereo)?
-        .into_iter()
-        .map(|v| Target::new(gl, &session, v, format))
-        .collect::<Result<Vec<_>>>()?;
-    if targets.len() != 2 {
+    let config = instance.enumerate_view_configuration_views(system, stereo)?;
+    if config.len() != 2 {
         return Err("stereo needs two eyes".into());
     }
     let mut game = G::new(gl)?;
+    let mut targets = Vec::new();
+    #[cfg(target_os = "android")]
+    if game.multiview()
+        && config[0].recommended_image_rect_width == config[1].recommended_image_rect_width
+        && config[0].recommended_image_rect_height == config[1].recommended_image_rect_height
+    {
+        for scaled in [true, false] {
+            match Target::stereo(gl, &session, config[0], format, scaled) {
+                Ok(t) => {
+                    targets.push(t);
+                    break;
+                }
+                Err(e) => log(
+                    false,
+                    &format!("multiview foveated={scaled} unavailable: {e}"),
+                ),
+            }
+        }
+    }
+    if targets.is_empty() {
+        log(false, "separate eye passes");
+        for v in config {
+            targets.push(Target::new(gl, &session, v, format)?);
+        }
+    }
     let mut buffer = xr::EventDataBuffer::new();
     let mut running = false;
     let mut frames = 0u64;
+    let mut window = std::time::Instant::now();
+    let mut peak_update = 0;
+    let mut peak_submit = 0;
+    let mut count = 0;
     let mut exiting = false;
     'session: loop {
         while let Some(event) = instance.poll_event(&mut buffer)? {
@@ -185,7 +328,13 @@ pub(crate) fn render<G: Game>(
                     match e.state() {
                         State::READY => {
                             session.begin(stereo)?;
+                            #[cfg(target_os = "android")]
+                            crate::android::configure(&session);
                             running = true;
+                            window = std::time::Instant::now();
+                            count = 0;
+                            peak_update = 0;
+                            peak_submit = 0;
                         }
                         State::STOPPING => {
                             session.end()?;
@@ -233,23 +382,28 @@ pub(crate) fn render<G: Game>(
             stream.end(time, blend, &[])?;
             continue;
         }
+        let start = std::time::Instant::now();
         let input = controls.frame(&session, &space, time);
         game.update(gl, time.as_nanos(), input, &mut |request| {
             controls.vibrate(&session, request)
         })?;
-        for (target, eye) in targets.iter_mut().zip(&eyes) {
-            target.render(gl, &game, eye)?;
+        peak_update = peak_update.max(start.elapsed().as_micros());
+        let eyes: &[xr::View; 2] = eyes.as_slice().try_into()?;
+        for (i, target) in targets.iter_mut().enumerate() {
+            target.render(gl, &game, eyes, i)?;
         }
-        let views: Vec<_> = targets
+        let views: Vec<_> = eyes
             .iter()
-            .zip(&eyes)
-            .map(|(target, eye)| {
+            .enumerate()
+            .map(|(i, eye)| {
+                let target = &targets[i % targets.len()];
                 xr::CompositionLayerProjectionView::new()
                     .pose(eye.pose)
                     .fov(eye.fov)
                     .sub_image(
                         xr::SwapchainSubImage::new()
                             .swapchain(&target.chain)
+                            .image_array_index((i / targets.len()) as u32)
                             .image_rect(target.rect),
                     )
             })
@@ -261,6 +415,16 @@ pub(crate) fn render<G: Game>(
                 .space(&space)
                 .views(&views)],
         )?;
+        peak_submit = peak_submit.max(start.elapsed().as_micros());
+        count += 1;
+        let elapsed = window.elapsed().as_secs_f32();
+        if elapsed >= 2. {
+            log(false,&format!("submitted {:.1} fps, max update {peak_update} us, max through submit {peak_submit} us",count as f32/elapsed));
+            window = std::time::Instant::now();
+            count = 0;
+            peak_update = 0;
+            peak_submit = 0;
+        }
         frames += 1;
         if frames == 1 || frames.is_multiple_of(720) {
             // SAFETY: the platform owns the current context for this entire loop.
@@ -274,11 +438,7 @@ pub(crate) fn render<G: Game>(
     }
     game.focused(false);
     for target in targets {
-        // SAFETY: the platform keeps the same context current throughout render.
-        unsafe {
-            gl.delete_framebuffer(target.framebuffer);
-            gl.delete_renderbuffer(target.depth);
-        }
+        target.destroy(gl);
     }
     Ok(())
 }

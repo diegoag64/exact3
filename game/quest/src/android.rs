@@ -13,7 +13,7 @@ pub fn audio(pull: std::sync::Arc<dyn AudioPull>) -> MobileAudioController {
 
 #[link(name = "EGL")]
 extern "C" {
-    fn eglGetProcAddress(name: *const c_char) -> *const c_void;
+    pub(crate) fn eglGetProcAddress(name: *const c_char) -> *const c_void;
 }
 #[link(name = "log")]
 extern "C" {
@@ -68,8 +68,20 @@ pub unsafe fn run<G: Game>(
     let mut extensions = xr::ExtensionSet::default();
     extensions.khr_opengl_es_enable = true;
     extensions.khr_android_create_instance = true;
-    extensions.meta_touch_controller_plus =
-        entry.enumerate_extensions()?.meta_touch_controller_plus;
+    let available = entry.enumerate_extensions()?;
+    extensions.meta_touch_controller_plus = available.meta_touch_controller_plus;
+    extensions.ext_performance_settings = available.ext_performance_settings;
+    extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;
+    if available.fb_swapchain_update_state
+        && available.fb_foveation
+        && available.fb_foveation_configuration
+    {
+        extensions.fb_swapchain_update_state = true;
+        extensions.fb_foveation = true;
+        extensions.fb_foveation_configuration = true;
+        extensions.fb_swapchain_update_state_opengl_es =
+            available.fb_swapchain_update_state_opengl_es;
+    }
 
     let instance = entry.create_instance(&host::application(), &extensions, &[], &platform)?;
     let system = instance.system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)?;
@@ -96,4 +108,92 @@ pub unsafe fn run<G: Game>(
             .then_some("/interaction_profiles/meta/touch_controller_plus"),
         || api.GetBooleanField.unwrap()(env, activity, stopped) != 0,
     )
+}
+
+pub(crate) fn configure(session: &xr::Session<xr::OpenGlEs>) {
+    let exts = session.instance().exts();
+    if let Some(perf) = &exts.ext_performance_settings {
+        // SAFETY: the extension is enabled on this running session's instance.
+        let result = unsafe {
+            (perf.perf_settings_set_performance_level)(
+                session.as_raw(),
+                xr::sys::PerfSettingsDomainEXT::CPU,
+                xr::sys::PerfSettingsLevelEXT::SUSTAINED_HIGH,
+            )
+        };
+        log(false, &format!("CPU sustained high {result:?}"));
+    }
+    if exts.fb_display_refresh_rate.is_some()
+        && session
+            .enumerate_display_refresh_rates()
+            .is_ok_and(|rates| rates.contains(&72.))
+    {
+        log(
+            false,
+            &format!(
+                "request 72 Hz {:?}",
+                session.request_display_refresh_rate(72.)
+            ),
+        );
+    }
+}
+
+pub(crate) fn foveated(
+    session: &xr::Session<xr::OpenGlEs>,
+    format: u32,
+    width: u32,
+    height: u32,
+) -> Result<xr::Swapchain<xr::OpenGlEs>> {
+    use xr::sys::{self, Handle};
+    let ext = session
+        .instance()
+        .exts()
+        .fb_swapchain_update_state
+        .as_ref()
+        .ok_or("no swapchain update extension")?;
+    let profile = session.create_foveation_profile(Some(xr::FoveationLevelProfile {
+        level: xr::FoveationLevelFB::HIGH,
+        vertical_offset: 0.,
+        dynamic: xr::FoveationDynamicFB::LEVEL_ENABLED,
+    }))?;
+    // The safe swapchain constructor has no next chain. GLES uses scaled bins.
+    let foveation = sys::SwapchainCreateInfoFoveationFB {
+        ty: sys::SwapchainCreateInfoFoveationFB::TYPE,
+        next: ptr::null_mut(),
+        flags: sys::SwapchainCreateFoveationFlagsFB::SCALED_BIN,
+    };
+    let info = sys::SwapchainCreateInfo {
+        ty: sys::SwapchainCreateInfo::TYPE,
+        next: ptr::from_ref(&foveation).cast(),
+        create_flags: xr::SwapchainCreateFlags::EMPTY,
+        usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT | xr::SwapchainUsageFlags::SAMPLED,
+        format: format.into(),
+        sample_count: 1,
+        width,
+        height,
+        face_count: 1,
+        array_size: 2,
+        mip_count: 1,
+    };
+    let mut raw = sys::Swapchain::NULL;
+    // SAFETY: info and its next chain are live. Transfer ownership exactly once
+    // on success, including on an error from the subsequent state update.
+    unsafe {
+        let result = (session.instance().fp().create_swapchain)(session.as_raw(), &info, &mut raw);
+        if result != sys::Result::SUCCESS {
+            return Err(result.into());
+        }
+        let chain = xr::Swapchain::from_raw(session.clone(), raw);
+        let state = sys::SwapchainStateFoveationFB {
+            ty: sys::SwapchainStateFoveationFB::TYPE,
+            next: ptr::null_mut(),
+            flags: sys::SwapchainStateFoveationFlagsFB::EMPTY,
+            profile: profile.as_raw(),
+        };
+        let result = (ext.update_swapchain)(raw, ptr::from_ref(&state).cast());
+        if result != sys::Result::SUCCESS {
+            return Err(result.into());
+        }
+        Ok(chain)
+    }
 }

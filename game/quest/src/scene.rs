@@ -8,14 +8,25 @@ const VERTEX: &str = r#"layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec4 color;
 layout(location=3) in vec2 uv;
-uniform mat4 camera, model, sun;
+#ifdef STEREO
+layout(num_views=2) in;
+uniform mat4 cameras[2];
+#define camera cameras[gl_ViewID_OVR]
+#define eye origins[gl_ViewID_OVR]
+#else
+uniform mat4 camera;
+#define eye origins[0]
+#endif
+uniform vec3 origins[2];
+out vec3 to_eye;
+uniform mat4 model,sun;
 out vec3 shadow_coord;
 out vec3 n,world;
 out vec4 tint;
 out vec2 st;
 void main(){
  vec4 p=model*vec4(position,1.);
- world=p.xyz; shadow_coord=(sun*p).xyz*.5+.5;
+ to_eye=eye-p.xyz; world=p.xyz; shadow_coord=(sun*p).xyz*.5+.5;
  gl_Position=camera*p;
  mat3 m=mat3(model);
  n=m*(normal/max(vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2])),vec3(1e-9)));
@@ -25,6 +36,9 @@ const FRAGMENT: &str = r#"uniform sampler2D image;
 uniform sampler2DShadow shade;
 in vec3 shadow_coord;
 uniform vec4 base;
+in vec3 to_eye;
+uniform vec3 sunlight;
+uniform vec2 surface;
 uniform vec4 emission;
 uniform vec4 crop;
 in vec4 tint;
@@ -33,11 +47,13 @@ in vec3 n,world;
 out vec4 result;
 void main(){
  vec4 c=texture(image,crop.xy+st*crop.zw)*base*tint;
+#ifndef OPAQUE
  if(c.a<0.04) discard;
+#endif
  if(emission.w>=0.){
  vec3 N=normalize(n);
- float light=max(dot(N,normalize(vec3(.45,1.,.6))),0.);
- vec3 ambient=mix(vec3(.26,.21,.18),vec3(.53,.57,.61),.5+.5*N.y);
+ float light=max(dot(N,sunlight),0.);
+ vec3 ambient=mix(vec3(.23,.20,.18),vec3(.49,.56,.61),.5+.5*N.y);
  float vis=1.;
  if(all(lessThan(abs(shadow_coord-.5),vec3(.499)))){
  vec3 coord=shadow_coord-vec3(0.,0.,.0006+.0009*(1.-light));
@@ -45,7 +61,19 @@ void main(){
  vis=.25*(texture(shade,coord+vec3(delta,0.))+texture(shade,coord-vec3(delta,0.))
  +texture(shade,coord+vec3(delta.x,-delta.y,0.))+texture(shade,coord+vec3(-delta.x,delta.y,0.)));
  }
- c.rgb*=ambient+vec3(.52,.47,.43)*light*vis;
+ // Approximate the broad sky reflection as well as a directional highlight.
+ vec3 V=normalize(to_eye);
+ float rough=clamp(surface.x,.18,1.);
+ float metal=surface.y;
+ float nh=max(dot(N,normalize(V+sunlight)),0.);
+ float gloss=1.-rough;
+ float lobe=pow(nh,8.+gloss*gloss*120.)*(.12+gloss*gloss*3.);
+ float rim=1.-max(dot(V,N),0.);
+ vec3 spec=mix(vec3(.045),c.rgb,metal);
+ vec3 sky=mix(vec3(.17,.13,.09),vec3(.64,.76,.86),smoothstep(-.25,.6,reflect(-V,N).y));
+ c.rgb=c.rgb*(1.-metal)*(ambient+vec3(.49,.45,.42)*light*vis)
+       +spec*(sky*(.32+.68*metal)+lobe*light*vis)
+       +sky*(rim*rim*rim*.09*gloss);
  c.rgb=c.rgb/(1.+max(c.rgb-.7,vec3(0.))*.42);
  if(emission.w>0.){
  vec2 grid=abs(fract(world.xz/emission.w+.5)-.5);
@@ -56,8 +84,23 @@ void main(){
 }"#;
 
 pub struct Geometry {
+    center: Vec3,
+    half: Vec3,
     vao: gl::VertexArray,
     count: i32,
+}
+// A box can be rejected only when a complete face plane separates it
+// from the view. Stereo takes the union, including objects in just one eye.
+fn visible(clip: Mat4, center: Vec3, half: Vec3) -> bool {
+    let w = clip.row(3);
+    for i in 0..3 {
+        for plane in [w + clip.row(i), w - clip.row(i)] {
+            if plane.dot(center.extend(1.)) + plane.truncate().abs().dot(half) < 0. {
+                return false;
+            }
+        }
+    }
+    true
 }
 #[derive(Clone, Copy)]
 pub struct Draw {
@@ -67,6 +110,11 @@ pub struct Draw {
     pub emission: [f32; 3],
     pub texture: Option<gl::Texture>,
     pub crop: [f32; 4],
+    pub roughness: f32,
+    pub metallic: f32,
+    /// Opaque surfaces can use early depth rejection on tile GPUs.
+    pub opaque: bool,
+    pub double_sided: bool,
     /// Negative for unlit geometry. Positive values set the grid spacing in metres.
     pub grid: f32,
 }
@@ -80,6 +128,10 @@ impl Draw {
             texture: None,
             crop: [0., 0., 1., 1.],
             grid: 0.,
+            roughness: 0.8,
+            metallic: 0.,
+            opaque: false,
+            double_sided: true,
         }
     }
 }
@@ -88,17 +140,25 @@ pub struct Renderer {
     fb: gl::Framebuffer,
     map: gl::Texture,
     sun: Mat4,
-    light: gl::UniformLocation,
+
     shadow_view: gl::UniformLocation,
     shadow_model: gl::UniformLocation,
+    mono: [Pass; 2],
+    stereo: Option<[Pass; 2]>,
+    meshes: Vec<Geometry>,
+    white: gl::Texture,
+}
+struct Pass {
+    eye: gl::UniformLocation,
+    sunlight: gl::UniformLocation,
+    surface: gl::UniformLocation,
+    light: gl::UniformLocation,
     program: gl::Program,
     camera: gl::UniformLocation,
     model: gl::UniformLocation,
     base: gl::UniformLocation,
     emission: gl::UniformLocation,
     crop: gl::UniformLocation,
-    meshes: Vec<Geometry>,
-    white: gl::Texture,
 }
 /// An asymmetric frustum from the runtime's four signed eye angles.
 pub fn camera(view: &xr::View, near: f32, far: f32) -> Mat4 {
@@ -164,28 +224,77 @@ impl Renderer {
                 for (kind, text) in [(gl::VERTEX_SHADER, vertex), (gl::FRAGMENT_SHADER, fragment)] {
                     let s = gl.create_shader(kind)?;
                     #[cfg(windows)]
-                    const HEADER: &str = "#version 430 core\n";
+                    let header = "#version 430 core\n";
                     #[cfg(target_os = "android")]
-                    const HEADER: &str = concat!(
-                        "#version 300 es\n",
-                        "precision highp float;\n",
-                        "precision highp sampler2DShadow;\n"
-                    );
-                    gl.shader_source(s, &format!("{HEADER}{text}"));
+                    let header = {
+                        let extension = if text.starts_with("#define STEREO") {
+                            "#extension GL_OVR_multiview2 : require\n"
+                        } else {
+                            ""
+                        };
+                        format!("#version 300 es\n{extension}precision highp float;\nprecision highp sampler2DShadow;\n")
+                    };
+                    gl.shader_source(s, &format!("{header}{text}"));
                     gl.compile_shader(s);
                     if !gl.get_shader_compile_status(s) {
-                        return Err(gl.get_shader_info_log(s).into());
+                        let error = gl.get_shader_info_log(s);
+                        gl.delete_shader(s);
+                        gl.delete_program(program);
+                        return Err(error.into());
                     }
                     gl.attach_shader(program, s);
                     gl.delete_shader(s);
                 }
                 gl.link_program(program);
                 if !gl.get_program_link_status(program) {
-                    return Err(gl.get_program_info_log(program).into());
+                    let error = gl.get_program_info_log(program);
+                    gl.delete_program(program);
+                    return Err(error.into());
                 }
                 Ok(program)
             };
-            let program = link(VERTEX, FRAGMENT)?;
+            let pass = |stereo: bool, opaque: bool| -> Result<Pass> {
+                let vertex = if stereo {
+                    format!("#define STEREO\n{VERTEX}")
+                } else {
+                    VERTEX.to_owned()
+                };
+                let fragment = if opaque {
+                    format!("#define OPAQUE\n{FRAGMENT}")
+                } else {
+                    FRAGMENT.to_owned()
+                };
+                let program = link(&vertex, &fragment)?;
+                gl.use_program(Some(program));
+                gl.uniform_1_i32(gl.get_uniform_location(program, "shade").as_ref(), 1);
+                let loc = |name| {
+                    gl.get_uniform_location(program, name)
+                        .ok_or_else(|| format!("missing {name}"))
+                };
+                Ok(Pass {
+                    program,
+                    light: loc("sun")?,
+                    eye: loc("origins[0]")?,
+                    sunlight: loc("sunlight")?,
+                    surface: loc("surface")?,
+                    camera: loc(if stereo { "cameras[0]" } else { "camera" })?,
+                    model: loc("model")?,
+                    base: loc("base")?,
+                    emission: loc("emission")?,
+                    crop: loc("crop")?,
+                })
+            };
+            let pair = |stereo| -> Result<_> { Ok([pass(stereo, true)?, pass(stereo, false)?]) };
+            let mono = pair(false)?;
+            let stereo = if cfg!(target_os = "android")
+                && gl.supported_extensions().contains("GL_OVR_multiview2")
+            {
+                pair(true)
+                    .map_err(|e| crate::log(true, &format!("stereo shader: {e}")))
+                    .ok()
+            } else {
+                None
+            };
             let depth = link(
                 "layout(location=0) in vec3 position; uniform mat4 model,camera; void main(){gl_Position=camera*model*vec4(position,1.);}",
                 "void main(){}",
@@ -216,26 +325,15 @@ impl Renderer {
                 return Err("shadow framebuffer incomplete".into());
             }
             gl.bind_framebuffer(gl::FRAMEBUFFER, before);
-            gl.use_program(Some(program));
-            gl.uniform_1_i32(gl.get_uniform_location(program, "shade").as_ref(), 1);
-            let loc = |name| {
-                gl.get_uniform_location(program, name)
-                    .ok_or_else(|| format!("missing {name}"))
-            };
             Ok(Self {
                 depth,
                 fb,
                 map,
                 sun: Mat4::IDENTITY,
-                light: loc("sun")?,
+                mono,
+                stereo,
                 shadow_view: gl.get_uniform_location(depth, "camera").unwrap(),
                 shadow_model: gl.get_uniform_location(depth, "model").unwrap(),
-                program,
-                camera: loc("camera")?,
-                model: loc("model")?,
-                base: loc("base")?,
-                emission: loc("emission")?,
-                crop: loc("crop")?,
                 meshes: Vec::new(),
                 white: texture(gl, 1, 1, &[255; 4])?,
             })
@@ -267,7 +365,16 @@ impl Renderer {
                 gl.enable_vertex_attrib_array(slot);
                 gl.vertex_attrib_pointer_f32(slot, size, gl::FLOAT, false, 48, offset);
             }
+            let mut lo = Vec3::splat(f32::INFINITY);
+            let mut hi = Vec3::splat(f32::NEG_INFINITY);
+            for v in vertices {
+                let p = Vec3::new(v[0], v[1], v[2]);
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
             self.meshes.push(Geometry {
+                center: (lo + hi) * 0.5,
+                half: (hi - lo) * 0.5,
                 vao,
                 count: indices.len() as i32,
             });
@@ -307,35 +414,108 @@ impl Renderer {
         }
     }
     pub fn draw(&self, gl: &gl::Context, camera: Mat4, list: &[Draw]) {
+        self.render(gl, &self.mono, &[camera], list);
+    }
+    pub fn supports_multiview(&self) -> bool {
+        self.stereo.is_some()
+    }
+    pub fn draw_stereo(&self, gl: &gl::Context, cameras: [Mat4; 2], list: &[Draw]) -> Result<()> {
+        self.render(
+            gl,
+            self.stereo.as_ref().ok_or("no stereo program")?,
+            &cameras,
+            list,
+        );
+        Ok(())
+    }
+    fn render(&self, gl: &gl::Context, passes: &[Pass; 2], cameras: &[Mat4], list: &[Draw]) {
         // SAFETY: the session keeps this program, its uniforms and geometry alive for both eyes.
         unsafe {
             gl.enable(gl::DEPTH_TEST);
             gl.depth_mask(true);
             gl.clear_color(0.85, 0.76, 0.6, 1.);
             gl.clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
-            gl.enable(gl::BLEND);
-            gl.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
-            gl.use_program(Some(self.program));
-            gl.active_texture(gl::TEXTURE1);
-            gl.bind_texture(gl::TEXTURE_2D, Some(self.map));
-            gl.active_texture(gl::TEXTURE0);
-            gl.uniform_matrix_4_f32_slice(Some(&self.light), false, &self.sun.to_cols_array());
-            gl.uniform_matrix_4_f32_slice(Some(&self.camera), false, &camera.to_cols_array());
-            for item in list {
-                let geometry = &self.meshes[item.mesh];
-                gl.bind_vertex_array(Some(geometry.vao));
-                gl.bind_texture(gl::TEXTURE_2D, Some(item.texture.unwrap_or(self.white)));
-                gl.uniform_matrix_4_f32_slice(
-                    Some(&self.model),
-                    false,
-                    &item.model.to_cols_array(),
-                );
-                gl.uniform_4_f32_slice(Some(&self.base), &item.color);
-                gl.uniform_4_f32_slice(Some(&self.crop), &item.crop);
-                let [r, g, b] = item.emission;
-                gl.uniform_4_f32(Some(&self.emission), r, g, b, item.grid);
-                gl.draw_elements(gl::TRIANGLES, geometry.count, gl::UNSIGNED_INT, 0);
+            let sun = -self.sun.row(2).truncate().normalize_or_zero();
+            let mut origins = [[0.; 3]; 2];
+            let mut matrices = [[0.; 16]; 2];
+            for (i, camera) in cameras.iter().enumerate() {
+                // A perspective camera's centre projects to (0,0,z,0).
+                let point = camera.inverse() * Vec4::Z;
+                if point.w.abs() > 1e-6 {
+                    origins[i] = (point.truncate() / point.w).to_array();
+                }
+                matrices[i] = camera.to_cols_array();
             }
+            gl.cull_face(gl::BACK);
+            for (index, pass) in passes.iter().enumerate() {
+                let opaque = index == 0;
+                if opaque {
+                    gl.disable(gl::BLEND);
+                } else {
+                    gl.enable(gl::BLEND);
+                }
+                gl.blend_func(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+                gl.use_program(Some(pass.program));
+                gl.uniform_3_f32_slice(Some(&pass.eye), origins[..cameras.len()].as_flattened());
+                gl.uniform_3_f32_slice(Some(&pass.sunlight), &sun.to_array());
+                gl.active_texture(gl::TEXTURE1);
+                gl.bind_texture(gl::TEXTURE_2D, Some(self.map));
+                gl.active_texture(gl::TEXTURE0);
+                gl.uniform_matrix_4_f32_slice(Some(&pass.light), false, &self.sun.to_cols_array());
+                gl.uniform_matrix_4_f32_slice(
+                    Some(&pass.camera),
+                    false,
+                    matrices[..cameras.len()].as_flattened(),
+                );
+                for item in list {
+                    if (item.opaque && item.color[3] >= 1.) != opaque {
+                        continue;
+                    }
+                    let geometry = &self.meshes[item.mesh];
+                    if !cameras
+                        .iter()
+                        .any(|eye| visible(*eye * item.model, geometry.center, geometry.half))
+                    {
+                        continue;
+                    }
+                    gl.bind_vertex_array(Some(geometry.vao));
+                    if item.double_sided {
+                        gl.disable(gl::CULL_FACE);
+                    } else {
+                        gl.enable(gl::CULL_FACE);
+                    }
+                    gl.uniform_2_f32(Some(&pass.surface), item.roughness, item.metallic);
+                    gl.bind_texture(gl::TEXTURE_2D, Some(item.texture.unwrap_or(self.white)));
+                    gl.uniform_matrix_4_f32_slice(
+                        Some(&pass.model),
+                        false,
+                        &item.model.to_cols_array(),
+                    );
+                    gl.uniform_4_f32_slice(Some(&pass.base), &item.color);
+                    gl.uniform_4_f32_slice(Some(&pass.crop), &item.crop);
+                    let [r, g, b] = item.emission;
+                    gl.uniform_4_f32(Some(&pass.emission), r, g, b, item.grid);
+                    gl.draw_elements(gl::TRIANGLES, geometry.count, gl::UNSIGNED_INT, 0);
+                }
+            }
+            gl.disable(gl::CULL_FACE);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_mesh_culling_preserves_partial_and_single_eye_visibility() {
+        let box_at = |x| Mat4::from_translation(Vec3::new(x, 0., 0.));
+        let half = Vec3::splat(0.1);
+        assert!(visible(box_at(1.09), Vec3::ZERO, half));
+        assert!(!visible(box_at(1.11), Vec3::ZERO, half));
+        let left = box_at(-0.032);
+        let right = box_at(0.032);
+        let model = box_at(-1.11);
+        assert!(!visible(left * model, Vec3::ZERO, half));
+        assert!(visible(right * model, Vec3::ZERO, half));
     }
 }

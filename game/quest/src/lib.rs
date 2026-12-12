@@ -24,3 +24,6 @@ mod controls;
 mod pulse;
 #[cfg(any(windows, target_os = "android"))]
 pub mod scene;
+
+#[cfg(target_os = "android")]
+pub mod multiview;
