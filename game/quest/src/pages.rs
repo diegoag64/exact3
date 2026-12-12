@@ -90,10 +90,7 @@ impl<'g> Blit<'g> {
         // SAFETY: both textures belong to the current context. Only attach the
         // destination between acquire/wait and release. Restore both bindings.
         unsafe {
-            let prior = gl.get_error();
-            if prior != gl::NO_ERROR {
-                log(true, &format!("GL error before page copy {prior:#x}"));
-            }
+            crate::eyes::begin_gl_check(gl, "page copy")?;
             let read = gl.get_parameter_framebuffer(gl::READ_FRAMEBUFFER_BINDING);
             let draw = gl.get_parameter_framebuffer(gl::DRAW_FRAMEBUFFER_BINDING);
             let (src, dst) = (self.src, self.dst);

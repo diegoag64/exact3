@@ -47,6 +47,7 @@ impl<'a> Surface<'a> {
             }
             let attach = std::mem::transmute::<*const std::ffi::c_void, Attach>(proc);
 
+            crate::eyes::begin_gl_check(gl, "multiview depth allocation")?;
             let depth = gl.create_texture()?;
             gl.bind_texture(gl::TEXTURE_2D_ARRAY, Some(depth));
             gl.tex_storage_3d(
@@ -58,6 +59,10 @@ impl<'a> Surface<'a> {
                 2,
             );
             gl.bind_texture(gl::TEXTURE_2D_ARRAY, None);
+            if gl.get_error() != gl::NO_ERROR {
+                gl.delete_texture(depth);
+                return Err("multiview depth allocation failed".into());
+            }
             Ok(Self {
                 gl,
                 framebuffers: Default::default(),
@@ -79,6 +84,9 @@ impl<'a> Surface<'a> {
             if let Some(&fb) = cache.get(&color) {
                 gl.bind_framebuffer(gl::FRAMEBUFFER, Some(fb));
                 return true;
+            }
+            if crate::eyes::begin_gl_check(gl, "multiview attachment").is_err() {
+                return false;
             }
             let Ok(fb) = gl.create_framebuffer() else {
                 return false;

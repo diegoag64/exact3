@@ -20,6 +20,7 @@ impl<'a> Eye<'a> {
         format: u32,
         samples: i32,
     ) -> Result<Self> {
+        begin_gl_check(gl, "eye allocation")?;
         // SAFETY: renderbuffers and framebuffers are local to this context.
         unsafe {
             let depth = gl.create_renderbuffer()?;
@@ -92,6 +93,7 @@ impl<'a> Eye<'a> {
             let dst = match images.entry(color) {
                 std::collections::hash_map::Entry::Occupied(e) => *e.get(),
                 std::collections::hash_map::Entry::Vacant(e) => {
+                    begin_gl_check(gl, "eye attachment")?;
                     let fb = gl.create_framebuffer()?;
                     gl.bind_framebuffer(gl::FRAMEBUFFER, Some(fb));
                     gl.framebuffer_texture_2d(
@@ -109,7 +111,8 @@ impl<'a> Eye<'a> {
                             Some(self.depth),
                         );
                     }
-                    if gl.check_framebuffer_status(gl::FRAMEBUFFER) != gl::FRAMEBUFFER_COMPLETE {
+                    let status = gl.check_framebuffer_status(gl::FRAMEBUFFER);
+                    if status != gl::FRAMEBUFFER_COMPLETE || gl.get_error() != gl::NO_ERROR {
                         gl.delete_framebuffer(fb);
                         return Err("incomplete eye target".into());
                     }
@@ -154,4 +157,21 @@ impl Drop for Eye<'_> {
             self.gl.delete_renderbuffer(self.depth);
         }
     }
+}
+
+// GL errors belong to the context. Separate earlier game calls from a fresh
+// validation without hiding allocation failures or spinning on a lost context.
+pub(crate) fn begin_gl_check(gl: &gl::Context, operation: &str) -> Result<()> {
+    for _ in 0..16 {
+        // SAFETY: the host owns the current context on this thread.
+        let error = unsafe { gl.get_error() };
+        if error == gl::NO_ERROR {
+            return Ok(());
+        }
+        crate::log(true, &format!("GL error before {operation}: {error:#x}"));
+        if error == gl::OUT_OF_MEMORY || error == gl::CONTEXT_LOST {
+            return Err(format!("GL context unusable before {operation}: {error:#x}").into());
+        }
+    }
+    Err(format!("persistent GL errors before {operation}").into())
 }
