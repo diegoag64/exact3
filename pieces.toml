@@ -1014,6 +1014,7 @@ grow = [
     [137, "LLP 1187.003 D6: enable stereo fragment density maps and retain the borrowed map view with the direct target."],
     [7, "LLP 1187.003 D7: allow an in-pass resolve to the borrowed color image with its density map."],
     [14, "LLP 1187.003 D8: allow a shared light depth pass before direct stereo rendering."],
+    [168, "LLP 1187.003 D9: copy validated texture crops into borrowed images alongside direct stereo."],
 ]
 
 [[piece]]
@@ -1141,6 +1142,7 @@ grow = [
     [65, "LLP 1187.003 D7: resolve the tracked room into direct stereo targets and compare both modes offscreen."],
     [28, "LLP 1187.003 D7: use transient four-sample attachments and verify the Quest resolve and sample count."],
     [44, "LLP 1187.003 D8: share floor spaces and haptics and support typed scene textures and optional APK features."],
+    [393, "LLP 1187.003 D10: pool Vulkan compositor images, reuse released crops and submit ordered layers."],
 ]
 
 [[piece]]

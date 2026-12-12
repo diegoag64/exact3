@@ -27,6 +27,8 @@ pub fn log(error: bool, message: &str) {
     eprintln!("[exact-xr] {level} {message}");
 }
 
+mod layers;
+pub use layers::Layers;
 mod refresh;
 mod stereo;
 pub use stereo::{StereoDraw, StereoFrame};

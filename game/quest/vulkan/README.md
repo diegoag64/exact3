@@ -3,6 +3,22 @@
 The opt-in crate opens an OpenXR session on Exact's Vulkan executor.
 Both Android and Windows can run the tracked 3D example. Existing games keep their current graphics paths unless they opt in.
 
+## Compositor panels
+
+Use `Headset::run_direct_with_layers` with multiview. After updating the
+scene, call `layers.prepare(&pages)` once. Each `exact_game_xr::PageLayer`
+supplies a tracking-space panel and a top-down crop of a live single-sample
+RGBA8 sRGB texture with `COPY_SRC`. Increment the revision after changing
+the crop's pixels. The copy shares the direct submission, including when
+the projection uses foveation or MSAA.
+
+If accepted, omit overlay meshes and replace underlay meshes with
+depth-writing transparent black. Keep foreground objects and pointers
+in the projection. If declined, render all panels as textured geometry.
+The runtime needs space for the projection and every requested quad.
+A session retains up to eight swapchains. Logs give the submitted quad
+count and cumulative copies on changes and periodically during use.
+
 ## Standalone Quest 3
 
 Build from the engine root with the Android SDK, NDK and JDK configured
