@@ -1011,6 +1011,7 @@ grow = [
     [39, "LLP 1187.003 D4: present both scene layers into a borrowed array image and retain their views."],
     [28, "LLP 1187.003 D5: limit a private color attachment and its view to one frame."],
     [131, "LLP 1187.003 D5: submit one color pass into a borrowed Vulkan attachment and retire its view."],
+    [137, "LLP 1187.003 D6: enable stereo fragment density maps and retain the borrowed map view with the direct target."],
 ]
 
 [[piece]]

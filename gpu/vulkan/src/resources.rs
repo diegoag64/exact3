@@ -96,7 +96,7 @@ pub(super) struct Shader {
 
 pub(super) enum TextureImage {
     // The presentation owner keeps this image alive through the final drain.
-    Borrowed(vk::Image),
+    Borrowed(vk::Image, Option<ffi::Owned<vk::ImageView>>),
     Allocated(ffi::Image),
     Transient(ffi::transient::TransientImage),
 }
@@ -104,7 +104,7 @@ pub(super) enum TextureImage {
 impl TextureImage {
     pub fn raw(&self) -> vk::Image {
         match self {
-            Self::Borrowed(image) => *image,
+            Self::Borrowed(image, _) => *image,
             Self::Allocated(image) => image.raw(),
             Self::Transient(image) => image.raw(),
         }
@@ -113,7 +113,7 @@ impl TextureImage {
     pub fn allocated(&self) -> &ffi::Image {
         match self {
             Self::Allocated(image) => image,
-            Self::Transient(_) | Self::Borrowed(_) => {
+            Self::Transient(_) | Self::Borrowed(..) => {
                 unreachable!("transfer on attachment-only image")
             }
         }
@@ -894,8 +894,27 @@ impl<M: Mode> GraphicsQueue<M> {
                     if cx.view_mask != 0 {
                         desc.layers = 2;
                     }
+                    let binding = direct.expect("matched attachment");
+                    let density = binding
+                        .density
+                        .map(|map| {
+                            let info = vk::ImageViewCreateInfo::default()
+                                .image(map)
+                                .format(vk::Format::R8G8_UNORM)
+                                .view_type(vk::ImageViewType::TYPE_2D_ARRAY)
+                                .subresource_range(
+                                    vk::ImageSubresourceRange::default()
+                                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                        .level_count(1)
+                                        .layer_count(2),
+                                );
+                            self.counters.views(1);
+                            cx.view(&info).map_err(ffi::Error::from)
+                        })
+                        .transpose()
+                        .map_err(fail)?;
                     Object::Texture(Rc::new(Texture {
-                        raw: TextureImage::Borrowed(direct.expect("matched attachment").image),
+                        raw: TextureImage::Borrowed(binding.image, density),
                         desc,
                         levels: 1,
                     }))

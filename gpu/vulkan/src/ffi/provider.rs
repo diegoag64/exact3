@@ -18,6 +18,11 @@ pub unsafe trait VulkanProvider {
         false
     }
 
+    /// Require fragment density maps for direct stereo attachments.
+    fn fragment_density_map(&self) -> bool {
+        false
+    }
+
     /// Choose a version between Vulkan 1.1 and the backend/loader ceiling.
     fn api_version(&self, ceiling: u32) -> Result<u32, String>;
 
@@ -89,6 +94,9 @@ impl VulkanDevice {
         let mut adapter = Adapter::probe::<Plain>(&instance, physical, true)?;
         if provider.stereo_multiview() {
             adapter.enable_stereo(&instance)?;
+        }
+        if provider.fragment_density_map() {
+            adapter.enable_density_map(&instance)?;
         }
         adapter.profile.grant(requested)?;
         let family = adapter.family;

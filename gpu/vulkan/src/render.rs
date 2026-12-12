@@ -226,6 +226,16 @@ pub(super) fn pass(
         if let Some((d, _)) = &depth {
             info = info.depth_attachment(d);
         }
+        let mut density;
+        if encoder.cx.density_texel.is_some()
+            && let crate::resources::TextureImage::Borrowed(_, Some(map)) =
+                &r.texture(first_view.texture_index).raw
+        {
+            density = vk::RenderingFragmentDensityMapAttachmentInfoEXT::default()
+                .image_view(map.raw)
+                .image_layout(vk::ImageLayout::FRAGMENT_DENSITY_MAP_OPTIMAL_EXT);
+            info = info.push_next(&mut density);
+        }
         encoder.start_pass(&info);
     }
     count.passes(1);

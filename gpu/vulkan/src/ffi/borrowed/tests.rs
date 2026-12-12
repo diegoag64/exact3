@@ -415,3 +415,29 @@ fn stereo_clears_and_reads_both_layers() {
     let replies = device.poll();
     assert!(replies.iter().any(|r| matches!(&r.body, ReplyBody::Readback {width: 2, height: 6, bytes, ..} if *bytes == [255,0,0,255].repeat(12))), "{replies:?}");
 }
+
+#[test]
+fn density_map_covers_both_edges() {
+    let size = Size {
+        width: 1681,
+        height: 1761,
+    };
+    let texel = vk::Extent2D {
+        width: 32,
+        height: 16,
+    };
+    let valid = Size {
+        width: 53,
+        height: 111,
+    };
+    assert!(covers(size, valid, texel));
+    assert!(!covers(size, Size { width: 52, ..valid }, texel));
+    assert!(!covers(
+        size,
+        Size {
+            height: 110,
+            ..valid
+        },
+        texel
+    ));
+}

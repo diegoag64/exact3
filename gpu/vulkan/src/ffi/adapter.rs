@@ -19,6 +19,7 @@ pub(super) struct Adapter {
     pub driver_id: Option<vk::DriverId>,
     pub profile: Profile,
     pub view_mask: u32,
+    pub density_texel: Option<vk::Extent2D>,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
     pub driver: vk::PhysicalDeviceDriverProperties<'static>,
@@ -193,6 +194,7 @@ impl Adapter {
             Ok(Self {
                 physical,
                 view_mask: 0,
+                density_texel: None,
                 family,
                 properties,
                 driver_id: (about.driver_id.as_raw() != 0).then_some(about.driver_id),
@@ -233,6 +235,50 @@ impl Adapter {
         Ok(())
     }
 
+    pub(super) fn enable_density_map(
+        &mut self,
+        instance: &Instance,
+    ) -> std::result::Result<(), String> {
+        if self.view_mask != 3 || self.profile.rendering == Path::Legacy {
+            return Err("density maps require stereo multiview and dynamic rendering".into());
+        }
+        let mut features = vk::PhysicalDeviceFragmentDensityMapFeaturesEXT::default();
+        let mut props = vk::PhysicalDeviceFragmentDensityMapPropertiesEXT::default();
+        // SAFETY: The selected physical device belongs to this instance. All
+        // query storage lives until the calls return.
+        unsafe {
+            let driver = &instance.raw;
+            let extensions = driver
+                .enumerate_device_extension_properties(self.physical)
+                .map_err(|e| format!("enumerate density map support: {e:?}"))?;
+            if !extensions.iter().any(|e| {
+                CStr::from_ptr(e.extension_name.as_ptr()) == ext::fragment_density_map::NAME
+            }) {
+                return Err("VK_EXT_fragment_density_map unavailable".into());
+            }
+            driver.get_physical_device_features2(
+                self.physical,
+                &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut features),
+            );
+            driver.get_physical_device_properties2(
+                self.physical,
+                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut props),
+            );
+            let formats =
+                driver.get_physical_device_format_properties(self.physical, vk::Format::R8G8_UNORM);
+            if features.fragment_density_map == vk::FALSE
+                || features.fragment_density_map_non_subsampled_images == vk::FALSE
+                || !formats
+                    .optimal_tiling_features
+                    .contains(vk::FormatFeatureFlags::FRAGMENT_DENSITY_MAP_EXT)
+            {
+                return Err("need RG8 density maps with non-subsampled attachments".into());
+            }
+        }
+        self.density_texel = Some(props.max_fragment_density_texel_size);
+        Ok(())
+    }
+
     pub fn create<M: crate::Mode>(
         &self,
         instance: &Instance,
@@ -262,6 +308,12 @@ impl Adapter {
             .storage_buffer16_bit_access(true)
             .uniform_and_storage_buffer16_bit_access(true);
         let mut extensions = p.extensions::<M>();
+        let mut density = vk::PhysicalDeviceFragmentDensityMapFeaturesEXT::default()
+            .fragment_density_map(true)
+            .fragment_density_map_non_subsampled_images(true);
+        if self.density_texel.is_some() {
+            extensions.push(ext::fragment_density_map::NAME.as_ptr());
+        }
         let enable_f16 = requested.has(Capability::ShaderF16);
         if enable_f16 && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(khr::shader_float16_int8::NAME.as_ptr());
@@ -326,6 +378,9 @@ impl Adapter {
             )
         });
         let mut multiview = vk::PhysicalDeviceMultiviewFeatures::default().multiview(true);
+        if self.density_texel.is_some() {
+            info = info.push_next(&mut density);
+        }
         if self.view_mask != 0 {
             info = info.push_next(&mut multiview);
         }

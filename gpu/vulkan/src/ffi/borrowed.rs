@@ -7,7 +7,15 @@ use exact_gpu_device::{
     TextureView,
 };
 
+fn covers(size: Size, map: Size, texel: vk::Extent2D) -> bool {
+    texel.width > 0
+        && texel.height > 0
+        && map.width >= size.width.div_ceil(texel.width)
+        && map.height >= size.height.div_ceil(texel.height)
+}
+
 pub(crate) struct Direct {
+    density: Option<vk::Image>,
     image: vk::Image,
     format: vk::Format,
     size: Size,
@@ -16,6 +24,7 @@ pub(crate) struct Direct {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Binding {
+    pub density: Option<vk::Image>,
     pub image: vk::Image,
     pub texture: u32,
     pub view: u32,
@@ -28,6 +37,7 @@ impl Direct {
             return Err("direct attachment size or format differs from the runtime image".into());
         }
         Ok(Binding {
+            density: self.density,
             image: self.image,
             texture: texture.index,
             view: self.view.index,
@@ -62,6 +72,43 @@ impl VulkanDevice {
         size: Size,
         layers: u32,
     ) -> Result<(), String> {
+        self.direct_pass(id, frame, (image, format, size, layers), None)
+    }
+
+    /// Render to a two-layer attachment with a matching fragment density map.
+    ///
+    /// # Safety
+    /// The requirements of [Self::submit_direct] apply to the color image.
+    /// The matching map must be a live two-layer RG8_UNORM density image of
+    /// the stated extent in FRAGMENT_DENSITY_MAP_OPTIMAL_EXT. Keep it readable
+    /// from command recording through completion and alive until drain_images.
+    pub unsafe fn submit_with_density(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        image: vk::Image,
+        format: vk::Format,
+        size: Size,
+        map: (vk::Image, Size),
+    ) -> Result<(), String> {
+        let texel = self
+            .cx
+            .density_texel
+            .ok_or("fragment density maps were not enabled")?;
+        if map.0 == vk::Image::null() || map.0 == image || !covers(size, map.1, texel) {
+            return Err("missing or undersized fragment density map".into());
+        }
+        self.direct_pass(id, frame, (image, format, size, 2), Some(map.0))
+    }
+
+    fn direct_pass(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        target: (vk::Image, vk::Format, Size, u32),
+        density: Option<vk::Image>,
+    ) -> Result<(), String> {
+        let (image, format, size, layers) = target;
         if image == vk::Image::null()
             || layers != self.cx.view_mask.count_ones().max(1)
             || !matches!(
@@ -102,6 +149,7 @@ impl VulkanDevice {
             frame,
             None,
             Some(Direct {
+                density,
                 image,
                 format,
                 size,
