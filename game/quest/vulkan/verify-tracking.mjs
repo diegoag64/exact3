@@ -3,19 +3,42 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
+// VrApi emits one line per sampling interval. These are the samples still
+// present in this process's log buffer, which may have rotated during the run.
+function compositor(log) {
+  let samples = 0, stale = 0, tears = 0;
+  for (const line of log.split("\n")) {
+    if (!line.startsWith("FPS=")) continue;
+    const lost = line.match(/,Stale=(\d+)(?:,|$)/);
+    const torn = line.match(/,Tear=(\d+)(?:,|$)/);
+    if (!lost || !torn) continue;
+    samples++;
+    stale += Number(lost[1]);
+    tears += Number(torn[1]);
+  }
+  return samples
+    ? `VrApi ${samples} retained samples, ${stale} stale frames, ${tears} tears`
+    : "VrApi samples unavailable";
+}
+
 // A busy Android log can rotate the first projection record out of the buffer
 // before the last poll. Completion plus positive submitted counts also proves it.
-export function trackingStatus(log) {
+export function trackingStatus(log, profile = false) {
+  const report = log.match(/^Profile .*$/gm) ?? [];
   const failed = log.match(/^Standalone Vulkan tracking (failed|panicked).*$/m);
-  if (failed) throw Error(failed[0]);
+  if (failed) throw Error([...report, failed[0]].join("\n"));
   const counts = log.match(/^[1-9]\d* stereo pairs,.*$/m)?.[0];
+  const done = log.includes("Standalone Vulkan tracking complete");
+  if (profile && done && !report.includes("Profile 90 Hz check passed"))
+    throw Error("Missing 90 Hz measurement. Check the installed APK and logcat.");
+  if (profile && done) report.push(compositor(log));
   return {
     submitted: log.includes("Vulkan stereo projection submitted"),
-    complete: log.includes("Standalone Vulkan tracking complete") && counts,
+    complete: done && counts && [counts, ...report].join("\n"),
   };
 }
 
-export async function verifyTracking(id) {
+export async function verifyTracking(id, profile = false) {
   const adb = join(process.env.ANDROID_HOME, "platform-tools", process.platform === "win32" ? "adb.exe" : "adb");
   function read(...args) {
     const r = spawnSync(adb, args, { encoding: "utf8", timeout: 5000, windowsHide: true });
@@ -30,8 +53,9 @@ export async function verifyTracking(id) {
     const current = read("shell", "pidof", id);
     if (!pid && /^[0-9]+$/.test(current)) pid = current;
     if (pid) {
-      const log = read("logcat", "-d", "--pid=" + pid, "-v", "raw", "-s", "exact-xr:I");
-      const status = trackingStatus(log);
+      const tags = profile ? ["exact-xr:I", "VrApi:I"] : ["exact-xr:I"];
+      const log = read("logcat", "-d", "--pid=" + pid, "-v", "raw", "-s", ...tags);
+      const status = trackingStatus(log, profile);
       if (status.complete) {
         console.log(status.complete);
         return;

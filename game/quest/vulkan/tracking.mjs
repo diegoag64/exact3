@@ -9,6 +9,8 @@ import { verifyTracking } from "./verify-tracking.mjs";
 
 const mode = process.argv[2] ?? "--tracking";
 const android = mode === "--quest";
+const profile = process.argv.includes("--profile");
+if (profile && !android) throw Error("Use --quest --profile for the 90 Hz device check.");
 if (!android && (process.platform !== "win32" || !["--offscreen", "--tracking"].includes(mode)))
   throw Error("Use --quest [--run] for Android or --tracking / --offscreen on Windows.");
 const game = resolve(import.meta.dir, "../..");
@@ -30,17 +32,18 @@ function run(cmd, env = {}) {
 run(["cargo", "run", ...cargo, "vk_bake", "--", bundle]);
 if (android) {
   process.chdir(game);
-  const id = "dev.exact.vulkan.tracking";
+  process.env.EXACT_VK_PROFILE = profile ? "1" : "0";
+  const id = profile ? "dev.exact.vulkan.profile" : "dev.exact.vulkan.tracking";
   const launch = process.argv.includes("--run");
   await quest({
     id,
-    title: "Exact Vulkan Tracking",
+    title: profile ? "Exact Vulkan Profile" : "Exact Vulkan Tracking",
     library: "vk_quest",
     examplePackage: "exact-game-quest-vulkan",
     vulkanManifest: bundle,
     run: launch,
   });
-  if (launch) await verifyTracking(id);
+  if (launch) await verifyTracking(id, profile);
 } else {
   run(["cargo", "build", ...cargo, "vk_session"], {
     EXACT_VULKAN_MANIFEST_SHA256: createHash("sha256").update(readFileSync(bundle)).digest("hex"),

@@ -29,6 +29,44 @@ new process for a stereo submission and the final tracking result for
 up to 60 seconds. An unconfirmed run may still be waiting for focus.
 Use `adb logcat -s exact-xr:I VrApi:I` to inspect the runtime.
 
+### Measure the 90 Hz path
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest --profile --run
+```
+
+This builds **Exact Vulkan Profile** (`dev.exact.vulkan.profile`) as a
+separate development app. Repeat the same gestures as in the tracking
+check. The profile requests an advertised rate near 90 Hz after session
+begin, and requires Vulkan timestamp support. Other apps and the ordinary
+tracking check keep the runtime default.
+
+The 20-second run excludes the first two seconds from the measurements
+and reserves the last second for asynchronous GPU replies. The report
+includes focused, head-tracked pairs with a runtime display rate within
+0.1 Hz of 90 and a predicted period within 0.1 ms of 11.11 ms. The check
+requires at least 1,350 complete timed pairs (15 seconds' worth) during
+that 17-second window. It also requires the usual controller checks.
+
+- Predicted time gaps are differences between consecutive eligible display
+  times. An ineligible pair breaks the sequence. The launcher reports stale
+  frames and tears separately from VrApi samples still present in the
+  process log. Rotation can truncate this sample and some runtimes omit it.
+- GPU figures pool the left and right eye intervals from complete pairs.
+  Each interval runs from top to bottom of the pipeline. Scene rendering
+  and the final draw into the runtime image can overlap. Do not add the
+  percentiles or treat a GPU interval as whole-frame time.
+- The report gives nearest-rank p95, p99 and maximum values in milliseconds.
+  It checks measurement coverage. It sets no performance regression limit.
+
+For another app, open the headset with `Capabilities::TIMESTAMP_QUERIES`
+and call `Headset::time_presentations` with a pass id distinct from any
+render or compute pass in the frame. Match each `ReplyBody::PassTime`
+against the original eye submission in `StereoFrame::submissions`.
+`Headset::prefer_refresh_rate` is independent of timing. The runtime
+can decline a request. Read `StereoFrame::display_hz` and `period` to
+check the reported display rate and predicted app cadence.
+
 ### Using the Android host in another game
 
 Build an arm64 `cdylib` exporting the JNI entry in

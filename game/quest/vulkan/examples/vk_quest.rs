@@ -13,16 +13,18 @@ pub unsafe extern "system" fn Java_dev_exact_quest_QuestActivity_run(
     activity: jni::jobject,
     shaders: jni::jbyteArray,
 ) {
+    let profile = option_env!("EXACT_VK_PROFILE") == Some("1");
+    let requested = if profile {
+        exact_gpu_device::Capabilities::TIMESTAMP_QUERIES
+    } else {
+        Default::default()
+    };
     // SAFETY: Java owns this thread and all three arguments until we return.
     // The shared example consumes the headset inside this call.
     let result = std::panic::catch_unwind(|| unsafe {
-        android::run(
-            env,
-            activity,
-            shaders,
-            Default::default(),
-            tracking::run_with_manifest,
-        )
+        android::run(env, activity, shaders, requested, |headset, bytes| {
+            tracking::run_with_manifest(headset, bytes, profile)
+        })
     });
     match result {
         Ok(Ok(())) => log(false, "Standalone Vulkan tracking complete"),

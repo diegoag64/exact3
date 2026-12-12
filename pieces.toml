@@ -1123,6 +1123,7 @@ grow = [
     [64, "LLP 1187.003 D1: package the pinned Vulkan shader manifest and an EGL-free Quest activity."],
     [124, "LLP 1187.003 D3: standalone tracking example, launch verification and host tests."],
     [70, "LLP 1187.003 D3: optional runtime refresh requests and reported display cadence."],
+    [191, "LLP 1187.003 D3: match asynchronous eye timings and report 90 Hz coverage in the standalone example."],
 ]
 
 [[piece]]

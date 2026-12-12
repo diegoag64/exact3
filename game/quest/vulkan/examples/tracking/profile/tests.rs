@@ -1,0 +1,49 @@
+use super::*;
+
+#[test]
+fn a_request_or_a_half_rate_app_does_not_prove_ninety_hertz() {
+    assert!(at_target(Some(89.99), SECOND / 90));
+    assert!(!at_target(None, SECOND / 90));
+    assert!(!at_target(Some(72.), SECOND / 90));
+    assert!(!at_target(Some(90.), SECOND / 45));
+    assert!(Profile::default().report().is_err());
+}
+
+#[test]
+fn only_both_eyes_with_both_passes_count() {
+    let mut profile = Profile::default();
+    profile.include([SubmissionId(11), SubmissionId(12)]);
+    profile.include([SubmissionId(15), SubmissionId(16)]);
+    for id in (9..=16).rev() {
+        for pass in [PRESENT, ((id - 1) % 2) as u32] {
+            let nanos = (id != 16 || pass != PRESENT).then_some(id + u64::from(pass));
+            profile.record(&Reply {
+                submission: SubmissionId(id),
+                generation: 0,
+                body: ReplyBody::PassTime { pass, nanos },
+            });
+        }
+    }
+    assert_eq!(profile.timings(), (vec![11, 13], vec![13, 14]));
+}
+
+#[test]
+fn reports_nearest_rank_and_includes_the_worst_sample() {
+    assert_eq!(distribution(vec![]), None);
+    assert_eq!(
+        distribution((1..=100).rev().map(|x| x * 1_000_000).collect()),
+        Some([95., 99., 100.])
+    );
+}
+
+#[test]
+fn coverage_requires_fifteen_seconds_worth_of_complete_pairs() {
+    for pairs in [1349, 1350] {
+        let profile = Profile {
+            eyes: vec![Some([Some(1), Some(2)]); 2 * pairs],
+            periods: vec![11_111_111; pairs],
+            ..Profile::default()
+        };
+        assert_eq!(profile.report().is_ok(), pairs == 1350);
+    }
+}

@@ -133,6 +133,7 @@ pub struct Headset {
     stream: xr::FrameStream<xr::Vulkan>,
     device: VulkanDevice,
     preferred_hz: Option<f32>,
+    presentation_pass: Option<u32>,
     #[cfg(target_os = "android")]
     activity: Option<android::Activity>,
 }
@@ -177,9 +178,16 @@ impl Headset {
             stream,
             device,
             preferred_hz: None,
+            presentation_pass: None,
             #[cfg(target_os = "android")]
             activity: None,
         })
+    }
+
+    /// Request a PassTime reply for the final draw in each eye submission.
+    /// Open with TIMESTAMP_QUERIES and reserve this id across both eye frames.
+    pub fn time_presentations(&mut self, pass: u32) {
+        self.presentation_pass = Some(pass);
     }
 
     /// Register Exact's validated baked shader bundle before the frame loop.

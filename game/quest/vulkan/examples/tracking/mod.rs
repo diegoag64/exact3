@@ -1,9 +1,9 @@
 mod draw;
 mod layout;
+mod profile;
 mod room;
 
 use exact_game_quest_vulkan::Headset;
-#[cfg(windows)]
 use exact_game_quest_vulkan::StereoFrame;
 #[cfg(windows)]
 use exact_game_xr::XrInput;
@@ -27,10 +27,15 @@ fn shader_key(bytes: &[u8]) -> Result<ShaderKey> {
 
 #[cfg(windows)]
 pub fn run(headset: Headset) -> Result<()> {
-    run_with_manifest(headset, &bundle()?)
+    run_with_manifest(headset, &bundle()?, false)
 }
 
-pub fn run_with_manifest(mut headset: Headset, bytes: &[u8]) -> Result<()> {
+pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) -> Result<()> {
+    let mut profile = profiling.then(profile::Profile::default);
+    if profiling {
+        headset.prefer_refresh_rate(90.)?;
+        headset.time_presentations(profile::PRESENT);
+    }
     let key = shader_key(bytes)?;
     headset.register_manifest(bytes)?;
     let mut room = room::Room::new()?;
@@ -46,6 +51,9 @@ pub fn run_with_manifest(mut headset: Headset, bytes: &[u8]) -> Result<()> {
         if first.is_none() && pair.focused && pair.input.head_tracked {
             first = Some(time);
             exact_game_quest_vulkan::log(false, "Tracking check started (20 seconds)");
+        }
+        if let (Some(profile), Some(start)) = (&mut profile, first) {
+            profile.observe(&pair, time - start);
         }
         if first.is_some_and(|start| time - start >= 20_000_000_000) {
             elapsed = true;
@@ -72,6 +80,9 @@ pub fn run_with_manifest(mut headset: Headset, bytes: &[u8]) -> Result<()> {
     );
     if !elapsed {
         return Err("tracking session ended before the 20-second check completed".into());
+    }
+    if let Some(profile) = profile {
+        profile.report()?;
     }
     if focused == 0 || head == 0 || tracked.contains(&0) || triggered.contains(&0) {
         return Err(

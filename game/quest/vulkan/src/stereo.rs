@@ -70,7 +70,13 @@ impl Eye {
     }
 
     #[allow(unsafe_code)]
-    fn draw(&mut self, device: &mut VulkanDevice, id: SubmissionId, frame: &Frame) -> Result<()> {
+    fn draw(
+        &mut self,
+        device: &mut VulkanDevice,
+        id: SubmissionId,
+        frame: &Frame,
+        timing: Option<u32>,
+    ) -> Result<()> {
         let index = self.chain.acquire_image()? as usize;
         self.chain.wait_image(xr::Duration::INFINITE)?;
         let submitted = self
@@ -81,7 +87,16 @@ impl Eye {
                 // SAFETY: The runtime has handed this exact image to our queue.
                 // Its chain stays live through the final GPU drain. Release
                 // synchronizes subsequent runtime use on that same queue.
-                unsafe { device.submit_to_image(id, frame, image, self.format, self.size) }
+                unsafe {
+                    device.submit_to_image_with_timing(
+                        id,
+                        frame,
+                        image,
+                        self.format,
+                        self.size,
+                        timing,
+                    )
+                }
             });
         let released = self.chain.release_image();
         submitted?;
@@ -207,6 +222,7 @@ impl Active {
             stream,
             device,
             preferred_hz,
+            presentation_pass,
             #[cfg(target_os = "android")]
             activity,
             ..
@@ -326,7 +342,7 @@ impl Active {
                     return Ok(None);
                 };
                 for ((eye, id), frame) in self.eyes.iter_mut().zip(submissions).zip(&frames) {
-                    eye.draw(device, id, frame)?;
+                    eye.draw(device, id, frame, *presentation_pass)?;
                 }
                 serial += 2;
                 Ok(Some(views))
