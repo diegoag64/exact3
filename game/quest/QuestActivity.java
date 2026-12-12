@@ -15,7 +15,6 @@ import static android.opengl.EGL14.*;
 public final class QuestActivity extends Activity {
     static { System.loadLibrary("game"); }
     private static final Object SESSION = new Object();
-    private Thread renderer;
     private volatile boolean destroyed;
     private int recordingFd = -1;
 
@@ -39,7 +38,7 @@ public final class QuestActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        renderer = new Thread(() -> {
+        Thread renderer = new Thread(() -> {
             synchronized (SESSION) {
                 if (destroyed) return;
                 Process metrics = startMetrics();
@@ -54,12 +53,9 @@ public final class QuestActivity extends Activity {
     }
 
     @Override public void onDestroy() {
+        // The renderer owns teardown. A replacement renderer waits on SESSION
+        // off the UI thread until the previous EGL and OpenXR objects are gone.
         destroyed = true;
-        try {
-            if (renderer != null) renderer.join(250);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
         super.onDestroy();
     }
 
