@@ -92,6 +92,28 @@ queue completion and returns the image to OpenXR in color attachment
 layout. The profile checks scene intervals alone on this path. Do not
 request `time_presentations` because there is no final draw.
 
+### Resolve 4x MSAA directly on standalone Quest
+
+    bun game/quest/vulkan/tracking.mjs --quest --multiview --direct --foveated --msaa4 --profile --run
+
+This installs **Exact Vulkan MSAA 4x** (`dev.exact.vulkan.msaa4`). The scene
+uses four samples for color, depth and the render pipeline. The resolve
+writes one sample per pixel to the acquired OpenXR image during that
+same pass. The runtime density map stays attached. The profile reports
+the scene sample count and includes the resolve in the scene interval.
+
+Look at the floor lines and controller rays while leaning. Check both eyes
+for gaps, shimmer or flicker. Omit `--msaa4` to compare the same
+foveated scene at one sample per pixel. Omit `--foveated` to test without a density map. The two-pass
+variant works without `--foveated` and `--multiview`.
+
+For this configuration the Android headset must grant
+`Capabilities::TRANSIENT_ATTACHMENTS`.
+Use `RENDER_ATTACHMENT | TRANSIENT` on the private multisample
+textures, clear them and discard them at the end of the pass. Declare the
+runtime view with only `RENDER_ATTACHMENT` and one sample. The launcher
+rejects a completed run with a different resolve mode or sample count.
+
 ### Check 4x MSAA on Windows
 
     bun game/quest/vulkan/tracking.mjs --offscreen --multiview --msaa4

@@ -162,9 +162,14 @@ fn frame(
         declare(color, format, usage, SampleCount::One);
     }
     if first {
-        declare(depth, Format::Depth32Float, attachment, samples);
+        let private = if cfg!(target_os = "android") && resolve {
+            attachment | TextureUsage::TRANSIENT
+        } else {
+            attachment
+        };
+        declare(depth, Format::Depth32Float, private, samples);
         if resolve {
-            declare(multisample, format, attachment, samples);
+            declare(multisample, format, private, samples);
         }
     }
     let offset = bytes.len() as u32;

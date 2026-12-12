@@ -13,8 +13,8 @@ const profile = process.argv.includes("--profile");
 const multiview = process.argv.includes("--multiview");
 const direct = process.argv.includes("--direct");
 const msaa4 = process.argv.includes("--msaa4");
-if (msaa4 && (android || (mode !== "--offscreen" && !direct)))
-  throw Error("Use --msaa4 with --offscreen or --tracking --direct.");
+if (msaa4 && mode !== "--offscreen" && !direct)
+  throw Error("Use --msaa4 with --offscreen or --direct.");
 const samples = msaa4 ? ["--msaa4"] : [];
 const foveated = process.argv.includes("--foveated");
 if (foveated && !(android && direct && multiview))
@@ -40,6 +40,15 @@ function run(cmd, env = {}) {
   if (result.exitCode !== 0) process.exit(result.exitCode ?? 1);
 }
 
+function questVariant() {
+  if (msaa4) return ["msaa4", "MSAA 4x"];
+  if (foveated) return ["foveated", "Foveated"];
+  if (direct) return ["direct", "Direct"];
+  if (multiview) return ["multiview", "Multiview"];
+  if (profile) return ["profile", "Profile"];
+  return ["tracking", "Tracking"];
+}
+
 function desktop(options) {
   run(["cargo", "run", ...cargo, "vk_bake", "--", bundle, ...options]);
   run(["cargo", "build", ...cargo, "vk_session"], {
@@ -59,18 +68,19 @@ if (android) {
   process.env.EXACT_VK_MULTIVIEW = multiview ? "1" : "0";
   process.env.EXACT_VK_DIRECT = direct ? "1" : "0";
   process.env.EXACT_VK_FOVEATED = foveated ? "1" : "0";
-  const id = foveated ? "dev.exact.vulkan.foveated" : direct ? "dev.exact.vulkan.direct" : multiview ? "dev.exact.vulkan.multiview" :
-    profile ? "dev.exact.vulkan.profile" : "dev.exact.vulkan.tracking";
+  process.env.EXACT_VK_MSAA4 = msaa4 ? "1" : "0";
+  const [variant, label] = questVariant();
+  const id = "dev.exact.vulkan." + variant;
   const launch = process.argv.includes("--run");
   await quest({
     id,
-    title: foveated ? "Exact Vulkan Foveated" : direct ? "Exact Vulkan Direct" : multiview ? "Exact Vulkan Multiview" : profile ? "Exact Vulkan Profile" : "Exact Vulkan Tracking",
+    title: "Exact Vulkan " + label,
     library: "vk_quest",
     examplePackage: "exact-game-quest-vulkan",
     vulkanManifest: bundle,
     run: launch,
   });
-  if (launch) await verifyTracking(id, profile, multiview, direct, foveated);
+  if (launch) await verifyTracking(id, { profile, multiview, direct, foveated, msaa4 });
 } else {
   desktop(views);
   if (mode === "--tracking") await stagePcVr(executable);
