@@ -15,6 +15,8 @@ pub use exact_game_host::MobileAudioController;
 pub use windows_audio::audio;
 
 #[cfg(any(windows, target_os = "android"))]
+mod capture;
+#[cfg(any(windows, target_os = "android"))]
 mod host;
 #[cfg(any(windows, target_os = "android"))]
 pub use host::*;

@@ -17,6 +17,23 @@ public final class QuestActivity extends Activity {
     private static final Object SESSION = new Object();
     private Thread renderer;
     private volatile boolean destroyed;
+    private int recordingFd = -1;
+
+    // Only run-as can arm a debug launch. An exported activity intent cannot.
+    private android.os.ParcelFileDescriptor recording() {
+        File dir = getNoBackupFilesDir();
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0
+                || !new File(dir, "record-next").delete()) return null;
+        try {
+            return android.os.ParcelFileDescriptor.open(new File(dir, "session.xrt"),
+                    android.os.ParcelFileDescriptor.MODE_CREATE |
+                    android.os.ParcelFileDescriptor.MODE_WRITE_ONLY |
+                    android.os.ParcelFileDescriptor.MODE_TRUNCATE);
+        } catch (IOException e) {
+            Log.w("exact-xr", "Cannot open session recording", e);
+            return null;
+        }
+    }
     private native void run(long display, long config, long context);
 
     @Override public void onCreate(Bundle state) {
@@ -91,7 +108,12 @@ public final class QuestActivity extends Activity {
                 new int[]{EGL_WIDTH,16,EGL_HEIGHT,16,EGL_NONE},0);
         require(eglMakeCurrent(display,surface,surface,context));
         try {
-            run(display.getNativeHandle(),config.getNativeHandle(),context.getNativeHandle());
+            try (android.os.ParcelFileDescriptor trace = recording()) {
+                recordingFd = trace == null ? -1 : trace.getFd();
+                run(display.getNativeHandle(),config.getNativeHandle(),context.getNativeHandle());
+            } catch (IOException e) {
+                Log.w("exact-xr", "Cannot close session recording", e);
+            }
         } finally {
             eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
             eglDestroySurface(display,surface);

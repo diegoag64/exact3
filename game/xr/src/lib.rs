@@ -6,6 +6,7 @@ use exact_game_core::{
     math::{self, Lerp, Quat, Vec2, Vec3},
     Data, Input, Sim, World,
 };
+pub mod trace;
 const TOPIC: &str = "exact.xr.sample";
 
 /// Which hand a controller is in.

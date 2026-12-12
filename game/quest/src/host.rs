@@ -23,6 +23,24 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub trait Game: Sized {
     fn new(gl: &glow::Context) -> Result<Self>;
     fn focused(&mut self, _active: bool) {}
+    /// Include initial state (seed or level) in this stable replay compatibility key.
+    fn replay_id(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+    /// Optional simulation progress marker checked after each replayed update.
+    fn replay_tick(&self) -> u64 {
+        0
+    }
+    /// Optional deterministic state witness, sampled only while recording and replaying.
+    fn replay_digest(&self) -> Option<u64> {
+        None
+    }
+    /// Enable game-specific reach and collision guides in the simulator.
+    fn simulator_guides(&mut self, _show: bool) {}
+    /// Allow pending presentation work to finish before a desktop snapshot.
+    fn settle_capture(&mut self, _gl: &glow::Context) -> Result<()> {
+        Ok(())
+    }
     /// Ask the host to end the session after presenting the current frame.
     fn should_exit(&self) -> bool {
         false
@@ -249,6 +267,7 @@ pub(crate) fn render<G: Game>(
     system: xr::SystemId,
     (session, mut waiter, mut stream): (xr::Session<Api>, xr::FrameWaiter, xr::FrameStream<Api>),
     touch_plus: Option<&'static str>,
+    recording: Option<std::fs::File>,
     mut stopped: impl FnMut() -> bool,
 ) -> Result<()> {
     let mut controls = controls::Controls::new(instance, &session, touch_plus)?;
@@ -356,6 +375,10 @@ pub(crate) fn render<G: Game>(
     let mut running = false;
     let mut frames = 0u64;
     let mut perf = FrameStats::new();
+    let mut epoch = 0;
+    let mut capture = recording
+        .map(|file| crate::capture::Capture::start(file, game.replay_id()))
+        .transpose()?;
     let mut exiting = false;
     let mut scene_only = false;
     let result = (|| -> Result<()> {
@@ -364,7 +387,11 @@ pub(crate) fn render<G: Game>(
                 match event {
                     xr::Event::SessionStateChanged(e) => {
                         perf.flush(std::time::Instant::now());
-                        perf.focused = e.state() == State::FOCUSED;
+                        let active = e.state() == State::FOCUSED;
+                        if perf.focused != active {
+                            epoch += 1;
+                        }
+                        perf.focused = active;
                         log(false, &format!("session {:?}", e.state()));
                         game.focused(perf.focused);
                         if e.state() == State::FOCUSED
@@ -465,6 +492,11 @@ pub(crate) fn render<G: Game>(
                 game.update(gl, time.as_nanos(), input, &mut |request| {
                     controls.vibrate(&session, request)
                 })?;
+                if let Some(writer) = &capture {
+                    if !writer.frame(&game, time.as_nanos(), input, perf.focused, epoch) {
+                        capture = None;
+                    }
+                }
                 let update = start.elapsed().as_micros() as u64;
                 let active = !std::mem::take(&mut scene_only)
                     && pages

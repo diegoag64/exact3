@@ -100,6 +100,19 @@ pub unsafe fn run<G: Game>(
         eglGetProcAddress(CString::new(s).unwrap().as_ptr())
     });
 
+    let field = api.GetFieldID.unwrap()(env, class, c"recordingFd".as_ptr(), c"I".as_ptr());
+    if field.is_null() {
+        return Err("missing session recorder field".into());
+    }
+    let fd = api.GetIntField.unwrap()(env, activity, field);
+    let recording = if fd >= 0 {
+        // SAFETY: the activity holds its ParcelFileDescriptor open across run.
+        Some(std::fs::File::from(
+            std::os::fd::BorrowedFd::borrow_raw(fd).try_clone_to_owned()?,
+        ))
+    } else {
+        None
+    };
     host::render::<G>(
         &gl,
         &instance,
@@ -108,6 +121,7 @@ pub unsafe fn run<G: Game>(
         extensions
             .meta_touch_controller_plus
             .then_some("/interaction_profiles/meta/touch_controller_plus"),
+        recording,
         || api.GetBooleanField.unwrap()(env, activity, stopped) != 0,
     )
 }

@@ -27,6 +27,77 @@ A game that doesn't register XR keeps its existing save schema.
    Check the tracking flags before using a pose. A recenter increments
    `recenters`.
 
+## Windows desktop simulator
+
+Run these from the engine root with a Windows OpenGL 4.3 driver. No OpenXR
+runtime, loader or headset is needed. The first command opens a window.
+Scripts and replay use a hidden WGL window.
+
+```powershell
+bun game/quest/pcvr.mjs --sim
+bun game/quest/pcvr.mjs --sim --script game/quest/examples/tracking.xr --record first.xrt --save first.png
+bun game/quest/pcvr.mjs --sim --replay first.xrt --save replay.png
+```
+
+![Tracking example, Windows simulator](examples/tracking.png)
+
+Route a game's `--sim` arguments to `pcvr::simulator::run::<YourGame>(&args)`
+as in [the example](examples/pcvr.rs). It calls Game::update with tracking
+samples and draws a single 1200 × 800 head view with scene panels. A script
+advances at 90 Hz and draws the final state. Use the stereo smoke test and a
+tracked run for binocular, compositor and physical comfort checks.
+
+| Controls | Action |
+| --- | --- |
+| 1 / 2 / 3 | Select head, left or right controller |
+| WASD, Q/E, Shift | Move, lower/raise, move precisely. Head translation carries both hands |
+| Right drag, Z/X | Turn and pitch, roll |
+| Left click, F/J, G/H | Selected trigger, left/right triggers, left/right grips |
+| Arrow keys, C/V, M, R | Left stick, selected face buttons, menu, recenter |
+| P, N, T | Freeze updates, advance 8.33 ms, quarter speed |
+| B, F5/F9, F12, Esc | Toggle game guides, remember/restore poses in memory, save simulator.png, exit |
+
+The title reports scene, selected pose, distance from head to hand, tick and
+frame interval. Scripts use one command per line, with # for comments.
+Positions are metres in tracking space. Start with [tracking.xr](examples/tracking.xr).
+
+| Command | Meaning |
+| --- | --- |
+| `head at X Y Z`, `left rotate YAW PITCH ROLL` | Set head or either hand position or rotation in degrees. Moving a hand resets aim to grip |
+| `right aim X Y Z` | Point at a position. A hand's aim stays independent of its grip |
+| `left grip on`, `right trigger off` | Hold or release grip, trigger, menu, primary or secondary. Use tracked for tracking loss |
+| `left stick X Y`, `recenter` | Stick axes in [-1,1] or increment the reference-space counter |
+| `focus off`, `guides on` | Simulate focus changes or toggle game-supplied guides |
+| `step N`, `expect LABEL` | Run N frames, assert Game::performance_scene |
+
+## Local input recording
+
+Motion data is private. Leave capture off until the player asks. Keep traces
+outside source control. No microphone, camera image or network service is
+involved. Recording adds CPU and disk work, so measure performance separately.
+
+- On Windows set `EXACT_XR_RECORD` to a new file for a live OpenXR launch.
+  Unset it afterward. The simulator accepts `--record NEW_FILE`.
+- On a debug Quest build run `adb shell run-as PACKAGE mkdir -p no_backup`,
+  then `adb shell run-as PACKAGE touch no_backup/record-next`. The next
+  cold launch consumes the marker and replaces `no_backup/session.xrt`.
+  Remove the marker before launch to cancel. Quit normally and copy with
+  `adb exec-out run-as PACKAGE cat no_backup/session.xrt` using binary-safe
+  output. Windows PowerShell text redirection can corrupt the file.
+- Use `--sim --replay FILE --until N --save frame.png` for a 1-based prefix.
+  Omit --until to check the entire stream. Replay starts from Game::new with
+  the recorded predicted times, focus transitions and complete XrInput samples.
+  It checks the scene, tick and optional state digest after each update.
+  Use the same initial save, seed and game configuration. Override replay_id
+  for compatibility, replay_tick for progress and replay_digest for deterministic
+  state. The format stores inputs, not arbitrary external state or rendered video.
+  Set EXACT_XR_BUILD when building the APK to include revision identity.
+
+A bounded writer stops at 108,000 frames or when it cannot keep up. A damaged
+tail fails validation. Replay a shorter complete prefix after an abrupt stop.
+The [Exact3 VR skill](skills/exact3-vr/SKILL.md) covers large feature slices,
+recording and local measurement. Install its directory in your agent's skills folder.
+
 ## Windows PC VR
 
 Use x64 Windows, an OpenGL 4.3 or newer graphics driver, Rust with the
@@ -256,9 +327,9 @@ Run a Bun script from the game's Cargo workspace with a checked-in
 ```js
 import { quest } from "../exact3/game/quest/build.mjs";
 await quest({
-  id: "dev.example.kitchen",
-  title: "Kitchen",
-  library: "kitchen",
+  id: "dev.example.room",
+  title: "Room",
+  library: "room",
   run: process.argv.includes("--run"),
 });
 ```

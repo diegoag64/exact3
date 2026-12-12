@@ -1,0 +1,8 @@
+# Look down at both controllers. A trigger press turns the right block gold.
+head rotate 0 -18 0
+left at -0.23 1.30 -0.43
+right at 0.23 1.30 -0.43
+step 2
+right trigger on
+step 2
+expect app

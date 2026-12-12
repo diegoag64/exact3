@@ -73,12 +73,12 @@ if (import.meta.main) {
   );
   if (build.exitCode !== 0) process.exit(build.exitCode ?? 1);
   const executable = join(target, "debug", "examples", "pcvr.exe");
-  await stagePcVr(executable);
+  if (process.argv[2] !== "--sim") await stagePcVr(executable);
   console.log(executable);
   const args = process.argv.slice(2);
   if (args.length) {
-    if (args.length !== 1 || !["--run", "--probe"].includes(args[0]))
-      throw Error("Expected --run or --probe");
+    if (args[0] !== "--sim" && (args.length !== 1 || !["--run", "--probe"].includes(args[0])))
+      throw Error("Expected --sim, --run or --probe");
     const child = Bun.spawn([executable, ...args], {
       stdout: "inherit",
       stderr: "inherit",

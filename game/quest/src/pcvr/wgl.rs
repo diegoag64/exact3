@@ -1,4 +1,4 @@
-//! The window owns a device context only. OpenXR presents the swapchain images.
+//! A private WGL context. Only the desktop simulator shows its window.
 use crate::{
     glow::{self, HasContext},
     xr, Result,
@@ -19,7 +19,7 @@ use windows_sys::Win32::{
 };
 
 pub(super) struct Context {
-    window: HWND,
+    pub(super) window: HWND,
     dc: HDC,
     rc: HGLRC,
 }
@@ -63,7 +63,10 @@ pub(crate) fn address(name: &str) -> *const c_void {
 
 impl Context {
     pub(super) fn open(version: xr::Version) -> Result<(Self, glow::Context)> {
-        // SAFETY: the calling thread owns the hidden window and both GL contexts.
+        Self::create(version, false)
+    }
+    pub(super) fn create(version: xr::Version, visible: bool) -> Result<(Self, glow::Context)> {
+        // SAFETY: the calling thread owns the window and both GL contexts.
         // The temporary context is current only while loading the WGL extension.
         unsafe {
             if !wglGetCurrentContext().is_null() {
@@ -74,11 +77,15 @@ impl Context {
                     0,
                     w!("STATIC"),
                     w!("Exact OpenXR"),
-                    WS_POPUP,
-                    0,
-                    0,
-                    16,
-                    16,
+                    if visible {
+                        WS_OVERLAPPEDWINDOW
+                    } else {
+                        WS_POPUP
+                    },
+                    CW_USEDEFAULT,
+                    CW_USEDEFAULT,
+                    if visible { 1216 } else { 16 },
+                    if visible { 840 } else { 16 },
                     null_mut(),
                     null_mut(),
                     GetModuleHandleW(null()),
@@ -154,6 +161,13 @@ impl Context {
         }
     }
 
+    pub(super) fn present(&self) -> Result<()> {
+        // SAFETY: the window DC stays current throughout this frame.
+        if unsafe { SwapBuffers(self.dc) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
     pub(super) fn binding(&self) -> xr::opengl::SessionCreateInfo {
         xr::opengl::SessionCreateInfo::Windows {
             h_dc: self.dc as isize,

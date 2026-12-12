@@ -1,4 +1,5 @@
 //! Windows PC VR through the active OpenXR runtime and a private WGL context.
+pub mod simulator;
 pub(crate) mod wgl;
 use crate::{host, xr, Game, Result};
 use std::path::PathBuf;
@@ -100,7 +101,12 @@ pub fn run<G: Game>() -> Result<()> {
     // SAFETY: this context remains current through the final swapchain release.
     // render consumes and drops the session before the WGL context is destroyed.
     let session = unsafe { instance.create_session::<xr::OpenGL>(system, &context.binding()) }?;
-    host::render::<G>(&gl, &instance, system, session, plus, || context.closed())
+    let recording = std::env::var_os("EXACT_XR_RECORD")
+        .map(std::fs::File::create_new)
+        .transpose()?;
+    host::render::<G>(&gl, &instance, system, session, plus, recording, || {
+        context.closed()
+    })
 }
 
 #[cfg(test)]

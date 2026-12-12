@@ -5,6 +5,11 @@ fn main() {
 }
 #[cfg(windows)]
 fn main() -> exact_game_quest::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--sim") {
+        return exact_game_quest::pcvr::simulator::run::<demo::Room>(
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        );
+    }
     if std::env::args().any(|s| s == "--probe") {
         return exact_game_quest::pcvr::probe();
     }
