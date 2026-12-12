@@ -55,7 +55,7 @@ fn record_html(app: &Path, file: &str, name: &str, development: bool) {
 
 fn constant(value: &str) -> String {
     format!(
-        "component Shadow\n  view\n    button box-shadow=\"{value}\" testId=\"shadow\"\n      text \"Shadow\"\n"
+        "component Shadow:\n  view:\n    button box-shadow=\"{value}\" testId=\"shadow\":\n      text \"Shadow\"\n"
     )
 }
 const DEAD_SHADOW: &str = r#"component Shadow
@@ -379,12 +379,24 @@ fn shadow_runner_values() {
 }
 
 #[test]
-fn shadow_inset_is_refused_by_name() {
-    refused_shadow("inset 0px 2px 4px #555555", "inset");
-}
-#[test]
-fn shadow_lists_are_refused_by_name() {
-    refused_shadow("0px 2px #555555, 1px 2px #aaaaaa", "more than one shadow");
+fn shadow_layers_keep_order_alpha_and_inset() {
+    for (value, css) in [
+        (
+            "0 0 0 1px #fff, 0 4px 18px #0008",
+            "0px 0px 0px 1px #ffffffff, 0px 4px 18px 0px #00000088",
+        ),
+        ("inset 0 0 0 1px #fff", "inset 0px 0px 0px 1px #ffffffff"),
+    ] {
+        for development in [false, true] {
+            let (dir, result) = publish("layers", &constant(value), development);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let html = fs::read_to_string(dir.path().join("site/index.html")).unwrap();
+            assert!(html.contains(&format!("box-shadow:{css};")), "{html}");
+            if !development {
+                assert!(!html.contains("<script"));
+            }
+        }
+    }
 }
 #[test]
 fn shadow_non_numeric_lengths_are_refused() {
@@ -422,21 +434,6 @@ fn shadow_non_numeric_lengths_are_refused() {
     }
 }
 
-fn refused_shadow(value: &str, reason: &str) {
-    for development in [false, true] {
-        let (temp, result) = publish("refused", &constant(value), development);
-        assert_ne!(result.exit_code, 0);
-        assert!(
-            !temp.path().join("site").exists(),
-            "refusal publishes nothing"
-        );
-        assert!(
-            format!("{:?}", result.findings).contains(reason),
-            "{:?}",
-            result.findings
-        );
-    }
-}
 #[test]
 fn shadow_does_not_admit_other_paint_shapes() {
     for (attribute, value, row) in [
