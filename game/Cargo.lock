@@ -1440,6 +1440,7 @@ dependencies = [
  "exact-gpu-device",
  "exact-gpu-manifest",
  "exact-gpu-vulkan",
+ "jni-sys 0.3.1",
  "openxr",
  "png",
 ]

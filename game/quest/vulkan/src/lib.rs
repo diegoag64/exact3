@@ -13,7 +13,14 @@ use openxr as xr;
 #[path = "../../src/controls.rs"]
 mod controls;
 
-fn log(error: bool, message: &str) {
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+pub mod android;
+#[cfg(target_os = "android")]
+pub use android::log;
+
+#[cfg(not(target_os = "android"))]
+pub fn log(error: bool, message: &str) {
     let level = if error { "error" } else { "info" };
     eprintln!("[exact-xr] {level} {message}");
 }
@@ -124,6 +131,8 @@ pub struct Headset {
     waiter: xr::FrameWaiter,
     stream: xr::FrameStream<xr::Vulkan>,
     device: VulkanDevice,
+    #[cfg(target_os = "android")]
+    activity: Option<android::Activity>,
 }
 
 impl Headset {
@@ -165,6 +174,8 @@ impl Headset {
             waiter,
             stream,
             device,
+            #[cfg(target_os = "android")]
+            activity: None,
         })
     }
 

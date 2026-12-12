@@ -202,6 +202,8 @@ impl Active {
             waiter,
             stream,
             device,
+            #[cfg(target_os = "android")]
+            activity,
             ..
         } = &mut self.host;
         let instance = session.instance();
@@ -255,6 +257,16 @@ impl Active {
                     }
                     _ => {}
                 }
+            }
+            // A destroyed Activity can no longer supply renderable views.
+            // Observe it here even before READY or during a system menu.
+            #[cfg(target_os = "android")]
+            if !exiting && activity.as_ref().is_some_and(|a| a.stopped()) {
+                if !running {
+                    return Ok(());
+                }
+                session.request_exit()?;
+                exiting = true;
             }
             if !running {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -313,6 +325,9 @@ impl Active {
                         .space(&self.space)
                         .views(&projection);
                     stream.end(time, OPAQUE, &[&layer])?;
+                    if serial == 2 {
+                        super::log(false, "Vulkan stereo projection submitted");
+                    }
                 } else {
                     stream.end(time, OPAQUE, &[])?;
                 }
