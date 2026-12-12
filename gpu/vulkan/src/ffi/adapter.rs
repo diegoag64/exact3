@@ -18,6 +18,7 @@ pub(super) struct Adapter {
     pub properties: vk::PhysicalDeviceProperties,
     pub driver_id: Option<vk::DriverId>,
     pub profile: Profile,
+    pub view_mask: u32,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
     pub driver: vk::PhysicalDeviceDriverProperties<'static>,
@@ -50,7 +51,7 @@ impl Adapter {
         choose(candidates.collect())
     }
 
-    fn probe<M: crate::Mode>(
+    pub(super) fn probe<M: crate::Mode>(
         instance: &Instance,
         physical: vk::PhysicalDevice,
         timeline: bool,
@@ -191,6 +192,7 @@ impl Adapter {
             }
             Ok(Self {
                 physical,
+                view_mask: 0,
                 family,
                 properties,
                 driver_id: (about.driver_id.as_raw() != 0).then_some(about.driver_id),
@@ -210,10 +212,32 @@ impl Adapter {
         }
     }
 
+    pub(super) fn enable_stereo(&mut self, instance: &Instance) -> std::result::Result<(), String> {
+        let mut mv = vk::PhysicalDeviceMultiviewFeatures::default();
+        let mut limits = vk::PhysicalDeviceMultiviewProperties::default();
+        // SAFETY: The selected Vulkan 1.1 adapter belongs to this live instance.
+        unsafe {
+            instance.raw.get_physical_device_features2(
+                self.physical,
+                &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut mv),
+            );
+            instance.raw.get_physical_device_properties2(
+                self.physical,
+                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut limits),
+            );
+        }
+        if mv.multiview == vk::FALSE || limits.max_multiview_view_count < 2 {
+            return Err("Vulkan stereo requires two multiview views".into());
+        }
+        self.view_mask = 0b11;
+        Ok(())
+    }
+
     pub fn create<M: crate::Mode>(
         &self,
         instance: &Instance,
         requested: Capabilities,
+        provider: Option<&dyn VulkanProvider>,
     ) -> std::result::Result<(ash::Device, vk::Queue), String> {
         let p = self.profile;
         debug_assert!(p.grant(requested).is_ok(), "granted before ranking");
@@ -301,6 +325,10 @@ impl Adapter {
                 p.maintenance5,
             )
         });
+        let mut multiview = vk::PhysicalDeviceMultiviewFeatures::default().multiview(true);
+        if self.view_mask != 0 {
+            info = info.push_next(&mut multiview);
+        }
         if self.present_fences {
             info = info.push_next(&mut maintenance1);
         }
@@ -327,10 +355,18 @@ impl Adapter {
         }
         // SAFETY: All requested features, extensions and the queue were reported by this adapter.
         let made = unsafe {
-            let raw = instance
-                .raw
-                .create_device(self.physical, &info, None)
-                .map_err(|e| format!("create Vulkan device: {e:?}"))?;
+            let raw = if let Some(provider) = provider {
+                let handle = provider.create_device(&instance._entry, self.physical, &info)?;
+                if handle == vk::Device::null() {
+                    return Err("runtime returned a null Vulkan device".into());
+                }
+                ash::Device::load(instance.raw.fp_v1_0(), handle)
+            } else {
+                instance
+                    .raw
+                    .create_device(self.physical, &info, None)
+                    .map_err(|e| format!("create Vulkan device: {e:?}"))?
+            };
             let queue = raw.get_device_queue(self.family, 0);
             (raw, queue)
         };

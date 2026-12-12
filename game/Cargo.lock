@@ -1429,6 +1429,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-quest-vulkan"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "exact-game-core",
+ "exact-game-render-core",
+ "exact-game-xr",
+ "exact-gpu-bake",
+ "exact-gpu-device",
+ "exact-gpu-manifest",
+ "exact-gpu-vulkan",
+ "jni-sys 0.3.1",
+ "openxr",
+ "png",
+]
+
+[[package]]
 name = "exact-game-render-core"
 version = "0.1.0"
 dependencies = [
