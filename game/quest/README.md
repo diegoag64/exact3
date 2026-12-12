@@ -170,11 +170,32 @@ If that fails it tries multiview at recommended dimensions, then separate
 eye passes. OpenXR still receives a single-sample image for each eye.
 
 Where supported, the session requests sustained high CPU performance and
-72 Hz. Check `adb logcat -s exact-xr VrApi` for the selected target and
+72 Hz by default. Override `Game::quest_refresh_hz` to request 90 Hz. Each
+session checks the available rates, tries the preferred mode, then tries
+72 Hz before leaving the runtime in control. The request is asynchronous.
+Look for a refresh change event and the denominator of VrApi FPS to
+verify the mode. Check `adb logcat -s exact-xr VrApi` for the selected target and
 submission rate. Every two seconds the host reports mean, p95 and maximum
 wall times in microseconds for frame pacing, game update, eye acquisition,
 encoding (including page preparation), and total time through submission
 excluding the frame wait. Use the compositor counters to check stale frames.
+
+### On-device performance capture
+
+Pass `performanceLog: true` to the development APK builder to keep a local
+performance history. The Android activity starts a separate logcat reader
+filtered to this PID and the exact-xr and VrApi tags. It needs no additional
+permissions. Files live in the package's private no-backup directory.
+List them with `adb shell run-as PACKAGE ls no_backup/performance`.
+There are up to eight launches and two 2 MiB segments per launch. The
+older segment ends in `.1`. Logcat buffers its writes, so the latest few
+seconds may still be in the live log when a process is stopped.
+
+Use `Game::performance_scene` to tag windows with a short stable label.
+Keep personal data out of labels and diagnostic messages. Scene, focus
+and rate changes end a timing window. The reported CPU over-budget count
+uses host time from update through submission, excluding the frame wait.
+Use VrApi to measure actual compositor staleness and tears.
 
 ### Page panels
 

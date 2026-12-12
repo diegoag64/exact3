@@ -112,7 +112,7 @@ pub unsafe fn run<G: Game>(
     )
 }
 
-pub(crate) fn configure(session: &xr::Session<xr::OpenGlEs>) {
+pub(crate) fn configure(session: &xr::Session<xr::OpenGlEs>, preferred: u32) {
     let exts = session.instance().exts();
     if let Some(perf) = &exts.ext_performance_settings {
         // SAFETY: the extension is enabled on this running session's instance.
@@ -125,19 +125,28 @@ pub(crate) fn configure(session: &xr::Session<xr::OpenGlEs>) {
         };
         log(false, &format!("CPU sustained high {result:?}"));
     }
-    if exts.fb_display_refresh_rate.is_some()
-        && session
-            .enumerate_display_refresh_rates()
-            .is_ok_and(|rates| rates.contains(&72.))
-    {
-        log(
-            false,
-            &format!(
-                "request 72 Hz {:?}",
-                session.request_display_refresh_rate(72.)
-            ),
-        );
+    if exts.fb_display_refresh_rate.is_some() {
+        match session.enumerate_display_refresh_rates() {
+            Ok(rates) => {
+                log(false, &format!("refresh options {rates:?} Hz"));
+                for hz in [Some(preferred), (preferred != 72).then_some(72)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(&rate) = rates.iter().find(|&&rate| (rate - hz as f32).abs() < 0.1)
+                    {
+                        let result = session.request_display_refresh_rate(rate);
+                        log(false, &format!("request {rate} Hz {result:?}"));
+                        if result.is_ok() {
+                            return;
+                        }
+                    }
+                }
+            }
+            Err(e) => log(true, &format!("cannot enumerate refresh rates: {e}")),
+        }
     }
+    log(false, "using runtime refresh rate");
 }
 
 pub(crate) fn foveated(

@@ -11,7 +11,7 @@ import { join, resolve, dirname } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 
-export async function quest({ id, title, library, run = false }) {
+export async function quest({ id, title, library, performanceLog = false, run = false }) {
   if (!/^[a-z][a-z0-9_.]+$/i.test(id) || !/^[a-z0-9_]+$/.test(library))
     throw Error("Invalid Android package or library");
   const win = process.platform === "win32";
@@ -112,6 +112,7 @@ export async function quest({ id, title, library, run = false }) {
     join(out, "AndroidManifest.xml"),
     readFileSync(join(import.meta.dir, "AndroidManifest.xml"), "utf8")
       .replace("GAME_ID", id)
+      .replace("PERFORMANCE_LOG", performanceLog ? "true" : "false")
       .replace(
         "GAME_TITLE",
         title

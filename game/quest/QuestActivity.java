@@ -2,6 +2,11 @@ package dev.exact.quest;
 
 import android.app.Activity;
 import android.opengl.*;
+import android.content.pm.PackageManager;
+import android.util.Log;
+import java.io.File;
+import java.io.IOException;
+import java.util.Arrays;
 import android.os.Bundle;
 import android.view.WindowManager;
 import static android.opengl.EGL14.*;
@@ -19,7 +24,13 @@ public final class QuestActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         renderer = new Thread(() -> {
             synchronized (SESSION) {
-                if (!destroyed) render();
+                if (destroyed) return;
+                Process metrics = startMetrics();
+                try {
+                    render();
+                } finally {
+                    if (metrics != null) metrics.destroy();
+                }
             }
         }, "Exact OpenXR");
         renderer.start();
@@ -33,6 +44,36 @@ public final class QuestActivity extends Activity {
             Thread.currentThread().interrupt();
         }
         super.onDestroy();
+    }
+
+    // A development build can keep its own OpenXR and VrApi records even
+    // when no USB host is connected. No storage or READ_LOGS permission.
+    private Process startMetrics() {
+        try {
+            Bundle meta = getPackageManager().getApplicationInfo(
+                    getPackageName(), PackageManager.GET_META_DATA).metaData;
+            if (meta == null || !meta.getBoolean("dev.exact.quest.performanceLog")) return null;
+            File dir = new File(getNoBackupFilesDir(), "performance");
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no log directory");
+            File[] prior = dir.listFiles(f -> f.getName().matches("xr-[0-9]+-[0-9]+[.]log"));
+            if (prior != null) {
+                Arrays.sort(prior);
+                for (int i = 0; i < prior.length - 7; i++) {
+                    new File(prior[i].getPath() + ".1").delete();
+                    prior[i].delete();
+                }
+            }
+            int pid = android.os.Process.myPid();
+            File out = new File(dir, "xr-" + System.currentTimeMillis() + "-" + pid + ".log");
+            Process process = new ProcessBuilder("/system/bin/logcat", "-b", "main",
+                    "--pid=" + pid, "-T", "1", "-v", "epoch", "-f", out.getPath(),
+                    "-r", "2048", "-n", "1", "-s", "exact-xr:I", "VrApi:I").start();
+            Log.i("exact-xr", "performance log " + out.getName());
+            return process;
+        } catch (IOException | PackageManager.NameNotFoundException | SecurityException e) {
+            Log.w("exact-xr", "Performance capture unavailable", e);
+            return null;
+        }
     }
 
     private void render() {

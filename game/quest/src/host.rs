@@ -46,6 +46,14 @@ pub trait Game: Sized {
     fn pc_eye_scale(&self) -> f32 {
         1.0
     }
+    /// Preferred Quest refresh rate. If unavailable, try 72 Hz.
+    fn quest_refresh_hz(&self) -> u32 {
+        72
+    }
+    /// Stable label for distinguishing menus, gameplay and pauses in frame logs.
+    fn performance_scene(&self) -> &'static str {
+        "app"
+    }
     /// Preferred tile-local sample count on Quest.
     fn samples(&self) -> i32 {
         2
@@ -334,8 +342,7 @@ pub(crate) fn render<G: Game>(
     let mut buffer = xr::EventDataBuffer::new();
     let mut running = false;
     let mut frames = 0u64;
-    let mut window = std::time::Instant::now();
-    let mut stats = Vec::<[u64; 5]>::with_capacity(300);
+    let mut perf = FrameStats::new();
     let mut exiting = false;
     let mut scene_only = false;
     let result = (|| -> Result<()> {
@@ -343,13 +350,26 @@ pub(crate) fn render<G: Game>(
             while let Some(event) = instance.poll_event(&mut buffer)? {
                 match event {
                     xr::Event::SessionStateChanged(e) => {
+                        perf.flush(std::time::Instant::now());
+                        perf.focused = e.state() == State::FOCUSED;
                         log(false, &format!("session {:?}", e.state()));
-                        game.focused(e.state() == State::FOCUSED);
+                        game.focused(perf.focused);
+                        if e.state() == State::FOCUSED
+                            && instance.exts().fb_display_refresh_rate.is_some()
+                        {
+                            log(
+                                false,
+                                &format!(
+                                    "focused refresh {:?} Hz",
+                                    session.get_display_refresh_rate()
+                                ),
+                            );
+                        }
                         match e.state() {
                             State::READY => {
                                 session.begin(stereo)?;
                                 #[cfg(target_os = "android")]
-                                crate::android::configure(&session);
+                                crate::android::configure(&session, game.quest_refresh_hz());
                                 #[cfg(windows)]
                                 if instance.exts().fb_display_refresh_rate.is_some()
                                     && session
@@ -365,8 +385,6 @@ pub(crate) fn render<G: Game>(
                                     );
                                 }
                                 running = true;
-                                window = std::time::Instant::now();
-                                stats.clear();
                             }
                             State::STOPPING => {
                                 session.end()?;
@@ -378,6 +396,17 @@ pub(crate) fn render<G: Game>(
                             State::EXITING | State::LOSS_PENDING => break 'session,
                             _ => {}
                         }
+                    }
+                    xr::Event::DisplayRefreshRateChangedFB(e) => {
+                        perf.flush(std::time::Instant::now());
+                        log(
+                            false,
+                            &format!(
+                                "refresh changed {:.2} -> {:.2} Hz",
+                                e.from_display_refresh_rate(),
+                                e.to_display_refresh_rate()
+                            ),
+                        );
                     }
                     xr::Event::InstanceLossPending(_) => break 'session,
                     xr::Event::ReferenceSpaceChangePending(e)
@@ -522,38 +551,23 @@ pub(crate) fn render<G: Game>(
             if active {
                 pages.accepted();
             }
-            stats.push([
+            let scene = game.performance_scene();
+            if scene != perf.scene {
+                perf.flush(wait_start);
+                log(false, &format!("scene {scene}"));
+                perf.scene = scene;
+            }
+            perf.quads = quad_count;
+            perf.period = frame.predicted_display_period.as_nanos().max(1) as u64;
+            perf.samples.push([
                 wait_frame,
                 update,
                 wait_image,
                 encode,
                 start.elapsed().as_micros() as u64,
             ]);
-            let elapsed = window.elapsed().as_secs_f32();
-            if elapsed >= 2. {
-                use std::fmt::Write;
-                let count = stats.len();
-                let mut line = format!(
-                    "submitted {:.1} fps, {} quads, us mean/p95/max",
-                    count as f32 / elapsed,
-                    quad_count
-                );
-                for (i, name) in ["wait_frame", "update", "wait_eye", "encode", "submit"]
-                    .iter()
-                    .enumerate()
-                {
-                    stats.sort_unstable_by_key(|s| s[i]);
-                    let mean = stats.iter().map(|s| s[i]).sum::<u64>() / count as u64;
-                    let _ = write!(
-                        line,
-                        " {name} {mean}/{}/{}",
-                        stats[(count * 95 - 1) / 100][i],
-                        stats[count - 1][i]
-                    );
-                }
-                log(false, &line);
-                stats.clear();
-                window = std::time::Instant::now();
+            if perf.start.elapsed().as_secs_f32() >= 2. {
+                perf.flush(std::time::Instant::now());
             }
             frames += 1;
             if frames == 1 || frames.is_multiple_of(720) {
@@ -568,6 +582,67 @@ pub(crate) fn render<G: Game>(
         }
         Ok(())
     })();
+    perf.flush(std::time::Instant::now());
     game.focused(false);
     result
+}
+
+// Include partial windows so level switches and focus loss do not hide hitches.
+struct FrameStats {
+    start: std::time::Instant,
+    samples: Vec<[u64; 5]>,
+    scene: &'static str,
+    quads: usize,
+    period: u64,
+    focused: bool,
+}
+impl FrameStats {
+    fn new() -> Self {
+        Self {
+            start: std::time::Instant::now(),
+            samples: Vec::with_capacity(300),
+            scene: "",
+            quads: 0,
+            period: 0,
+            focused: false,
+        }
+    }
+    fn flush(&mut self, end: std::time::Instant) {
+        let elapsed = end.duration_since(self.start).as_secs_f32();
+        self.start = end;
+        let stats = &mut self.samples;
+        if stats.is_empty() {
+            return;
+        }
+        let (scene, quad_count, period, focused) =
+            (self.scene, self.quads, self.period, self.focused);
+        use std::fmt::Write;
+        let count = stats.len();
+        let mut line = format!(
+            "submitted {:.1} fps, {} quads, us mean/p95/max",
+            count as f32 / elapsed,
+            quad_count
+        );
+        for (i, name) in ["wait_frame", "update", "wait_eye", "encode", "submit"]
+            .iter()
+            .enumerate()
+        {
+            stats.sort_unstable_by_key(|s| s[i]);
+            let mean = stats.iter().map(|s| s[i]).sum::<u64>() / count as u64;
+            let _ = write!(
+                line,
+                " {name} {mean}/{}/{}",
+                stats[(count * 95 - 1) / 100][i],
+                stats[count - 1][i]
+            );
+        }
+
+        let over = stats.iter().filter(|s| s[4] * 1000 > period).count();
+        let _ = write!(
+            line,
+            " scene={scene} frames={count} period_ns={period} cpu_over={over} focused={focused}"
+        );
+        log(false, &line);
+        stats.clear();
+    }
 }
