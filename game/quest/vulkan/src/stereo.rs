@@ -1,8 +1,17 @@
 //! Primary stereo projection from independent eyes or a shared array swapchain.
 use super::{controls, vk, xr, Headset, StereoMode, VulkanDevice};
+use super::{layers::Pool, Layers};
 use ash::vk::Handle;
 use exact_game_xr::XrInput;
 use exact_gpu_device::{Device, Format, Frame, Reply, Size, SubmissionId};
+
+#[allow(unsafe_code)]
+pub(super) mod foveation;
+
+struct Image {
+    color: vk::Image,
+    density: Option<(vk::Image, Size)>,
+}
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const STEREO: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
@@ -16,7 +25,7 @@ pub struct StereoFrame {
     pub period: xr::Duration,
     /// Last runtime report, independent of the requested rate and app cadence.
     pub display_hz: Option<f32>,
-    /// Poses share the views' LOCAL space and predicted time. Unfocused
+    /// Poses share the views' reference space and predicted time. Unfocused
     /// sessions report no active hands, even during a short tracking hold.
     pub input: XrInput,
     pub focused: bool,
@@ -45,7 +54,7 @@ struct Eye {
     direct: bool,
     layers: u32,
     chain: xr::Swapchain<xr::Vulkan>,
-    images: Vec<vk::Image>,
+    images: Vec<Image>,
     size: Size,
     format: vk::Format,
 }
@@ -80,6 +89,21 @@ impl Eye {
         } else {
             1
         };
+        if host.foveated {
+            if !direct || layers != 2 {
+                return Err("fixed foveation requires direct multiview rendering".into());
+            }
+            let size = Size { width, height };
+            let (chain, images) = foveation::create(&host.session, format, size)?;
+            return Ok(Self {
+                direct,
+                layers,
+                chain,
+                images,
+                size,
+                format,
+            });
+        }
         let chain = host.session.create_swapchain(&xr::SwapchainCreateInfo {
             create_flags: xr::SwapchainCreateFlags::EMPTY,
             usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT,
@@ -94,7 +118,10 @@ impl Eye {
         let images = chain
             .enumerate_images()?
             .into_iter()
-            .map(vk::Image::from_raw)
+            .map(|raw| Image {
+                color: vk::Image::from_raw(raw),
+                density: None,
+            })
             .collect();
         Ok(Self {
             direct,
@@ -113,6 +140,7 @@ impl Eye {
         id: SubmissionId,
         frame: &Frame,
         timing: Option<u32>,
+        crops: &[exact_gpu_vulkan::ImageCrop],
     ) -> Result<()> {
         let index = self.chain.acquire_image()? as usize;
         self.chain.wait_image(xr::Duration::INFINITE)?;
@@ -120,11 +148,31 @@ impl Eye {
             .images
             .get(index)
             .ok_or_else(|| "invalid OpenXR image index".to_string())
-            .and_then(|&image| {
+            .and_then(|target| {
+                let image = target.color;
                 // SAFETY: The runtime has handed this exact image to our queue.
                 // Its chain stays live through the final GPU drain. Release
                 // synchronizes subsequent runtime use on that same queue.
                 unsafe {
+                    if !crops.is_empty() {
+                        return device.submit_direct_with_crops(
+                            id,
+                            frame,
+                            (image, self.format, self.size, self.layers),
+                            target.density,
+                            crops,
+                        );
+                    }
+                    if let Some(map) = target.density {
+                        return device.submit_with_density(
+                            id,
+                            frame,
+                            image,
+                            self.format,
+                            self.size,
+                            map,
+                        );
+                    }
                     if self.direct {
                         return device.submit_direct(
                             id,
@@ -174,6 +222,7 @@ impl Eye {
 }
 
 struct Active {
+    pool: Pool,
     eyes: Vec<Eye>,
     space: xr::Space,
     host: Headset,
@@ -201,7 +250,7 @@ impl Drop for Guard {
 
 impl Headset {
     /// Own the render loop until the runtime exits or the callback returns
-    /// None. Called once per renderable stereo pair in LOCAL space. Each
+    /// None. Called once per renderable stereo pair in the session reference space. Each
     /// returned frame must present exactly one SharedTexture.
     pub fn run_stereo(
         self,
@@ -219,26 +268,63 @@ impl Headset {
         self,
         mut render: impl FnMut(StereoFrame) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
-        self.start(false, |pair, _| render(pair))
+        self.start(false, false, |pair, _, _, _| render(pair))
     }
 
     /// Draw into the acquired swapchain image. Use the supplied color format
     /// for both the pipeline and a fresh, attachment-only texture declaration.
-    /// Return one clearing, storing color pass without a Present command.
+    /// Clear one color pass. Store directly, or resolve a multisample
+    /// color source into that view and discard the source. Omit Present.
     pub fn run_direct(
         self,
         render: impl FnMut(StereoFrame, Format) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
+        let mut render = render;
+        self.run_direct_with_haptics(|pair, format, _| render(pair, format))
+    }
+
+    /// The pulse callback accepts the same controller requests as the GL host.
+    /// It is valid for this frame and ignores requests while out of focus.
+    pub fn run_direct_with_haptics(
+        self,
+        render: impl FnMut(StereoFrame, Format, &mut dyn FnMut(&str)) -> Result<Option<StereoDraw>>,
+    ) -> Result<()> {
         if self.presentation_pass.is_some() {
             return Err("direct rendering has no presentation draw to time".into());
         }
-        self.start(true, render)
+        let mut render = render;
+        self.start(true, false, |pair, format, vibrate, _| {
+            render(pair, format, vibrate)
+        })
+    }
+
+    /// Direct multiview with optional mono quads. The compositor receives
+    /// underlays, the premultiplied projection, then overlays in input order.
+    pub fn run_direct_with_layers(
+        self,
+        render: impl FnMut(
+            StereoFrame,
+            Format,
+            &mut dyn FnMut(&str),
+            &mut Layers<'_>,
+        ) -> Result<Option<StereoDraw>>,
+    ) -> Result<()> {
+        if self.mode != StereoMode::Multiview || self.presentation_pass.is_some() {
+            return Err("layers require direct multiview".into());
+        }
+        self.start(true, true, render)
     }
 
     fn start(
         self,
         direct: bool,
-        mut render: impl FnMut(StereoFrame, Format) -> Result<Option<StereoDraw>>,
+        layers: bool,
+        mut render: impl FnMut(
+            StereoFrame,
+            Format,
+            &mut dyn FnMut(&str),
+            &mut Layers<'_>,
+        ) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
         let instance = self.session.instance();
         if !instance
@@ -251,7 +337,18 @@ impl Headset {
         let [left, right] = config.as_slice() else {
             return Err("expected two OpenXR views".into());
         };
-        let format = color(&self.formats()?)?;
+        let formats = self.formats()?;
+        let format = color(&formats)?;
+        let pool = if layers && formats.contains(&vk::Format::R8G8B8A8_SRGB) {
+            Pool::new(
+                instance
+                    .system_properties(self.system)?
+                    .graphics_properties
+                    .max_layer_count,
+            )
+        } else {
+            Pool::default()
+        };
         let color_format = scene_format(format)?;
         let mut eyes = vec![Eye::new(&self, left, format, direct)?];
         if self.mode == StereoMode::TwoPass {
@@ -261,10 +358,20 @@ impl Headset {
         {
             return Err("multiview requires equal recommended eye sizes".into());
         }
-        let space = self
-            .session
-            .create_reference_space(xr::ReferenceSpaceType::LOCAL, xr::Posef::IDENTITY)?;
+        let (reference, space) = if self.floor {
+            controls::floor_space(&self.session)?
+        } else {
+            let local = xr::ReferenceSpaceType::LOCAL;
+            (
+                local,
+                self.session
+                    .create_reference_space(local, xr::Posef::IDENTITY)?,
+            )
+        };
+        super::log(false, &format!("reference {reference:?}"));
+        let foveated = self.foveated;
         let mut guard = Guard(Some(Active {
+            pool,
             eyes,
             space,
             host: self,
@@ -273,8 +380,13 @@ impl Headset {
             .0
             .as_mut()
             .unwrap()
-            .run(&mut |pair| render(pair, color_format));
+            .run(reference, &mut |pair, vibrate, layers| {
+                render(pair, color_format, vibrate, layers)
+            });
         guard.finish()?;
+        if foveated && result.is_ok() {
+            super::log(false, "Vulkan fixed foveation medium complete");
+        }
         result
     }
 }
@@ -305,7 +417,12 @@ fn visible_input(mut input: XrInput, focused: bool) -> XrInput {
 impl Active {
     fn run(
         &mut self,
-        render: &mut impl FnMut(StereoFrame) -> Result<Option<StereoDraw>>,
+        reference: xr::ReferenceSpaceType,
+        render: &mut impl FnMut(
+            StereoFrame,
+            &mut dyn FnMut(&str),
+            &mut Layers<'_>,
+        ) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
         let mode = self.host.mode;
         let locations = mode.locations();
@@ -326,7 +443,7 @@ impl Active {
             .meta_touch_controller_plus
             .as_ref()
             .map(|_| "/interaction_profiles/meta/touch_controller_plus");
-        let (mut actions, _haptic) = controls::Controls::new(instance, session, plus)?;
+        let (mut actions, haptic) = controls::Controls::new(instance, session, plus)?;
         let mut recenters = Vec::new();
         let mut focused = false;
         let mut events = xr::EventDataBuffer::new();
@@ -334,12 +451,13 @@ impl Active {
         let mut display_hz = None;
         let mut exiting = false;
         let mut serial = 0;
+        let mut first = true;
         loop {
             while let Some(event) = session.instance().poll_event(&mut events)? {
                 match event {
                     xr::Event::ReferenceSpaceChangePending(e)
                         if e.session() == session.as_raw()
-                            && e.reference_space_type() == xr::ReferenceSpaceType::LOCAL =>
+                            && e.reference_space_type() == reference =>
                     {
                         recenters.push(e.change_time())
                     }
@@ -430,7 +548,16 @@ impl Active {
                     submissions,
                     replies: device.poll(),
                 };
-                let Some(frames) = render(input)? else {
+                let Some(frames) = render(
+                    input,
+                    &mut |request| {
+                        if focused {
+                            actions.vibrate(&haptic, session, request);
+                        }
+                    },
+                    &mut self.pool.begin(session),
+                )?
+                else {
                     session.request_exit()?;
                     exiting = true;
                     return Ok(None);
@@ -442,9 +569,12 @@ impl Active {
                     }
                     _ => return Err("draw does not match the session stereo mode".into()),
                 };
-                for ((eye, id), frame) in self.eyes.iter_mut().zip(submissions).zip(frames) {
-                    eye.draw(device, id, frame, *presentation_pass)?;
-                }
+                self.pool.draw(|crops| {
+                    for ((eye, id), frame) in self.eyes.iter_mut().zip(submissions).zip(frames) {
+                        eye.draw(device, id, frame, *presentation_pass, crops)?;
+                    }
+                    Ok(())
+                })?;
                 serial += frames.len() as u64;
                 Ok(Some(views))
             })();
@@ -454,11 +584,48 @@ impl Active {
                         let (index, layer) = locations[i];
                         self.eyes[index].projection(views[i], layer)
                     });
+                    let quads = self.pool.quads(&self.space);
                     let layer = xr::CompositionLayerProjection::new()
                         .space(&self.space)
-                        .views(&projection);
-                    stream.end(time, OPAQUE, &[&layer])?;
-                    if serial == self.eyes.len() as u64 {
+                        .views(&projection)
+                        .layer_flags(if quads.iter().any(|q| q.0) {
+                            xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA
+                        } else {
+                            xr::CompositionLayerFlags::EMPTY
+                        });
+                    let submitted = if quads.is_empty() {
+                        stream.end(time, OPAQUE, &[&layer])
+                    } else {
+                        let mut layers: Vec<&xr::CompositionLayerBase<'_, xr::Vulkan>> =
+                            Vec::with_capacity(quads.len() + 1);
+                        for (under, quad) in &quads {
+                            if *under {
+                                layers.push(quad);
+                            }
+                        }
+                        layers.push(&layer);
+                        for (under, quad) in &quads {
+                            if !under {
+                                layers.push(quad);
+                            }
+                        }
+                        stream.end(time, OPAQUE, &layers)
+                    };
+                    match submitted {
+                        Err(
+                            e @ (xr::sys::Result::ERROR_LAYER_INVALID
+                            | xr::sys::Result::ERROR_LAYER_LIMIT_EXCEEDED
+                            | xr::sys::Result::ERROR_POSE_INVALID
+                            | xr::sys::Result::ERROR_VALIDATION_FAILURE),
+                        ) if !quads.is_empty() => {
+                            self.pool.disable(e);
+                            return Ok(());
+                        }
+                        result => result?,
+                    }
+                    self.pool.submitted();
+                    if first {
+                        first = false;
                         if self.eyes[0].direct {
                             super::log(
                                 false,
@@ -508,7 +675,7 @@ fn failed_eye_and_skipped_frame_end_without_a_layer() {
 
 impl StereoFrame {
     /// Use the same predicted poses and asymmetric fields of view that the
-    /// compositor receives. Coordinates are in metres in LOCAL space.
+    /// compositor receives. Coordinates are in metres in the session reference space.
     pub fn cameras(&self, near: f32) -> Result<[exact_game_render_core::ViewMath; 2]> {
         Ok([
             camera(self.views[0], self.sizes[0], near)?,
