@@ -1127,6 +1127,7 @@ grow = [
     [70, "LLP 1187.003 D3: optional runtime refresh requests and reported display cadence."],
     [191, "LLP 1187.003 D3: match asynchronous eye timings and report 90 Hz coverage in the standalone example."],
     [70, "LLP 1187.003 D4: bake the two-camera tracking shader and compare both views offscreen."],
+    [88, "LLP 1187.003 D4: share one OpenXR swapchain and submission across both views."],
 ]
 
 [[piece]]
