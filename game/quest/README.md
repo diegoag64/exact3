@@ -137,6 +137,14 @@ materials. The default alpha pass handles cutouts. Use
 and depth testing without depth writes.
 Set `roughness`, `metallic` and `double_sided` from the material.
 
+Solid opaque draws with no texture and a zero grid skip the texture lookup.
+Mesh uploads use 16-bit indices when every index is below 65535.
+For a model with multiple opaque materials, use `Renderer::upload_shadow`
+to upload a single position-only mesh in model space. Set the first draw's
+`shadow` to `Shadow::Proxy(id)` and the remaining draws to `Shadow::None`.
+Only combine parts that share a transform, culling mode and visibility.
+Restore the default `Shadow::Mesh` on each part when those conditions change.
+
 ### Desktop image quality
 
 Windows requests OpenXR 1.1 with a 1.0 fallback and requests 90 Hz only

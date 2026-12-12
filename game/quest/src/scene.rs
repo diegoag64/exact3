@@ -22,7 +22,7 @@ out vec3 to_eye;
 uniform mat4 model,sun;
 out vec3 shadow_coord;
 out vec3 n,world;
-out vec4 tint;
+out mediump vec4 tint;
 out vec2 st;
 void main(){
  vec4 p=model*vec4(position,1.);
@@ -35,29 +35,37 @@ void main(){
 const FRAGMENT: &str = r#"uniform sampler2D image;
 uniform sampler2DShadow shade;
 in vec3 shadow_coord;
-uniform vec4 base;
+uniform mediump vec4 base;
 in vec3 to_eye;
-uniform vec3 sunlight;
-uniform vec2 surface;
+uniform mediump vec3 sunlight;
+uniform mediump vec4 surface;
 uniform vec4 emission;
 uniform vec4 crop;
-in vec4 tint;
+in mediump vec4 tint;
 in vec2 st;
 in vec3 n,world;
 out vec4 result;
 void main(){
+#ifdef SOLID
+ mediump vec4 c=base*tint;
+#else
 #ifdef OPAQUE
  if(emission.w == -2.){ result=vec4(0.); return; }
 #endif
  mediump vec4 c=texture(image,crop.xy+st*crop.zw)*base*tint;
+#endif
 #ifndef OPAQUE
  if(c.a<0.04) discard;
 #endif
+#ifndef SOLID
  if(emission.w>=0.){
- vec3 N=normalize(n);
- float light=max(dot(N,sunlight),0.);
- vec3 ambient=mix(vec3(.23,.20,.18),vec3(.49,.56,.61),.5+.5*N.y);
- float vis=1.;
+#endif
+ // Normalize in high precision before narrowing. Scaled normals and world
+ // coordinates can overflow the range of a mediump dot product.
+ mediump vec3 N=normalize(n);
+ mediump float light=max(dot(N,sunlight),0.);
+ mediump vec3 ambient=mix(vec3(.23,.20,.18),vec3(.49,.56,.61),.5+.5*N.y);
+ mediump float vis=1.;
  if(light>0. && all(lessThan(abs(shadow_coord-.5),vec3(.499)))){
  vec3 coord=shadow_coord-vec3(0.,0.,.0006+.0009*(1.-light));
  vec2 delta=vec2(.00045,.00045);
@@ -65,24 +73,25 @@ void main(){
  +texture(shade,coord+vec3(delta.x,-delta.y,0.))+texture(shade,coord+vec3(-delta.x,delta.y,0.)));
  }
  // Approximate the broad sky reflection as well as a directional highlight.
- vec3 V=normalize(to_eye);
- float rough=clamp(surface.x,.18,1.);
- float metal=surface.y;
- float nh=max(dot(N,normalize(V+sunlight)),0.);
- float gloss=1.-rough;
- float lobe=pow(nh,8.+gloss*gloss*120.)*(.12+gloss*gloss*3.);
- float rim=1.-max(dot(V,N),0.);
- vec3 spec=mix(vec3(.045),c.rgb,metal);
- vec3 sky=mix(vec3(.17,.13,.09),vec3(.64,.76,.86),smoothstep(-.25,.6,reflect(-V,N).y));
+ mediump vec3 V=normalize(to_eye);
+ mediump float metal=surface.y;
+ mediump float nh=max(dot(N,normalize(V+sunlight)),0.);
+ mediump float gloss=surface.x;
+ mediump float lobe=pow(nh,surface.z)*surface.w;
+ mediump float rim=1.-max(dot(V,N),0.);
+ mediump vec3 spec=mix(vec3(.045),c.rgb,metal);
+ mediump vec3 sky=mix(vec3(.17,.13,.09),vec3(.64,.76,.86),smoothstep(-.25,.6,reflect(-V,N).y));
  c.rgb=c.rgb*(1.-metal)*(ambient+vec3(.49,.45,.42)*light*vis)
        +spec*(sky*(.32+.68*metal)+lobe*light*vis)
        +sky*(rim*rim*rim*.09*gloss);
  c.rgb=c.rgb/(1.+max(c.rgb-.7,vec3(0.))*.42);
+#ifndef SOLID
  if(emission.w>0.){
  vec2 grid=abs(fract(world.xz/emission.w+.5)-.5);
  c.rgb*=mix(.68,1.,smoothstep(.0,.012,min(grid.x,grid.y)));
  }
  }
+#endif
 #ifdef OPAQUE
  result=vec4(c.rgb+emission.xyz,1.);
 #else
@@ -95,6 +104,7 @@ pub struct Geometry {
     half: Vec3,
     vao: gl::VertexArray,
     count: i32,
+    index_type: u32,
 }
 // A box can be rejected only when a complete face plane separates it
 // from the view. Stereo takes the union, including objects in just one eye.
@@ -110,7 +120,17 @@ fn visible(clip: Mat4, center: Vec3, half: Vec3) -> bool {
     true
 }
 #[derive(Clone, Copy)]
+pub enum Shadow {
+    /// Use the visible mesh.
+    Mesh,
+    /// A position-only mesh in the same local space.
+    Proxy(usize),
+    /// No shadow, or included in another draw's proxy.
+    None,
+}
+#[derive(Clone, Copy)]
 pub struct Draw {
+    pub shadow: Shadow,
     pub mesh: usize,
     pub model: Mat4,
     pub color: [f32; 4],
@@ -133,6 +153,7 @@ impl Draw {
     pub fn new(mesh: usize, model: Mat4) -> Self {
         Self {
             mesh,
+            shadow: Shadow::Mesh,
             model,
             color: [1.; 4],
             emission: [0.; 3],
@@ -157,8 +178,8 @@ pub struct Renderer {
 
     shadow_view: gl::UniformLocation,
     shadow_model: gl::UniformLocation,
-    mono: [Pass; 2],
-    stereo: Option<[Pass; 2]>,
+    mono: [Pass; 3],
+    stereo: Option<[Pass; 3]>,
     meshes: Vec<Geometry>,
     white: gl::Texture,
 }
@@ -172,7 +193,7 @@ struct Pass {
     model: gl::UniformLocation,
     base: gl::UniformLocation,
     emission: gl::UniformLocation,
-    crop: gl::UniformLocation,
+    crop: Option<gl::UniformLocation>,
 }
 /// An asymmetric frustum from the runtime's four signed eye angles.
 pub fn camera(view: &xr::View, near: f32, far: f32) -> Mat4 {
@@ -238,6 +259,15 @@ pub fn texture(gl: &gl::Context, w: u32, h: u32, pixels: &[u8]) -> Result<gl::Te
         Ok(t)
     }
 }
+// 0xffff can be interpreted as a restart marker. Keep the original
+// u32 stream whenever the mesh needs that index or a larger one.
+fn short_indices(indices: &[u32]) -> Option<Vec<u16>> {
+    indices
+        .iter()
+        .all(|&i| i < u32::from(u16::MAX))
+        .then(|| indices.iter().map(|&i| i as u16).collect())
+}
+
 impl Renderer {
     pub fn new(gl: &gl::Context) -> Result<Self> {
         // SAFETY: the game creates this renderer on the current GL thread.
@@ -280,13 +310,15 @@ impl Renderer {
                 }
                 Ok(program)
             };
-            let pass = |stereo: bool, opaque: bool| -> Result<Pass> {
+            let pass = |stereo: bool, opaque: bool, solid: bool| -> Result<Pass> {
                 let vertex = if stereo {
                     format!("#define STEREO\n{VERTEX}")
                 } else {
                     VERTEX.to_owned()
                 };
-                let fragment = if opaque {
+                let fragment = if solid {
+                    format!("#define OPAQUE\n#define SOLID\n{FRAGMENT}")
+                } else if opaque {
                     format!("#define OPAQUE\n{FRAGMENT}")
                 } else {
                     FRAGMENT.to_owned()
@@ -308,13 +340,19 @@ impl Renderer {
                     model: loc("model")?,
                     base: loc("base")?,
                     emission: loc("emission")?,
-                    crop: loc("crop")?,
+                    crop: if solid { None } else { Some(loc("crop")?) },
                 })
             };
-            let pair = |stereo| -> Result<_> { Ok([pass(stereo, true)?, pass(stereo, false)?]) };
-            let mono = pair(false)?;
+            let passes = |stereo| -> Result<_> {
+                Ok([
+                    pass(stereo, true, true)?,
+                    pass(stereo, true, false)?,
+                    pass(stereo, false, false)?,
+                ])
+            };
+            let mono = passes(false)?;
             let stereo = if gl.supported_extensions().contains("GL_OVR_multiview2") {
-                pair(true)
+                passes(true)
                     .map_err(|e| crate::log(true, &format!("stereo shader: {e}")))
                     .ok()
             } else {
@@ -373,6 +411,23 @@ impl Renderer {
         vertices: &[[f32; 12]],
         indices: &[u32],
     ) -> Result<usize> {
+        self.upload_mesh(gl, vertices, indices)
+    }
+    /// Upload positions for a depth-only pass. Use the result as Shadow::Proxy.
+    pub fn upload_shadow(
+        &mut self,
+        gl: &gl::Context,
+        positions: &[[f32; 3]],
+        indices: &[u32],
+    ) -> Result<usize> {
+        self.upload_mesh(gl, positions, indices)
+    }
+    fn upload_mesh<const N: usize>(
+        &mut self,
+        gl: &gl::Context,
+        vertices: &[[f32; N]],
+        indices: &[u32],
+    ) -> Result<usize> {
         if indices.iter().any(|i| *i as usize >= vertices.len()) {
             return Err("mesh index out of range".into());
         }
@@ -380,17 +435,28 @@ impl Renderer {
         unsafe {
             let vao = gl.create_vertex_array()?;
             gl.bind_vertex_array(Some(vao));
+            let compact = short_indices(indices);
+            let (index_type, index_bytes): (u32, &[u8]) = match &compact {
+                Some(short) => (gl::UNSIGNED_SHORT, bytemuck::cast_slice(short)),
+                None => (gl::UNSIGNED_INT, bytemuck::cast_slice(indices)),
+            };
             for (target, bytes) in [
-                (gl::ARRAY_BUFFER, bytemuck::cast_slice(vertices)),
-                (gl::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(indices)),
+                (
+                    gl::ARRAY_BUFFER,
+                    bytemuck::cast_slice(vertices.as_flattened()),
+                ),
+                (gl::ELEMENT_ARRAY_BUFFER, index_bytes),
             ] {
                 let buffer = gl.create_buffer()?;
                 gl.bind_buffer(target, Some(buffer));
                 gl.buffer_data_u8_slice(target, bytes, gl::STATIC_DRAW);
             }
             for (slot, size, offset) in [(0, 3, 0), (1, 3, 12), (2, 4, 24), (3, 2, 40)] {
+                if offset >= (N * 4) as i32 {
+                    break;
+                }
                 gl.enable_vertex_attrib_array(slot);
-                gl.vertex_attrib_pointer_f32(slot, size, gl::FLOAT, false, 48, offset);
+                gl.vertex_attrib_pointer_f32(slot, size, gl::FLOAT, false, (N * 4) as i32, offset);
             }
             let mut lo = Vec3::splat(f32::INFINITY);
             let mut hi = Vec3::splat(f32::NEG_INFINITY);
@@ -404,6 +470,7 @@ impl Renderer {
                 half: (hi - lo) * 0.5,
                 vao,
                 count: indices.len() as i32,
+                index_type,
             });
             Ok(self.meshes.len() - 1)
         }
@@ -413,7 +480,14 @@ impl Renderer {
         let casters = list
             .iter()
             .filter(|item| item.grid >= 0. && item.color[3] > 0.9 && !item.blend)
-            .map(|d| (d.mesh, d.model, d.double_sided));
+            .filter_map(|d| {
+                let mesh = match d.shadow {
+                    Shadow::Mesh => d.mesh,
+                    Shadow::Proxy(mesh) => mesh,
+                    Shadow::None => return None,
+                };
+                Some((mesh, d.model, d.double_sided))
+            });
         if self.sun == sun
             && !self.casters.is_empty()
             && self.casters.iter().copied().eq(casters.clone())
@@ -456,7 +530,7 @@ impl Renderer {
                     false,
                     &model.to_cols_array(),
                 );
-                gl.draw_elements(gl::TRIANGLES, geometry.count, gl::UNSIGNED_INT, 0);
+                gl.draw_elements(gl::TRIANGLES, geometry.count, geometry.index_type, 0);
             }
             gl.bind_framebuffer(gl::FRAMEBUFFER, before);
             gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
@@ -477,7 +551,7 @@ impl Renderer {
         );
         Ok(())
     }
-    fn render(&self, gl: &gl::Context, passes: &[Pass; 2], cameras: &[Mat4], list: &[Draw]) {
+    fn render(&self, gl: &gl::Context, passes: &[Pass; 3], cameras: &[Mat4], list: &[Draw]) {
         // SAFETY: the session keeps this program, its uniforms and geometry alive for both eyes.
         unsafe {
             gl.enable(gl::DEPTH_TEST);
@@ -496,7 +570,9 @@ impl Renderer {
                 matrices[i] = camera.to_cols_array();
             }
             gl.cull_face(gl::BACK);
-            let mut buckets: [Vec<&Draw>; 3] = Default::default();
+            // Solid, general opaque, cutout and blended. The last two share a shader,
+            // but only blended draws are sorted by depth and disable depth writes.
+            let mut buckets: [Vec<&Draw>; 4] = Default::default();
             for item in list {
                 let geometry = &self.meshes[item.mesh];
                 if cameras
@@ -504,10 +580,12 @@ impl Renderer {
                     .any(|eye| visible(*eye * item.model, geometry.center, geometry.half))
                 {
                     let bucket = if item.window {
-                        0
+                        1
                     } else if item.blend || item.color[3] < 1. {
+                        3
+                    } else if !item.opaque {
                         2
-                    } else if item.opaque {
+                    } else if item.texture.is_none() && item.grid == 0. {
                         0
                     } else {
                         1
@@ -515,17 +593,18 @@ impl Renderer {
                     buckets[bucket].push(item);
                 }
             }
-            buckets[0].sort_unstable_by_key(|d| (d.double_sided, d.texture.map(|t| t.0), d.mesh));
+            buckets[0].sort_unstable_by_key(|d| (d.double_sided, d.mesh));
+            buckets[1].sort_unstable_by_key(|d| (d.double_sided, d.texture.map(|t| t.0), d.mesh));
             let depth =
                 |d: &&Draw| (cameras[0] * d.model * self.meshes[d.mesh].center.extend(1.)).w;
-            buckets[2].sort_by(|a, b| depth(b).total_cmp(&depth(a)));
+            buckets[3].sort_by(|a, b| depth(b).total_cmp(&depth(a)));
             for (index, items) in buckets.iter().enumerate() {
                 if items.is_empty() {
                     continue;
                 }
-                let pass = &passes[index.min(1)];
-                gl.depth_mask(index != 2);
-                let opaque = index == 0;
+                let pass = &passes[index.min(2)];
+                gl.depth_mask(index != 3);
+                let opaque = index < 2;
                 if opaque {
                     gl.disable(gl::BLEND);
                 } else {
@@ -566,9 +645,16 @@ impl Renderer {
                             gl.enable(gl::CULL_FACE);
                         }
                     }
-                    gl.uniform_2_f32(Some(&pass.surface), item.roughness, item.metallic);
+                    let gloss = 1. - item.roughness.clamp(0.18, 1.);
+                    gl.uniform_4_f32(
+                        Some(&pass.surface),
+                        gloss,
+                        item.metallic,
+                        8. + gloss * gloss * 120.,
+                        0.12 + gloss * gloss * 3.,
+                    );
                     let next = Some(item.texture.unwrap_or(self.white));
-                    if texture != next {
+                    if pass.crop.is_some() && texture != next {
                         gl.bind_texture(gl::TEXTURE_2D, next);
                         texture = next;
                     }
@@ -581,7 +667,9 @@ impl Renderer {
                         Some(&pass.base),
                         if item.window { &[0.; 4] } else { &item.color },
                     );
-                    gl.uniform_4_f32_slice(Some(&pass.crop), &item.crop);
+                    if let Some(crop) = &pass.crop {
+                        gl.uniform_4_f32_slice(Some(crop), &item.crop);
+                    }
                     let [r, g, b] = if item.window { [0.; 3] } else { item.emission };
                     gl.uniform_4_f32(
                         Some(&pass.emission),
@@ -590,7 +678,7 @@ impl Renderer {
                         b,
                         if item.window { -2. } else { item.grid.max(-1.) },
                     );
-                    gl.draw_elements(gl::TRIANGLES, geometry.count, gl::UNSIGNED_INT, 0);
+                    gl.draw_elements(gl::TRIANGLES, geometry.count, geometry.index_type, 0);
                 }
             }
             gl.depth_mask(true);
@@ -602,6 +690,12 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn index_width_preserves_restart_and_large_indices() {
+        assert_eq!(short_indices(&[1, 0, 65534]), Some(vec![1, 0, 65534]));
+        assert_eq!(short_indices(&[65535]), None);
+        assert_eq!(short_indices(&[65536]), None);
+    }
     #[test]
     fn bounded_mesh_culling_preserves_partial_and_single_eye_visibility() {
         let box_at = |x| Mat4::from_translation(Vec3::new(x, 0., 0.));
