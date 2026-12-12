@@ -95,3 +95,56 @@ fn multiview_uses_both_layers_of_one_chain_in_eye_order() {
     assert_eq!(StereoMode::TwoPass.locations(), [(0, 0), (1, 0)]);
     assert_eq!(StereoMode::Multiview.locations(), [(0, 0), (0, 1)]);
 }
+
+#[test]
+fn direct_pipeline_matches_the_runtime_channel_order() {
+    assert_eq!(
+        scene_format(vk::Format::R8G8B8A8_SRGB).unwrap(),
+        Format::Rgba8UnormSrgb
+    );
+    assert_eq!(
+        scene_format(vk::Format::B8G8R8A8_SRGB).unwrap(),
+        Format::Bgra8UnormSrgb
+    );
+    assert!(scene_format(vk::Format::R8G8B8A8_UNORM).is_err());
+}
+
+#[test]
+fn density_images_require_matching_valid_handles_and_extents() {
+    use xr::sys::SwapchainImageFoveationVulkanFB as Map;
+    let map = Map {
+        ty: Map::TYPE,
+        next: std::ptr::null_mut(),
+        image: 17,
+        width: 42,
+        height: 56,
+    };
+    let target = foveation::pair(9, map).unwrap();
+    assert_eq!(target.color.as_raw(), 9);
+    let (density, size) = target.density.unwrap();
+    assert_eq!(density.as_raw(), 17);
+    assert_eq!((size.width, size.height), (42, 56));
+    assert!(foveation::pair(0, map).is_err());
+    assert!(foveation::pair(17, map).is_err());
+    assert!(foveation::pair(9, Map { image: 0, ..map }).is_err());
+    assert!(foveation::pair(9, Map { height: 0, ..map }).is_err());
+}
+
+#[test]
+fn foveation_requires_the_full_extension_set() {
+    let mut extensions = xr::ExtensionSet::default();
+    let mut available = xr::ExtensionSet::default();
+    available.fb_foveation = true;
+    available.fb_foveation_configuration = true;
+    available.fb_swapchain_update_state = true;
+    assert!(foveation::enable(&available, &mut extensions).is_err());
+    assert!(!extensions.fb_foveation);
+    available.fb_foveation_vulkan = true;
+    foveation::enable(&available, &mut extensions).unwrap();
+    assert!(
+        extensions.fb_foveation
+            && extensions.fb_foveation_vulkan
+            && extensions.fb_foveation_configuration
+            && extensions.fb_swapchain_update_state
+    );
+}

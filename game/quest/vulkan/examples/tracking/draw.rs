@@ -4,13 +4,25 @@ use exact_game_render_core::ViewMath;
 use exact_gpu_device::*;
 use Command::*;
 
-const COLOR: Format = Format::Rgba8UnormSrgb;
+#[derive(Clone, Copy)]
+pub enum Output {
+    Shared,
+    #[cfg(windows)]
+    Readback(SampleCount),
+    Direct(Format, SampleCount),
+}
 const MAX_BYTES: u64 = 128 * 36 * 24;
 fn h<T>(index: u32) -> Handle<T> {
     Handle::new(index, 1)
 }
 
-fn setup(commands: &mut Vec<Command>, key: ShaderKey, uniform_size: u64) {
+fn setup(
+    commands: &mut Vec<Command>,
+    key: ShaderKey,
+    uniform_size: u64,
+    format: Format,
+    samples: SampleCount,
+) {
     commands.extend([
         CreateBuffer(
             h(0),
@@ -59,7 +71,7 @@ fn setup(commands: &mut Vec<Command>, key: ShaderKey, uniform_size: u64) {
                 }),
                 vertices: layout::vertices(),
                 targets: vec![ColorTarget {
-                    format: COLOR,
+                    format,
                     blend: None,
                     write_mask: 15,
                 }],
@@ -73,7 +85,7 @@ fn setup(commands: &mut Vec<Command>, key: ShaderKey, uniform_size: u64) {
                 }),
                 topology: Topology::TriangleList,
                 strip_index: None,
-                samples: SampleCount::One,
+                samples,
                 cull: Cull::None,
                 front: FrontFace::Ccw,
             },
@@ -86,9 +98,9 @@ pub fn frames(
     views: [ViewMath; 2],
     vertices: &[u8],
     first: bool,
-    readback: bool,
+    output: Output,
 ) -> [Frame; 2] {
-    std::array::from_fn(|i| frame(key, &views[i..=i], vertices, first, readback, i as u32))
+    std::array::from_fn(|i| frame(key, &views[i..=i], vertices, first, output, i as u32))
 }
 
 pub fn multiview(
@@ -96,9 +108,9 @@ pub fn multiview(
     views: [ViewMath; 2],
     vertices: &[u8],
     first: bool,
-    readback: bool,
+    output: Output,
 ) -> Frame {
-    frame(key, &views, vertices, first, readback, 0)
+    frame(key, &views, vertices, first, output, 0)
 }
 
 fn frame(
@@ -106,39 +118,58 @@ fn frame(
     cameras: &[ViewMath],
     vertices: &[u8],
     first: bool,
-    readback: bool,
+    output: Output,
     eye: u32,
 ) -> Frame {
     let length = 64 * cameras.len() as u32;
-    let color = eye * 2;
+    let color = eye * 3;
     let depth = color + 1;
+    let multisample = color + 2;
     let [width, height] = cameras[0].size();
     let mut commands = Vec::new();
     let mut bytes = Vec::new();
+    let attachment = TextureUsage::RENDER_ATTACHMENT;
+    let sampled = attachment | TextureUsage::TEXTURE_BINDING;
+    let (format, usage, samples) = match output {
+        Output::Direct(format, samples) => (format, attachment, samples),
+        Output::Shared => (Format::Rgba8UnormSrgb, sampled, SampleCount::One),
+        #[cfg(windows)]
+        Output::Readback(samples) => (
+            Format::Rgba8UnormSrgb,
+            sampled | TextureUsage::COPY_SRC,
+            samples,
+        ),
+    };
+    let resolve = samples != SampleCount::One;
+    if first && eye == 0 {
+        bytes.extend(b"vsfs");
+        setup(&mut commands, key, u64::from(length), format, samples);
+    }
+    let mut declare = |id, format, usage, samples| {
+        commands.push(CreateTexture(
+            h(id),
+            TextureDesc {
+                size: Size { width, height },
+                format,
+                usage,
+                samples,
+                layers: 0,
+            },
+        ));
+        commands.push(CreateTextureView(h(id), h(id)));
+    };
+    if first || matches!(output, Output::Direct(..)) {
+        declare(color, format, usage, SampleCount::One);
+    }
     if first {
-        if eye == 0 {
-            bytes.extend(b"vsfs");
-            setup(&mut commands, key, u64::from(length));
-        }
-        let mut usage = TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING;
-        if readback {
-            usage = usage | TextureUsage::COPY_SRC;
-        }
-        for (id, format, usage) in [
-            (color, COLOR, usage),
-            (depth, Format::Depth32Float, TextureUsage::RENDER_ATTACHMENT),
-        ] {
-            commands.push(CreateTexture(
-                h(id),
-                TextureDesc {
-                    size: Size { width, height },
-                    format,
-                    usage,
-                    samples: SampleCount::One,
-                    layers: 0,
-                },
-            ));
-            commands.push(CreateTextureView(h(id), h(id)));
+        let private = if cfg!(target_os = "android") && resolve {
+            attachment | TextureUsage::TRANSIENT
+        } else {
+            attachment
+        };
+        declare(depth, Format::Depth32Float, private, samples);
+        if resolve {
+            declare(multisample, format, private, samples);
         }
     }
     let offset = bytes.len() as u32;
@@ -165,10 +196,14 @@ fn frame(
         pass: eye,
         reads: vec![],
         colors: vec![ColorAttachment {
-            view: h(color),
-            resolve: None,
+            view: h(if resolve { multisample } else { color }),
+            resolve: resolve.then(|| h(color)),
             load: ColorLoad::Clear([0.012, 0.024, 0.054, 1.].map(Scalar::new)),
-            store: Store::Store,
+            store: if resolve {
+                Store::Discard
+            } else {
+                Store::Store
+            },
         }],
         depth: Some(DepthAttachment {
             view: h(depth),
@@ -191,14 +226,21 @@ fn frame(
         ]);
     }
     commands.push(EndRenderPass);
-    if readback {
+    #[cfg(windows)]
+    if matches!(output, Output::Readback(_)) {
         commands.push(ReadTexture {
             texture: h(color),
             into: u64::from(eye),
         });
     }
-    commands.push(Present {
-        target: PresentTarget::SharedTexture(h(color)),
-    });
+    if !matches!(output, Output::Direct(..)) {
+        commands.push(Present {
+            target: PresentTarget::SharedTexture(h(color)),
+        });
+    }
     Frame { commands, bytes }
 }
+
+#[cfg(test)]
+#[path = "draw_tests.rs"]
+mod tests;

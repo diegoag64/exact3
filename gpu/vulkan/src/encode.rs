@@ -49,6 +49,7 @@ impl<'a> Recording<'a> {
         present_drawer: &mut Option<ffi::PresentDrawer>,
         mut borrowed: Option<(ffi::borrowed::Target, &preflight::Formats)>,
         mut timestamps: Option<&mut timestamps::Submission>,
+        crops: &[ImageCrop],
         count: &mut Counters,
     ) -> Result<(), (u32, ffi::Error)> {
         use Command::*;
@@ -65,7 +66,7 @@ impl<'a> Recording<'a> {
                 CreateTexture(h, _) | CreateMipTexture(h, ..) => {
                     let texture = r.texture(h.index);
                     if texture.desc.usage.contains(TextureUsage::TRANSIENT)
-                        || matches!(texture.raw, crate::resources::TextureImage::Borrowed(_))
+                        || matches!(texture.raw, crate::resources::TextureImage::Borrowed(..))
                     {
                         self.access.initialize_transient_image(h.index, texture);
                     } else {
@@ -419,6 +420,80 @@ impl<'a> Recording<'a> {
                 _ => {}
             }
             i += 1;
+        }
+        for crop in crops {
+            let id = crop.source.index;
+            let fail = |s: &str| (i as u32, ffi::Error::from(s.to_string()));
+            let Some(Object::Texture(source)) = r.get(Kind::Texture, id) else {
+                return Err(fail("missing crop source"));
+            };
+            let d = &source.desc;
+            let area = &crop.region;
+            if d.format != Format::Rgba8UnormSrgb
+                || d.samples != SampleCount::One
+                || d.layers > 1
+                || !d.usage.contains(TextureUsage::COPY_SRC)
+                || area.width == 0
+                || area.height == 0
+                || area
+                    .x
+                    .checked_add(area.width)
+                    .is_none_or(|x| x > d.size.width)
+                || area
+                    .y
+                    .checked_add(area.height)
+                    .is_none_or(|y| y > d.size.height)
+            {
+                return Err(fail("invalid borrowed crop"));
+            }
+            let range = source.range(0, 1, 0, 1);
+            self.access.define(encoder, count, id, source, range);
+            self.access.image(
+                id,
+                source,
+                range,
+                Layout::TRANSFER_SRC_OPTIMAL,
+                TRANSFER_READ,
+                false,
+            );
+            self.access.image_barrier(
+                crop.destination,
+                range,
+                Layout::UNDEFINED,
+                Layout::TRANSFER_DST_OPTIMAL,
+                Scope(Stage::ALL_COMMANDS, Access::NONE),
+                TRANSFER_WRITE,
+            );
+            self.access.flush(encoder, count);
+            let layers = vk::ImageSubresourceLayers::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .layer_count(1);
+            encoder.copy_image(
+                source.raw.raw(),
+                crop.destination,
+                vk::ImageCopy::default()
+                    .src_subresource(layers)
+                    .dst_subresource(layers)
+                    .src_offset(vk::Offset3D {
+                        x: area.x as i32,
+                        y: area.y as i32,
+                        z: 0,
+                    })
+                    .extent(vk::Extent3D {
+                        width: area.width,
+                        height: area.height,
+                        depth: 1,
+                    }),
+            );
+            self.access.image_barrier(
+                crop.destination,
+                range,
+                Layout::TRANSFER_DST_OPTIMAL,
+                Layout::COLOR_ATTACHMENT_OPTIMAL,
+                TRANSFER_WRITE,
+                COLOR,
+            );
+            self.access.flush(encoder, count);
         }
         for (&id, picture) in self.pictures {
             if let Some((into, size, format)) = picture.readback {

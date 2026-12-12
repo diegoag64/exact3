@@ -18,6 +18,11 @@ pub unsafe trait VulkanProvider {
         false
     }
 
+    /// Require fragment density maps for direct stereo attachments.
+    fn fragment_density_map(&self) -> bool {
+        false
+    }
+
     /// Choose a version between Vulkan 1.1 and the backend/loader ceiling.
     fn api_version(&self, ceiling: u32) -> Result<u32, String>;
 
@@ -62,7 +67,9 @@ impl VulkanDevice {
     /// Open a dedicated two-view offscreen queue. Attachment sizes are per
     /// view. ReadTexture returns both layers vertically, left above right.
     /// Only direct draws, single-level targets and shared presentation are
-    /// supported. Sampled assets stay ordinary textures.
+    /// supported. Sampled assets stay ordinary textures. A sampled
+    /// single-sample depth attachment reads layer zero. Render it with a
+    /// view-independent light camera for a shared shadow map.
     pub fn new_multiview(requested: Capabilities, validation: bool) -> Result<Self, String> {
         let mut selected =
             super::VulkanAdapter::configured::<Plain>(validation, true, requested, None)?;
@@ -89,6 +96,9 @@ impl VulkanDevice {
         let mut adapter = Adapter::probe::<Plain>(&instance, physical, true)?;
         if provider.stereo_multiview() {
             adapter.enable_stereo(&instance)?;
+        }
+        if provider.fragment_density_map() {
+            adapter.enable_density_map(&instance)?;
         }
         adapter.profile.grant(requested)?;
         let family = adapter.family;

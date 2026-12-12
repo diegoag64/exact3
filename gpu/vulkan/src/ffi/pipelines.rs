@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize};
 /// the device's entry points and no ownership of the device: every thread and every job
 /// that holds one is ended before the device is destroyed.
 pub(crate) struct Compiler {
+    density: bool,
     raw: ash::Device,
     cache: vk::PipelineCache,
     /// A warming call reported the device lost, on whichever thread made it.
@@ -175,8 +176,9 @@ impl Compiler {
         [0, 1].map(|kind| self.live[kind].load(Ordering::Acquire))
     }
 
-    pub(super) fn new(raw: ash::Device, cache: vk::PipelineCache) -> Self {
+    pub(super) fn new(raw: ash::Device, cache: vk::PipelineCache, density: bool) -> Self {
         Self {
+            density,
             raw,
             cache,
             lost: Default::default(),
@@ -246,6 +248,10 @@ impl Compiler {
         let began = self.calls.begin();
         #[cfg(test)]
         let started = std::time::Instant::now();
+        let mut info = info;
+        if self.density {
+            info.flags |= vk::PipelineCreateFlags::RENDERING_FRAGMENT_DENSITY_MAP_ATTACHMENT_EXT;
+        }
         // SAFETY: Checked pipeline layout, formats and shader entries belong to this device,
         // which outlives every holder of this compiler.
         let raw = unsafe {

@@ -3,6 +3,22 @@
 The opt-in crate opens an OpenXR session on Exact's Vulkan executor.
 Both Android and Windows can run the tracked 3D example. Existing games keep their current graphics paths unless they opt in.
 
+## Compositor panels
+
+Use `Headset::run_direct_with_layers` with multiview. After updating the
+scene, call `layers.prepare(&pages)` once. Each `exact_game_xr::PageLayer`
+supplies a tracking-space panel and a top-down crop of a live single-sample
+RGBA8 sRGB texture with `COPY_SRC`. Increment the revision after changing
+the crop's pixels. The copy shares the direct submission, including when
+the projection uses foveation or MSAA.
+
+If accepted, omit overlay meshes and replace underlay meshes with
+depth-writing transparent black. Keep foreground objects and pointers
+in the projection. If declined, render all panels as textured geometry.
+The runtime needs space for the projection and every requested quad.
+A session retains up to eight swapchains. Logs give the submitted quad
+count and cumulative copies on changes and periodically during use.
+
 ## Standalone Quest 3
 
 Build from the engine root with the Android SDK, NDK and JDK configured
@@ -54,13 +70,108 @@ The dedicated queue currently supports direct draws with one instance at
 index zero. Render targets have one mip level. They can be read back as
 two vertically stacked views. Use separate textures for sampled assets,
 uploads and storage. Both presentation draws use the existing fullscreen
-pipeline. Direct rendering into the runtime image remains separate work.
+pipeline. Use the direct path below to skip both draws.
 
 A multiview profile reports scene and presentation intervals **per pair**.
 The scene uses one pass and the presentation interval includes both
 fullscreen draws. The two-pass profile reports **per eye**. Compare
 runtime frame counters under matching conditions. Doubling per-eye
 percentiles does not give a per-pair percentile.
+
+### Render directly into OpenXR images
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest --multiview --direct --profile --run
+bun game/quest/vulkan/tracking.mjs --tracking --multiview --direct
+```
+
+The first command installs **Exact Vulkan Direct** (`dev.exact.vulkan.direct`).
+The second uses the Windows OpenXR runtime. Omit `--multiview` to use
+separate eye swapchains. Omit `--direct` to compare the same scene with
+the existing shared texture path. The offscreen example has no runtime
+swapchain. The Vulkan driver test `direct_rendering_uses_only_the_acquired_image`
+checks direct attachment readback on a local GPU.
+
+Call `Headset::run_direct` with a callback that accepts the stereo frame
+and the runtime color format. Match the pipeline and texture to that format
+and the eye extent. For each submission declare a new single-sample color
+texture with only `TextureUsage::RENDER_ATTACHMENT` and a single view.
+For single-sample drawing, clear and store that view directly. For MSAA,
+use it as the resolve destination of a clearing pass and discard the
+multisample source. Omit the `Present` command in both cases. The runtime
+color handles are local to the submission. They may
+use the same indices on the next frame. Keep the depth buffer and pipeline
+as ordinary persistent resources.
+
+The runtime supplies the color storage. The host retains the view through
+queue completion and returns the image to OpenXR in color attachment
+layout. The profile checks scene intervals alone on this path. Do not
+request `time_presentations` because there is no final draw.
+
+### Resolve 4x MSAA directly on standalone Quest
+
+    bun game/quest/vulkan/tracking.mjs --quest --multiview --direct --foveated --msaa4 --profile --run
+
+This installs **Exact Vulkan MSAA 4x** (`dev.exact.vulkan.msaa4`). The scene
+uses four samples for color, depth and the render pipeline. The resolve
+writes one sample per pixel to the acquired OpenXR image during that
+same pass. The runtime density map stays attached. The profile reports
+the scene sample count and includes the resolve in the scene interval.
+
+Look at the floor lines and controller rays while leaning. Check both eyes
+for gaps, shimmer or flicker. Omit `--msaa4` to compare the same
+foveated scene at one sample per pixel. Omit `--foveated` to test without a density map. The two-pass
+variant works without `--foveated` and `--multiview`.
+
+For this configuration the Android headset must grant
+`Capabilities::TRANSIENT_ATTACHMENTS`.
+Use `RENDER_ATTACHMENT | TRANSIENT` on the private multisample
+textures, clear them and discard them at the end of the pass. Declare the
+runtime view with only `RENDER_ATTACHMENT` and one sample. The launcher
+rejects a completed run with a different resolve mode or sample count.
+
+### Check 4x MSAA on Windows
+
+    bun game/quest/vulkan/tracking.mjs --offscreen --multiview --msaa4
+    bun game/quest/vulkan/tracking.mjs --tracking --multiview --direct --msaa4
+
+The offscreen check compares the resolved images from both stereo modes
+at two poses. It also checks that each image differs from the single-sample
+reference rendered in the same run. The second command runs the direct
+resolve on a Windows headset. Omit `--multiview` to use two eye swapchains.
+
+Windows Vulkan offscreen views, same synthetic poses and shader.
+
+| Scene samples | Left | Right |
+|---|---|---|
+| 1x | ![Left](examples/tracking/left.png) | ![Right](examples/tracking/right.png) |
+| 4x | ![Left resolved](examples/tracking/left-4x.png) | ![Right resolved](examples/tracking/right-4x.png) |
+
+### Fixed foveation on standalone Quest
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest --multiview --direct --foveated --profile --run
+```
+
+This installs **Exact Vulkan Foveated** (`dev.exact.vulkan.foveated`).
+The app requests a fixed medium profile. It keeps the same eye dimensions
+and single-sample targets as the direct test. The runtime supplies a
+two-layer fragment density map for each color image. The scene pass uses
+that map to shade the edges at lower density. No eye tracking is required.
+
+Check the center and edges of each eye while moving your head. Look for
+missing tiles, flicker or uneven sharpness between eyes. The launcher
+requires confirmation of the foveated path after GPU completion. With
+`--profile`, it reports the observed VrApi `Fov` levels when available.
+The first sample can precede the profile taking effect. Compare
+with the same command without `--foveated` for ordinary direct rendering.
+
+Use `android::run_foveated` with a multiview manifest and call
+`Headset::run_direct` in its callback. This path requires OpenXR Vulkan
+foveation, profile configuration and swapchain updates, plus Vulkan
+dynamic rendering and `VK_EXT_fragment_density_map` with support for
+non-subsampled images. A missing feature returns an error. The app can
+open a new ordinary session if it wants to continue without foveation.
 
 ### Measure the 90 Hz path
 
@@ -99,6 +210,23 @@ against the original eye submission in `StereoFrame::submissions`.
 `Headset::prefer_refresh_rate` is independent of timing. The runtime
 can decline a request. Read `StereoFrame::display_hz` and `period` to
 check the reported display rate and predicted app cadence.
+
+### Tracked game scenes
+
+Call `Headset::use_floor` before starting the session to share floor-relative
+tracking with the GL host. With no floor request the origin stays in LOCAL.
+Use `run_direct_with_haptics` for the direct path with controller feedback.
+Its last callback argument accepts the same pulse requests as the GL host
+and ignores them while unfocused.
+
+A depth-only shadow pass may precede the direct color pass. Use the same
+light matrix in both views. A single-sample depth attachment with texture
+binding exposes layer zero to the comparison sampler. The projection
+pass still renders both eyes. Keep the shadow map separate from the
+transient eye depth buffer.
+
+Pass `cargoFeatures` to the Android builder to enable Cargo
+features for a particular app. The default is an empty list.
 
 ### Using the Android host in another game
 
