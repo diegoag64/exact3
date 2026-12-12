@@ -82,7 +82,7 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
   'web/sounding example:schema', 'web/sounding example:sounds',
   'trials/compare/browser example:arguments'];
 // Engine and tool packages: their examples and binaries are pages of their own checks.
-export const engine = ['../android/shell', '../apple/world', 'fixtures/chronobounce', 'fixtures/plant-life-contract-web', 'fixtures/storm', '2d', '3d', 'android', 'android/surface', 'android/surface-ffi', 'asset', 'asset-bake', 'audio', 'audio/web', 'bake', 'bench', 'camera',
+export const engine = ['quest', 'quest/vulkan', 'xr', '../android/shell', '../apple/world', 'fixtures/chronobounce', 'fixtures/plant-life-contract-web', 'fixtures/storm', '2d', '3d', 'android', 'android/surface', 'android/surface-ffi', 'asset', 'asset-bake', 'audio', 'audio/web', 'bake', 'bench', 'camera',
   'clips', 'clips/indexed', 'collide', 'collide/rigid', 'core', 'data', 'derive', 'durable', 'foliage', 'foresight', 'fx', 'host', 'hosted', 'id-pass', 'input', 'kinematic', 'math',
   'mesh', 'mesh-gen', 'mount', 'music', 'native/pictures', 'physics/2d', 'physics/3d', 'physics/core', 'physics/heightfields', 'physics/hulls', 'physics/sources', 'player', 'playtest', 'post', 'render-core', 'replay',
   'save-check', 'scenario', 'scene', 'scene-text', 'session', 'sky', 'sound', 'spatial',
