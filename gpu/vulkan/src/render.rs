@@ -219,7 +219,7 @@ pub(super) fn pass(
         )?;
     } else {
         let mut info = vk::RenderingInfo::default()
-            .view_mask(encoder.cx.view_mask)
+            .view_mask(encoder.cx.pass_mask(colors.is_empty()))
             .render_area(area)
             .layer_count(1)
             .color_attachments(&colors);

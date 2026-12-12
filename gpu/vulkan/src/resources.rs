@@ -150,10 +150,12 @@ impl Texture {
         let usage = cv::texture_usage(desc, cx.platform().is_some());
         let format = cv::format(desc.format);
         let samples = cv::samples(desc.samples);
-        // The command describes one view. A dedicated multiview queue
-        // backs every attachment with a pair of physical array layers.
+        // A shared depth map stays an ordinary 2D texture.
         let mut desc = desc.clone();
-        if cx.view_mask != 0 && desc.usage.contains(TextureUsage::RENDER_ATTACHMENT) {
+        if cx.view_mask != 0
+            && !cx.shared_target(&desc)
+            && desc.usage.contains(TextureUsage::RENDER_ATTACHMENT)
+        {
             desc.layers = 2;
         }
         let layers = desc.layers.max(1);
@@ -210,7 +212,8 @@ impl View {
         let layers = texture.desc.layers;
         // A shadow shader writes the same depth in both views. Give its
         // comparison sampler a 2D view of layer zero and attach both layers.
-        let shadow = cx.view_mask != 0
+        let shadow = layers == 2
+            && cx.view_mask != 0
             && texture.desc.format == Format::Depth32Float
             && usage.contains(TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING);
         let create = |levels, layers: u32, counters: &mut Counters| {
@@ -1002,7 +1005,7 @@ impl<M: Mode> GraphicsQueue<M> {
                             shader,
                             layout.raw.raw,
                             pass,
-                            cx.view_mask,
+                            cx.pass_mask(d.targets.is_empty()),
                             feedback,
                         )
                     });

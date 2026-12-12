@@ -64,6 +64,17 @@ pub struct VulkanBinding {
 }
 
 impl VulkanDevice {
+    /// Before submitting work, opt into view-independent depth-only passes.
+    /// These passes must use a sampled, single-sample Depth32Float target
+    /// and a view-independent camera. Color passes keep stereo depth.
+    pub fn share_depth_passes(&mut self) -> Result<(), String> {
+        if self.cx.view_mask == 0 || self.serial != 0 || !self.objects.is_empty() {
+            return Err("shared depth requires an unused multiview queue".into());
+        }
+        self.cx.shared_depth.set(true);
+        Ok(())
+    }
+
     /// Open a dedicated two-view offscreen queue. Attachment sizes are per
     /// view. ReadTexture returns both layers vertically, left above right.
     /// Only direct draws, single-level targets and shared presentation are

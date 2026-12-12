@@ -251,6 +251,11 @@ impl Headset {
         self.presentation_pass = Some(pass);
     }
 
+    /// Opt into a shared light camera for depth-only passes before preparation.
+    pub fn share_depth_passes(&mut self) -> Result<(), String> {
+        self.device.share_depth_passes()
+    }
+
     /// Register Exact's validated baked shader bundle before the frame loop.
     pub fn register_manifest(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.device.register_manifest(bytes)

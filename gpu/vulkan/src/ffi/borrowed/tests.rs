@@ -200,6 +200,7 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
         }
         let shadow = samples == SampleCount::Four && layers == 2;
         if shadow {
+            device.share_depth_passes().unwrap();
             let depth = Handle::new(5, 1);
             let view = Handle::new(5, 1);
             frame.commands.splice(
@@ -238,6 +239,14 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
         for i in 0..4 {
             submit(&mut device, &frame).unwrap();
             if samples == SampleCount::Four {
+                if shadow {
+                    let crate::Object::Texture(sun) = &device.objects[&(Kind::Texture as u32, 5)]
+                    else {
+                        unreachable!()
+                    };
+                    assert_eq!(sun.desc.layers, 0);
+                    assert!(device.share_depth_passes().is_err());
+                }
                 // The runtime texture and view never persist.
                 assert_eq!(device.objects.len(), if shadow { 4 } else { 2 });
                 if i == 0 {

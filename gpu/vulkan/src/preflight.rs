@@ -349,6 +349,17 @@ impl<'a> Preflight<'a> {
                     .or_else(|| desc.depth.as_ref().map(|a| a.view))
                     .ok_or("empty render pass; fix: attach color or depth")?;
                 let attachment = view.attachment(&first)?;
+                if self.cx.shared_depth.get() {
+                    let shared = match &desc.depth {
+                        Some(d) => self.cx.shared_target(view.attachment(&d.view)?),
+                        None => false,
+                    };
+                    if desc.colors.is_empty() != shared {
+                        return Err(
+                            "shared sampled depth requires a depth-only pass and vice versa".into(),
+                        );
+                    }
+                }
                 let size = view.attachment_size(&first)?;
                 if desc.colors.len() > limits.max_color_attachments as usize
                     || size.width > limits.max_framebuffer_width
@@ -429,7 +440,10 @@ impl<'a> Preflight<'a> {
             ReadTexture { texture, .. } => {
                 let d = view.texture(texture)?;
                 let mut size = d.size;
-                if self.cx.view_mask != 0 && d.usage.contains(TextureUsage::RENDER_ATTACHMENT) {
+                if self.cx.view_mask != 0
+                    && !self.cx.shared_target(d)
+                    && d.usage.contains(TextureUsage::RENDER_ATTACHMENT)
+                {
                     size.height = size
                         .height
                         .checked_mul(2)

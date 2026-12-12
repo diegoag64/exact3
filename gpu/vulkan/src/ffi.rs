@@ -293,6 +293,7 @@ pub(super) struct Context {
     extensions: Extensions,
     pub profile: Profile,
     pub view_mask: u32,
+    pub shared_depth: std::cell::Cell<bool>,
     pub density_texel: Option<vk::Extent2D>,
     pub properties: vk::PhysicalDeviceProperties,
     pub max_buffer_size: u64,
@@ -407,6 +408,24 @@ impl VulkanAdapter {
 }
 
 impl Context {
+    pub fn pass_mask(&self, depth_only: bool) -> u32 {
+        if depth_only && self.shared_depth.get() {
+            0
+        } else {
+            self.view_mask
+        }
+    }
+
+    pub fn shared_target(&self, desc: &exact_gpu_device::TextureDesc) -> bool {
+        use exact_gpu_device::{Format, SampleCount, TextureUsage};
+        self.shared_depth.get()
+            && desc.format == Format::Depth32Float
+            && desc.samples == SampleCount::One
+            && desc
+                .usage
+                .contains(TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING)
+    }
+
     #[cfg(all(test, feature = "surface-tests"))]
     pub fn walk_context(
         fenced: bool,
@@ -463,6 +482,7 @@ impl Context {
             physical: a.physical,
             profile: a.profile,
             view_mask: a.view_mask,
+            shared_depth: Default::default(),
             density_texel: a.density_texel,
             properties: a.properties,
             max_buffer_size: a.max_buffer_size,
