@@ -29,6 +29,77 @@ new process for a stereo submission and the final tracking result for
 up to 60 seconds. An unconfirmed run may still be waiting for focus.
 Use `adb logcat -s exact-xr:I VrApi:I` to inspect the runtime.
 
+### Run stereo multiview
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest --multiview --profile --run
+bun game/quest/vulkan/tracking.mjs --tracking --multiview
+```
+
+The first command installs **Exact Vulkan Multiview**
+(`dev.exact.vulkan.multiview`) alongside the two-pass profile. Omit
+`--profile` to run at the runtime's default rate. The second command
+runs the same scene on a Windows OpenXR runtime. Both require two
+Vulkan views and matching recommended eye sizes. If either is unavailable,
+omit `--multiview` to build the ordinary two-pass app.
+
+For a game, choose `StereoMode::Multiview` with `Headset::open_with_mode`
+or `android::run_with_mode`. Bake a shader using `@builtin(view_index)`.
+Pass the left and right camera matrices in that order. In `run_views`,
+return `StereoDraw::Multiview` with a single frame that presents one
+shared render target. Describe the per-eye extent. The device allocates
+both color and depth layers and the host projects each layer into its eye.
+
+The dedicated queue currently supports direct draws with one instance at
+index zero. Render targets have one mip level. They can be read back as
+two vertically stacked views. Use separate textures for sampled assets,
+uploads and storage. Both presentation draws use the existing fullscreen
+pipeline. Direct rendering into the runtime image remains separate work.
+
+A multiview profile reports scene and presentation intervals **per pair**.
+The scene uses one pass and the presentation interval includes both
+fullscreen draws. The two-pass profile reports **per eye**. Compare
+runtime frame counters under matching conditions. Doubling per-eye
+percentiles does not give a per-pair percentile.
+
+### Measure the 90 Hz path
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest --profile --run
+```
+
+This builds **Exact Vulkan Profile** (`dev.exact.vulkan.profile`) as a
+separate development app. Repeat the same gestures as in the tracking
+check. The profile requests an advertised rate near 90 Hz after session
+begin, and requires Vulkan timestamp support. Other apps and the ordinary
+tracking check keep the runtime default.
+
+The 20-second run excludes the first two seconds from the measurements
+and reserves the last second for asynchronous GPU replies. The report
+includes focused, head-tracked pairs with a runtime display rate within
+0.1 Hz of 90 and a predicted period within 0.1 ms of 11.11 ms. The check
+requires at least 1,350 complete timed pairs (15 seconds' worth) during
+that 17-second window. It also requires the usual controller checks.
+
+- Predicted time gaps are differences between consecutive eligible display
+  times. An ineligible pair breaks the sequence. The launcher reports stale
+  frames and tears separately from VrApi samples still present in the
+  process log. Rotation can truncate this sample and some runtimes omit it.
+- In two-pass mode GPU figures pool both eyes from complete pairs.
+  Each interval runs from top to bottom of the pipeline. Scene rendering
+  and the final draw into the runtime image can overlap. Do not add the
+  percentiles or treat a GPU interval as whole-frame time.
+- The report gives nearest-rank p95, p99 and maximum values in milliseconds.
+  It checks measurement coverage. It sets no performance regression limit.
+
+For another app, open the headset with `Capabilities::TIMESTAMP_QUERIES`
+and call `Headset::time_presentations` with a pass id distinct from any
+render or compute pass in the frame. Match each `ReplyBody::PassTime`
+against the original eye submission in `StereoFrame::submissions`.
+`Headset::prefer_refresh_rate` is independent of timing. The runtime
+can decline a request. Read `StereoFrame::display_hz` and `period` to
+check the reported display rate and predicted app cadence.
+
 ### Using the Android host in another game
 
 Build an arm64 `cdylib` exporting the JNI entry in
@@ -44,6 +115,21 @@ its SHA-256 at compile time and packages the same bytes as `assets/shaders.vk`.
 Omit `examplePackage` for a regular game library. Omitting `vulkanManifest`
 keeps the GLES entry point and packaging. This Vulkan example uses two
 single-sample eye targets and the runtime's default refresh rate.
+
+### Check Vulkan multiview offscreen
+
+On Windows, run `bun game/quest/vulkan/tracking.mjs --offscreen --multiview`.
+This bakes each shader separately, renders the same poses on the same local
+Vulkan driver and checks all four PNGs against the two-pass baseline. Set
+`EXACT_VK_VALIDATE=1` to require the Khronos validation layer for multiview.
+The stereo shader reads two matrices using the Vulkan view index. Both
+views share the vertex buffer, scene pass and draw call.
+
+Windows Vulkan offscreen views with synthetic tracking, left and right.
+
+| Left | Right |
+| --- | --- |
+| ![Left eye](examples/tracking/left.png) | ![Right eye](examples/tracking/right.png) |
 
 ## Windows session probe
 

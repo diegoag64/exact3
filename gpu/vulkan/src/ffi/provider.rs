@@ -13,6 +13,11 @@ use std::rc::Rc;
 /// ownership with the default allocator. Retain no pointers into the calls.
 /// Returned objects must remain valid independently of the provider.
 pub unsafe trait VulkanProvider {
+    /// Use a dedicated two-view device for every scene pass.
+    fn stereo_multiview(&self) -> bool {
+        false
+    }
+
     /// Choose a version between Vulkan 1.1 and the backend/loader ceiling.
     fn api_version(&self, ceiling: u32) -> Result<u32, String>;
 
@@ -54,6 +59,17 @@ pub struct VulkanBinding {
 }
 
 impl VulkanDevice {
+    /// Open a dedicated two-view offscreen queue. Attachment sizes are per
+    /// view. ReadTexture returns both layers vertically, left above right.
+    /// Only direct draws, single-level targets and shared presentation are
+    /// supported. Sampled assets stay ordinary textures.
+    pub fn new_multiview(requested: Capabilities, validation: bool) -> Result<Self, String> {
+        let mut selected =
+            super::VulkanAdapter::configured::<Plain>(validation, true, requested, None)?;
+        selected.adapter.enable_stereo(&selected.instance)?;
+        selected.open()
+    }
+
     /// Open one offscreen queue on the mandatory adapter. Recreate the binding
     /// together with its runtime session on device loss.
     pub fn with_provider(
@@ -70,7 +86,10 @@ impl VulkanDevice {
         if !adapters.contains(&physical) {
             return Err("runtime selected an adapter outside this Vulkan instance".into());
         }
-        let adapter = Adapter::probe::<Plain>(&instance, physical, true)?;
+        let mut adapter = Adapter::probe::<Plain>(&instance, physical, true)?;
+        if provider.stereo_multiview() {
+            adapter.enable_stereo(&instance)?;
+        }
         adapter.profile.grant(requested)?;
         let family = adapter.family;
         let (cx, _) =
