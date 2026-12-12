@@ -87,3 +87,17 @@ fn left_and_right_views_draw_with_opposite_parallax() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a Windows display driver with OpenGL 4.3"]
+fn stale_game_error_does_not_reject_a_complete_eye_target() -> Result<()> {
+    let (_owner, gl) = wgl::Context::open(xr::Version::new(4, 3, 0))?;
+    // SAFETY: this thread owns the context. Zero is an invalid capability.
+    unsafe {
+        gl.enable(0);
+    }
+    let _eye = crate::eyes::Eye::new(&gl, 64, 64, gl::SRGB8_ALPHA8, 4)?;
+    // SAFETY: the target was created on this current context.
+    assert_eq!(unsafe { gl.get_error() }, gl::NO_ERROR);
+    Ok(())
+}

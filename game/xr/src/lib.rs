@@ -280,20 +280,28 @@ impl Default for XrStage {
 impl XrStage {
     /// Between this stage and `to`, `t` of the way (0 this, 1 `to`): its
     /// centre, position, scale and extent straight, its turn the short way
-    /// round. What a frame draws between two ticks while the stage moves.
+    /// round. A non-finite yaw holds the other endpoint, or zero if both are invalid.
     pub fn lerp(&self, to: &XrStage, t: f32) -> XrStage {
         let t = t.clamp(0.0, 1.0);
-        let mut turn = to.yaw - self.yaw;
-        while turn > core::f32::consts::PI {
-            turn -= core::f32::consts::TAU;
-        }
-        while turn < -core::f32::consts::PI {
-            turn += core::f32::consts::TAU;
+        use core::f32::consts::{PI, TAU};
+        // Reduce each endpoint first so even opposite finite extremes cannot overflow.
+        let (start, end) = match (self.yaw.is_finite(), to.yaw.is_finite()) {
+            (true, true) => (self.yaw, to.yaw),
+            (true, false) => (self.yaw, self.yaw),
+            (false, true) => (to.yaw, to.yaw),
+            _ => (0., 0.),
+        };
+        let start = start % TAU;
+        let mut turn = (end % TAU - start) % TAU;
+        if turn > PI {
+            turn -= TAU;
+        } else if turn < -PI {
+            turn += TAU;
         }
         XrStage {
             center: self.center.lerp(to.center, t),
             scale: self.scale + (to.scale - self.scale) * t,
-            yaw: self.yaw + turn * t,
+            yaw: start + turn * t,
             position: self.position.lerp(to.position, t),
             extent: self.extent + (to.extent - self.extent) * t,
         }

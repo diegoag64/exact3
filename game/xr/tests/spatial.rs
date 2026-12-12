@@ -57,3 +57,20 @@ fn world_reference_round_trip_and_shortest_rotation() {
     assert!((half * Vec3::X).distance((Vec3::X + Vec3::Y).normalize()) < 1e-5);
     assert!((Quat::from_rotation_arc(Vec3::X, -Vec3::X) * Vec3::X).distance(-Vec3::X) < 1e-5);
 }
+
+#[test]
+fn stage_turn_stays_finite_and_takes_the_short_arc() {
+    use core::f32::consts::PI;
+    let stage = |yaw| XrStage {
+        yaw,
+        ..XrStage::default()
+    };
+    let halfway = |a, b| stage(a).lerp(&stage(b), 0.5).yaw;
+    assert_eq!(halfway(1., f32::NAN), 1.);
+    assert_eq!(halfway(f32::NAN, 1.), 1.);
+    assert_eq!(halfway(f32::INFINITY, f32::NEG_INFINITY), 0.);
+    assert!(halfway(-f32::MAX, f32::MAX).is_finite());
+    assert!(halfway(0., 1e30).abs() <= PI * 0.5);
+    assert!((halfway(PI - 0.1, -PI + 0.1) - PI).abs() < 1e-6);
+    assert_eq!(halfway(0., -PI), -PI / 2.);
+}
