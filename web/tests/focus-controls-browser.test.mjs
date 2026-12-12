@@ -348,6 +348,35 @@ function compositionFailures(before, frame) {
 }
 
 for (const mode of modes) {
+  test(`${mode} selectText selects once on focus and ignores a removed target`, async () => {
+    for (const field of ['type="text"', 'type="number"', 'inputmode="decimal"']) {
+      const source = app + `  state events = ""
+  action activate:
+    selectText("entry")
+  action tick:
+    events = "tick"
+  action remove:
+    events = "removed"
+    selectText("entry")
+${column}      if events != "removed":
+        input id="entry" focus=activate ${field} value="1.25" aria-label="Time"
+      button "Tick" press=tick retainFocus=true testId="tick"
+      button "Remove" press=remove testId="remove"
+` + readLog;
+      await page(mode, source, async p => {
+        await key(p, 'Tab', 'Tab', 9);
+        await key(p, '3', 'Digit3', 51);
+        expect(await read(p)).toMatchObject({active:'entry', value:'3'});
+        await press(p, '#entry');
+        await press(p, '[data-testid=tick]');
+        await key(p, '4', 'Digit4', 52);
+        expect(await read(p)).toMatchObject({active:'entry', value:'34', events:'tick'});
+        await press(p, '[data-testid=remove]');
+        expect((await read(p)).tag).toBeNull();
+      });
+    }
+  }, 20000);
+
   test(`${mode} focus commands read the committed DOM in the input task`, async () => {
     const accepted = [];
     for (const kind of kinds) {
