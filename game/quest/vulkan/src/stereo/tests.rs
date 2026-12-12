@@ -148,3 +148,17 @@ fn foveation_requires_the_full_extension_set() {
             && extensions.fb_swapchain_update_state
     );
 }
+
+#[test]
+fn preparation_requires_commit_and_propagates_late_failures() {
+    let reply = |body| Reply {
+        submission: SubmissionId(u64::MAX),
+        generation: 1,
+        body,
+    };
+    let committed = || reply(ReplyBody::Committed);
+    assert!(prepared(vec![]).is_err());
+    assert!(prepared(vec![committed()]).is_ok());
+    let lost = reply(ReplyBody::DeviceLost { generation: 2 });
+    assert!(prepared(vec![committed(), lost]).is_err());
+}
