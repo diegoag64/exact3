@@ -3,7 +3,7 @@
 //! asynchronous replies to arrive before the normal session drain.
 use super::{Result, StereoFrame};
 use exact_game_quest_vulkan::log;
-use exact_gpu_device::{Reply, ReplyBody, SubmissionId};
+use exact_gpu_device::{Reply, ReplyBody, SampleCount, SubmissionId};
 
 pub const PRESENT: u32 = 2;
 const SECOND: i64 = 1_000_000_000;
@@ -12,7 +12,7 @@ const SECOND: i64 = 1_000_000_000;
 pub struct Profile {
     base: Option<u64>,
     shared: bool,
-    direct: bool,
+    direct: Option<SampleCount>,
     eyes: Vec<Option<[Option<u64>; 2]>>,
     sizes: Option<[exact_gpu_device::Size; 2]>,
     periods: Vec<u64>,
@@ -27,7 +27,7 @@ fn at_target(hz: Option<f32>, period: i64) -> bool {
 }
 
 impl Profile {
-    pub fn new(direct: bool) -> Self {
+    pub fn new(direct: Option<SampleCount>) -> Self {
         Self {
             direct,
             ..Self::default()
@@ -94,7 +94,7 @@ impl Profile {
         let width = if self.shared { 1 } else { 2 };
         for pair in self.eyes.chunks_exact(width) {
             if !pair.iter().all(|eye| {
-                matches!(eye, Some([Some(_), final_draw]) if final_draw.is_none() == self.direct)
+                matches!(eye, Some([Some(_), final_draw]) if final_draw.is_none() == self.direct.is_some())
             }) {
                 continue;
             }
@@ -107,7 +107,7 @@ impl Profile {
     }
 
     pub fn report(self) -> Result<()> {
-        if self.direct && self.eyes.iter().flatten().any(|x| x[1].is_some()) {
+        if self.direct.is_some() && self.eyes.iter().flatten().any(|x| x[1].is_some()) {
             return Err("unexpected presentation timestamp on the direct path".into());
         }
         let (scene, present) = self.timings();
@@ -122,10 +122,15 @@ impl Profile {
             ["scene GPU per eye", "presentation GPU per eye"]
         };
         if let Some([l, r]) = self.sizes {
+            let samples = match self.direct.unwrap_or(SampleCount::One) {
+                SampleCount::One => 1,
+                SampleCount::Two => 2,
+                SampleCount::Four => 4,
+            };
             log(
                 false,
                 &format!(
-                    "Profile eyes {}x{} {}x{} 1x",
+                    "Profile eyes {}x{} {}x{} {samples}x",
                     l.width, l.height, r.width, r.height
                 ),
             );

@@ -50,7 +50,7 @@ pub fn run_with_manifest(
     profiling: bool,
     direct: Option<SampleCount>,
 ) -> Result<()> {
-    let mut profile = profiling.then(|| profile::Profile::new(direct.is_some()));
+    let mut profile = profiling.then(|| profile::Profile::new(direct));
     if profiling {
         headset.prefer_refresh_rate(90.)?;
         if direct.is_none() {

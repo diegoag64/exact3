@@ -67,7 +67,9 @@ impl VulkanDevice {
     /// Open a dedicated two-view offscreen queue. Attachment sizes are per
     /// view. ReadTexture returns both layers vertically, left above right.
     /// Only direct draws, single-level targets and shared presentation are
-    /// supported. Sampled assets stay ordinary textures.
+    /// supported. Sampled assets stay ordinary textures. A sampled
+    /// single-sample depth attachment reads layer zero. Render it with a
+    /// view-independent light camera for a shared shadow map.
     pub fn new_multiview(requested: Capabilities, validation: bool) -> Result<Self, String> {
         let mut selected =
             super::VulkanAdapter::configured::<Plain>(validation, true, requested, None)?;
