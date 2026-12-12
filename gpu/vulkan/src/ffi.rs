@@ -14,6 +14,7 @@ pub(crate) use commands::DedicatedPools;
 pub(crate) use commands::PoolCache;
 use commands::SharedPool;
 pub(super) use commands::{Encoder, OwnedEncoder};
+pub(crate) mod borrowed;
 mod copies;
 mod encode;
 #[cfg(test)]
@@ -23,7 +24,6 @@ mod legacy_barriers;
 pub(super) mod pacing;
 mod pipelines;
 pub(crate) mod present_draw;
-pub(crate) mod borrowed;
 #[cfg(all(test, feature = "corpus"))]
 pub(crate) use pipelines::{Call, Turn, cpu};
 pub(crate) use pipelines::{Compiler, Dealt, Made};

@@ -392,6 +392,9 @@ impl<'a> Recording<'a> {
                         }
                         let drawer =
                             drawer_for(encoder, present_drawer).map_err(|e| fail(e.into()))?;
+                        let slot = target
+                            .timing
+                            .and_then(|pass| timestamps.as_deref_mut()?.begin_pass(encoder, pass));
                         let barriers = target
                             .draw(
                                 encoder,
@@ -401,6 +404,9 @@ impl<'a> Recording<'a> {
                                 &mut self.present_held,
                             )
                             .map_err(|e| fail(e.into()))?;
+                        if let Some(ts) = timestamps.as_deref() {
+                            ts.end_pass(encoder, slot);
+                        }
                         count.barrier_calls(barriers);
                     }
                 }

@@ -647,7 +647,8 @@ impl<M: Mode> GraphicsQueue<M> {
                     Command::BeginRenderPass(..) | Command::BeginComputePass(..)
                 )
             })
-            .count();
+            .count()
+            + usize::from(target.as_ref().is_some_and(|t| t.timing.is_some()));
         let mut ts_sub = if pass_count > 0
             && let Some(ts) = &mut self.timestamps
         {

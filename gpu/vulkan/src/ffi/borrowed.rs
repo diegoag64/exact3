@@ -8,6 +8,7 @@ pub(crate) struct Target {
     image: vk::Image,
     format: vk::Format,
     size: Size,
+    pub(crate) timing: Option<u32>,
 }
 
 impl VulkanDevice {
@@ -30,6 +31,37 @@ impl VulkanDevice {
         format: vk::Format,
         size: Size,
     ) -> Result<(), String> {
+        // SAFETY: The attachment contract is identical for both entry points.
+        unsafe { self.submit_to_image_with_timing(id, frame, image, format, size, None) }
+    }
+
+    /// With a timing id, emit an additional PassTime reply for the final
+    /// presentation draw. The id must be distinct within this submission.
+    ///
+    /// # Safety
+    /// The caller must uphold the attachment and synchronization contract of
+    /// [Self::submit_to_image].
+    pub unsafe fn submit_to_image_with_timing(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        image: vk::Image,
+        format: vk::Format,
+        size: Size,
+        timing: Option<u32>,
+    ) -> Result<(), String> {
+        if let Some(pass) = timing {
+            if self.timestamps.is_none() {
+                return Err("presentation timing requires TIMESTAMP_QUERIES".into());
+            }
+            if frame.commands.iter().any(|cmd| match cmd {
+                Command::BeginRenderPass(p) => p.pass == pass,
+                Command::BeginComputePass(p) => p.pass == pass,
+                _ => false,
+            }) {
+                return Err("presentation timing id conflicts with an existing pass".into());
+            }
+        }
         if image == vk::Image::null()
             || size.width == 0
             || size.height == 0
@@ -57,6 +89,7 @@ impl VulkanDevice {
                 image,
                 format,
                 size,
+                timing,
             }),
         )
         .map_err(|r| r.reason)?;

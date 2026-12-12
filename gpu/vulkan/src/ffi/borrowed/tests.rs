@@ -45,7 +45,18 @@ fn source() -> Frame {
 #[test]
 #[ignore = "requires a Vulkan driver"]
 fn presents_into_borrowed_srgb_and_retires_views() {
-    let mut device = VulkanDevice::new(Capabilities::default()).unwrap();
+    check_attachment(None);
+}
+
+#[test]
+#[ignore = "requires a Vulkan driver with graphics timestamps"]
+fn times_a_borrowed_draw_without_a_scene_pass() {
+    check_attachment(Some(97));
+}
+
+fn check_attachment(timing: Option<u32>) {
+    let requested = timing.map_or(Capabilities::default(), |_| Capabilities::TIMESTAMP_QUERIES);
+    let mut device = VulkanDevice::new(requested).unwrap();
     let cx = device.cx.clone();
     let format = vk::Format::R8G8B8A8_SRGB;
     let size = Size {
@@ -73,19 +84,70 @@ fn presents_into_borrowed_srgb_and_retires_views() {
     invalid.commands.pop();
     // SAFETY: This standalone attachment is live and exclusive until drained.
     let submit = |device: &mut VulkanDevice, frame: &Frame| unsafe {
-        device.submit_to_image(SubmissionId(1), frame, image.raw(), format, size)
+        device.submit_to_image_with_timing(
+            SubmissionId(1),
+            frame,
+            image.raw(),
+            format,
+            size,
+            timing,
+        )
     };
     assert!(
         submit(&mut device, &invalid)
             .unwrap_err()
             .contains("exactly one")
     );
+    if let Some(pass) = timing {
+        let mut duplicate = source();
+        duplicate.commands.insert(
+            0,
+            Command::BeginComputePass(ComputePassDesc {
+                reads: vec![],
+                writes: vec![],
+                pass,
+            }),
+        );
+        assert!(
+            submit(&mut device, &duplicate)
+                .unwrap_err()
+                .contains("conflicts")
+        );
+    } else {
+        // SAFETY: Same live attachment as above, with queries disabled.
+        let error = unsafe {
+            device.submit_to_image_with_timing(
+                SubmissionId(1),
+                &source(),
+                image.raw(),
+                format,
+                size,
+                Some(3),
+            )
+        }
+        .unwrap_err();
+        assert!(error.contains("TIMESTAMP_QUERIES"));
+    }
     assert_eq!(device.serial, 0);
     submit(&mut device, &source()).unwrap();
     assert_eq!(device.flight.len(), 1);
     assert!(device.flight[0]._present_held[0].destination.is_some());
     device.drain_images().unwrap();
     assert!(device.flight.is_empty());
+    let ids: Vec<_> = device
+        .poll()
+        .into_iter()
+        .filter_map(|reply| {
+            if let ReplyBody::PassTime { pass, nanos } = reply.body {
+                assert_eq!(reply.submission, SubmissionId(1));
+                assert!(nanos.is_some());
+                Some(pass)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(ids, timing.into_iter().collect::<Vec<_>>());
 
     // The backend has retired its view. The original image still belongs to us.
     let output = cx
