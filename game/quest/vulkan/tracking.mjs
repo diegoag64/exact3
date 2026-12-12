@@ -11,7 +11,6 @@ const mode = process.argv[2] ?? "--tracking";
 const android = mode === "--quest";
 const profile = process.argv.includes("--profile");
 const multiview = process.argv.includes("--multiview");
-if (multiview && mode !== "--offscreen") throw Error("Use --offscreen for multiview.");
 const views = multiview ? ["--multiview"] : [];
 if (profile && !android) throw Error("Use --quest --profile for the 90 Hz device check.");
 if (!android && (process.platform !== "win32" || !["--offscreen", "--tracking"].includes(mode)))
@@ -47,17 +46,19 @@ if (android) {
   run(["cargo", "run", ...cargo, "vk_bake", "--", bundle, ...views]);
   process.chdir(game);
   process.env.EXACT_VK_PROFILE = profile ? "1" : "0";
-  const id = profile ? "dev.exact.vulkan.profile" : "dev.exact.vulkan.tracking";
+  process.env.EXACT_VK_MULTIVIEW = multiview ? "1" : "0";
+  const id = multiview ? "dev.exact.vulkan.multiview" :
+    profile ? "dev.exact.vulkan.profile" : "dev.exact.vulkan.tracking";
   const launch = process.argv.includes("--run");
   await quest({
     id,
-    title: profile ? "Exact Vulkan Profile" : "Exact Vulkan Tracking",
+    title: multiview ? "Exact Vulkan Multiview" : profile ? "Exact Vulkan Profile" : "Exact Vulkan Tracking",
     library: "vk_quest",
     examplePackage: "exact-game-quest-vulkan",
     vulkanManifest: bundle,
     run: launch,
   });
-  if (launch) await verifyTracking(id, profile);
+  if (launch) await verifyTracking(id, profile, multiview);
 } else {
   desktop(views);
   if (mode === "--tracking") await stagePcVr(executable);
