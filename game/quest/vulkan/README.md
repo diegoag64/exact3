@@ -346,3 +346,13 @@ After registering the manifest, a direct renderer can call
 create pipelines here. Keep size-dependent targets and swapchain bindings
 in the drawing callback. Preparation waits for completion before XR frame
 pacing starts. Its replies stay separate from the first stereo submission.
+
+### Android pipeline cache
+
+The packaged Vulkan activity supplies the app-private cache directory.
+After direct preparation the host saves the driver's bounded envelope
+before pacing starts. A later process can reuse it on the same adapter
+and driver. The OS may evict this file. Cache misses, damaged envelopes
+and write failures leave the cold path available. The log distinguishes
+loading an envelope from driver-reported pipeline hits. Only a complete
+set of reported hits on a loaded cache qualifies as warm.

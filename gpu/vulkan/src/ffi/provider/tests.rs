@@ -127,3 +127,30 @@ fn binds_the_selected_queue_and_requires_session_recreation() {
             .contains("recreate the runtime session")
     );
 }
+
+#[test]
+#[ignore = "requires a Vulkan driver"]
+fn provider_cache_round_trip_and_corruption_fallback() {
+    let (device, _) = open(&Runtime::default()).unwrap();
+    let mut saved = device.save_pipeline_cache().unwrap();
+    drop(device);
+    let reopen = |bytes: &[u8]| {
+        // SAFETY: The test owns this driver's bytes. The damaged envelope
+        // fails validation before its payload can reach the driver.
+        unsafe {
+            VulkanDevice::with_provider_cache(
+                Capabilities::default(),
+                false,
+                &Runtime::default(),
+                Some(bytes),
+            )
+        }
+        .unwrap()
+        .0
+    };
+    assert!(reopen(&saved).pipeline_cache().loaded);
+    saved[0] ^= 1;
+    let cold = reopen(&saved);
+    assert!(!cold.pipeline_cache().loaded);
+    assert!(cold.pipeline_cache().refusal.is_some());
+}

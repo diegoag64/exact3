@@ -191,7 +191,16 @@ impl Headset {
         validation: bool,
         mode: StereoMode,
     ) -> Result<Self, String> {
-        Self::configured(instance, system, requested, validation, mode, false)
+        Self::configured(
+            instance,
+            system,
+            requested,
+            validation,
+            mode,
+            false,
+            #[cfg(target_os = "android")]
+            None,
+        )
     }
 
     #[allow(unsafe_code)]
@@ -202,6 +211,7 @@ impl Headset {
         validation: bool,
         mode: StereoMode,
         foveated: bool,
+        #[cfg(target_os = "android")] activity: Option<android::Activity>,
     ) -> Result<Self, String> {
         if instance.exts().khr_vulkan_enable2.is_none() {
             return Err("enable XR_KHR_vulkan_enable2 before opening the headset".into());
@@ -216,7 +226,15 @@ impl Headset {
             system,
             requirements,
         };
-        let (device, b) = VulkanDevice::with_provider(requested, validation, &runtime)?;
+        #[cfg(target_os = "android")]
+        let saved = activity.as_ref().and_then(android::Activity::load_cache);
+        #[cfg(not(target_os = "android"))]
+        let saved: Option<Vec<u8>> = None;
+        // SAFETY: The packaged Android activity selects its private cache
+        // directory. Only this app's saved envelopes are read there.
+        let (device, b) = unsafe {
+            VulkanDevice::with_provider_cache(requested, validation, &runtime, saved.as_deref())?
+        };
         let binding = xr::vulkan::SessionCreateInfo {
             instance: b.instance.as_raw() as _,
             physical_device: b.physical_device.as_raw() as _,
@@ -241,7 +259,7 @@ impl Headset {
             preferred_hz: None,
             presentation_pass: None,
             #[cfg(target_os = "android")]
-            activity: None,
+            activity,
         })
     }
 

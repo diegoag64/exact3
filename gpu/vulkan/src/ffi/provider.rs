@@ -95,6 +95,22 @@ impl VulkanDevice {
         validation: bool,
         provider: &dyn VulkanProvider,
     ) -> Result<(Self, VulkanBinding), String> {
+        // SAFETY: No saved bytes enter the driver.
+        unsafe { Self::with_provider_cache(requested, validation, provider, None) }
+    }
+
+    /// Open a provider-selected adapter with an optional saved pipeline cache.
+    ///
+    /// # Safety
+    /// The bytes must meet the private-storage and provenance requirements
+    /// of [`Self::with_trusted_pipeline_cache`]. The envelope detects damage,
+    /// not replacement by another party.
+    pub unsafe fn with_provider_cache(
+        requested: Capabilities,
+        validation: bool,
+        provider: &dyn VulkanProvider,
+        saved: Option<&[u8]>,
+    ) -> Result<(Self, VulkanBinding), String> {
         let instance = Rc::new(Instance::open(validation, None, Some(provider))?);
         // SAFETY: The provider created this live instance above.
         let physical = unsafe { provider.physical_device(&instance.raw) }?;
@@ -113,8 +129,15 @@ impl VulkanDevice {
         }
         adapter.profile.grant(requested)?;
         let family = adapter.family;
-        let (cx, _) =
-            Context::on_adapter::<Plain>(instance, adapter, requested, &[], Some(provider))?;
+        let opened = saved.map(|bytes| crate::cache::open(bytes, &adapter.properties));
+        let native = opened.as_ref().and_then(|o| o.as_ref().ok());
+        let (cx, refused) = Context::on_adapter::<Plain>(
+            instance,
+            adapter,
+            requested,
+            native.copied().unwrap_or_default(),
+            Some(provider),
+        )?;
         let binding = VulkanBinding {
             instance: cx.instance.raw.handle(),
             physical_device: physical,
@@ -122,10 +145,9 @@ impl VulkanDevice {
             queue_family_index: family,
             queue_index: 0,
         };
-        Ok((
-            Self::from_context(cx, requested, validation, true)?,
-            binding,
-        ))
+        let mut device = Self::from_context(cx, requested, validation, true)?;
+        device.record_cache(opened, refused);
+        Ok((device, binding))
     }
 }
 

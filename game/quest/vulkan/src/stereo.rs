@@ -294,7 +294,12 @@ impl Headset {
         let frame = build(scene_format(color(&self.formats()?)?)?);
         self.device.submit(SubmissionId(u64::MAX), &frame);
         self.device.drain_images()?;
-        prepared(self.device.poll())
+        prepared(self.device.poll())?;
+        #[cfg(target_os = "android")]
+        if let Some(activity) = &self.activity {
+            activity.save_cache(&self.device);
+        }
+        Ok(())
     }
 
     /// Draw into the acquired swapchain image. Use the supplied color format
