@@ -1,0 +1,320 @@
+use super::*;
+use crate::presentation_mode::Plain;
+use exact_gpu_device::*;
+
+fn source() -> Frame {
+    let h = Handle::new(0, 1);
+    Frame {
+        commands: vec![
+            Command::CreateTexture(
+                h,
+                TextureDesc {
+                    size: Size {
+                        width: 1,
+                        height: 1,
+                    },
+                    format: Format::Rgba8Unorm,
+                    usage: TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING,
+                    samples: SampleCount::One,
+                    layers: 0,
+                },
+            ),
+            Command::WriteTexture(
+                h,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1,
+                    height: 1,
+                },
+                ByteRange {
+                    offset: 0,
+                    length: 4,
+                },
+                4,
+                0,
+            ),
+            Command::Present {
+                target: PresentTarget::SharedTexture(h),
+            },
+        ],
+        bytes: vec![255, 128, 0, 255],
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan driver"]
+fn presents_into_borrowed_srgb_and_retires_views() {
+    check_attachment(None, 1);
+}
+
+#[test]
+#[ignore = "requires a Vulkan driver with graphics timestamps"]
+fn times_a_borrowed_draw_without_a_scene_pass() {
+    check_attachment(Some(97), 1);
+}
+
+#[test]
+#[ignore = "requires a Vulkan multiview driver with timestamps"]
+fn presents_both_layers_and_retires_both_views() {
+    check_attachment(Some(97), 2);
+}
+
+fn check_attachment(timing: Option<u32>, layers: u32) {
+    let requested = timing.map_or(Capabilities::default(), |_| Capabilities::TIMESTAMP_QUERIES);
+    let mut device = if layers == 2 {
+        VulkanDevice::new_multiview(requested, false)
+    } else {
+        VulkanDevice::new(requested)
+    }
+    .unwrap();
+    let cx = device.cx.clone();
+    let format = vk::Format::R8G8B8A8_SRGB;
+    let size = Size {
+        width: 2,
+        height: 2,
+    };
+    let extent = vk::Extent3D {
+        width: 2,
+        height: 2,
+        depth: 1,
+    };
+    let image = cx
+        .image(
+            &vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(format)
+                .extent(extent)
+                .mip_levels(1)
+                .array_layers(layers)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC),
+        )
+        .unwrap();
+    let mut invalid = source();
+    invalid.commands.pop();
+    // SAFETY: This standalone attachment is live and exclusive until drained.
+    let submit = |device: &mut VulkanDevice, frame: &Frame| unsafe {
+        let submit = if layers == 2 {
+            VulkanDevice::submit_to_stereo_image
+        } else {
+            VulkanDevice::submit_to_image_with_timing
+        };
+        submit(
+            device,
+            SubmissionId(1),
+            frame,
+            image.raw(),
+            format,
+            size,
+            timing,
+        )
+    };
+    assert!(
+        submit(&mut device, &invalid)
+            .unwrap_err()
+            .contains("exactly one")
+    );
+    if let Some(pass) = timing {
+        let mut duplicate = source();
+        duplicate.commands.insert(
+            0,
+            Command::BeginComputePass(ComputePassDesc {
+                reads: vec![],
+                writes: vec![],
+                pass,
+            }),
+        );
+        assert!(
+            submit(&mut device, &duplicate)
+                .unwrap_err()
+                .contains("conflicts")
+        );
+    } else {
+        // SAFETY: Same live attachment as above, with queries disabled.
+        let error = unsafe {
+            device.submit_to_image_with_timing(
+                SubmissionId(1),
+                &source(),
+                image.raw(),
+                format,
+                size,
+                Some(3),
+            )
+        }
+        .unwrap_err();
+        assert!(error.contains("TIMESTAMP_QUERIES"));
+    }
+    assert_eq!(device.serial, 0);
+    let mut frame = source();
+    if layers == 2 {
+        if let Command::CreateTexture(_, d) = &mut frame.commands[0] {
+            d.usage = TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING;
+        }
+        let view = Handle::new(0, 1);
+        frame.commands.splice(
+            1..2,
+            [
+                Command::CreateTextureView(view, Handle::new(0, 1)),
+                Command::BeginRenderPass(PassDesc {
+                    pass: 0,
+                    reads: vec![],
+                    depth: None,
+                    colors: vec![ColorAttachment {
+                        view,
+                        resolve: None,
+                        load: ColorLoad::Clear([1., 0.5, 0., 1.].map(Scalar::new)),
+                        store: Store::Store,
+                    }],
+                }),
+                Command::EndRenderPass,
+            ],
+        );
+    }
+    submit(&mut device, &frame).unwrap();
+    assert_eq!(device.flight[0]._present_held.len(), layers as usize);
+    assert_eq!(device.flight.len(), 1);
+    assert!(device.flight[0]._present_held[0].destination.is_some());
+    device.drain_images().unwrap();
+    assert!(device.flight.is_empty());
+    let ids: Vec<_> = device
+        .poll()
+        .into_iter()
+        .filter_map(|reply| {
+            if let ReplyBody::PassTime { pass, nanos } = reply.body {
+                assert_eq!(reply.submission, SubmissionId(1));
+                assert!(nanos.is_some());
+                Some(pass)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let expected: Vec<_> = (layers == 2)
+        .then_some(0)
+        .into_iter()
+        .chain(timing)
+        .collect();
+    assert_eq!(ids, expected);
+
+    // The backend has retired its view. The original image still belongs to us.
+    let bytes = 16 * u64::from(layers);
+    let output = cx
+        .buffer(bytes, vk::BufferUsageFlags::TRANSFER_DST, true)
+        .unwrap();
+    let encoder = cx.begin::<Plain>(&device.command_pools).unwrap();
+    let cmd = &encoder.commands;
+    let color = vk::ImageAspectFlags::COLOR;
+    cmd.barrier(
+        &[],
+        &[vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+            .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
+            .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(image.raw())
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(color)
+                    .layer_count(layers)
+                    .level_count(1),
+            )],
+    );
+    cmd.read_image(
+        image.raw(),
+        &output,
+        vk::BufferImageCopy::default()
+            .image_extent(extent)
+            .image_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(color)
+                    .layer_count(layers),
+            ),
+    );
+    cmd.barrier(
+        &[vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+            .dst_access_mask(vk::AccessFlags2::HOST_READ)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .buffer(output.raw())
+            .size(bytes)],
+        &[],
+    );
+    cx.end(cmd).unwrap();
+    let serial = device.serial + 1;
+    assert!(cx.submit(cmd, serial, &Default::default()).is_ok());
+    cx.wait(serial).unwrap();
+    for pixel in output.read(0, bytes as _).as_chunks::<4>().0 {
+        assert!(
+            matches!(pixel, [255, 187..=189, 0, 255]),
+            "sRGB pixel {pixel:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan multiview driver"]
+fn stereo_clears_and_reads_both_layers() {
+    let mut device = VulkanDevice::new_multiview(Capabilities::default(), false).unwrap();
+    let h = Handle::new(0, 1);
+    let view = Handle::new(0, 1);
+    let mut frame = Frame {
+        commands: vec![
+            Command::CreateTexture(
+                h,
+                TextureDesc {
+                    size: Size {
+                        width: 2,
+                        height: 3,
+                    },
+                    format: Format::Rgba8Unorm,
+                    usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC,
+                    samples: SampleCount::One,
+                    layers: 0,
+                },
+            ),
+            Command::CreateTextureView(view, h),
+            Command::BeginRenderPass(PassDesc {
+                pass: 0,
+                reads: vec![],
+                colors: vec![ColorAttachment {
+                    view,
+                    resolve: None,
+                    load: ColorLoad::Clear([1., 0., 0., 1.].map(Scalar::new)),
+                    store: Store::Store,
+                }],
+                depth: None,
+            }),
+            Command::EndRenderPass,
+            Command::ReadTexture {
+                texture: h,
+                into: 0,
+            },
+        ],
+        bytes: vec![],
+    };
+    if let Command::CreateTexture(_, d) = &mut frame.commands[0] {
+        d.usage = d.usage | TextureUsage::COPY_DST;
+    }
+    device.submit(SubmissionId(1), &frame);
+    assert!(
+        device
+            .poll()
+            .iter()
+            .any(|r| matches!(&r.body, ReplyBody::Refused(e) if e.reason.contains("multiview")))
+    );
+    if let Command::CreateTexture(_, d) = &mut frame.commands[0] {
+        d.usage = TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC;
+    }
+    device.submit(SubmissionId(2), &frame);
+    device.drain_images().unwrap();
+    let replies = device.poll();
+    assert!(replies.iter().any(|r| matches!(&r.body, ReplyBody::Readback {width: 2, height: 6, bytes, ..} if *bytes == [255,0,0,255].repeat(12))), "{replies:?}");
+}

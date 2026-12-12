@@ -294,7 +294,7 @@ impl<'a> Accesses<'a> {
         if texture.desc.usage.contains(TextureUsage::TRANSIENT) {
             return;
         }
-        for (mip, layer) in subresources(texture.range(mip, 1, 0, 1)) {
+        for (mip, layer) in subresources(texture.range(mip, 1, 0, texture.desc.layers.max(1))) {
             self.state((id, mip, layer)).undefined = !kept;
         }
     }
