@@ -1,17 +1,9 @@
 # Build a website
 
-To build an existing app, run Exact from the directory that contains its `app.json` and `app.contract`.
+Run `exact --static-web build . --out dist` beside `app.json` and `app.contract`. Choose a new directory. Exact publishes it once the build succeeds. See the [checkout instructions](README.md) to build Exact from source.
 
-```sh
-exact --static-web build . --out dist
-```
-
-Choose an output directory that does not exist. Exact publishes it after the build succeeds.
-
-Open `dist/index.html` in your browser to see the first page. To follow links between pages with literal paths, serve the output directory with any static file server. Configure the server to return `404.html` with HTTP status 404 for unknown paths.
-From an Exact checkout, run `exact --static-web build APP --out dist --json > dist.json` and `bun web/serve/serve.mjs --publication dist` to serve the publication with its recorded per-document Content Security Policy. The server requires a valid build envelope adjacent to the publication directory.
-
-If you are building Exact from source, see the [checkout instructions](README.md).
+Open `dist/index.html` to preview the first page. For links between pages, serve `dist` with a static server that returns `404.html` with HTTP status 404 for unknown paths.
+To use each document’s recorded Content Security Policy, run `exact --static-web build APP --out dist --json > dist.json` from the checkout, then `bun web/serve/serve.mjs --publication dist`. Keep the build report beside `dist`.
 
 ## Start with one page
 
@@ -82,8 +74,6 @@ For build-time data, declare a finite list of URLs in `web.url_states` and map r
 
 ## Data layers and `app.ts`
 
-Author app logic on the `Contract -> .ts -> Rust` ladder:
-
 - **Declared HTTP reads and mutations:** write `source` blocks (`url`, `method`, `body json`, `header "Authorization" "Bearer {secret:name}"`) in Contract and call them from `resource` and `mutation` (`send`).
 - **Durable local rows:** declare Contract `collection`s and write through closed `write` operations.
 - **TypeScript (`app.ts`):** export one named function per declared Contract source (`export function load(...)` / `export async function load(...)`) rather than a single `answer(...)` dispatcher. On static web, `app.ts` is currently specialized as a single import-free pure ES module (`<= 256 KiB`) for non-`each` resources; mutations, multi-file imports, `each` resource families, and network/storage globals are refused at build time, so HTTP mutations and authenticated requests belong in declared Contract `source` blocks.
@@ -103,6 +93,8 @@ A page is admitted only when every control and every button on it is plain. A co
 A page outside these conditions still builds and works, without the recorder: a press made before the script runs is not replayed and no control is repaired early. The build says so in a `note:` line after `pass: Built N files`, naming the row `early-control-interference`, the pages and the condition that failed; the `--json` result carries the same in `control_needs`. This note is informational and expected for forms that clear inputs after submit, presets sharing a slider slot, tab strips styled by selection, or master-detail editors. To earn the early-input recorder on a simple form page, bind each control's `value` or `checked` to its own state, make its reader only store its argument there, read a text field with `input`, let nothing else about a control or a button read state a control or a press changes, and read state directly in a button's action.
 
 ## Elements and styles
+
+`audio` and `video` support `paused`, `volume`, `playbackRate`, `currentTime`, `playbackVisibilityThreshold` and media events. The publisher hashes local `assets/*` sources and posters. Playback pauses when the element unmounts or its route becomes inert or inactive.
 
 - For a static list, use `column role="list"` and give each row `role="listitem"`.
 - For a field label, use adjacent `text` with an `id` and set `aria-labelledby` on the field.
@@ -137,12 +129,11 @@ The tables show how Contract elements and styles map to the web. Some properties
 | `form` | Contract spelling — there is no `form`: a field's Enter is its `submit` (`input … submit=save`), and a `button`'s `press` acts. |
 | `head` | Document metadata |
 | `canvas` | Drawing only. Otherwise refused because a drawing surface needs its renderer and lifecycle. |
-| `article`, `aside`, `button`, `caption`, `dialog`, `em`, `footer`, `h1`, `h2`, `h3`, `h4`, `h5` | HTML element of the same name |
-| `h6`, `header`, `hr`, `input`, `li`, `main`, `nav`, `ol`, `option`, `progress`, `section`, `select` | HTML element of the same name |
-| `strong`, `table`, `tbody`, `td`, `textarea`, `tfoot`, `th`, `thead`, `tr`, `ul` | HTML element of the same name |
+| `article`, `aside`, `audio`, `button`, `caption`, `dialog`, `em`, `footer`, `h1`, `h2`, `h3`, `h4` | HTML element of the same name |
+| `h5`, `h6`, `header`, `hr`, `input`, `li`, `main`, `nav`, `ol`, `option`, `progress`, `section` | HTML element of the same name |
+| `select`, `strong`, `table`, `tbody`, `td`, `textarea`, `tfoot`, `th`, `thead`, `tr`, `ul`, `video` | HTML element of the same name |
 | `feBlend`, `feColorMatrix`, `feComponentTransfer`, `feComposite`, `feConvolveMatrix`, `feDiffuseLighting`, `feDisplacementMap`, `feDistantLight`, `feDropShadow`, `feFlood`, `feFuncA`, `feFuncB` | Refused. SvgFe projection: filter primitives need their fe tag and lighting child cases. |
 | `feFuncG`, `feFuncR`, `feGaussianBlur`, `feMergeNode`, `feMerge`, `feMorphology`, `feOffset`, `fePointLight`, `feSpecularLighting`, `feSpotLight`, `feTile`, `feTurbulence` | Refused. SvgFe projection: filter primitives need their fe tag and lighting child cases. |
-| `audio`, `video` | HTML `<audio>` / `<video>` with controlled playback (`paused`, `volume`, `playbackRate`, `currentTime`, `playbackVisibilityThreshold`), media events, hashed local `assets/*` sources/posters, and automatic pause on unmount or inert/inactive route transitions. |
 | `iframe` | Refused. WebView projection: an embedded document needs its navigation and message policy. |
 | `input type="date"` | Refused. control Date projection: calendar inputs need their value and accessibility projection; use a text input. |
 | `input type="datetime-local"` | Refused. control DateTimeLocal projection: calendar inputs need their value and accessibility projection; use a text input. |
@@ -180,8 +171,10 @@ The tables show how Contract elements and styles map to the web. Some properties
 | `text-transform`, `text-wrap-style`, `top`, `touch-action`, `transform-box`, `transform-origin`, `transform`, `transition`, `user-select`, `vector-effect`, `view-timeline-axis`, `visibility` | CSS property of the same name |
 | `white-space`, `widows`, `width`, `x`, `y`, `z-index` | CSS property of the same name |
 | `-webkit-text-stroke`, `border-bottom`, `border-color`, `border-left`, `border-radius`, `border-right`, `border-style`, `border-top`, `border-width`, `border`, `column-rule`, `columns` | Expands to CSS longhands |
-| `flex`, `font`, `gap`, `inset`, `margin`, `marker`, `overflow`, `overscroll-behavior`, `padding`, `scroll-margin`, `scroll-padding`, `text-box` | Expands to CSS longhands |
+| `flex`, `font`, `gap`, `inset`, `margin-block`, `margin-inline`, `margin`, `marker`, `overflow`, `overscroll-behavior`, `padding-block`, `padding-inline` | Expands to CSS longhands |
+| `padding`, `scroll-margin`, `scroll-padding`, `text-box` | Expands to CSS longhands |
 | `-exact-mode` | Forma mode selection |
+| `::placeholder color` | Literal color on the control’s CSS state or part |
 | `outline_color`, `outline_offset`, `outline_width`, `press_background_color`, `press_color`, `press_scale` | No direct style attribute |
 | `-webkit-font-smoothing` | Refused by the CSS projector (-webkit-font-smoothing affects macOS rasterization; this browser comparison cannot qualify it on Linux) |
 | `--exact-safe-area-inset-bottom`, `--exact-safe-area-inset-left`, `--exact-safe-area-inset-right`, `--exact-safe-area-inset-top`, `-exact-content-transition`, `-exact-control-size`, `-exact-corner-style`, `-exact-glass-tint`, `-exact-hit-slop-bottom`, `-exact-hit-slop-left`, `-exact-hit-slop-right`, `-exact-hit-slop-top` | Refused by the CSS projector (a native host's behaviour, with no CSS property) |
@@ -192,7 +185,6 @@ The tables show how Contract elements and styles map to the web. Some properties
 | `vertical-align` | Refused by the CSS projector (inline image and atom paint rows need the paragraph atom projection) |
 | `-exact-drag-timeline`, `-exact-exit-animation`, `-exact-layout-transition`, `-exact-translate-velocity`, `animation-delay`, `animation-direction`, `animation-duration`, `animation-fill-mode`, `animation-iteration-count`, `animation-name`, `animation-play-state`, `animation-timing-function` | Refused by the CSS projector (motion the engine runs; a static page carries none) |
 | `animation` | Refused by the CSS projector (motion the engine runs; a static page carries none) |
-| `::placeholder color` | Refused by the CSS projector (needs a ::placeholder rule, not an element declaration) |
 | `position-area` | Refused by the CSS projector (popover placement needs invoker and anchor-positioning browser cases) |
 | `rotate` | Refused by the CSS projector (rotation needs the axis and angle rows combined with a deg unit) |
 | `-exact-fit` | Refused by the CSS projector (text shrinking needs measured font scaling; CSS has no equivalent property) |
