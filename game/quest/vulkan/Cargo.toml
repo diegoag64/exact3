@@ -1,0 +1,11 @@
+[package]
+name = "exact-game-quest-vulkan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(any(target_os = "android", target_os = "linux", windows))'.dependencies]
+ash = "0.38"
+exact-gpu-device.workspace = true
+exact-gpu-vulkan = { path = "../../../gpu/vulkan" }
+openxr = { version = "0.22", default-features = false, features = ["loaded"] }
