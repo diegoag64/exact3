@@ -1433,6 +1433,8 @@ name = "exact-game-quest-vulkan"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "exact-game-core",
+ "exact-game-render-core",
  "exact-gpu-device",
  "exact-gpu-vulkan",
  "openxr",

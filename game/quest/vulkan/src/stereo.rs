@@ -309,3 +309,43 @@ fn failed_eye_and_skipped_frame_end_without_a_layer() {
     }
     assert_eq!(layers, [None, Some([0, 1]), None]);
 }
+
+impl StereoFrame {
+    /// Use the same predicted poses and asymmetric fields of view that the
+    /// compositor receives. Coordinates are in metres in LOCAL space.
+    pub fn cameras(&self, near: f32) -> Result<[exact_game_render_core::ViewMath; 2]> {
+        Ok([
+            camera(self.views[0], self.sizes[0], near)?,
+            camera(self.views[1], self.sizes[1], near)?,
+        ])
+    }
+}
+
+fn camera(view: xr::View, size: Size, near: f32) -> Result<exact_game_render_core::ViewMath> {
+    use exact_game_core::math::{tan, Pose, Quat, Vec3};
+    let p = view.pose.position;
+    let q = view.pose.orientation;
+    let pose = Pose {
+        translation: Vec3::new(p.x, p.y, p.z),
+        rotation: Quat::from_xyzw(q.x, q.y, q.z, q.w),
+        ..Pose::IDENTITY
+    };
+    let f = view.fov;
+    let angles = [f.angle_left, f.angle_right, f.angle_down, f.angle_up];
+    if angles
+        .iter()
+        .any(|a| a.abs() >= std::f32::consts::FRAC_PI_2)
+    {
+        return Err("invalid OpenXR field of view".into());
+    }
+    exact_game_render_core::ViewMath::frustum(
+        pose,
+        angles.map(tan),
+        near,
+        [size.width, size.height],
+    )
+    .ok_or_else(|| "invalid OpenXR eye pose, frustum or target".into())
+}
+
+#[cfg(test)]
+mod tests;

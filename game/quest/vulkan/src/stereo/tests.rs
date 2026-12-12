@@ -1,0 +1,70 @@
+use super::*;
+use exact_game_core::math::{Quat, Vec3};
+
+fn view() -> xr::View {
+    xr::View {
+        pose: xr::Posef::IDENTITY,
+        fov: xr::Fovf {
+            angle_left: (-0.5f32).atan(),
+            angle_right: 1.5f32.atan(),
+            angle_up: 0.75f32.atan(),
+            angle_down: (-0.25f32).atan(),
+        },
+    }
+}
+const SIZE: Size = Size {
+    width: 800,
+    height: 800,
+};
+
+#[test]
+fn asymmetric_rays_hit_edges_independently_of_texture_aspect() {
+    let mut eye = view();
+    let q = Quat::from_rotation_y(0.65);
+    eye.pose.orientation = xr::Quaternionf {
+        x: q.x,
+        y: q.y,
+        z: q.z,
+        w: q.w,
+    };
+    eye.pose.position = xr::Vector3f {
+        x: 1.,
+        y: 2.,
+        z: 3.,
+    };
+    let camera = camera(eye, SIZE, 0.05).unwrap();
+    for (x, y, px, py) in [
+        (-0.5, 0.75, 0., 0.),
+        (1.5, -0.25, 800., 800.),
+        (0., 0., 200., 600.),
+    ] {
+        let world = Vec3::new(1., 2., 3.) + q.rotate(Vec3::new(x, y, -1.));
+        let [u, v, z] = camera.project(world).unwrap();
+        assert!((u - px).abs() < 0.001 && (v - py).abs() < 0.001 && (z - 0.05).abs() < 0.00001);
+    }
+}
+#[test]
+fn eye_offsets_create_parallax_and_reversed_depth() {
+    let mut left = view();
+    left.pose.position.x = -0.032;
+    let mut right = left;
+    right.pose.position.x = 0.032;
+    let [l, r] = [left, right].map(|eye| camera(eye, SIZE, 0.05).unwrap());
+    let disparity = |d: f32| {
+        let p = Vec3::new(0., 0., -d);
+        l.project(p).unwrap()[0] - r.project(p).unwrap()[0]
+    };
+    assert!(disparity(1.) > disparity(2.) && disparity(2.) > 0.);
+    assert_eq!(l.project(Vec3::new(0., 0., -0.05)).unwrap()[2], 1.);
+    assert!(l.project(Vec3::Z).is_none());
+}
+#[test]
+fn refuses_invalid_projection_and_tracking_data() {
+    let mut bad = view();
+    bad.fov.angle_up = bad.fov.angle_down;
+    assert!(camera(bad, SIZE, 0.05).is_err());
+    bad = view();
+    bad.pose.orientation.w = f32::NAN;
+    assert!(camera(bad, SIZE, 0.05).is_err());
+    assert!(camera(view(), SIZE, 0.).is_err());
+}
