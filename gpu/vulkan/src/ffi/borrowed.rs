@@ -8,6 +8,7 @@ pub(crate) struct Target {
     image: vk::Image,
     format: vk::Format,
     size: Size,
+    pub(crate) timing: Option<u32>,
 }
 
 impl VulkanDevice {
@@ -30,6 +31,73 @@ impl VulkanDevice {
         format: vk::Format,
         size: Size,
     ) -> Result<(), String> {
+        // SAFETY: The attachment contract is identical for both entry points.
+        unsafe { self.submit_to_image_with_timing(id, frame, image, format, size, None) }
+    }
+
+    /// With a timing id, emit an additional PassTime reply for the final
+    /// presentation draw. The id must be distinct within this submission.
+    ///
+    /// # Safety
+    /// The caller must uphold the attachment and synchronization contract of
+    /// [Self::submit_to_image].
+    pub unsafe fn submit_to_image_with_timing(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        image: vk::Image,
+        format: vk::Format,
+        size: Size,
+        timing: Option<u32>,
+    ) -> Result<(), String> {
+        if self.cx.view_mask != 0 {
+            return Err("a multiview device requires a two-layer destination".into());
+        }
+        self.submit_attachment(id, frame, image, format, size, timing)
+    }
+
+    /// Submit one two-view scene and draw each layer into its corresponding
+    /// layer of the runtime image. The optional timestamp covers both draws.
+    ///
+    /// # Safety
+    /// As for [Self::submit_to_image], with an exclusive two-layer image.
+    /// Both layers must satisfy the lifetime and synchronization contract.
+    pub unsafe fn submit_to_stereo_image(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        image: vk::Image,
+        format: vk::Format,
+        size: Size,
+        timing: Option<u32>,
+    ) -> Result<(), String> {
+        if self.cx.view_mask != 3 {
+            return Err("open a two-view Vulkan device for stereo presentation".into());
+        }
+        self.submit_attachment(id, frame, image, format, size, timing)
+    }
+
+    fn submit_attachment(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        image: vk::Image,
+        format: vk::Format,
+        size: Size,
+        timing: Option<u32>,
+    ) -> Result<(), String> {
+        if let Some(pass) = timing {
+            if self.timestamps.is_none() {
+                return Err("presentation timing requires TIMESTAMP_QUERIES".into());
+            }
+            if frame.commands.iter().any(|cmd| match cmd {
+                Command::BeginRenderPass(p) => p.pass == pass,
+                Command::BeginComputePass(p) => p.pass == pass,
+                _ => false,
+            }) {
+                return Err("presentation timing id conflicts with an existing pass".into());
+            }
+        }
         if image == vk::Image::null()
             || size.width == 0
             || size.height == 0
@@ -57,6 +125,7 @@ impl VulkanDevice {
                 image,
                 format,
                 size,
+                timing,
             }),
         )
         .map_err(|r| r.reason)?;
@@ -92,7 +161,7 @@ impl Target {
         format: vk::Format,
         held: &mut Vec<PresentTransient>,
     ) -> super::Result<u64> {
-        let view = encoder.cx.color_view(self.image, self.format)?;
+        let layers = encoder.cx.view_mask.count_ones().max(1);
         let attachment = vk::ImageMemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
@@ -106,22 +175,26 @@ impl Target {
                 vk::ImageSubresourceRange::default()
                     .aspect_mask(vk::ImageAspectFlags::COLOR)
                     .level_count(1)
-                    .layer_count(1),
+                    .layer_count(layers),
             );
         let barriers = encoder.barrier(&[], &[attachment]);
-        drawer.draw(
-            encoder,
-            src,
-            format,
-            view.raw,
-            self.format,
-            self.size,
-            PresentRotation::Deg0,
-            held,
-        )?;
-        held.last_mut()
-            .expect("draw retains one descriptor lease")
-            .destination = Some(view);
+        for layer in 0..layers {
+            let view = encoder.cx.color_layer(self.image, self.format, layer)?;
+            drawer.draw(
+                encoder,
+                src,
+                layer,
+                format,
+                view.raw,
+                self.format,
+                self.size,
+                PresentRotation::Deg0,
+                held,
+            )?;
+            held.last_mut()
+                .expect("draw retains one descriptor lease")
+                .destination = Some(view);
+        }
         Ok(barriers)
     }
 }

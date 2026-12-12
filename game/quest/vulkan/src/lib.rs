@@ -8,10 +8,36 @@ use exact_gpu_device::Capabilities;
 use exact_gpu_vulkan::{VulkanDevice, VulkanProvider};
 use openxr as xr;
 
+// Both hosts compile the same action bindings and tracking policy. Neither
+// host has to link the other graphics API.
+#[path = "../../src/controls.rs"]
+mod controls;
+
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+pub mod android;
+#[cfg(target_os = "android")]
+pub use android::log;
+
+#[cfg(not(target_os = "android"))]
+pub fn log(error: bool, message: &str) {
+    let level = if error { "error" } else { "info" };
+    eprintln!("[exact-xr] {level} {message}");
+}
+
+mod refresh;
 mod stereo;
-pub use stereo::StereoFrame;
+pub use stereo::{StereoDraw, StereoFrame};
+
+/// Fixed at device creation so pipeline and attachment layouts always agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StereoMode {
+    TwoPass,
+    Multiview,
+}
 
 struct Runtime<'a> {
+    mode: StereoMode,
     instance: &'a xr::Instance,
     system: xr::SystemId,
     requirements: xr::vulkan::Requirements,
@@ -49,6 +75,10 @@ fn created<T>(kind: &str, result: xr::Result<Result<T, i32>>) -> Result<T, Strin
 // allocators. The application owns the Vulkan objects returned by the runtime.
 #[allow(unsafe_code)]
 unsafe impl VulkanProvider for Runtime<'_> {
+    fn stereo_multiview(&self) -> bool {
+        self.mode == StereoMode::Multiview
+    }
+
     fn api_version(&self, ceiling: u32) -> Result<u32, String> {
         negotiate(ceiling, self.requirements)
     }
@@ -109,21 +139,41 @@ unsafe impl VulkanProvider for Runtime<'_> {
 /// Keeps every session reference private and drops them before the device.
 /// The queue and all OpenXR calls stay on the owning thread.
 pub struct Headset {
+    mode: StereoMode,
     system: xr::SystemId,
     session: xr::Session<xr::Vulkan>,
     waiter: xr::FrameWaiter,
     stream: xr::FrameStream<xr::Vulkan>,
     device: VulkanDevice,
+    preferred_hz: Option<f32>,
+    presentation_pass: Option<u32>,
+    #[cfg(target_os = "android")]
+    activity: Option<android::Activity>,
 }
 
 impl Headset {
     /// The host initializes its platform loader and enables KHR_vulkan_enable2.
-    #[allow(unsafe_code)]
     pub fn open(
         instance: &xr::Instance,
         system: xr::SystemId,
         requested: Capabilities,
         validation: bool,
+    ) -> Result<Self, String> {
+        Self::open_with_mode(instance, system, requested, validation, StereoMode::TwoPass)
+    }
+
+    pub fn stereo_mode(&self) -> StereoMode {
+        self.mode
+    }
+
+    /// Multiview requires a compatible Vulkan adapter and equal eye extents.
+    #[allow(unsafe_code)]
+    pub fn open_with_mode(
+        instance: &xr::Instance,
+        system: xr::SystemId,
+        requested: Capabilities,
+        validation: bool,
+        mode: StereoMode,
     ) -> Result<Self, String> {
         if instance.exts().khr_vulkan_enable2.is_none() {
             return Err("enable XR_KHR_vulkan_enable2 before opening the headset".into());
@@ -132,6 +182,7 @@ impl Headset {
             .graphics_requirements::<xr::Vulkan>(system)
             .map_err(|e| format!("OpenXR Vulkan requirements: {e}"))?;
         let runtime = Runtime {
+            mode,
             instance,
             system,
             requirements,
@@ -150,12 +201,23 @@ impl Headset {
             unsafe { instance.create_session::<xr::Vulkan>(system, &binding) }
                 .map_err(|e| format!("OpenXR create Vulkan session: {e}"))?;
         Ok(Self {
+            mode,
             session,
             system,
             waiter,
             stream,
             device,
+            preferred_hz: None,
+            presentation_pass: None,
+            #[cfg(target_os = "android")]
+            activity: None,
         })
+    }
+
+    /// Request a PassTime reply for the final draw in each eye submission.
+    /// Open with TIMESTAMP_QUERIES and reserve this id across both eye frames.
+    pub fn time_presentations(&mut self, pass: u32) {
+        self.presentation_pass = Some(pass);
     }
 
     /// Register Exact's validated baked shader bundle before the frame loop.

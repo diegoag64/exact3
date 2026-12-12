@@ -7,6 +7,7 @@ impl Context {
         colors: &[vk::AttachmentReference],
         resolves: &[vk::AttachmentReference],
         depth: Option<vk::AttachmentReference>,
+        view_mask: u32,
     ) -> Result<Owned<vk::RenderPass>> {
         #[cfg(test)]
         crate::model::render_pass(attachments, self.profile.render_pass2);
@@ -23,12 +24,15 @@ impl Context {
                 if let Some(depth) = &depth {
                     subpass = subpass.depth_stencil_attachment(depth);
                 }
-                self.raw.create_render_pass(
-                    &vk::RenderPassCreateInfo::default()
-                        .attachments(attachments)
-                        .subpasses(std::slice::from_ref(&subpass)),
-                    None,
-                )
+                let mut info = vk::RenderPassCreateInfo::default()
+                    .attachments(attachments)
+                    .subpasses(std::slice::from_ref(&subpass));
+                let masks = [view_mask];
+                let mut multiview = vk::RenderPassMultiviewCreateInfo::default().view_masks(&masks);
+                if view_mask != 0 {
+                    info = info.push_next(&mut multiview);
+                }
+                self.raw.create_render_pass(&info, None)
             } else {
                 let attachments: Vec<_> = attachments
                     .iter()
@@ -53,6 +57,7 @@ impl Context {
                 let resolves: Vec<_> = resolves.iter().map(reference).collect();
                 let depth = depth.as_ref().map(reference);
                 let mut subpass = vk::SubpassDescription2::default()
+                    .view_mask(view_mask)
                     .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
                     .color_attachments(&colors);
                 if !resolves.is_empty() {

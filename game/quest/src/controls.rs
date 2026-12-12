@@ -1,6 +1,4 @@
 //! OpenXR action set for Touch, desktop and Khronos simple controllers.
-use super::pulse::Pulse;
-
 use super::log;
 use exact_game_core::math::{Quat, Vec2, Vec3};
 use exact_game_xr::{XrButton, XrController, XrInput, XrPose};
@@ -8,7 +6,7 @@ use openxr as xr;
 pub(crate) struct Controls {
     set: xr::ActionSet,
     /// `/user/hand/left`, `/user/hand/right`.
-    hands: [xr::Path; 2],
+    pub(super) hands: [xr::Path; 2],
     aim: [xr::Space; 2],
     grip: [xr::Space; 2],
     /// The head: the `VIEW` reference space.
@@ -23,8 +21,6 @@ pub(crate) struct Controls {
     primary: xr::Action<bool>,
     secondary: xr::Action<bool>,
     menu: xr::Action<bool>,
-    /// Each hand's vibration.
-    haptic: xr::Action<xr::Haptic>,
     /// What the tracked devices last read (poses hold while untracked).
     tracked: XrInput,
     last_valid: [Option<i64>; 2],
@@ -53,13 +49,29 @@ fn pose(p: xr::Posef) -> XrPose {
     }
 }
 
+// Events can arrive several predictions early. Invalidate held poses at the
+// same time that locating the head and hands starts returning the new space.
+pub(crate) fn apply_recenters(
+    pending: &mut Vec<xr::Time>,
+    time: xr::Time,
+    mut recenter: impl FnMut(),
+) {
+    pending.retain(|change| {
+        if change.as_nanos() > time.as_nanos() {
+            return true;
+        }
+        recenter();
+        false
+    });
+}
+
 impl Controls {
     /// Make the action set, suggest its bindings and attach it to `session`.
     pub(crate) fn new<G>(
         instance: &xr::Instance,
         session: &xr::Session<G>,
         touch_plus: Option<&'static str>,
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, xr::Action<xr::Haptic>), String> {
         let path = |text: &str| {
             instance
                 .string_to_path(text)
@@ -263,54 +275,29 @@ impl Controls {
             false,
             &format!("controllers: actions attached ({})", suggested.join(", ")),
         );
-        Ok(Self {
-            set,
-            hands,
-            aim: aim_spaces,
-            grip: grip_spaces,
-            head,
-            pose_actions: [aim, grip],
-            trigger,
-            trigger_down,
-            squeeze,
-            squeeze_down,
-            stick,
-            stick_down,
-            primary,
-            secondary,
-            menu,
+        Ok((
+            Self {
+                set,
+                hands,
+                aim: aim_spaces,
+                grip: grip_spaces,
+                head,
+                pose_actions: [aim, grip],
+                trigger,
+                trigger_down,
+                squeeze,
+                squeeze_down,
+                stick,
+                stick_down,
+                primary,
+                secondary,
+                menu,
+                tracked: XrInput::default(),
+                last_valid: [None; 2],
+                active: [false; 2],
+            },
             haptic,
-            tracked: XrInput::default(),
-            last_valid: [None; 2],
-            active: [false; 2],
-        })
-    }
-
-    /// Vibrate a controller as the game asked: `request` is the JSON of
-    /// `xr`. A request that does not parse, or
-    /// a hand with no controller, plays nothing.
-    pub(crate) fn vibrate<G>(&self, session: &xr::Session<G>, request: &str) {
-        let Some(pulse) = Pulse::parse(request) else {
-            log(
-                true,
-                "controllers: expected one xr pulse with hand, amplitude and seconds",
-            );
-            return;
-        };
-        let vibration = xr::HapticVibration::new()
-            .amplitude(pulse.amplitude)
-            .duration(xr::Duration::from_nanos((pulse.seconds * 1e9) as i64))
-            .frequency(if pulse.frequency > 0.0 {
-                pulse.frequency
-            } else {
-                xr::FREQUENCY_UNSPECIFIED
-            });
-        if let Err(e) = self
-            .haptic
-            .apply_feedback(session, self.hands[pulse.hand], &vibration)
-        {
-            log(true, &format!("controllers: vibration: {e}"));
-        }
+        ))
     }
 
     /// The runtime changed a hand's interaction profile: say which, once.
