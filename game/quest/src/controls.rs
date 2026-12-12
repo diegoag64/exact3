@@ -3,7 +3,7 @@ use super::pulse::Pulse;
 
 use super::log;
 use exact_game_core::math::{Quat, Vec2, Vec3};
-use exact_game_xr::{XrButton, XrInput, XrPose};
+use exact_game_xr::{XrButton, XrController, XrInput, XrPose};
 use openxr as xr;
 pub(crate) struct Controls {
     set: xr::ActionSet,
@@ -293,7 +293,7 @@ impl Controls {
         let Some(pulse) = Pulse::parse(request) else {
             log(
                 true,
-                &format!("controllers: a vibration not understood: {request}"),
+                "controllers: expected one xr pulse with hand, amplitude and seconds",
             );
             return;
         };
@@ -423,22 +423,12 @@ impl Controls {
                     slot.aim = aim;
                     slot.grip = grip;
                 }
-                _ if self.last_valid[i]
-                    .is_some_and(|t| (0..100_000_000).contains(&(time.as_nanos() - t))) =>
-                {
-                    // Hold the last pose briefly. Never invent a press or keep
-                    // locomotion going when the controller disappears.
-                    let was = self.tracked.hands[i];
-                    if !slot.active {
-                        *slot = was;
-                    } else {
-                        slot.buttons &= was.buttons;
-                        slot.trigger = slot.trigger.min(was.trigger);
-                        slot.squeeze = slot.squeeze.min(was.squeeze);
-                    }
-                    slot.stick = Vec2::ZERO;
-                }
-                _ => slot.tracked = false,
+                _ => missing_pose(
+                    slot,
+                    self.tracked.hands[i],
+                    &mut self.last_valid[i],
+                    time.as_nanos(),
+                ),
             }
             if self.active[i] != slot.active {
                 self.active[i] = slot.active;
@@ -457,6 +447,25 @@ impl Controls {
     }
 }
 
+// A still-active controller can briefly lose its pose. Preserve only
+// previously held actions that the runtime continues to report.
+fn missing_pose(slot: &mut XrController, was: XrController, last: &mut Option<i64>, now: i64) {
+    if slot.active && last.is_some_and(|t| (0..100_000_000).contains(&now.saturating_sub(t))) {
+        slot.buttons &= was.buttons;
+        slot.trigger = slot.trigger.min(was.trigger);
+        slot.squeeze = slot.squeeze.min(was.squeeze);
+        slot.stick = Vec2::ZERO;
+    } else {
+        *last = None;
+        *slot = XrController {
+            active: slot.active,
+            aim: was.aim,
+            grip: was.grip,
+            ..Default::default()
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,5 +478,49 @@ mod tests {
         p.orientation.w = 1.;
         p.position.x = f32::NAN;
         assert!(!valid_pose(p));
+    }
+}
+
+#[test]
+fn lost_controller_releases_actions_without_losing_its_last_pose() {
+    let held = XrController {
+        active: true,
+        tracked: true,
+        grip: XrPose {
+            position: Vec3::Y,
+            ..Default::default()
+        },
+        buttons: XrButton::Trigger.bit() | XrButton::Squeeze.bit(),
+        trigger: 1.,
+        squeeze: 1.,
+        stick: Vec2::X,
+        ..Default::default()
+    };
+    let mut last = Some(0);
+    let mut brief = XrController {
+        buttons: XrButton::Primary.bit() | XrButton::Squeeze.bit(),
+        trigger: 0.,
+        ..held
+    };
+    missing_pose(&mut brief, held, &mut last, 99_999_999);
+    assert!(brief.tracked);
+    assert_eq!(brief.buttons, XrButton::Squeeze.bit());
+    assert_eq!(
+        (brief.trigger, brief.squeeze, brief.stick),
+        (0., 1., Vec2::ZERO)
+    );
+    for (active, elapsed) in [(true, 100_000_000), (false, 1)] {
+        let mut sample = XrController { active, ..held };
+        let mut last = Some(0);
+        missing_pose(&mut sample, held, &mut last, elapsed);
+        assert_eq!(last, None);
+        assert_eq!(
+            sample,
+            XrController {
+                active,
+                grip: held.grip,
+                ..Default::default()
+            }
+        );
     }
 }
