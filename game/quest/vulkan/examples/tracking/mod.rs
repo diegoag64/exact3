@@ -3,8 +3,8 @@ mod layout;
 mod profile;
 mod room;
 
-use exact_game_quest_vulkan::Headset;
 use exact_game_quest_vulkan::StereoFrame;
+use exact_game_quest_vulkan::{Headset, StereoDraw, StereoMode};
 #[cfg(windows)]
 use exact_game_xr::XrInput;
 use exact_gpu_device::*;
@@ -46,7 +46,8 @@ pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) ->
     let mut triggered = [0; 2];
     let mut first = None;
     let mut elapsed = false;
-    headset.run_stereo(|pair| {
+    let mode = headset.stereo_mode();
+    headset.run_views(|pair| {
         let time = pair.time.as_nanos();
         if first.is_none() && pair.focused && pair.input.head_tracked {
             first = Some(time);
@@ -67,7 +68,14 @@ pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) ->
             triggered[i] += u32::from(h.tracked && h.active && h.trigger > 0.5);
         }
         let vertices = room.update(pair.input, time)?;
-        let frames = draw::frames(key, cameras, vertices, shown == 0, false);
+        let frames = match mode {
+            StereoMode::Multiview => {
+                StereoDraw::Multiview(draw::multiview(key, cameras, vertices, shown == 0, false))
+            }
+            StereoMode::TwoPass => {
+                StereoDraw::TwoPass(draw::frames(key, cameras, vertices, shown == 0, false))
+            }
+        };
         shown += 1;
         Ok(Some(frames))
     })?;
@@ -78,6 +86,7 @@ pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) ->
              tracked hands {tracked:?}, trigger over half {triggered:?} (left, right)"
         ),
     );
+    exact_game_quest_vulkan::log(false, &format!("Tracking mode {mode:?}"));
     if !elapsed {
         return Err("tracking session ended before the 20-second check completed".into());
     }
@@ -95,11 +104,22 @@ pub fn run_with_manifest(mut headset: Headset, bytes: &[u8], profiling: bool) ->
 
 /// Submit the same passes on a local Vulkan device with fixed head and hand poses.
 #[cfg(windows)]
-pub fn offscreen() -> Result<()> {
+pub fn offscreen(multiview: bool) -> Result<()> {
     use openxr as xr;
     let bytes = bundle()?;
     let key = shader_key(&bytes)?;
-    let mut gpu = exact_gpu_vulkan::VulkanDevice::new(Default::default())?;
+    let mut gpu = if multiview {
+        let mut ordinary = exact_gpu_vulkan::VulkanDevice::new(Default::default())?;
+        if ordinary.register_manifest(&bytes).is_ok() {
+            return Err("view-index shader admitted without multiview".into());
+        }
+        exact_gpu_vulkan::VulkanDevice::new_multiview(
+            Default::default(),
+            std::env::var_os("EXACT_VK_VALIDATE").is_some(),
+        )?
+    } else {
+        exact_gpu_vulkan::VulkanDevice::new(Default::default())?
+    };
     gpu.register_manifest(&bytes)?;
     let mut input = XrInput {
         head_tracked: true,
@@ -140,7 +160,7 @@ pub fn offscreen() -> Result<()> {
         replies: vec![],
     };
     let mut room = room::Room::new()?;
-    let start = readback(&mut gpu, key, &pair, &mut room, true)?;
+    let start = readback(&mut gpu, key, &pair, &mut room, true, multiview)?;
     // Move both eyes right in the same room and release the trigger. The
     // fixed target must move left in both images without re-creating resources.
     pair.input.head.position.x += 0.1;
@@ -150,13 +170,17 @@ pub fn offscreen() -> Result<()> {
     for view in &mut pair.views {
         view.pose.position.x += 0.1;
     }
-    let moved = readback(&mut gpu, key, &pair, &mut room, false)?;
+    let moved = readback(&mut gpu, key, &pair, &mut room, false, multiview)?;
     for (a, b) in start.into_iter().zip(moved) {
         if !(30..=40).contains(&a.saturating_sub(b)) {
             return Err(format!("unexpected head-motion response: {a} to {b}").into());
         }
     }
     println!("Amber target moved from {start:?} to {moved:?} pixels");
+    let errors = gpu.close_with_validation_messages()?;
+    if !errors.is_empty() {
+        return Err(format!("Vulkan validation: {errors:?}").into());
+    }
     Ok(())
 }
 
@@ -167,16 +191,18 @@ fn readback(
     pair: &StereoFrame,
     room: &mut room::Room,
     first: bool,
+    multiview: bool,
 ) -> Result<[usize; 2]> {
-    let frames = draw::frames(
-        key,
-        pair.cameras(0.035)?,
-        room.update(pair.input, pair.time.as_nanos())?,
-        first,
-        true,
-    );
-    for (id, frame) in pair.submissions.into_iter().zip(&frames) {
-        gpu.submit(id, frame);
+    let cameras = pair.cameras(0.035)?;
+    let vertices = room.update(pair.input, pair.time.as_nanos())?;
+    if multiview {
+        let frame = draw::multiview(key, cameras, vertices, first, true);
+        gpu.submit(pair.submissions[0], &frame);
+    } else {
+        let frames = draw::frames(key, cameras, vertices, first, true);
+        for (id, frame) in pair.submissions.into_iter().zip(&frames) {
+            gpu.submit(id, frame);
+        }
     }
     gpu.drain_images()?;
     let mut centers = [None; 2];
@@ -189,33 +215,45 @@ fn readback(
                 bytes,
                 ..
             } => {
-                let eye = id as usize;
-                let green = bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|p| p[1] > 170 && p[0] < 130 && p[2] < 165);
-                if green != first {
-                    return Err("trigger highlight failed to switch on or release".into());
+                let layers = if multiview { 2 } else { 1 };
+                let height = height / layers;
+                if width != pair.sizes[0].width || height != pair.sizes[0].height {
+                    return Err("invalid stereo readback extent".into());
                 }
-                let mut sum = 0usize;
-                let mut count = 0;
-                for (i, p) in bytes.as_chunks::<4>().0.iter().enumerate() {
-                    if p[0] > 175 && p[1] > 140 && p[2] < 125 {
-                        sum += i % width as usize;
-                        count += 1;
+                for (i, bytes) in bytes
+                    .chunks_exact((width * height * 4) as usize)
+                    .enumerate()
+                {
+                    let eye = id as usize + i;
+                    let green = bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[1] > 170 && p[0] < 130 && p[2] < 165);
+                    if green != first {
+                        return Err("trigger highlight failed to switch on or release".into());
                     }
+                    let mut sum = 0usize;
+                    let mut count = 0;
+                    for (i, p) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                        if p[0] > 175 && p[1] > 140 && p[2] < 125 {
+                            sum += i % width as usize;
+                            count += 1;
+                        }
+                    }
+                    if count < 100 {
+                        return Err("missing amber target in Vulkan readback".into());
+                    }
+                    centers[eye] = Some(sum / count);
+                    let label = if first { "tracking" } else { "moved" };
+                    let prefix = if multiview { "multiview-" } else { "" };
+                    let path = std::env::current_exe()?
+                        .with_file_name(format!("{prefix}{label}-{eye}.png"));
+                    let mut png = png::Encoder::new(std::fs::File::create(&path)?, width, height);
+                    png.set_color(png::ColorType::Rgba);
+                    png.write_header()?.write_image_data(bytes)?;
+                    println!("{}", path.display());
                 }
-                if count < 100 {
-                    return Err("missing amber target in Vulkan readback".into());
-                }
-                centers[eye] = Some(sum / count);
-                let label = if first { "tracking" } else { "moved" };
-                let path = std::env::current_exe()?.with_file_name(format!("{label}-{eye}.png"));
-                let mut png = png::Encoder::new(std::fs::File::create(&path)?, width, height);
-                png.set_color(png::ColorType::Rgba);
-                png.write_header()?.write_image_data(&bytes)?;
-                println!("{}", path.display());
             }
             ReplyBody::Refused(r) => return Err(r.reason.into()),
             ReplyBody::Fault { reason, .. } => return Err(reason.into()),

@@ -58,6 +58,31 @@ pub unsafe fn run(
     requested: Capabilities,
     app: impl FnOnce(Headset, &[u8]) -> Result<()>,
 ) -> Result<()> {
+    // SAFETY: Forward the same JNI arguments and callback contract.
+    unsafe {
+        run_with_mode(
+            env,
+            activity,
+            shaders,
+            requested,
+            super::StereoMode::TwoPass,
+            app,
+        )
+    }
+}
+
+/// Open the activity with a matching shader manifest and stereo mode.
+///
+/// # Safety
+/// The calling thread and JNI lifetime requirements of [run] apply.
+pub unsafe fn run_with_mode(
+    env: *mut jni::JNIEnv,
+    activity: jni::jobject,
+    shaders: jni::jbyteArray,
+    requested: Capabilities,
+    mode: super::StereoMode,
+    app: impl FnOnce(Headset, &[u8]) -> Result<()>,
+) -> Result<()> {
     // SAFETY: The VM provides these references to this native call. Only
     // the global reference can cross the OpenXR loader boundary.
     let (owner, platform, manifest) = unsafe {
@@ -131,7 +156,7 @@ pub unsafe fn run(
             instance.properties()?.runtime_name
         ),
     );
-    let mut headset = Headset::open(&instance, system, requested, false)?;
+    let mut headset = Headset::open_with_mode(&instance, system, requested, false, mode)?;
     drop(instance);
     drop(entry);
     headset.activity = Some(owner);

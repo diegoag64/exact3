@@ -19,10 +19,15 @@ pub unsafe extern "system" fn Java_dev_exact_quest_QuestActivity_run(
     } else {
         Default::default()
     };
+    let mode = if option_env!("EXACT_VK_MULTIVIEW") == Some("1") {
+        exact_game_quest_vulkan::StereoMode::Multiview
+    } else {
+        exact_game_quest_vulkan::StereoMode::TwoPass
+    };
     // SAFETY: Java owns this thread and all three arguments until we return.
     // The shared example consumes the headset inside this call.
     let result = std::panic::catch_unwind(|| unsafe {
-        android::run(env, activity, shaders, requested, |headset, bytes| {
+        android::run_with_mode(env, activity, shaders, requested, mode, |headset, bytes| {
             tracking::run_with_manifest(headset, bytes, profile)
         })
     });
