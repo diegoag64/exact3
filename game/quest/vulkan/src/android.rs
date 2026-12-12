@@ -172,6 +172,7 @@ unsafe fn start(
     }
     let mut extensions = xr::ExtensionSet::default();
     extensions.khr_android_create_instance = true;
+    extensions.ext_local_floor = available.ext_local_floor;
     extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;
     extensions.khr_vulkan_enable2 = true;
     extensions.meta_touch_controller_plus = available.meta_touch_controller_plus;

@@ -45,30 +45,38 @@ fn source() -> Frame {
 #[test]
 #[ignore = "requires a Vulkan driver"]
 fn presents_into_borrowed_srgb_and_retires_views() {
-    check_attachment(None, 1, false);
+    check_attachment(None, 1, None);
 }
 
 #[test]
 #[ignore = "requires a Vulkan driver with graphics timestamps"]
 fn times_a_borrowed_draw_without_a_scene_pass() {
-    check_attachment(Some(97), 1, false);
+    check_attachment(Some(97), 1, None);
 }
 
 #[test]
 #[ignore = "requires a Vulkan multiview driver with timestamps"]
 fn presents_both_layers_and_retires_both_views() {
-    check_attachment(Some(97), 2, false);
+    check_attachment(Some(97), 2, None);
 }
 
 #[test]
 #[ignore = "requires a Vulkan multiview driver with timestamps"]
 fn direct_rendering_uses_only_the_acquired_image() {
     for layers in [1, 2] {
-        check_attachment(Some(97), layers, true);
+        check_attachment(Some(97), layers, Some(SampleCount::One));
     }
 }
 
-fn check_attachment(timing: Option<u32>, layers: u32, direct: bool) {
+#[test]
+#[ignore = "requires a Vulkan multiview driver with timestamps and 4x MSAA"]
+fn resolves_four_samples_into_the_acquired_image() {
+    for layers in [1, 2] {
+        check_attachment(Some(97), layers, Some(SampleCount::Four));
+    }
+}
+
+fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount>) {
     let requested = timing.map_or(Capabilities::default(), |_| Capabilities::TIMESTAMP_QUERIES);
     let mut device = if layers == 2 {
         VulkanDevice::new_multiview(requested, false)
@@ -99,7 +107,7 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: bool) {
                 .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC),
         )
         .unwrap();
-    if direct {
+    if let Some(samples) = direct {
         let texture = Handle::new(0, 1);
         let view = Handle::new(1, 1);
         let mut frame = Frame {
@@ -152,15 +160,92 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: bool) {
         assert!(
             submit(&mut device, &frame)
                 .unwrap_err()
-                .contains("clear-and-store")
+                .contains("one clearing pass")
         );
         if let Command::BeginRenderPass(pass) = &mut frame.commands[2] {
             pass.colors[0].load = ColorLoad::Clear([1., 0.5, 0., 1.].map(Scalar::new));
         }
         assert_eq!(device.serial, 0);
-        for _ in 0..4 {
+        if samples == SampleCount::Four {
+            let source = Handle::new(2, 1);
+            let source_view = Handle::new(3, 1);
+            if let Command::BeginRenderPass(pass) = &mut frame.commands[2] {
+                pass.colors[0].view = source_view;
+                pass.colors[0].resolve = Some(view);
+            }
+            assert!(
+                submit(&mut device, &frame)
+                    .unwrap_err()
+                    .contains("discard the multisample")
+            );
+            if let Command::BeginRenderPass(pass) = &mut frame.commands[2] {
+                pass.colors[0].store = Store::Discard;
+            }
+            frame.commands.splice(
+                0..0,
+                [
+                    Command::CreateTexture(
+                        source,
+                        TextureDesc {
+                            size,
+                            format: Format::Rgba8UnormSrgb,
+                            usage: TextureUsage::RENDER_ATTACHMENT,
+                            samples,
+                            layers: 0,
+                        },
+                    ),
+                    Command::CreateTextureView(source_view, source),
+                ],
+            );
+        }
+        let shadow = samples == SampleCount::Four && layers == 2;
+        if shadow {
+            let depth = Handle::new(5, 1);
+            let view = Handle::new(5, 1);
+            frame.commands.splice(
+                2..2,
+                [
+                    Command::CreateTexture(
+                        depth,
+                        TextureDesc {
+                            size,
+                            format: Format::Depth32Float,
+                            usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
+                            samples: SampleCount::One,
+                            layers: 0,
+                        },
+                    ),
+                    Command::CreateTextureView(view, depth),
+                ],
+            );
+            frame.commands.splice(
+                6..6,
+                [
+                    Command::BeginRenderPass(PassDesc {
+                        pass: 96,
+                        reads: vec![],
+                        colors: vec![],
+                        depth: Some(DepthAttachment {
+                            view,
+                            load: DepthLoad::Clear(Scalar::new(1.)),
+                            store: Store::Store,
+                        }),
+                    }),
+                    Command::EndRenderPass,
+                ],
+            );
+        }
+        for i in 0..4 {
             submit(&mut device, &frame).unwrap();
-            assert!(device.objects.is_empty());
+            if samples == SampleCount::Four {
+                // The runtime texture and view never persist.
+                assert_eq!(device.objects.len(), if shadow { 4 } else { 2 });
+                if i == 0 {
+                    frame.commands.drain(0..if shadow { 4 } else { 2 });
+                }
+            } else {
+                assert!(device.objects.is_empty());
+            }
             assert!(device.present_drawer.is_none());
             assert_eq!(device.retired.len(), 1);
             device.drain_images().unwrap();
@@ -171,7 +256,7 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: bool) {
                     .iter()
                     .filter(|r| matches!(r.body, ReplyBody::PassTime { .. }))
                     .count(),
-                1
+                if shadow { 2 } else { 1 }
             );
             assert!(replies.iter().any(|r| matches!(
                 r.body,
@@ -180,6 +265,90 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: bool) {
                     nanos: Some(_)
                 }
             )));
+        }
+        if shadow {
+            let destination = cx
+                .image(
+                    &vk::ImageCreateInfo::default()
+                        .image_type(vk::ImageType::TYPE_2D)
+                        .format(format)
+                        .extent(extent)
+                        .mip_levels(1)
+                        .array_layers(1)
+                        .samples(vk::SampleCountFlags::TYPE_1)
+                        .usage(
+                            vk::ImageUsageFlags::COLOR_ATTACHMENT
+                                | vk::ImageUsageFlags::TRANSFER_DST
+                                | vk::ImageUsageFlags::TRANSFER_SRC,
+                        ),
+                )
+                .unwrap();
+            let atlas = Handle::new(8, 1);
+            let region = Rect {
+                x: 0,
+                y: 0,
+                width: 3,
+                height: 2,
+            };
+            frame.bytes = [0, 0, 0, 0, 255, 188, 0, 255, 255, 188, 0, 255].repeat(2);
+            frame.commands.splice(
+                0..0,
+                [
+                    Command::CreateTexture(
+                        atlas,
+                        TextureDesc {
+                            size: Size {
+                                width: 3,
+                                height: 2,
+                            },
+                            format: Format::Rgba8UnormSrgb,
+                            usage: TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+                            samples: SampleCount::One,
+                            layers: 0,
+                        },
+                    ),
+                    Command::WriteTexture(
+                        atlas,
+                        region.clone(),
+                        ByteRange {
+                            offset: 0,
+                            length: 24,
+                        },
+                        12,
+                        0,
+                    ),
+                ],
+            );
+            let copy = |device: &mut VulkanDevice, x| {
+                let crop = ImageCrop {
+                    source: atlas,
+                    region: Rect {
+                        x,
+                        width: 2,
+                        ..region
+                    },
+                    destination: destination.raw(),
+                };
+                // SAFETY: The two disjoint allocations match the projection and mono crop.
+                // Drain before reading or dropping either allocation.
+                unsafe {
+                    device.submit_direct_with_crops(
+                        SubmissionId(5),
+                        &frame,
+                        (image.raw(), format, size, layers),
+                        None,
+                        &[crop],
+                    )
+                }
+            };
+            assert!(
+                copy(&mut device, 2)
+                    .unwrap_err()
+                    .contains("invalid borrowed crop")
+            );
+            copy(&mut device, 1).unwrap();
+            device.drain_images().unwrap();
+            readback(&device, &destination, extent, 1);
         }
         return readback(&device, &image, extent, layers);
     }

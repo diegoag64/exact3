@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 
 export async function quest({
   id, title, library, performanceLog = false, run = false,
-  vulkanManifest, examplePackage,
+  vulkanManifest, examplePackage, cargoFeatures = [],
 }) {
   const vulkan = vulkanManifest !== undefined;
   if (vulkan && performanceLog)
@@ -81,6 +81,7 @@ export async function quest({
       "-j4",
       "--target",
       "aarch64-linux-android",
+      ...(cargoFeatures.length ? ["--features", cargoFeatures.join(",")] : []),
       ...(examplePackage ? ["-p", examplePackage, "--example", library] : []),
     ],
     process.cwd(),
