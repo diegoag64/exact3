@@ -53,9 +53,10 @@ pub(crate) struct Target {
 }
 
 impl VulkanDevice {
-    /// Render one clear-and-store pass into an acquired attachment. Declare
-    /// its color texture and sole view afresh on each call. No Present command,
-    /// intermediate color allocation or fullscreen draw is needed.
+    /// Render or resolve one clearing pass into an acquired attachment.
+    /// Declare its single-sample texture and sole view afresh on each call.
+    /// Store the color directly or discard the multisample source after the
+    /// in-pass resolve. Omit Present in either case.
     ///
     /// # Safety
     /// Supply an exclusively acquired, single-sample 2D color attachment on
@@ -127,14 +128,17 @@ impl VulkanDevice {
                     let [color] = pass.colors.as_slice() else {
                         return Err("direct rendering requires one color attachment".into());
                     };
-                    if selected.is_some()
-                        || color.resolve.is_some()
-                        || !matches!(color.load, ColorLoad::Clear(_))
-                        || color.store != Store::Store
-                    {
-                        return Err("direct rendering requires one clear-and-store pass".into());
+                    if selected.is_some() || !matches!(color.load, ColorLoad::Clear(_)) {
+                        return Err("direct rendering requires one clearing pass".into());
                     }
-                    selected = Some(color.view);
+                    selected = Some(match (color.resolve, color.store) {
+                        (None, Store::Store) => color.view,
+                        (Some(target), Store::Discard) => target,
+                        _ => return Err(
+                            "store direct color or discard the multisample source after resolve"
+                                .into(),
+                        ),
+                    });
                 }
                 Command::Present { .. } => {
                     return Err("omit Present for a direct attachment".into());

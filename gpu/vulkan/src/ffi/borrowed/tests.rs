@@ -45,30 +45,38 @@ fn source() -> Frame {
 #[test]
 #[ignore = "requires a Vulkan driver"]
 fn presents_into_borrowed_srgb_and_retires_views() {
-    check_attachment(None, 1, false);
+    check_attachment(None, 1, None);
 }
 
 #[test]
 #[ignore = "requires a Vulkan driver with graphics timestamps"]
 fn times_a_borrowed_draw_without_a_scene_pass() {
-    check_attachment(Some(97), 1, false);
+    check_attachment(Some(97), 1, None);
 }
 
 #[test]
 #[ignore = "requires a Vulkan multiview driver with timestamps"]
 fn presents_both_layers_and_retires_both_views() {
-    check_attachment(Some(97), 2, false);
+    check_attachment(Some(97), 2, None);
 }
 
 #[test]
 #[ignore = "requires a Vulkan multiview driver with timestamps"]
 fn direct_rendering_uses_only_the_acquired_image() {
     for layers in [1, 2] {
-        check_attachment(Some(97), layers, true);
+        check_attachment(Some(97), layers, Some(SampleCount::One));
     }
 }
 
-fn check_attachment(timing: Option<u32>, layers: u32, direct: bool) {
+#[test]
+#[ignore = "requires a Vulkan multiview driver with timestamps and 4x MSAA"]
+fn resolves_four_samples_into_the_acquired_image() {
+    for layers in [1, 2] {
+        check_attachment(Some(97), layers, Some(SampleCount::Four));
+    }
+}
+
+fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount>) {
     let requested = timing.map_or(Capabilities::default(), |_| Capabilities::TIMESTAMP_QUERIES);
     let mut device = if layers == 2 {
         VulkanDevice::new_multiview(requested, false)
@@ -99,7 +107,7 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: bool) {
                 .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC),
         )
         .unwrap();
-    if direct {
+    if let Some(samples) = direct {
         let texture = Handle::new(0, 1);
         let view = Handle::new(1, 1);
         let mut frame = Frame {
@@ -152,15 +160,55 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: bool) {
         assert!(
             submit(&mut device, &frame)
                 .unwrap_err()
-                .contains("clear-and-store")
+                .contains("one clearing pass")
         );
         if let Command::BeginRenderPass(pass) = &mut frame.commands[2] {
             pass.colors[0].load = ColorLoad::Clear([1., 0.5, 0., 1.].map(Scalar::new));
         }
         assert_eq!(device.serial, 0);
-        for _ in 0..4 {
+        if samples == SampleCount::Four {
+            let source = Handle::new(2, 1);
+            let source_view = Handle::new(3, 1);
+            if let Command::BeginRenderPass(pass) = &mut frame.commands[2] {
+                pass.colors[0].view = source_view;
+                pass.colors[0].resolve = Some(view);
+            }
+            assert!(
+                submit(&mut device, &frame)
+                    .unwrap_err()
+                    .contains("discard the multisample")
+            );
+            if let Command::BeginRenderPass(pass) = &mut frame.commands[2] {
+                pass.colors[0].store = Store::Discard;
+            }
+            frame.commands.splice(
+                0..0,
+                [
+                    Command::CreateTexture(
+                        source,
+                        TextureDesc {
+                            size,
+                            format: Format::Rgba8UnormSrgb,
+                            usage: TextureUsage::RENDER_ATTACHMENT,
+                            samples,
+                            layers: 0,
+                        },
+                    ),
+                    Command::CreateTextureView(source_view, source),
+                ],
+            );
+        }
+        for i in 0..4 {
             submit(&mut device, &frame).unwrap();
-            assert!(device.objects.is_empty());
+            if samples == SampleCount::Four {
+                // Only the private multisample source and view survive a frame.
+                assert_eq!(device.objects.len(), 2);
+                if i == 0 {
+                    frame.commands.drain(0..2);
+                }
+            } else {
+                assert!(device.objects.is_empty());
+            }
             assert!(device.present_drawer.is_none());
             assert_eq!(device.retired.len(), 1);
             device.drain_images().unwrap();
