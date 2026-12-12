@@ -22,6 +22,8 @@ pub(crate) fn application() -> xr::ApplicationInfo<'static> {
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub trait Game: Sized {
     fn new(gl: &glow::Context) -> Result<Self>;
+    /// Both hosts begin unfocused, then deliver only changes, including
+    /// focus cycles that occur entirely between two game updates.
     fn focused(&mut self, _active: bool) {}
     /// Include initial state (seed or level) in this stable replay compatibility key.
     fn replay_id(&self) -> &'static str {
@@ -297,6 +299,7 @@ pub(crate) fn render<G: Game>(
     }
     let mut pages = crate::pages::Pages::new(gl, instance, system, format == glow::SRGB8_ALPHA8)?;
     let mut game = G::new(gl)?;
+    game.focused(false);
     let mut targets = Vec::new();
     #[cfg(windows)]
     let recommended = config.clone();
@@ -381,10 +384,10 @@ pub(crate) fn render<G: Game>(
                         let active = e.state() == State::FOCUSED;
                         if perf.focused != active {
                             epoch += 1;
+                            perf.focused = active;
+                            game.focused(active);
                         }
-                        perf.focused = active;
                         log(false, &format!("session {:?}", e.state()));
-                        game.focused(perf.focused);
                         if e.state() == State::FOCUSED
                             && instance.exts().fb_display_refresh_rate.is_some()
                         {
@@ -618,7 +621,9 @@ pub(crate) fn render<G: Game>(
         Ok(())
     })();
     perf.flush(std::time::Instant::now());
-    game.focused(false);
+    if perf.focused {
+        game.focused(false);
+    }
     result
 }
 

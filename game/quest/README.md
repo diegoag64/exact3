@@ -195,6 +195,8 @@ panels with `Pointers::route` before queuing the sample. Compute the step
 count with `Clock::steps(time, hz)`, then call `sim.advance` once. Deliver
 live effects once per update. The vibration callback accepts a pulse such
 as `{"xr":{"hand":"right","amplitude":0.4,"seconds":0.02,"frequency":0}}`.
+Both hosts call `focused(false)` at initialization, then report each change.
+Replay restores focus cycles between samples, including desktop window switches.
 For audio, pass an `AudioPull` to `audio`, forward focus changes to
 `set_foreground` and call `poll` on each update.
 
