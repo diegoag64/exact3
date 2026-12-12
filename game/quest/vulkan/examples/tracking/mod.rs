@@ -106,6 +106,8 @@ pub fn offscreen() -> Result<()> {
         input,
         focused: true,
         time: xr::Time::from_nanos(0),
+        period: xr::Duration::from_nanos(11_111_111),
+        display_hz: None,
         views: [-0.032, 0.032].map(|x| {
             let mut pose = xr::Posef::IDENTITY;
             pose.position.x = x;

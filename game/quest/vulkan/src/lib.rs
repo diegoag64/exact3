@@ -25,6 +25,7 @@ pub fn log(error: bool, message: &str) {
     eprintln!("[exact-xr] {level} {message}");
 }
 
+mod refresh;
 mod stereo;
 pub use stereo::StereoFrame;
 
@@ -131,6 +132,7 @@ pub struct Headset {
     waiter: xr::FrameWaiter,
     stream: xr::FrameStream<xr::Vulkan>,
     device: VulkanDevice,
+    preferred_hz: Option<f32>,
     #[cfg(target_os = "android")]
     activity: Option<android::Activity>,
 }
@@ -174,6 +176,7 @@ impl Headset {
             waiter,
             stream,
             device,
+            preferred_hz: None,
             #[cfg(target_os = "android")]
             activity: None,
         })

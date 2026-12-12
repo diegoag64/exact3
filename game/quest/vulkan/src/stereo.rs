@@ -12,6 +12,10 @@ const OPAQUE: xr::EnvironmentBlendMode = xr::EnvironmentBlendMode::OPAQUE;
 /// Both frames share a resource table. Replies refer to earlier submissions.
 pub struct StereoFrame {
     pub time: xr::Time,
+    /// Runtime prediction for this frame. It may span several display refreshes.
+    pub period: xr::Duration,
+    /// Last runtime report, independent of the requested rate and app cadence.
+    pub display_hz: Option<f32>,
     /// Poses share the views' LOCAL space and predicted time. Unfocused
     /// sessions report no active hands, even during a short tracking hold.
     pub input: XrInput,
@@ -202,6 +206,7 @@ impl Active {
             waiter,
             stream,
             device,
+            preferred_hz,
             #[cfg(target_os = "android")]
             activity,
             ..
@@ -217,6 +222,7 @@ impl Active {
         let mut focused = false;
         let mut events = xr::EventDataBuffer::new();
         let mut running = false;
+        let mut display_hz = None;
         let mut exiting = false;
         let mut serial = 0;
         loop {
@@ -231,6 +237,9 @@ impl Active {
                     xr::Event::InteractionProfileChanged(e) if e.session() == session.as_raw() => {
                         actions.profile_changed(instance, session)
                     }
+                    xr::Event::DisplayRefreshRateChangedFB(e) => {
+                        display_hz = super::refresh::valid(e.to_display_refresh_rate());
+                    }
                     xr::Event::InstanceLossPending(_) => {
                         return Err("OpenXR instance loss pending".into())
                     }
@@ -239,7 +248,12 @@ impl Active {
                         match e.state() {
                             xr::SessionState::READY => {
                                 session.begin(STEREO)?;
+                                super::refresh::request(session, *preferred_hz);
+                                display_hz = super::refresh::current(session);
                                 running = true;
+                            }
+                            xr::SessionState::FOCUSED => {
+                                display_hz = super::refresh::current(session);
                             }
                             xr::SessionState::STOPPING => {
                                 session.end()?;
@@ -299,6 +313,8 @@ impl Active {
                     input,
                     focused,
                     time,
+                    period: state.predicted_display_period,
+                    display_hz,
                     views,
                     sizes: self.eyes.each_ref().map(|eye| eye.size),
                     submissions,
