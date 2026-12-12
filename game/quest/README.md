@@ -24,6 +24,9 @@ A game that doesn't register XR keeps its existing save schema.
    metres with +Y up and forward along −Z. The host prefers LOCAL_FLOOR, then STAGE.
    When only LOCAL is available, the host estimates a floor 1.6 m below
    the origin. Only changes to the chosen space trigger a recenter.
+   On an active controller, a pose gap shorter than 100 ms preserves only
+   actions still held. The stick stops immediately. An inactive controller
+   or an expired gap releases all actions and invalidates tracking.
    Check the tracking flags before using a pose. The host increments `recenters` on the first
    tracking sample at or after the runtime?s effective change time.
 
