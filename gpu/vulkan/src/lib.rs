@@ -860,6 +860,10 @@ impl<M: Mode> GraphicsQueue<M> {
                 unreachable!("validated frame attachment")
             };
             self.hazards.remove_image(binding.texture, &texture);
+            // The borrowed texture owns the optional density view. Its color
+            // view alone does not keep that second attachment alive.
+            self.retired
+                .push_back((self.serial, Object::Texture(texture)));
         }
         self.objects.extend(staged);
         self.table.commit(changes);

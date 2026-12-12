@@ -247,7 +247,11 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
                 assert!(device.objects.is_empty());
             }
             assert!(device.present_drawer.is_none());
-            assert_eq!(device.retired.len(), 1);
+            assert_eq!(device.retired.len(), 2);
+            assert!(matches!(
+                device.retired.back(),
+                Some((serial, crate::Object::Texture(_))) if *serial == device.serial
+            ));
             device.drain_images().unwrap();
             assert!(device.retired.is_empty());
             let replies = device.poll();
