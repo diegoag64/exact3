@@ -43,3 +43,9 @@ test("profile reports compositor samples separately and tolerates unavailable co
   ].join("\r\n");
   expect(trackingStatus(log, true).complete).toContain("2 retained samples, 9 stale frames, 2 tears");
 });
+
+test("the multiview launcher rejects a completed two-pass run", () => {
+  const log = "1700 stereo pairs, 1699 focused\nProfile 90 Hz check passed\nStandalone Vulkan tracking complete";
+  expect(() => trackingStatus(log, true, true)).toThrow("Expected multiview");
+  expect(trackingStatus("Tracking mode Multiview\n" + log, true, true).complete).toBeTruthy();
+});

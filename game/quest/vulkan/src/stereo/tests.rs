@@ -89,3 +89,9 @@ fn loss_of_focus_cancels_both_hands_without_losing_the_head() {
         .iter()
         .all(|h| !h.active && !h.tracked && h.trigger == 0. && h.buttons == 0));
 }
+
+#[test]
+fn multiview_uses_both_layers_of_one_chain_in_eye_order() {
+    assert_eq!(StereoMode::TwoPass.locations(), [(0, 0), (1, 0)]);
+    assert_eq!(StereoMode::Multiview.locations(), [(0, 0), (0, 1)]);
+}
