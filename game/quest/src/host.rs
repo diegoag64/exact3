@@ -273,17 +273,7 @@ pub(crate) fn render<G: Game>(
     let mut controls = controls::Controls::new(instance, &session, touch_plus)?;
     let spaces = session.enumerate_reference_spaces()?;
     let mut choice = None;
-    for ty in [
-        xr::ReferenceSpaceType::LOCAL_FLOOR_EXT,
-        xr::ReferenceSpaceType::STAGE,
-        xr::ReferenceSpaceType::LOCAL,
-    ] {
-        if !spaces.contains(&ty)
-            || (ty == xr::ReferenceSpaceType::LOCAL_FLOOR_EXT
-                && instance.exts().ext_local_floor.is_none())
-        {
-            continue;
-        }
+    for ty in reference_spaces(&spaces) {
         let mut pose = xr::Posef::IDENTITY;
         if ty == xr::ReferenceSpaceType::LOCAL {
             pose.position.y = -1.6;
@@ -382,6 +372,7 @@ pub(crate) fn render<G: Game>(
     let mut exiting = false;
     let mut scene_only = false;
     let result = (|| -> Result<()> {
+        let mut recenters = Vec::new();
         'session: loop {
             while let Some(event) = instance.poll_event(&mut buffer)? {
                 match event {
@@ -452,7 +443,7 @@ pub(crate) fn render<G: Game>(
                     xr::Event::ReferenceSpaceChangePending(e)
                         if e.reference_space_type() == reference =>
                     {
-                        controls.recentered()
+                        recenters.push(e.change_time())
                     }
                     xr::Event::InteractionProfileChanged(_) => {
                         controls.profile_changed(instance, &session)
@@ -485,6 +476,7 @@ pub(crate) fn render<G: Game>(
             let mut wait_image = 0;
             // Errors before submission must still close the begun frame.
             let rendered = (|| -> Result<_> {
+                apply_recenters(&mut recenters, time, || controls.recentered());
                 let input = controls.frame(&session, &space, time);
                 if !input.head_tracked {
                     return Ok(None);
@@ -688,4 +680,53 @@ impl FrameStats {
         log(false, &line);
         stats.clear();
     }
+}
+
+// The session enumerates usable spaces. LOCAL_FLOOR is also core in OpenXR 1.1.
+fn reference_spaces(
+    spaces: &[xr::ReferenceSpaceType],
+) -> impl Iterator<Item = xr::ReferenceSpaceType> + '_ {
+    [
+        xr::ReferenceSpaceType::LOCAL_FLOOR_EXT,
+        xr::ReferenceSpaceType::STAGE,
+        xr::ReferenceSpaceType::LOCAL,
+    ]
+    .into_iter()
+    .filter(|ty| spaces.contains(ty))
+}
+
+// Events can arrive several predictions early. Invalidate held poses at the
+// same time that locating the head and hands starts returning the new space.
+fn apply_recenters(pending: &mut Vec<xr::Time>, time: xr::Time, mut recenter: impl FnMut()) {
+    pending.retain(|change| {
+        if change.as_nanos() > time.as_nanos() {
+            return true;
+        }
+        recenter();
+        false
+    });
+}
+
+#[test]
+fn prefer_an_enumerated_floor_even_without_the_extension() {
+    use xr::ReferenceSpaceType as Space;
+    let spaces = [Space::LOCAL, Space::STAGE, Space::LOCAL_FLOOR_EXT];
+    assert_eq!(
+        reference_spaces(&spaces).collect::<Vec<_>>(),
+        [Space::LOCAL_FLOOR_EXT, Space::STAGE, Space::LOCAL]
+    );
+    assert_eq!(reference_spaces(&spaces[..2]).next(), Some(Space::STAGE));
+    assert_eq!(reference_spaces(&[Space::VIEW]).next(), None);
+}
+
+#[test]
+fn recenter_on_the_first_prediction_in_each_new_space() {
+    let at = xr::Time::from_nanos;
+    let mut pending = vec![at(30), at(20), at(25)];
+    let mut count = 0;
+    for (time, expected) in [(19, 0), (20, 1), (24, 1), (31, 3), (32, 3)] {
+        apply_recenters(&mut pending, at(time), || count += 1);
+        assert_eq!(count, expected);
+    }
+    assert!(pending.is_empty());
 }
