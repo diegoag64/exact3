@@ -492,10 +492,8 @@ pub(crate) fn render<G: Game>(
                 game.update(gl, time.as_nanos(), input, &mut |request| {
                     controls.vibrate(&session, request)
                 })?;
-                if let Some(writer) = &capture {
-                    if !writer.frame(&game, time.as_nanos(), input, perf.focused, epoch) {
-                        capture = None;
-                    }
+                if let Some(writer) = &mut capture {
+                    writer.frame(&game, time.as_nanos(), input, perf.focused, epoch);
                 }
                 let update = start.elapsed().as_micros() as u64;
                 let active = !std::mem::take(&mut scene_only)

@@ -47,7 +47,7 @@ impl<G: Game> Desktop<G> {
             .update(&self.gl, time, input, &mut |_| self.haptics += 1)?;
         self.game.compose_pages(false);
         self.frames += 1;
-        if let Some(writer) = &self.capture {
+        if let Some(writer) = &mut self.capture {
             if !writer.frame(&self.game, time, input, focused, epoch) {
                 return Err("capture stopped".into());
             }
