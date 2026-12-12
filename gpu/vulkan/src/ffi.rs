@@ -14,6 +14,7 @@ pub(crate) use commands::DedicatedPools;
 pub(crate) use commands::PoolCache;
 use commands::SharedPool;
 pub(super) use commands::{Encoder, OwnedEncoder};
+pub(crate) mod borrowed;
 mod copies;
 mod encode;
 #[cfg(test)]
@@ -23,7 +24,6 @@ mod legacy_barriers;
 pub(super) mod pacing;
 mod pipelines;
 pub(crate) mod present_draw;
-pub(crate) mod borrowed;
 #[cfg(all(test, feature = "corpus"))]
 pub(crate) use pipelines::{Call, Turn, cpu};
 pub(crate) use pipelines::{Compiler, Dealt, Made};
@@ -292,6 +292,7 @@ pub(super) struct Context {
     memory: RefCell<Option<MemoryPools>>,
     extensions: Extensions,
     pub profile: Profile,
+    pub view_mask: u32,
     pub properties: vk::PhysicalDeviceProperties,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
@@ -460,6 +461,7 @@ impl Context {
             native_loss: Default::default(),
             physical: a.physical,
             profile: a.profile,
+            view_mask: a.view_mask,
             properties: a.properties,
             max_buffer_size: a.max_buffer_size,
             #[cfg(all(test, feature = "corpus"))]

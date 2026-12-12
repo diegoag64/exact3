@@ -17,6 +17,12 @@ openxr = { version = "0.22", default-features = false, features = ["loaded"] }
 jni-sys = "0.3"
 
 [dev-dependencies]
-exact-gpu-bake = { path = "../../../gpu/bake", features = ["vulkan"] }
 exact-gpu-manifest.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+exact-gpu-bake = { path = "../../../gpu/bake", features = ["vulkan"] }
 png = "0.18"
+
+[[example]]
+name = "vk_quest"
+crate-type = ["cdylib"]

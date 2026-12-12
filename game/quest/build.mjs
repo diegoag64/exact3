@@ -11,7 +11,13 @@ import { join, resolve, dirname } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 
-export async function quest({ id, title, library, performanceLog = false, run = false }) {
+export async function quest({
+  id, title, library, performanceLog = false, run = false,
+  vulkanManifest, examplePackage,
+}) {
+  const vulkan = vulkanManifest !== undefined;
+  if (vulkan && performanceLog)
+    throw Error("The GLES activity's performance log is unavailable on Vulkan");
   if (!/^[a-z][a-z0-9_.]+$/i.test(id) || !/^[a-z0-9_]+$/.test(library))
     throw Error("Invalid Android package or library");
   const win = process.platform === "win32";
@@ -32,13 +38,22 @@ export async function quest({ id, title, library, performanceLog = false, run = 
   const android = join(newest(join(sdk, "platforms")), "android.jar");
   const java = (name) => join(jdk, "bin", name + (win ? ".exe" : ""));
   const tool = (name) => join(tools, name + (win ? ".exe" : ""));
-  const out = resolve("target/quest"),
+  const out = resolve(vulkan ? "target/quest-vulkan" : "target/quest"),
     libs = join(out, "lib/arm64-v8a");
   mkdirSync(libs, { recursive: true });
+  const env = { ...process.env };
+  const assets = join(out, "assets");
+  if (vulkan) {
+    const manifest = readFileSync(vulkanManifest);
+    if (!manifest.length) throw Error("Expected a baked Vulkan manifest");
+    mkdirSync(assets, { recursive: true });
+    writeFileSync(join(assets, "shaders.vk"), manifest);
+    env.EXACT_VULKAN_MANIFEST_SHA256 = createHash("sha256").update(manifest).digest("hex");
+  }
   const call = (cmd, args, cwd = out) => {
     const p = Bun.spawnSync([cmd, ...args], {
       cwd,
-      env: { ...process.env },
+      env,
       stdout: "inherit",
       stderr: "inherit",
     });
@@ -49,7 +64,7 @@ export async function quest({ id, title, library, performanceLog = false, run = 
     : process.platform === "darwin"
       ? "darwin"
       : "linux";
-  process.env.CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = join(
+  env.CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = join(
     ndk,
     "toolchains/llvm/prebuilt",
     host + "-x86_64",
@@ -66,11 +81,12 @@ export async function quest({ id, title, library, performanceLog = false, run = 
       "-j4",
       "--target",
       "aarch64-linux-android",
+      ...(examplePackage ? ["-p", examplePackage, "--example", library] : []),
     ],
     process.cwd(),
   );
   copyFileSync(
-    resolve("target/aarch64-linux-android/debug/lib" + library + ".so"),
+    resolve("target/aarch64-linux-android/debug", examplePackage ? "examples" : ".", "lib" + library + ".so"),
     join(libs, "libgame.so"),
   );
   const ver = "1.1.63",
@@ -112,6 +128,9 @@ export async function quest({ id, title, library, performanceLog = false, run = 
     join(out, "AndroidManifest.xml"),
     readFileSync(join(import.meta.dir, "AndroidManifest.xml"), "utf8")
       .replace("GAME_ID", id)
+      .replace('android:glEsVersion="0x00030000"', (gles) => vulkan
+        ? 'android:name="android.hardware.vulkan.version" android:version="0x00401000"'
+        : gles)
       .replace("PERFORMANCE_LOG", performanceLog ? "true" : "false")
       .replace(
         "GAME_TITLE",
@@ -128,7 +147,7 @@ export async function quest({ id, title, library, performanceLog = false, run = 
     android,
     "-d",
     ".",
-    join(import.meta.dir, "QuestActivity.java"),
+    join(import.meta.dir, vulkan ? "vulkan" : ".", "QuestActivity.java"),
   ]);
   call(java("java"), [
     "-cp",
@@ -144,6 +163,7 @@ export async function quest({ id, title, library, performanceLog = false, run = 
   ]);
   call(tool("aapt2"), [
     "link",
+    ...(vulkan ? ["-A", assets] : []),
     "-I",
     android,
     "--manifest",

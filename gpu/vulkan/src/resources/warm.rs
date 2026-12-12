@@ -164,6 +164,7 @@ pub(crate) struct Kit {
     layout: ffi::Owned<vk::PipelineLayout>,
     pass: Option<ffi::Owned<vk::RenderPass>>,
     desc: PipelineDesc,
+    view_mask: u32,
 }
 
 impl Kit {
@@ -201,6 +202,7 @@ impl Kit {
             modules: [module(false)?, module(true)?],
             layout: cx.pipeline_layout(&vk::PipelineLayoutCreateInfo::default())?,
             pass,
+            view_mask: cx.view_mask,
             desc,
         })
     }
@@ -218,6 +220,7 @@ impl Kit {
             ],
             layout: self.layout.raw,
             pass: self.pass.as_ref().map(|pass| pass.raw),
+            view_mask: self.view_mask,
             feedback: false,
             #[cfg(test)]
             matched: Default::default(),
