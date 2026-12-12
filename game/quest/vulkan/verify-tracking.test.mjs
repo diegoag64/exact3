@@ -58,3 +58,28 @@ test("direct mode refuses a copied frame or a stale presentation timing", () => 
   expect(() => check("Profile presentation GPU per pair ms p95=0.3\n" + direct)).toThrow("direct swapchain");
   expect(check(direct).complete).toContain("Tracking output direct");
 });
+
+test("fixed foveation requires the completed density map path", () => {
+  const done = "1700 stereo pairs, 1699 focused\nTracking mode Multiview\nTracking output direct\nStandalone Vulkan tracking complete";
+  const fixed = "Vulkan fixed foveation medium complete\n" + done;
+  const check = log => trackingStatus(log, false, true, true, true);
+  expect(() => check("Vulkan fixed medium maps 3 at 60x64\n" + done)).toThrow("foveation");
+  expect(check(fixed.replaceAll("\n", "\r\n")).complete).toContain("fixed foveation medium complete");
+  expect(check(fixed).complete).toContain("fixed foveation medium complete");
+  expect(() => trackingStatus(fixed, false, true, true)).toThrow("foveation");
+});
+
+test("the compositor reports observed levels separately from the requested profile", () => {
+  const log = [
+    "FPS=1/90,Tear=0,Stale=0,Fov=0",
+    "FPS=90/90,Tear=0,Stale=0,Fov=2",
+    "FPS=90/90,Tear=0,Stale=0,Fov=2",
+    "1700 stereo pairs, 1699 focused",
+    "Tracking mode Multiview",
+    "Tracking output direct",
+    "Vulkan fixed foveation medium complete",
+    "Profile 90 Hz check passed",
+    "Standalone Vulkan tracking complete",
+  ].join("\n");
+  expect(trackingStatus(log, true, true, true, true).complete).toContain("Fov=0 in 1, Fov=2 in 2");
+});

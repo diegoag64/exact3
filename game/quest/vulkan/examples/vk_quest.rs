@@ -28,9 +28,13 @@ pub unsafe extern "system" fn Java_dev_exact_quest_QuestActivity_run(
     // SAFETY: Java owns this thread and all three arguments until we return.
     // The shared example consumes the headset inside this call.
     let result = std::panic::catch_unwind(|| unsafe {
-        android::run_with_mode(env, activity, shaders, requested, mode, |headset, bytes| {
-            tracking::run_with_manifest(headset, bytes, profile, direct)
-        })
+        let app =
+            |headset, bytes: &[u8]| tracking::run_with_manifest(headset, bytes, profile, direct);
+        if option_env!("EXACT_VK_FOVEATED") == Some("1") {
+            android::run_foveated(env, activity, shaders, requested, app)
+        } else {
+            android::run_with_mode(env, activity, shaders, requested, mode, app)
+        }
     });
     match result {
         Ok(Ok(())) => log(false, "Standalone Vulkan tracking complete"),

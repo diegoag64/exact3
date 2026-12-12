@@ -7,28 +7,38 @@ import { join } from "node:path";
 // present in this process's log buffer, which may have rotated during the run.
 function compositor(log) {
   let samples = 0, stale = 0, tears = 0;
+  const levels = new Map();
   for (const line of log.split("\n")) {
     if (!line.startsWith("FPS=")) continue;
     const lost = line.match(/,Stale=(\d+)(?:,|$)/);
     const torn = line.match(/,Tear=(\d+)(?:,|$)/);
     if (!lost || !torn) continue;
+    const level = line.match(/,Fov=(\d+)(?:,|$)/)?.[1];
+    if (level !== undefined) levels.set(level, (levels.get(level) ?? 0) + 1);
     samples++;
     stale += Number(lost[1]);
     tears += Number(torn[1]);
   }
+  const observed = [...levels].map(([level, count]) => 'Fov=' + level + ' in ' + count).join(', ');
   return samples
-    ? `VrApi ${samples} retained samples, ${stale} stale frames, ${tears} tears`
+    ? `VrApi ${samples} retained samples, ${stale} stale frames, ${tears} tears` + (observed ? ", " + observed : "")
     : "VrApi samples unavailable";
 }
 
 // A busy Android log can rotate the first projection record out of the buffer
 // before the last poll. Completion plus positive submitted counts also proves it.
-export function trackingStatus(log, profile = false, multiview = false, direct = false) {
+export function trackingStatus(log, profile = false, multiview = false, direct = false, foveated = false) {
   const report = log.match(/^Profile .*$/gm) ?? [];
   const failed = log.match(/^Standalone Vulkan tracking (failed|panicked).*$/m);
   if (failed) throw Error([...report, failed[0]].join("\n"));
   const counts = log.match(/^[1-9]\d* stereo pairs,.*$/m)?.[0];
   const done = log.includes("Standalone Vulkan tracking complete");
+  if (done) {
+    const fixed = "Vulkan fixed foveation medium complete";
+    if (foveated !== log.split(/\r?\n/).includes(fixed))
+      throw Error("Unexpected fixed foveation mode. Check the installed APK.");
+    if (foveated) report.unshift(fixed);
+  }
   if (direct && done) {
     if (!log.includes("Tracking output direct") || report.some(line => line.startsWith("Profile presentation GPU")))
       throw Error("Expected direct swapchain output without a presentation pass.");
@@ -45,7 +55,7 @@ export function trackingStatus(log, profile = false, multiview = false, direct =
   };
 }
 
-export async function verifyTracking(id, profile = false, multiview = false, direct = false) {
+export async function verifyTracking(id, profile = false, multiview = false, direct = false, foveated = false) {
   const adb = join(process.env.ANDROID_HOME, "platform-tools", process.platform === "win32" ? "adb.exe" : "adb");
   function read(...args) {
     const r = spawnSync(adb, args, { encoding: "utf8", timeout: 5000, windowsHide: true });
@@ -62,7 +72,7 @@ export async function verifyTracking(id, profile = false, multiview = false, dir
     if (pid) {
       const tags = profile ? ["exact-xr:I", "VrApi:I"] : ["exact-xr:I"];
       const log = read("logcat", "-d", "--pid=" + pid, "-v", "raw", "-s", ...tags);
-      const status = trackingStatus(log, profile, multiview, direct);
+      const status = trackingStatus(log, profile, multiview, direct, foveated);
       if (status.complete) {
         console.log(status.complete);
         return;

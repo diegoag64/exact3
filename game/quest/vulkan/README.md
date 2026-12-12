@@ -54,7 +54,7 @@ The dedicated queue currently supports direct draws with one instance at
 index zero. Render targets have one mip level. They can be read back as
 two vertically stacked views. Use separate textures for sampled assets,
 uploads and storage. Both presentation draws use the existing fullscreen
-pipeline. Direct rendering into the runtime image remains separate work.
+pipeline. Use the direct path below to skip both draws.
 
 A multiview profile reports scene and presentation intervals **per pair**.
 The scene uses one pass and the presentation interval includes both
@@ -89,6 +89,32 @@ The runtime supplies the color storage. The host retains the view through
 queue completion and returns the image to OpenXR in color attachment
 layout. The profile checks scene intervals alone on this path. Do not
 request `time_presentations` because there is no final draw.
+
+### Fixed foveation on standalone Quest
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest --multiview --direct --foveated --profile --run
+```
+
+This installs **Exact Vulkan Foveated** (`dev.exact.vulkan.foveated`).
+The app requests a fixed medium profile. It keeps the same eye dimensions
+and single-sample targets as the direct test. The runtime supplies a
+two-layer fragment density map for each color image. The scene pass uses
+that map to shade the edges at lower density. No eye tracking is required.
+
+Check the center and edges of each eye while moving your head. Look for
+missing tiles, flicker or uneven sharpness between eyes. The launcher
+requires confirmation of the foveated path after GPU completion. With
+`--profile`, it reports the observed VrApi `Fov` levels when available.
+The first sample can precede the profile taking effect. Compare
+with the same command without `--foveated` for ordinary direct rendering.
+
+Use `android::run_foveated` with a multiview manifest and call
+`Headset::run_direct` in its callback. This path requires OpenXR Vulkan
+foveation, profile configuration and swapchain updates, plus Vulkan
+dynamic rendering and `VK_EXT_fragment_density_map` with support for
+non-subsampled images. A missing feature returns an error. The app can
+open a new ordinary session if it wants to continue without foveation.
 
 ### Measure the 90 Hz path
 

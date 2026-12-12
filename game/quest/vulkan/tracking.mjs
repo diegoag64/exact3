@@ -12,6 +12,9 @@ const android = mode === "--quest";
 const profile = process.argv.includes("--profile");
 const multiview = process.argv.includes("--multiview");
 const direct = process.argv.includes("--direct");
+const foveated = process.argv.includes("--foveated");
+if (foveated && !(android && direct && multiview))
+  throw Error("Fixed foveation needs --quest --multiview --direct.");
 if (direct && mode === "--offscreen") throw Error("Direct rendering needs a live swapchain. Use --quest or --tracking.");
 const views = multiview ? ["--multiview"] : [];
 if (profile && !android) throw Error("Use --quest --profile for the 90 Hz device check.");
@@ -50,18 +53,19 @@ if (android) {
   process.env.EXACT_VK_PROFILE = profile ? "1" : "0";
   process.env.EXACT_VK_MULTIVIEW = multiview ? "1" : "0";
   process.env.EXACT_VK_DIRECT = direct ? "1" : "0";
-  const id = direct ? "dev.exact.vulkan.direct" : multiview ? "dev.exact.vulkan.multiview" :
+  process.env.EXACT_VK_FOVEATED = foveated ? "1" : "0";
+  const id = foveated ? "dev.exact.vulkan.foveated" : direct ? "dev.exact.vulkan.direct" : multiview ? "dev.exact.vulkan.multiview" :
     profile ? "dev.exact.vulkan.profile" : "dev.exact.vulkan.tracking";
   const launch = process.argv.includes("--run");
   await quest({
     id,
-    title: direct ? "Exact Vulkan Direct" : multiview ? "Exact Vulkan Multiview" : profile ? "Exact Vulkan Profile" : "Exact Vulkan Tracking",
+    title: foveated ? "Exact Vulkan Foveated" : direct ? "Exact Vulkan Direct" : multiview ? "Exact Vulkan Multiview" : profile ? "Exact Vulkan Profile" : "Exact Vulkan Tracking",
     library: "vk_quest",
     examplePackage: "exact-game-quest-vulkan",
     vulkanManifest: bundle,
     run: launch,
   });
-  if (launch) await verifyTracking(id, profile, multiview, direct);
+  if (launch) await verifyTracking(id, profile, multiview, direct, foveated);
 } else {
   desktop(views);
   if (mode === "--tracking") await stagePcVr(executable);
