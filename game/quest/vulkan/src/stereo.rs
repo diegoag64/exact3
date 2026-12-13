@@ -243,7 +243,46 @@ struct Active {
     host: Headset,
 }
 
-// Last in Headset so the retained Android activity outlives the loader.
+// Last in Headset so session handles go away before closing the device.
+// Cover early returns before Guard exists, including session creation.
+pub(super) struct Gpu {
+    pub(super) device: Option<VulkanDevice>,
+    pub(super) lifecycle: Lifecycle,
+}
+
+impl Gpu {
+    pub(super) fn device(&mut self) -> &mut VulkanDevice {
+        self.device.as_mut().expect("open headset")
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        self.lifecycle
+            .complete(|| self.device.as_mut().unwrap().drain_images())
+    }
+
+    fn close(&mut self) -> Result<Vec<String>> {
+        let Some(device) = self.device.take() else {
+            return Ok(Vec::new());
+        };
+        if self.lifecycle.failed {
+            // Startup failed before acquiring any runtime images. Retain the
+            // device and its pending uploads without another driver call.
+            std::mem::forget(device);
+            return Ok(Vec::new());
+        }
+        self.lifecycle
+            .complete(|| device.close_with_validation_messages())
+    }
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        if let Err(e) = self.close() {
+            super::log(true, &e.to_string());
+        }
+    }
+}
+
 // Never retry an uncertain completion, even from Guard::drop.
 pub(super) struct Lifecycle {
     pub(super) failed: bool,
@@ -277,34 +316,31 @@ struct Guard(Option<Active>);
 impl Guard {
     fn finish(&mut self) -> Result<()> {
         if let Some(mut active) = self.0.take() {
-            if let Err(e) = active
-                .host
-                .lifecycle
-                .complete(|| active.host.device.drain_images())
-            {
+            if let Err(e) = active.host.gpu.drain() {
                 std::mem::forget(active);
                 return Err(format!("Vulkan teardown failed ({e}). The session remains allocated until process exit.").into());
             }
-            if active.host.validation {
-                // Destroy the compositor and its references before the device.
-                // The activity must outlive the loader, including on Android.
-                let Active {
-                    pool,
-                    eyes,
-                    space,
-                    host,
-                } = active;
-                drop((pool, eyes, space));
-                let Headset {
-                    session,
-                    waiter,
-                    stream,
-                    device,
-                    mut lifecycle,
-                    ..
-                } = host;
-                drop((session, waiter, stream));
-                check_messages(lifecycle.complete(|| device.close_with_validation_messages())?)?;
+            // A generation can be abandoned at close even after a clean
+            // drain, e.g. if a pipeline compiler is still inside the driver.
+            let Active {
+                pool,
+                eyes,
+                space,
+                host,
+            } = active;
+            drop((pool, eyes, space));
+            let Headset {
+                session,
+                waiter,
+                stream,
+                mut gpu,
+                validation,
+                ..
+            } = host;
+            drop((session, waiter, stream));
+            let messages = gpu.close()?;
+            if validation {
+                check_messages(messages)?;
             }
         }
         Ok(())
@@ -366,14 +402,14 @@ impl Headset {
     /// This waits for the queue and consumes setup replies before the session
     /// loop. Only resource creation and upload commands belong in this batch.
     pub fn prepare_direct(&mut self, build: impl FnOnce(Format) -> Frame) -> Result<()> {
-        self.lifecycle.ensure_live()?;
+        self.gpu.lifecycle.ensure_live()?;
         let frame = build(scene_format(color(&self.formats()?)?)?);
-        self.device.submit(SubmissionId(u64::MAX), &frame);
-        self.lifecycle.complete(|| self.device.drain_images())?;
-        prepared(self.device.poll())?;
+        self.gpu.device().submit(SubmissionId(u64::MAX), &frame);
+        self.gpu.drain()?;
+        prepared(self.gpu.device().poll())?;
         #[cfg(target_os = "android")]
-        if let Some(activity) = &self.lifecycle.activity {
-            activity.save_cache(&self.device);
+        if let Some(activity) = &self.gpu.lifecycle.activity {
+            activity.save_cache(self.gpu.device.as_ref().unwrap());
         }
         Ok(())
     }
@@ -452,7 +488,7 @@ impl Headset {
             &mut Layers<'_>,
         ) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
-        self.lifecycle.ensure_live()?;
+        self.gpu.lifecycle.ensure_live()?;
         let instance = self.session.instance();
         if !instance
             .enumerate_environment_blend_modes(self.system, STEREO)?
@@ -515,7 +551,12 @@ impl Headset {
                 .run(reference, focus, &mut |pair, vibrate, layers| {
                     render(pair, color_format, vibrate, layers)
                 });
-        guard.finish()?;
+        if let Err(close) = guard.finish() {
+            return match result {
+                Err(run) => Err(format!("{run}. Teardown failed: {close}").into()),
+                Ok(()) => Err(close),
+            };
+        }
         if validation && result.is_ok() {
             super::log(false, "Vulkan live validation complete");
         }
@@ -598,10 +639,9 @@ impl Active {
             session,
             waiter,
             stream,
-            device,
+            gpu,
             preferred_hz,
             presentation_pass,
-            lifecycle,
             ..
         } = &mut self.host;
         let instance = session.instance();
@@ -675,7 +715,7 @@ impl Active {
             // A destroyed Activity can no longer supply renderable views.
             // Observe it here even before READY or during a system menu.
             #[cfg(target_os = "android")]
-            if !exiting && lifecycle.activity.as_ref().is_some_and(|a| a.stopped()) {
+            if !exiting && gpu.lifecycle.activity.as_ref().is_some_and(|a| a.stopped()) {
                 if !running {
                     return Ok(());
                 }
@@ -696,10 +736,10 @@ impl Active {
                 continue;
             }
             if validation {
-                check_messages(device.take_validation_messages())?;
+                check_messages(gpu.device().take_validation_messages())?;
             }
-            self.pool
-                .reclaim(|| lifecycle.complete(|| device.drain_images()))?;
+            self.pool.reclaim(|| gpu.drain())?;
+            let device = gpu.device();
             let state = waiter.wait()?;
             let time = state.predicted_display_time;
             // VirtualDesktopXR reuses its own queue buffers at xrBeginFrame
