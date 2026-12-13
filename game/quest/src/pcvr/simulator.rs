@@ -32,9 +32,14 @@ struct Desktop<G> {
 }
 
 impl<G: Game> Desktop<G> {
-    fn update(&mut self, time: i64, input: XrInput, focused: bool, epoch: u64) -> Result<()> {
+    fn update(&mut self, time: i64, mut input: XrInput, focused: bool, epoch: u64) -> Result<()> {
         self.focus
             .sync(focused, epoch, |active| self.game.focused(active))?;
+        for (i, hand) in input.hands.iter_mut().enumerate() {
+            self.focus
+                .buttons
+                .filter(i, hand, if focused { u32::MAX } else { 0 });
+        }
         self.game.update(&self.gl, time, input, &mut |request| {
             if crate::pulse::Pulse::parse(request).is_some() {
                 self.haptics += 1;
@@ -353,6 +358,7 @@ pub fn run<G: Game>(args: &[String]) -> Result<()> {
 
 #[derive(Default)]
 struct Focus {
+    buttons: crate::controls::Buttons,
     epoch: Option<u64>,
     active: bool,
 }
@@ -373,6 +379,9 @@ impl Focus {
         }
         for _ in 0..changes {
             self.active = !self.active;
+            if !self.active {
+                self.buttons.interrupt();
+            }
             notify(self.active);
         }
         self.epoch = Some(epoch);

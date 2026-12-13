@@ -371,6 +371,9 @@ pub(crate) fn render<G: Game>(
                         let active = e.state() == State::FOCUSED;
                         if perf.focused != active {
                             epoch += 1;
+                            if !active {
+                                controls.unfocused();
+                            }
                             perf.focused = active;
                             game.focused(active);
                         }
@@ -467,7 +470,7 @@ pub(crate) fn render<G: Game>(
             // Errors before submission must still close the begun frame.
             let rendered = (|| -> Result<_> {
                 apply_recenters(&mut recenters, time, || controls.recentered());
-                let input = controls.frame(&session, &space, time);
+                let input = controls.frame(&session, &space, time, perf.focused);
                 if !input.head_tracked {
                     return Ok(None);
                 }
