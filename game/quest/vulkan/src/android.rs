@@ -29,6 +29,15 @@ pub(super) struct Activity {
     destroyed: jni::jfieldID,
     quarantined: jni::jfieldID,
     cache: Option<std::path::PathBuf>,
+    recording: Option<std::fs::File>,
+}
+
+impl Headset {
+    /// Take the one-shot, private development recording armed before launch.
+    /// Unarmed and older activities return None.
+    pub fn take_recording(&mut self) -> Option<std::fs::File> {
+        self.gpu.lifecycle.activity.as_mut()?.recording.take()
+    }
 }
 
 impl Activity {
@@ -244,6 +253,20 @@ unsafe fn start(
                     .map(|dir| dir.join("exact-pipelines.vk"))
             }
         };
+        let field = api.GetFieldID.unwrap()(env, class, c"recordingFd".as_ptr(), c"I".as_ptr());
+        let recording = if field.is_null() {
+            api.ExceptionClear.unwrap()(env);
+            None
+        } else {
+            let fd = api.GetIntField.unwrap()(env, activity, field);
+            if fd < 0 {
+                None
+            } else {
+                // SessionActivity owns the descriptor throughout this JNI call.
+                let trace = std::os::fd::BorrowedFd::borrow_raw(fd);
+                Some(std::fs::File::from(trace.try_clone_to_owned()?))
+            }
+        };
         let object = api.NewGlobalRef.unwrap()(env, activity);
         if object.is_null() {
             return Err("cannot retain Quest activity".into());
@@ -253,6 +276,7 @@ unsafe fn start(
             object,
             destroyed,
             quarantined,
+            recording,
             cache,
         };
         let mut bytes = Vec::new();

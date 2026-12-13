@@ -76,6 +76,14 @@ Positions are metres in tracking space. Start with [tracking.xr](examples/tracki
 
 ## Local input recording
 
+Both Android graphics hosts use the same private one-launch marker. In a
+Vulkan game, call `Headset::take_recording` before entering the loop. Start
+`Capture` only when it returns a file. After the simulation update, enqueue
+a trace frame with the input, predicted time, `focused`, `focus_epoch`, tick,
+scene and deterministic digest. Keep the writer until session teardown,
+even when enqueue reports saturation. The epoch counts transitions between
+renderable frames too. Use the same replay ID as the desktop simulator.
+
 Motion data is private. Leave capture off until the player asks. Keep traces
 outside source control. No microphone, camera image or network service is
 involved. Recording adds CPU and disk work, so measure performance separately.
@@ -269,6 +277,12 @@ encoding (including page preparation), and total time through submission
 excluding the frame wait. Use the compositor counters to check stale frames.
 
 ### On-device performance capture
+
+Both development activities support private logs. Vulkan projection records
+count successful submissions and report the maximum host work between
+`xrBeginFrame` and the call to `xrEndFrame`. The wait and compositor time
+are excluded. Blocks close at 180 projections, session transitions, a
+change of nominal rate, or teardown. The budget uses each predicted period.
 
 Pass `performanceLog: true` to the development APK builder to keep a local
 performance history. The Android activity starts a separate logcat reader

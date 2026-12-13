@@ -1,6 +1,5 @@
 package dev.exact.quest;
 
-import android.app.Activity;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.WindowManager;
@@ -11,7 +10,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 /** OpenXR owns the Vulkan swapchains. No Android window surface or EGL context. */
-public final class QuestActivity extends Activity {
+public final class QuestActivity extends SessionActivity {
     static { System.loadLibrary("game"); }
     private static final ReentrantLock SESSION = new ReentrantLock();
     private volatile boolean destroyed;
@@ -39,7 +38,7 @@ public final class QuestActivity extends Activity {
                     if (dir != null) {
                         cacheDir = dir.getAbsolutePath().getBytes(java.nio.charset.StandardCharsets.UTF_8);
                     }
-                    if (!destroyed) run(out.toByteArray());
+                    if (!destroyed) runSession(() -> run(out.toByteArray()));
                 } catch (IOException e) {
                     Log.e("exact-xr", "Cannot read baked Vulkan shaders", e);
                 }

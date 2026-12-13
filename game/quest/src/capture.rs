@@ -1,16 +1,15 @@
 //! A slow disk ends the prefix instead of blocking the next frame or dropping inputs.
-use crate::{log, Game, Result};
-use exact_game_xr::{
-    trace::{Frame, Recording, MAX_FRAMES},
-    XrInput,
-};
+use crate::log;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+use exact_game_xr::trace::{Frame, Recording, MAX_FRAMES};
 use std::{
     fs::File,
     sync::mpsc::{sync_channel, SyncSender},
     thread::{self, JoinHandle},
 };
 
-pub(crate) struct Capture {
+/// Bounded trace writer. Drop at session teardown to join the worker.
+pub struct Capture {
     sender: Option<SyncSender<Frame>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -36,26 +35,9 @@ impl Capture {
             worker: Some(worker),
         })
     }
-    pub fn frame(
-        &mut self,
-        game: &impl Game,
-        time: i64,
-        input: XrInput,
-        focused: bool,
-        epoch: u64,
-    ) -> bool {
-        self.enqueue(|| Frame {
-            time,
-            input,
-            focused,
-            epoch,
-            tick: game.replay_tick(),
-            digest: game.replay_digest(),
-            scene: game.performance_scene().into(),
-        })
-    }
-
-    fn enqueue(&mut self, frame: impl FnOnce() -> Frame) -> bool {
+    /// Sample only while the writer can accept frames. A false result
+    /// permanently closes this prefix without waiting on the disk.
+    pub fn enqueue(&mut self, frame: impl FnOnce() -> Frame) -> bool {
         let Some(sender) = &self.sender else {
             return false;
         };
@@ -95,7 +77,7 @@ fn saturated_queue_closes_the_prefix_without_waiting_for_disk() {
     };
     let sample = |time| Frame {
         time,
-        input: XrInput::default(),
+        input: exact_game_xr::XrInput::default(),
         focused: true,
         epoch: 1,
         tick: 0,

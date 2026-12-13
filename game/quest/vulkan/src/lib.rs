@@ -27,6 +27,10 @@ pub fn log(error: bool, message: &str) {
     eprintln!("[exact-xr] {level} {message}");
 }
 
+#[path = "../../src/capture.rs"]
+mod capture;
+pub use capture::Capture;
+
 mod layers;
 pub use layers::Layers;
 mod refresh;
