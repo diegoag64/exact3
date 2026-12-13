@@ -272,12 +272,16 @@ impl<M: Mode> GraphicsQueue<M> {
         let opened = saved.map(|bytes| cache::open(bytes, adapter.properties()));
         let native = opened.as_ref().and_then(|o| o.as_ref().ok());
         let (mut device, refused) = adapter.open_as::<M>(native.copied().unwrap_or_default())?;
-        device.cache.loaded = native.is_some() && refused.is_none();
-        device.cache.refusal = match refused {
+        device.record_cache(opened, refused);
+        Ok(device)
+    }
+
+    fn record_cache(&mut self, opened: Option<Result<&[u8], String>>, refused: Option<vk::Result>) {
+        self.cache.loaded = matches!(opened, Some(Ok(_))) && refused.is_none();
+        self.cache.refusal = match refused {
             Some(result) => Some(cache::refused_by_driver(result)),
             None => opened.and_then(Result::err),
         };
-        Ok(device)
     }
 
     /// The device's pipeline cache in its envelope, for a later launch. An envelope that
@@ -860,6 +864,10 @@ impl<M: Mode> GraphicsQueue<M> {
                 unreachable!("validated frame attachment")
             };
             self.hazards.remove_image(binding.texture, &texture);
+            // The borrowed texture owns the optional density view. Its color
+            // view alone does not keep that second attachment alive.
+            self.retired
+                .push_back((self.serial, Object::Texture(texture)));
         }
         self.objects.extend(staged);
         self.table.commit(changes);

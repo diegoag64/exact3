@@ -76,14 +76,32 @@ fn resolves_four_samples_into_the_acquired_image() {
     }
 }
 
+#[test]
+#[ignore = "requires Vulkan multiview, timestamps and VK_EXT_multisampled_render_to_single_sampled"]
+fn resolves_into_a_flagged_single_sample_image() {
+    let gpu = crate::ffi::provider::tests::implicit_device(Capabilities::TIMESTAMP_QUERIES);
+    assert!(gpu.cx.implicit_resolve);
+    check_image(gpu, Some(97), 2, Some(SampleCount::Four));
+}
+
 fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount>) {
     let requested = timing.map_or(Capabilities::default(), |_| Capabilities::TIMESTAMP_QUERIES);
-    let mut device = if layers == 2 {
+    let device = if layers == 2 {
         VulkanDevice::new_multiview(requested, false)
     } else {
         VulkanDevice::new(requested)
     }
     .unwrap();
+    assert!(!device.cx.implicit_resolve);
+    check_image(device, timing, layers, direct);
+}
+
+fn check_image(
+    mut device: VulkanDevice,
+    timing: Option<u32>,
+    layers: u32,
+    direct: Option<SampleCount>,
+) {
     let cx = device.cx.clone();
     let format = vk::Format::R8G8B8A8_SRGB;
     let size = Size {
@@ -98,6 +116,11 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
     let image = cx
         .image(
             &vk::ImageCreateInfo::default()
+                .flags(if cx.implicit_resolve {
+                    vk::ImageCreateFlags::MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXT
+                } else {
+                    vk::ImageCreateFlags::empty()
+                })
                 .image_type(vk::ImageType::TYPE_2D)
                 .format(format)
                 .extent(extent)
@@ -200,6 +223,7 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
         }
         let shadow = samples == SampleCount::Four && layers == 2;
         if shadow {
+            device.share_depth_passes().unwrap();
             let depth = Handle::new(5, 1);
             let view = Handle::new(5, 1);
             frame.commands.splice(
@@ -238,6 +262,14 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
         for i in 0..4 {
             submit(&mut device, &frame).unwrap();
             if samples == SampleCount::Four {
+                if shadow {
+                    let crate::Object::Texture(sun) = &device.objects[&(Kind::Texture as u32, 5)]
+                    else {
+                        unreachable!()
+                    };
+                    assert_eq!(sun.desc.layers, 0);
+                    assert!(device.share_depth_passes().is_err());
+                }
                 // The runtime texture and view never persist.
                 assert_eq!(device.objects.len(), if shadow { 4 } else { 2 });
                 if i == 0 {
@@ -247,7 +279,11 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
                 assert!(device.objects.is_empty());
             }
             assert!(device.present_drawer.is_none());
-            assert_eq!(device.retired.len(), 1);
+            assert_eq!(device.retired.len(), 2);
+            assert!(matches!(
+                device.retired.back(),
+                Some((serial, crate::Object::Texture(_))) if *serial == device.serial
+            ));
             device.drain_images().unwrap();
             assert!(device.retired.is_empty());
             let replies = device.poll();
@@ -348,9 +384,9 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
             );
             copy(&mut device, 1).unwrap();
             device.drain_images().unwrap();
-            readback(&device, &destination, extent, 1);
+            readback(&mut device, &destination, extent, 1);
         }
-        return readback(&device, &image, extent, layers);
+        return readback(&mut device, &image, extent, layers);
     }
     let mut invalid = source();
     invalid.commands.pop();
@@ -458,10 +494,15 @@ fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount
         .collect();
     assert_eq!(ids, expected);
 
-    readback(&device, &image, extent, layers);
+    readback(&mut device, &image, extent, layers);
 }
 
-fn readback(device: &VulkanDevice, image: &super::super::Image, extent: vk::Extent3D, layers: u32) {
+fn readback(
+    device: &mut VulkanDevice,
+    image: &super::super::Image,
+    extent: vk::Extent3D,
+    layers: u32,
+) {
     let cx = &device.cx;
     // The backend has retired its view. The original image still belongs to us.
     let bytes = 16 * u64::from(layers);
@@ -514,7 +555,10 @@ fn readback(device: &VulkanDevice, image: &super::super::Image, extent: vk::Exte
         &[],
     );
     cx.end(cmd).unwrap();
-    let serial = device.serial + 1;
+    // A crop and the stereo image are read back consecutively. Reusing
+    // the crop's timeline value lets the second wait return before its copy.
+    device.serial += 1;
+    let serial = device.serial;
     assert!(cx.submit(cmd, serial, &Default::default()).is_ok());
     cx.wait(serial).unwrap();
     for pixel in output.read(0, bytes as _).as_chunks::<4>().0 {

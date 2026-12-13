@@ -23,6 +23,13 @@ pub unsafe trait VulkanProvider {
         false
     }
 
+    /// Require VK_EXT_multisampled_render_to_single_sampled on this device.
+    /// Every direct resolve destination must have been created with the
+    /// corresponding Vulkan image flag. Ordinary device-owned passes are unchanged.
+    fn implicit_resolve(&self) -> bool {
+        false
+    }
+
     /// Choose a version between Vulkan 1.1 and the backend/loader ceiling.
     fn api_version(&self, ceiling: u32) -> Result<u32, String>;
 
@@ -64,6 +71,17 @@ pub struct VulkanBinding {
 }
 
 impl VulkanDevice {
+    /// Before submitting work, opt into view-independent depth-only passes.
+    /// These passes must use a sampled, single-sample Depth32Float target
+    /// and a view-independent camera. Color passes keep stereo depth.
+    pub fn share_depth_passes(&mut self) -> Result<(), String> {
+        if self.cx.view_mask == 0 || self.serial != 0 || !self.objects.is_empty() {
+            return Err("shared depth requires an unused multiview queue".into());
+        }
+        self.cx.shared_depth.set(true);
+        Ok(())
+    }
+
     /// Open a dedicated two-view offscreen queue. Attachment sizes are per
     /// view. ReadTexture returns both layers vertically, left above right.
     /// Only direct draws, single-level targets and shared presentation are
@@ -84,6 +102,22 @@ impl VulkanDevice {
         validation: bool,
         provider: &dyn VulkanProvider,
     ) -> Result<(Self, VulkanBinding), String> {
+        // SAFETY: No saved bytes enter the driver.
+        unsafe { Self::with_provider_cache(requested, validation, provider, None) }
+    }
+
+    /// Open a provider-selected adapter with an optional saved pipeline cache.
+    ///
+    /// # Safety
+    /// The bytes must meet the private-storage and provenance requirements
+    /// of [`Self::with_trusted_pipeline_cache`]. The envelope detects damage,
+    /// not replacement by another party.
+    pub unsafe fn with_provider_cache(
+        requested: Capabilities,
+        validation: bool,
+        provider: &dyn VulkanProvider,
+        saved: Option<&[u8]>,
+    ) -> Result<(Self, VulkanBinding), String> {
         let instance = Rc::new(Instance::open(validation, None, Some(provider))?);
         // SAFETY: The provider created this live instance above.
         let physical = unsafe { provider.physical_device(&instance.raw) }?;
@@ -100,10 +134,20 @@ impl VulkanDevice {
         if provider.fragment_density_map() {
             adapter.enable_density_map(&instance)?;
         }
+        if provider.implicit_resolve() {
+            adapter.enable_implicit_resolve(&instance)?;
+        }
         adapter.profile.grant(requested)?;
         let family = adapter.family;
-        let (cx, _) =
-            Context::on_adapter::<Plain>(instance, adapter, requested, &[], Some(provider))?;
+        let opened = saved.map(|bytes| crate::cache::open(bytes, &adapter.properties));
+        let native = opened.as_ref().and_then(|o| o.as_ref().ok());
+        let (cx, refused) = Context::on_adapter::<Plain>(
+            instance,
+            adapter,
+            requested,
+            native.copied().unwrap_or_default(),
+            Some(provider),
+        )?;
         let binding = VulkanBinding {
             instance: cx.instance.raw.handle(),
             physical_device: physical,
@@ -111,12 +155,11 @@ impl VulkanDevice {
             queue_family_index: family,
             queue_index: 0,
         };
-        Ok((
-            Self::from_context(cx, requested, validation, true)?,
-            binding,
-        ))
+        let mut device = Self::from_context(cx, requested, validation, true)?;
+        device.record_cache(opened, refused);
+        Ok((device, binding))
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -158,7 +158,7 @@ impl<'a> Preflight<'a> {
     pub fn command(&mut self, c: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
         if self.cx.view_mask != 0 {
-            check_multiview(c, &view)?;
+            check_multiview(c, &view, self.cx.max_multiview_instance_index)?;
         }
         match c {
             SetBindGroup(slot, h) => {
@@ -349,6 +349,17 @@ impl<'a> Preflight<'a> {
                     .or_else(|| desc.depth.as_ref().map(|a| a.view))
                     .ok_or("empty render pass; fix: attach color or depth")?;
                 let attachment = view.attachment(&first)?;
+                if self.cx.shared_depth.get() {
+                    let shared = match &desc.depth {
+                        Some(d) => self.cx.shared_target(view.attachment(&d.view)?),
+                        None => false,
+                    };
+                    if desc.colors.is_empty() != shared {
+                        return Err(
+                            "shared sampled depth requires a depth-only pass and vice versa".into(),
+                        );
+                    }
+                }
                 let size = view.attachment_size(&first)?;
                 if desc.colors.len() > limits.max_color_attachments as usize
                     || size.width > limits.max_framebuffer_width
@@ -429,7 +440,10 @@ impl<'a> Preflight<'a> {
             ReadTexture { texture, .. } => {
                 let d = view.texture(texture)?;
                 let mut size = d.size;
-                if self.cx.view_mask != 0 && d.usage.contains(TextureUsage::RENDER_ATTACHMENT) {
+                if self.cx.view_mask != 0
+                    && !self.cx.shared_target(d)
+                    && d.usage.contains(TextureUsage::RENDER_ATTACHMENT)
+                {
                     size.height = size
                         .height
                         .checked_mul(2)
@@ -662,7 +676,19 @@ pub(super) use tests::held_to_the_whole_check;
 #[path = "../tests/support/preflight_tests.rs"]
 mod tests;
 
-fn check_multiview(c: &Command, view: &ValidationView<'_, '_>) -> Result<(), String> {
+fn check_instances(span: &Span, max_index: u32) -> Result<(), String> {
+    // Span.end is exclusive, while maxMultiviewInstanceIndex is inclusive.
+    if span.end.saturating_sub(1) > max_index {
+        return Err("multiview draw exceeds the adapter instance index limit".into());
+    }
+    Ok(())
+}
+
+fn check_multiview(
+    c: &Command,
+    view: &ValidationView<'_, '_>,
+    max_index: u32,
+) -> Result<(), String> {
     use Command::*;
     let target = |d: &TextureDesc| d.usage.contains(TextureUsage::RENDER_ATTACHMENT);
     match c {
@@ -698,13 +724,28 @@ fn check_multiview(c: &Command, view: &ValidationView<'_, '_>) -> Result<(), Str
             target: PresentTarget::SharedTexture(h),
         } if target(view.texture(h)?) => {}
         Present { .. } => return Err("present a shared multiview render target".into()),
-        Draw(_, span) | DrawIndexed(_, _, span) if span.end > 1 => {
-            return Err("multiview requires a single instance at index zero".into());
-        }
+        Draw(_, span) | DrawIndexed(_, _, span) => check_instances(span, max_index)?,
         DrawIndirect(..) | DrawIndexedIndirect(..) => {
             return Err("multiview requires direct draws".into());
         }
         _ => {}
     }
     Ok(())
+}
+
+#[test]
+fn multiview_uses_the_adapters_inclusive_limit() {
+    assert!(check_instances(&Span { start: 2, end: 4 }, 3).is_ok());
+    assert!(check_instances(&Span { start: 2, end: 5 }, 3).is_err());
+    assert!(check_instances(&Span { start: 0, end: 1 }, 0).is_ok());
+    assert!(
+        check_instances(
+            &Span {
+                start: 0,
+                end: u32::MAX
+            },
+            u32::MAX
+        )
+        .is_ok()
+    );
 }

@@ -25,7 +25,7 @@ mod tests;
 #[cfg(feature = "vulkan")]
 mod vulkan;
 #[cfg(feature = "vulkan")]
-pub use vulkan::{SpirvValidator, bake_vulkan};
+pub use vulkan::{SpirvValidator, bake_vulkan, bake_vulkan_arithmetic};
 
 // The translator's HLSL back end is built for Windows targets only, where the compiler and
 // the validator that signs its output are installed (LLP 1187 §6, question 3).

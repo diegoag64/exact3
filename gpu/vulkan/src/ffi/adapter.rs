@@ -19,6 +19,8 @@ pub(super) struct Adapter {
     pub driver_id: Option<vk::DriverId>,
     pub profile: Profile,
     pub view_mask: u32,
+    pub max_multiview_instance_index: u32,
+    pub implicit_resolve: bool,
     pub density_texel: Option<vk::Extent2D>,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
@@ -194,6 +196,8 @@ impl Adapter {
             Ok(Self {
                 physical,
                 view_mask: 0,
+                max_multiview_instance_index: 0,
+                implicit_resolve: false,
                 density_texel: None,
                 family,
                 properties,
@@ -232,6 +236,40 @@ impl Adapter {
             return Err("Vulkan stereo requires two multiview views".into());
         }
         self.view_mask = 0b11;
+        self.max_multiview_instance_index = limits.max_multiview_instance_index;
+        Ok(())
+    }
+
+    pub(super) fn enable_implicit_resolve(
+        &mut self,
+        instance: &Instance,
+    ) -> std::result::Result<(), String> {
+        if self.profile.rendering == Path::Legacy {
+            return Err("implicit resolve requires dynamic rendering".into());
+        }
+        let mut features =
+            vk::PhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT::default();
+        // SAFETY: The adapter belongs to this instance. Query only advertised features.
+        unsafe {
+            let driver = &instance.raw;
+            let extensions = driver
+                .enumerate_device_extension_properties(self.physical)
+                .map_err(|e| format!("enumerate implicit resolve support: {e:?}"))?;
+            if !extensions.iter().any(|e| {
+                CStr::from_ptr(e.extension_name.as_ptr())
+                    == ext::multisampled_render_to_single_sampled::NAME
+            }) {
+                return Err("VK_EXT_multisampled_render_to_single_sampled unavailable".into());
+            }
+            driver.get_physical_device_features2(
+                self.physical,
+                &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut features),
+            );
+        }
+        if features.multisampled_render_to_single_sampled == vk::FALSE {
+            return Err("multisampledRenderToSingleSampled unavailable".into());
+        }
+        self.implicit_resolve = true;
         Ok(())
     }
 
@@ -308,16 +346,25 @@ impl Adapter {
             .storage_buffer16_bit_access(true)
             .uniform_and_storage_buffer16_bit_access(true);
         let mut extensions = p.extensions::<M>();
+        let mut implicit =
+            vk::PhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT::default()
+                .multisampled_render_to_single_sampled(true);
+        if self.implicit_resolve {
+            extensions.push(ext::multisampled_render_to_single_sampled::NAME.as_ptr());
+        }
         let mut density = vk::PhysicalDeviceFragmentDensityMapFeaturesEXT::default()
             .fragment_density_map(true)
             .fragment_density_map_non_subsampled_images(true);
         if self.density_texel.is_some() {
             extensions.push(ext::fragment_density_map::NAME.as_ptr());
         }
-        let enable_f16 = requested.has(Capability::ShaderF16);
+        let storage_f16 = requested.has(Capability::ShaderF16);
+        let enable_f16 = storage_f16 || requested.has(Capability::ShaderF16Arithmetic);
         if enable_f16 && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(khr::shader_float16_int8::NAME.as_ptr());
-            extensions.push(khr::_16bit_storage::NAME.as_ptr());
+            if storage_f16 {
+                extensions.push(khr::_16bit_storage::NAME.as_ptr());
+            }
         }
         let mut maintenance1 = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default()
             .swapchain_maintenance1(true);
@@ -378,6 +425,9 @@ impl Adapter {
             )
         });
         let mut multiview = vk::PhysicalDeviceMultiviewFeatures::default().multiview(true);
+        if self.implicit_resolve {
+            info = info.push_next(&mut implicit);
+        }
         if self.density_texel.is_some() {
             info = info.push_next(&mut density);
         }
@@ -406,7 +456,10 @@ impl Adapter {
             info = info.push_next(&mut robustness);
         }
         if enable_f16 {
-            info = info.push_next(&mut float16_int8).push_next(&mut storage16);
+            info = info.push_next(&mut float16_int8);
+            if storage_f16 {
+                info = info.push_next(&mut storage16);
+            }
         }
         // SAFETY: All requested features, extensions and the queue were reported by this adapter.
         let made = unsafe {
