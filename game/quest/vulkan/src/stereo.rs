@@ -1,6 +1,6 @@
 //! Primary stereo projection from independent eyes or a shared array swapchain.
-use super::{Headset, StereoMode, VulkanDevice, controls, vk, xr};
-use super::{Layers, layers::Pool};
+use super::{controls, vk, xr, Headset, StereoMode, VulkanDevice};
+use super::{layers::Pool, Layers};
 use ash::vk::Handle;
 use exact_game_xr::XrInput;
 use exact_gpu_device::{Device, Format, Frame, Reply, ReplyBody, Size, SubmissionId};
@@ -562,6 +562,8 @@ impl Active {
         let validation = self.host.validation;
         let locations = mode.locations();
         let Headset {
+            #[cfg(windows)]
+            wait_for_runtime,
             session,
             waiter,
             stream,
@@ -665,6 +667,13 @@ impl Active {
             self.pool.reclaim(|| Ok(device.drain_images()?))?;
             let state = waiter.wait()?;
             let time = state.predicted_display_time;
+            // VirtualDesktopXR reuses its own queue buffers at xrBeginFrame
+            // while startup frames can still be empty. Once we have submitted
+            // an image, leave queue overlap to the normal frame protocol.
+            #[cfg(windows)]
+            if *wait_for_runtime && serial == 0 {
+                device.wait_runtime_queue()?;
+            }
             stream.begin()?;
             let rendered = (|| -> Result<Option<[xr::View; 2]>> {
                 if !state.should_render || exiting {
@@ -840,7 +849,7 @@ impl StereoFrame {
 }
 
 fn camera(view: xr::View, size: Size, near: f32) -> Result<exact_game_render_core::ViewMath> {
-    use exact_game_core::math::{Pose, Quat, Vec3, tan};
+    use exact_game_core::math::{tan, Pose, Quat, Vec3};
     let p = view.pose.position;
     let q = view.pose.orientation;
     let pose = Pose {

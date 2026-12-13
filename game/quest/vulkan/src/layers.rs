@@ -313,6 +313,8 @@ impl Layers<'_> {
     /// for underlays. On false keep the textured surfaces in the scene.
     /// Sources are live single-sample RGBA8 sRGB COPY_SRC textures. Each
     /// crop must lie within its texture. Change revision when pixels change.
+    /// As required by the device command contract, give replacement textures
+    /// a fresh index. A cached revision never authorizes using a retired handle.
     /// Texture indices are permanently retired on destruction within a
     /// device generation. Supply a fresh handle for a replacement texture.
     pub fn prepare(&mut self, pages: &[PageLayer<Handle<Texture>>]) -> bool {
@@ -376,6 +378,10 @@ mod tests {
             Page { revision: 8, ..p },
             Page {
                 rect: [13, 34, 60, 20],
+                ..p
+            },
+            Page {
+                texture: Handle::new(2, 2),
                 ..p
             },
             Page {
