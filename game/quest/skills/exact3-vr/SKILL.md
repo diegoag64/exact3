@@ -18,4 +18,5 @@ Prove one playable path with placeholder geometry before producing the full asse
 - For a reported headset bug, see [Session replay](references/replay.md).
 - For rendering, panel, asset or timing changes, see [Performance](references/performance.md).
 - For an engine change, keep scenario names, layout, gameplay assertions and asset choices in the game. Prove the shared path with the engine tracking example and a downstream game. Commit and publish the engine revision before updating a shared game pin. Keep comparison worktrees and build outputs separate. Preserve other engine edits.
+- For every unattended Quest 3 OpenXR run, follow [Unworn Quest 3 runs](references/performance.md#unworn-quest-3-runs) before launch. Use a separate scripted APK with optional head tracking and restore Guardian and proximity after the batch.
 - For deployment, use the game's bounded launcher. Check for an active round before replacing it. Report installation and current stereo submission separately. A boundary prompt or sleeping headset can block the latter.

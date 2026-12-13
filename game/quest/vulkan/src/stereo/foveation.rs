@@ -1,8 +1,25 @@
-//! OpenXR owns each color image and its corresponding two-layer density map.
-use super::{vk, xr, Image, Result, Size};
+//! Optional image flags and density maps for the runtime-owned projection.
+use super::{Image, Result, Size, vk, xr};
+use crate::ProjectionOptions;
 use ash::vk::Handle;
 use std::ptr;
 use xr::sys::{self, Handle as _};
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn configure(
+    options: ProjectionOptions,
+    available: &xr::ExtensionSet,
+    extensions: &mut xr::ExtensionSet,
+) -> Result<()> {
+    if options.implicit_resolve && !available.meta_vulkan_swapchain_create_info {
+        return Err("implicit resolve requires XR_META_vulkan_swapchain_create_info".into());
+    }
+    if options.fixed_medium {
+        enable(available, extensions)?;
+    }
+    extensions.meta_vulkan_swapchain_create_info = options.implicit_resolve;
+    Ok(())
+}
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn enable(
@@ -28,26 +45,34 @@ pub(super) fn create(
     session: &xr::Session<xr::Vulkan>,
     format: vk::Format,
     size: Size,
+    options: ProjectionOptions,
 ) -> Result<(xr::Swapchain<xr::Vulkan>, Vec<Image>)> {
     let instance = session.instance();
-    let update = instance
-        .exts()
-        .fb_swapchain_update_state
-        .as_ref()
-        .ok_or("missing swapchain updates")?;
-    let profile = session.create_foveation_profile(Some(xr::FoveationLevelProfile {
-        level: xr::FoveationLevelFB::MEDIUM,
-        vertical_offset: 0.,
-        dynamic: xr::FoveationDynamicFB::DISABLED,
-    }))?;
     let foveation = sys::SwapchainCreateInfoFoveationFB {
         ty: sys::SwapchainCreateInfoFoveationFB::TYPE,
         next: ptr::null_mut(),
         flags: sys::SwapchainCreateFoveationFlagsFB::FRAGMENT_DENSITY_MAP,
     };
+    let next = if options.fixed_medium {
+        ptr::from_ref(&foveation).cast()
+    } else {
+        ptr::null()
+    };
+    let flags = sys::VulkanSwapchainCreateInfoMETA {
+        ty: sys::VulkanSwapchainCreateInfoMETA::TYPE,
+        next,
+        additional_create_flags: vk::ImageCreateFlags::MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXT
+            .as_raw()
+            .into(),
+        additional_usage_flags: 0,
+    };
     let info = sys::SwapchainCreateInfo {
         ty: sys::SwapchainCreateInfo::TYPE,
-        next: ptr::from_ref(&foveation).cast(),
+        next: if options.implicit_resolve {
+            ptr::from_ref(&flags).cast()
+        } else {
+            next
+        },
         create_flags: xr::SwapchainCreateFlags::EMPTY,
         usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT | xr::SwapchainUsageFlags::SAMPLED,
         format: format.as_raw().into(),
@@ -67,7 +92,37 @@ pub(super) fn create(
             &info,
             &mut raw,
         ))?;
-        let chain = xr::Swapchain::from_raw(session.clone(), raw);
+        xr::Swapchain::from_raw(session.clone(), raw)
+    };
+    if options.implicit_resolve {
+        crate::log(false, "Vulkan implicit resolve swapchain created");
+    }
+    if !options.fixed_medium {
+        let images = chain
+            .enumerate_images()?
+            .into_iter()
+            .map(|raw| Image {
+                color: vk::Image::from_raw(raw),
+                density: None,
+            })
+            .collect::<Vec<_>>();
+        if images.is_empty() || images.iter().any(|image| image.color == vk::Image::null()) {
+            return Err("invalid implicit resolve swapchain".into());
+        }
+        return Ok((chain, images));
+    }
+    let update = instance
+        .exts()
+        .fb_swapchain_update_state
+        .as_ref()
+        .ok_or("missing swapchain updates")?;
+    let profile = session.create_foveation_profile(Some(xr::FoveationLevelProfile {
+        level: xr::FoveationLevelFB::MEDIUM,
+        vertical_offset: 0.,
+        dynamic: xr::FoveationDynamicFB::DISABLED,
+    }))?;
+    // SAFETY: The profile and swapchain belong to this live session.
+    unsafe {
         let state = sys::SwapchainStateFoveationFB {
             ty: sys::SwapchainStateFoveationFB::TYPE,
             next: ptr::null_mut(),
@@ -75,8 +130,7 @@ pub(super) fn create(
             profile: profile.as_raw(),
         };
         check((update.update_swapchain)(raw, ptr::from_ref(&state).cast()))?;
-        chain
-    };
+    }
     let enumerate = instance.fp().enumerate_swapchain_images;
     let mut count = 0;
     // SAFETY: The zero-capacity query writes only the count.
