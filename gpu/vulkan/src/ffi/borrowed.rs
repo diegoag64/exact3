@@ -61,6 +61,29 @@ pub(crate) struct Target {
     pub(crate) timing: Option<u32>,
 }
 
+fn check_target(
+    image: vk::Image,
+    format: vk::Format,
+    size: Size,
+    layers: u32,
+    mask: u32,
+) -> Result<(), String> {
+    if image == vk::Image::null()
+        || size.width == 0
+        || size.height == 0
+        || layers != mask.count_ones().max(1)
+        || !matches!(
+            format,
+            vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB
+        )
+    {
+        return Err(
+            "direct rendering requires a nonempty sRGB image matching the device view count".into(),
+        );
+    }
+    Ok(())
+}
+
 impl VulkanDevice {
     /// Render or resolve one clearing pass into an acquired attachment.
     /// Declare its single-sample texture and sole view afresh on each call.
@@ -136,17 +159,7 @@ impl VulkanDevice {
         crops: &[ImageCrop],
     ) -> Result<(), String> {
         let (image, format, size, layers) = target;
-        if image == vk::Image::null()
-            || layers != self.cx.view_mask.count_ones().max(1)
-            || !matches!(
-                format,
-                vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB
-            )
-        {
-            return Err(
-                "direct rendering requires an sRGB image matching the device view count".into(),
-            );
-        }
+        check_target(image, format, size, layers, self.cx.view_mask)?;
         if let Some((density, extent)) = map {
             let texel = self
                 .cx

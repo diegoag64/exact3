@@ -166,5 +166,13 @@ impl VulkanDevice {
     }
 }
 
+pub(super) fn checked_version(provider: &dyn VulkanProvider, ceiling: u32) -> Result<u32, String> {
+    let selected = provider.api_version(ceiling)?;
+    if !(vk::API_VERSION_1_1..=ceiling).contains(&selected) {
+        return Err("runtime Vulkan version outside the supported range".into());
+    }
+    Ok(selected)
+}
+
 #[cfg(test)]
 pub(super) mod tests;

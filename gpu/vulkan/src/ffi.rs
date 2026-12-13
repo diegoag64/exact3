@@ -144,11 +144,7 @@ impl Instance {
         }
         let mut api = api.min(vk::make_api_version(0, 1, 3, 4095));
         if let Some(provider) = provider {
-            let selected = provider.api_version(api)?;
-            if !(vk::API_VERSION_1_1..=api).contains(&selected) {
-                return Err("runtime Vulkan version outside the supported range".into());
-            }
-            api = selected;
+            api = provider::checked_version(provider, api)?;
         }
         #[cfg(test)]
         let api = crate::profile_tests::api(api);

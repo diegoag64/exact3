@@ -75,6 +75,29 @@ fn open(runtime: &Runtime) -> Result<(VulkanDevice, VulkanBinding), String> {
 }
 
 #[test]
+fn seeded_provider_version_outside_loader_range() {
+    let ceiling = vk::API_VERSION_1_2;
+    for version in [vk::API_VERSION_1_1, ceiling] {
+        let provider = Runtime {
+            version: Some(version),
+            ..Default::default()
+        };
+        assert_eq!(checked_version(&provider, ceiling), Ok(version));
+    }
+    for version in [vk::API_VERSION_1_1 - 1, ceiling + 1] {
+        let provider = Runtime {
+            version: Some(version),
+            ..Default::default()
+        };
+        assert!(
+            checked_version(&provider, ceiling)
+                .unwrap_err()
+                .contains("outside")
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires a Vulkan driver"]
 fn rejects_out_of_range_version_before_instance_creation() {
     for version in [vk::API_VERSION_1_0, u32::MAX] {
