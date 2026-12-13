@@ -1016,6 +1016,11 @@ grow = [
     [14, "LLP 1187.003 D8: allow a shared light depth pass before direct stereo rendering."],
     [7, "LLP 1187.003 D6: retire both borrowed attachment owners at the submission serial and test their lifetime."],
     [52, "LLP 1187.003 D12: support single-view sampled depth passes on multiview queues."],
+    [43, "LLP 1187.003 D13: gate arithmetic-only half precision independently of 16-bit buffer access."],
+    [68, "LLP 1187.003 D13: bake and validate arithmetic-only SPIR-V for mobile GPUs."],
+    [32, "LLP 1187.003 D14: bound multiview instances by the selected adapter."],
+    [110, "LLP 1187.003 D16: resolve directly into flagged borrowed attachments and read back both layers."],
+    [62, "LLP 1187.003 D15: admit saved envelopes on provider-selected adapters and exercise rejection."],
     [168, "LLP 1187.003 D9: copy validated texture crops into borrowed images alongside direct stereo."],
 ]
 
@@ -1146,6 +1151,8 @@ grow = [
     [44, "LLP 1187.003 D8: share floor spaces and haptics and support typed scene textures and optional APK features."],
     [393, "LLP 1187.003 D10: pool Vulkan compositor images, reuse released crops and submit ordered layers."],
     [4, "LLP 1187.003 D12: expose shared depth passes before preparation."],
+    [140, "LLP 1187.003 D17: request flagged OpenXR projection images independently of density maps."],
+    [91, "LLP 1187.003 D15: load and replace private Android pipeline caches outside paced frames."],
     [40, "LLP 1187.003 D11: prepare persistent Vulkan resources before the first paced stereo frame."],
 ]
 

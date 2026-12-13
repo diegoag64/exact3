@@ -40,8 +40,18 @@ pub enum StereoMode {
     Multiview,
 }
 
+/// Optional direct multiview swapchain requirements. Both default to off.
+/// Unsupported requests fail during initialization, before the first frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProjectionOptions {
+    /// Request a fixed medium fragment density map.
+    pub fixed_medium: bool,
+    /// Resolve into a single-sample runtime image using the Vulkan extension.
+    pub implicit_resolve: bool,
+}
+
 struct Runtime<'a> {
-    foveated: bool,
+    projection: ProjectionOptions,
     mode: StereoMode,
     instance: &'a xr::Instance,
     system: xr::SystemId,
@@ -85,7 +95,11 @@ unsafe impl VulkanProvider for Runtime<'_> {
     }
 
     fn fragment_density_map(&self) -> bool {
-        self.foveated
+        self.projection.fixed_medium
+    }
+
+    fn implicit_resolve(&self) -> bool {
+        self.projection.implicit_resolve
     }
 
     fn api_version(&self, ceiling: u32) -> Result<u32, String> {
@@ -149,7 +163,7 @@ unsafe impl VulkanProvider for Runtime<'_> {
 /// The queue and all OpenXR calls stay on the owning thread.
 pub struct Headset {
     floor: bool,
-    foveated: bool,
+    projection: ProjectionOptions,
     mode: StereoMode,
     system: xr::SystemId,
     session: xr::Session<xr::Vulkan>,
@@ -191,7 +205,16 @@ impl Headset {
         validation: bool,
         mode: StereoMode,
     ) -> Result<Self, String> {
-        Self::configured(instance, system, requested, validation, mode, false)
+        Self::configured(
+            instance,
+            system,
+            requested,
+            validation,
+            mode,
+            ProjectionOptions::default(),
+            #[cfg(target_os = "android")]
+            None,
+        )
     }
 
     #[allow(unsafe_code)]
@@ -201,7 +224,8 @@ impl Headset {
         requested: Capabilities,
         validation: bool,
         mode: StereoMode,
-        foveated: bool,
+        projection: ProjectionOptions,
+        #[cfg(target_os = "android")] activity: Option<android::Activity>,
     ) -> Result<Self, String> {
         if instance.exts().khr_vulkan_enable2.is_none() {
             return Err("enable XR_KHR_vulkan_enable2 before opening the headset".into());
@@ -210,13 +234,21 @@ impl Headset {
             .graphics_requirements::<xr::Vulkan>(system)
             .map_err(|e| format!("OpenXR Vulkan requirements: {e}"))?;
         let runtime = Runtime {
-            foveated,
+            projection,
             mode,
             instance,
             system,
             requirements,
         };
-        let (device, b) = VulkanDevice::with_provider(requested, validation, &runtime)?;
+        #[cfg(target_os = "android")]
+        let saved = activity.as_ref().and_then(android::Activity::load_cache);
+        #[cfg(not(target_os = "android"))]
+        let saved: Option<Vec<u8>> = None;
+        // SAFETY: The packaged Android activity selects its private cache
+        // directory. Only this app's saved envelopes are read there.
+        let (device, b) = unsafe {
+            VulkanDevice::with_provider_cache(requested, validation, &runtime, saved.as_deref())?
+        };
         let binding = xr::vulkan::SessionCreateInfo {
             instance: b.instance.as_raw() as _,
             physical_device: b.physical_device.as_raw() as _,
@@ -231,7 +263,7 @@ impl Headset {
                 .map_err(|e| format!("OpenXR create Vulkan session: {e}"))?;
         Ok(Self {
             floor: false,
-            foveated,
+            projection,
             mode,
             session,
             system,
@@ -241,7 +273,7 @@ impl Headset {
             preferred_hz: None,
             presentation_pass: None,
             #[cfg(target_os = "android")]
-            activity: None,
+            activity,
         })
     }
 

@@ -3,7 +3,7 @@ fn command_cases() -> Vec<Command> {
     let cases = Command::examples();
     #[cfg(not(target_arch = "wasm32"))]
     for (name, expected) in [
-        ("baked shader tag", 21),
+        ("baked shader tag", 22),
         ("two-sample textures", 1),
         ("two-sample mip textures", 1),
         ("two-sample pipelines", 1),
