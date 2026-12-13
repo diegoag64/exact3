@@ -162,6 +162,7 @@ unsafe impl VulkanProvider for Runtime<'_> {
 /// Keeps every session reference private and drops them before the device.
 /// The queue and all OpenXR calls stay on the owning thread.
 pub struct Headset {
+    validation: bool,
     floor: bool,
     projection: ProjectionOptions,
     mode: StereoMode,
@@ -262,6 +263,7 @@ impl Headset {
             unsafe { instance.create_session::<xr::Vulkan>(system, &binding) }
                 .map_err(|e| format!("OpenXR create Vulkan session: {e}"))?;
         Ok(Self {
+            validation,
             floor: false,
             projection,
             mode,

@@ -257,10 +257,53 @@ impl Guard {
                 std::mem::forget(active);
                 return Err(format!("Vulkan teardown failed ({e}). The session remains allocated until process exit.").into());
             }
+            if active.host.validation {
+                // Destroy the compositor and its references before the device.
+                // The activity must outlive the loader, including on Android.
+                let Active {
+                    pool,
+                    eyes,
+                    space,
+                    host,
+                } = active;
+                drop((pool, eyes, space));
+                let Headset {
+                    session,
+                    waiter,
+                    stream,
+                    device,
+                    ..
+                } = host;
+                drop((session, waiter, stream));
+                check_messages(device.close_with_validation_messages()?)?;
+                super::log(false, "Vulkan live validation complete");
+            }
         }
         Ok(())
     }
 }
+
+fn check_messages(messages: Vec<String>) -> Result<()> {
+    let mut errors = 0;
+    for message in messages {
+        let fatal = !message.starts_with("WARNING:");
+        if fatal {
+            errors += 1;
+        }
+        super::log(fatal, &format!("Vulkan validation: {message}"));
+    }
+    if errors != 0 {
+        return Err(format!("{errors} Vulkan validation errors").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_validation_error_is_fatal() {
+    assert!(check_messages(vec!["WARNING: performance".into()]).is_ok());
+    assert!(check_messages(vec!["ERROR: invalid resource".into()]).is_err());
+}
+
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.finish();
@@ -423,6 +466,9 @@ impl Headset {
             )
         };
         super::log(false, &format!("reference {reference:?}"));
+        if self.validation {
+            super::log(false, "Vulkan live validation enabled");
+        }
         let foveated = self.projection.fixed_medium;
         let mut guard = Guard(Some(Active {
             pool,
@@ -510,6 +556,7 @@ impl Active {
         ) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
         let mode = self.host.mode;
+        let validation = self.host.validation;
         let locations = mode.locations();
         let Headset {
             session,
@@ -608,6 +655,9 @@ impl Active {
             if !running {
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 continue;
+            }
+            if validation {
+                check_messages(device.take_validation_messages())?;
             }
             self.pool.reclaim(|| Ok(device.drain_images()?))?;
             let state = waiter.wait()?;

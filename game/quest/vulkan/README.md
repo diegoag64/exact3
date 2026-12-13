@@ -356,3 +356,14 @@ and driver. The OS may evict this file. Cache misses, damaged envelopes
 and write failures leave the cold path available. The log distinguishes
 loading an envelope from driver-reported pipeline hits. Only a complete
 set of reported hits on a loaded cache qualifies as warm.
+
+## Validate a live session
+
+For desktop set `EXACT_XR_VALIDATE=1` before running the tracking probe.
+For Quest set `EXACT_XR_VALIDATION_LAYER` to an absolute path to the arm64
+Khronos validation shared library before building a Vulkan development APK.
+Run the direct multiview probe. Check the device log for `Vulkan live validation
+enabled`, focused stereo submissions and `Vulkan live validation complete`
+after a normal exit. Inspect warnings separately. Errors fail the run. A
+forced stop cannot certify teardown. Unset the variable and rebuild before
+taking timings. The layer is never packaged by default.

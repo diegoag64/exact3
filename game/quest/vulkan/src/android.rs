@@ -309,7 +309,7 @@ unsafe fn start(
         &instance,
         system,
         requested,
-        false,
+        option_env!("EXACT_XR_VALIDATE") == Some("1"),
         mode,
         projection,
         Some(owner),
