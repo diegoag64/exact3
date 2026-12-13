@@ -1253,6 +1253,7 @@ grow = [
     [5845, "LLP 1187.003 fork: optional headset hosts, XR input, shared math and local validation"],
     [26, "LLP 1187.003 fork: runtime-owned timeline feature and startup queue handoff on Windows"],
     [28, "LLP 1187.003 fork: latch uncertain Vulkan completion throughout the session"],
+    [60, "LLP 1187.003 fork: require observed releases after controller or focus loss"],
 ]
 
 [[piece]]

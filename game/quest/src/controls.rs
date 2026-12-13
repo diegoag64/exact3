@@ -3,7 +3,35 @@ use super::log;
 use exact_game_core::math::{Quat, Vec2, Vec3};
 use exact_game_xr::{XrButton, XrController, XrInput, XrPose};
 use openxr as xr;
+// Synthetic releases during tracking or focus loss cannot rearm a press.
+// Require an observed up sample per button, independently for each hand.
+#[derive(Default)]
+pub(crate) struct Buttons([u32; 2]);
+
+impl Buttons {
+    pub(crate) fn interrupt(&mut self) {
+        self.0.fill(u32::MAX);
+    }
+
+    pub(crate) fn filter(&mut self, i: usize, hand: &mut XrController, observed: u32) {
+        let valid = if hand.active && hand.tracked {
+            observed
+        } else {
+            0
+        };
+        self.0[i] = (self.0[i] & hand.buttons) | !valid;
+        hand.buttons &= !self.0[i];
+        if self.0[i] & XrButton::Trigger.bit() != 0 {
+            hand.trigger = 0.;
+        }
+        if self.0[i] & XrButton::Squeeze.bit() != 0 {
+            hand.squeeze = 0.;
+        }
+    }
+}
+
 pub(crate) struct Controls {
+    buttons: Buttons,
     set: xr::ActionSet,
     /// `/user/hand/left`, `/user/hand/right`.
     pub(super) hands: [xr::Path; 2],
@@ -292,6 +320,7 @@ impl Controls {
                 primary,
                 secondary,
                 menu,
+                buttons: Buttons::default(),
                 tracked: XrInput::default(),
                 last_valid: [None; 2],
                 active: [false; 2],
@@ -316,6 +345,11 @@ impl Controls {
     /// The runtime moved the reference space under the person (a recenter):
     /// counted, so the game hears that every pose from here is in the new
     /// space ([`XrInput::recenters`]).
+    pub(crate) fn unfocused(&mut self) {
+        self.last_valid = [None; 2];
+        self.buttons.interrupt();
+    }
+
     pub(crate) fn recentered(&mut self) {
         self.last_valid = [None; 2];
         self.tracked.recenters = self.tracked.recenters.wrapping_add(1);
@@ -326,9 +360,11 @@ impl Controls {
         session: &xr::Session<G>,
         base: &xr::Space,
         time: xr::Time,
+        focused: bool,
     ) -> XrInput {
         // Not focused, the sync succeeds and every action reads inactive.
-        if let Err(e) = session.sync_actions(&[xr::ActiveActionSet::new(&self.set)]) {
+        let sync = session.sync_actions(&[xr::ActiveActionSet::new(&self.set)]);
+        if let Err(e) = &sync {
             if self.active != [false; 2] {
                 log(true, &format!("controllers: sync: {e}"));
             }
@@ -345,15 +381,12 @@ impl Controls {
         }
         for (i, hand) in self.hands.iter().enumerate() {
             let slot = &mut input.hands[i];
-            let poses = self
-                .pose_actions
-                .iter()
-                .any(|a| a.is_active(session, *hand).unwrap_or(false));
-            let boolean = |action: &xr::Action<bool>| {
-                action
-                    .state(session, *hand)
-                    .is_ok_and(|s| s.is_active && s.current_state)
-            };
+            let poses = focused
+                && sync.is_ok()
+                && self
+                    .pose_actions
+                    .iter()
+                    .any(|a| a.is_active(session, *hand).unwrap_or(false));
             let float = |action: &xr::Action<f32>| {
                 action
                     .state(session, *hand)
@@ -382,17 +415,25 @@ impl Controls {
                     });
                 Vec2::new(x, y)
             };
-            slot.buttons = [
+            let mut observed = 0;
+            slot.buttons = 0;
+            for (action, bit) in [
                 (&self.trigger_down, XrButton::Trigger.bit()),
                 (&self.squeeze_down, XrButton::Squeeze.bit()),
                 (&self.primary, XrButton::Primary.bit()),
                 (&self.secondary, XrButton::Secondary.bit()),
                 (&self.menu, XrButton::Menu.bit()),
                 (&self.stick_down, XrButton::Stick.bit()),
-            ]
-            .into_iter()
-            .filter(|(action, _)| boolean(action))
-            .fold(0, |bits, (_, bit)| bits | bit);
+            ] {
+                if let Ok(state) = action.state(session, *hand) {
+                    if state.is_active {
+                        observed |= bit;
+                        if state.current_state {
+                            slot.buttons |= bit;
+                        }
+                    }
+                }
+            }
             let located = |space: &xr::Space| {
                 space
                     .locate(base, time)
@@ -409,13 +450,20 @@ impl Controls {
                     slot.tracked = true;
                     slot.aim = aim;
                     slot.grip = grip;
+                    self.buttons.filter(i, slot, observed);
                 }
-                _ => missing_pose(
-                    slot,
-                    self.tracked.hands[i],
-                    &mut self.last_valid[i],
-                    time.as_nanos(),
-                ),
+                _ => {
+                    missing_pose(
+                        slot,
+                        self.tracked.hands[i],
+                        &mut self.last_valid[i],
+                        time.as_nanos(),
+                    );
+                    // A short gap retains only previously accepted holds.
+                    // Missing buttons cannot rearm until a real pose returns.
+                    let held = slot.buttons;
+                    self.buttons.filter(i, slot, held);
+                }
             }
             if self.active[i] != slot.active {
                 self.active[i] = slot.active;
@@ -452,6 +500,10 @@ fn missing_pose(slot: &mut XrController, was: XrController, last: &mut Option<i6
         };
     }
 }
+
+#[cfg(test)]
+#[path = "controls_tests.rs"]
+mod recovery;
 
 #[cfg(test)]
 mod tests {

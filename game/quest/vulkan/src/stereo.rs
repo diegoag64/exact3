@@ -640,7 +640,11 @@ impl Active {
                         return Err("OpenXR instance loss pending".into());
                     }
                     xr::Event::SessionStateChanged(e) if e.session() == session.as_raw() => {
-                        focus.set(!exiting && e.state() == xr::SessionState::FOCUSED);
+                        let focused = !exiting && e.state() == xr::SessionState::FOCUSED;
+                        if focus.current && !focused {
+                            actions.unfocused();
+                        }
+                        focus.set(focused);
                         match e.state() {
                             xr::SessionState::READY => {
                                 session.begin(STEREO)?;
@@ -711,7 +715,8 @@ impl Active {
                     return Ok(None);
                 }
                 controls::apply_recenters(&mut recenters, time, || actions.recentered());
-                let input = visible_input(actions.frame(session, &self.space, time), focused);
+                let input =
+                    visible_input(actions.frame(session, &self.space, time, focused), focused);
                 let (flags, views) = session.locate_views(STEREO, time, &self.space)?;
                 if !flags.contains(
                     xr::ViewStateFlags::POSITION_VALID | xr::ViewStateFlags::ORIENTATION_VALID,
