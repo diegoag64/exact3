@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Head and controller samples in metres, +Y up, looking down -Z.
 //! Queue a sample before stepping a simulation. Read one frame per tick.
 //! Registration and saved state are opt-in, including on headless hosts.
