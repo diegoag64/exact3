@@ -257,10 +257,52 @@ impl Guard {
                 std::mem::forget(active);
                 return Err(format!("Vulkan teardown failed ({e}). The session remains allocated until process exit.").into());
             }
+            if active.host.validation {
+                // Destroy the compositor and its references before the device.
+                // The activity must outlive the loader, including on Android.
+                let Active {
+                    pool,
+                    eyes,
+                    space,
+                    host,
+                } = active;
+                drop((pool, eyes, space));
+                let Headset {
+                    session,
+                    waiter,
+                    stream,
+                    device,
+                    ..
+                } = host;
+                drop((session, waiter, stream));
+                check_messages(device.close_with_validation_messages()?)?;
+            }
         }
         Ok(())
     }
 }
+
+fn check_messages(messages: Vec<String>) -> Result<()> {
+    let mut errors = 0;
+    for message in messages {
+        let fatal = !message.starts_with("WARNING:");
+        if fatal {
+            errors += 1;
+        }
+        super::log(fatal, &format!("Vulkan validation: {message}"));
+    }
+    if errors != 0 {
+        return Err(format!("{errors} Vulkan validation errors").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_validation_error_is_fatal() {
+    assert!(check_messages(vec!["WARNING: performance".into()]).is_ok());
+    assert!(check_messages(vec!["ERROR: invalid resource".into()]).is_err());
+}
+
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.finish();
@@ -423,6 +465,10 @@ impl Headset {
             )
         };
         super::log(false, &format!("reference {reference:?}"));
+        let validation = self.validation;
+        if validation {
+            super::log(false, "Vulkan live validation enabled");
+        }
         let foveated = self.projection.fixed_medium;
         let mut guard = Guard(Some(Active {
             pool,
@@ -439,6 +485,9 @@ impl Headset {
                     render(pair, color_format, vibrate, layers)
                 });
         guard.finish()?;
+        if validation && result.is_ok() {
+            super::log(false, "Vulkan live validation complete");
+        }
         if foveated && result.is_ok() {
             super::log(false, "Vulkan fixed foveation medium complete");
         }
@@ -510,8 +559,11 @@ impl Active {
         ) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
         let mode = self.host.mode;
+        let validation = self.host.validation;
         let locations = mode.locations();
         let Headset {
+            #[cfg(windows)]
+            wait_for_runtime,
             session,
             waiter,
             stream,
@@ -602,16 +654,26 @@ impl Active {
             if exit_requested
                 .is_some_and(|start| start.elapsed() >= std::time::Duration::from_secs(3))
             {
-                return Err("OpenXR did not stop after the activity was destroyed".into());
+                return Err("OpenXR did not stop after exit was requested".into());
             }
             let focused = focus.current;
             if !running {
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 continue;
             }
+            if validation {
+                check_messages(device.take_validation_messages())?;
+            }
             self.pool.reclaim(|| Ok(device.drain_images()?))?;
             let state = waiter.wait()?;
             let time = state.predicted_display_time;
+            // VirtualDesktopXR reuses its own queue buffers at xrBeginFrame
+            // while startup frames can still be empty. Once we have submitted
+            // an image, leave queue overlap to the normal frame protocol.
+            #[cfg(windows)]
+            if *wait_for_runtime && serial == 0 {
+                device.wait_runtime_queue()?;
+            }
             stream.begin()?;
             let rendered = (|| -> Result<Option<[xr::View; 2]>> {
                 if !state.should_render || exiting {
@@ -655,7 +717,12 @@ impl Active {
                     &mut self.pool.begin(session),
                 )?
                 else {
+                    focus.set(false);
                     session.request_exit()?;
+                    #[cfg(target_os = "android")]
+                    {
+                        exit_requested = Some(std::time::Instant::now());
+                    }
                     exiting = true;
                     return Ok(None);
                 };
