@@ -74,6 +74,9 @@ impl VulkanDevice {
     /// and prior contents must be discardable. Synchronize on the bound queue
     /// and keep it live until drain_images, even on error. Successful draws
     /// leave every layer of mip zero in COLOR_ATTACHMENT_OPTIMAL.
+    /// When the provider requests implicit resolve, multisample resolve
+    /// destinations must carry MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXT
+    /// and their format must support the pass sample count.
     pub unsafe fn submit_direct(
         &mut self,
         id: SubmissionId,
