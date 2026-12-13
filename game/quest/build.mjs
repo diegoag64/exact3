@@ -16,8 +16,6 @@ export async function quest({
   vulkanManifest, examplePackage, cargoFeatures = [],
 }) {
   const vulkan = vulkanManifest !== undefined;
-  if (vulkan && performanceLog)
-    throw Error("The GLES activity's performance log is unavailable on Vulkan");
   if (!/^[a-z][a-z0-9_.]+$/i.test(id) || !/^[a-z0-9_]+$/.test(library))
     throw Error("Invalid Android package or library");
   const win = process.platform === "win32";
@@ -154,6 +152,7 @@ export async function quest({
     android,
     "-d",
     ".",
+    join(import.meta.dir, "SessionActivity.java"),
     join(import.meta.dir, vulkan ? "vulkan" : ".", "QuestActivity.java"),
   ]);
   call(java("java"), [
@@ -166,6 +165,7 @@ export async function quest({
     android,
     "--output",
     ".",
+    "dev/exact/quest/SessionActivity.class",
     "dev/exact/quest/QuestActivity.class",
   ]);
   call(tool("aapt2"), [

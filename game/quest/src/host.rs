@@ -20,6 +20,27 @@ pub(crate) fn application() -> xr::ApplicationInfo<'static> {
     }
 }
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+impl crate::capture::Capture {
+    pub fn frame(
+        &mut self,
+        game: &impl Game,
+        time: i64,
+        input: XrInput,
+        focused: bool,
+        epoch: u64,
+    ) -> bool {
+        self.enqueue(|| exact_game_xr::trace::Frame {
+            time,
+            input,
+            focused,
+            epoch,
+            tick: game.replay_tick(),
+            digest: game.replay_digest(),
+            scene: game.performance_scene().into(),
+        })
+    }
+}
+
 pub trait Game: Sized {
     fn new(gl: &glow::Context) -> Result<Self>;
     /// Both hosts begin unfocused, then deliver only changes, including

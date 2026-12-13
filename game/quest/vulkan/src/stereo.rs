@@ -29,6 +29,8 @@ pub struct StereoFrame {
     /// sessions report no active hands, even during a short tracking hold.
     pub input: XrInput,
     pub focused: bool,
+    /// Includes focus transitions that occurred between rendered frames.
+    pub focus_epoch: u64,
     pub views: [xr::View; 2],
     pub sizes: [Size; 2],
     /// Multiview shares a single submission id across both eyes.
@@ -585,9 +587,66 @@ fn finish_frame<T>(
     }
 }
 
+// Time the work between xrBeginFrame and xrEndFrame. Exclude waiting for
+// the compositor and count only successfully submitted projections.
+#[derive(Default)]
+struct FrameTimings {
+    epoch: u64,
+    period: i64,
+    frames: u32,
+    over: u32,
+    worst: u128,
+}
+
+impl FrameTimings {
+    fn record(&mut self, elapsed: std::time::Duration, period: i64, epoch: u64) {
+        // The runtime jitters the interval by nanoseconds at a steady rate.
+        // Group by nominal Hz, but charge each frame its own predicted budget.
+        let hz = |ns: i64| (1_000_000_000.0 / ns.max(1) as f64).round() as u64;
+        if self.epoch != epoch || hz(self.period) != hz(period) {
+            self.flush();
+            self.epoch = epoch;
+            self.period = period;
+        }
+        self.frames += 1;
+        self.over += u32::from(elapsed.as_nanos() > period.max(1) as u128);
+        self.worst = self.worst.max(elapsed.as_micros());
+        if self.frames == 180 {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.frames == 0 {
+            return;
+        }
+        super::log(
+            false,
+            &format!(
+                "Vulkan projection frames={} period_ns={} cpu_over={} host_max_us={} focused={}",
+                self.frames,
+                self.period,
+                self.over,
+                self.worst,
+                self.epoch % 2 == 1,
+            ),
+        );
+        self.frames = 0;
+        self.over = 0;
+        self.worst = 0;
+    }
+}
+
+impl Drop for FrameTimings {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
 // OpenXR can report loss and regain before it offers another renderable frame.
 struct Focus<F: FnMut(bool)> {
     current: bool,
+    epoch: u64,
     notify: F,
 }
 
@@ -596,12 +655,14 @@ impl<F: FnMut(bool)> Focus<F> {
         notify(false);
         Self {
             current: false,
+            epoch: 0,
             notify,
         }
     }
 
     fn set(&mut self, value: bool) {
         if self.current != value {
+            self.epoch += 1;
             self.current = value;
             (self.notify)(value);
         }
@@ -663,6 +724,7 @@ impl Active {
         let mut exit_requested = None;
         let mut serial = 0;
         let mut first = true;
+        let mut timing = FrameTimings::default();
         loop {
             while let Some(event) = session.instance().poll_event(&mut events)? {
                 match event {
@@ -682,6 +744,8 @@ impl Active {
                         return Err("OpenXR instance loss pending".into());
                     }
                     xr::Event::SessionStateChanged(e) if e.session() == session.as_raw() => {
+                        timing.flush();
+                        super::log(false, &format!("session {:?}", e.state()));
                         let focused = !exiting && e.state() == xr::SessionState::FOCUSED;
                         if focus.current && !focused {
                             actions.unfocused();
@@ -752,6 +816,7 @@ impl Active {
                 device.wait_runtime_queue()?;
             }
             stream.begin()?;
+            let started = std::time::Instant::now();
             let rendered = (|| -> Result<Option<[xr::View; 2]>> {
                 if !state.should_render || exiting {
                     return Ok(None);
@@ -777,6 +842,7 @@ impl Active {
                 let input = StereoFrame {
                     input,
                     focused,
+                    focus_epoch: focus.epoch,
                     time,
                     period: state.predicted_display_period,
                     display_hz,
@@ -835,6 +901,7 @@ impl Active {
                         } else {
                             xr::CompositionLayerFlags::EMPTY
                         });
+                    let host = started.elapsed();
                     let submitted = if quads.is_empty() {
                         stream.end(time, OPAQUE, &[&layer])
                     } else {
@@ -866,6 +933,7 @@ impl Active {
                         result => result?,
                     }
                     self.pool.submitted();
+                    timing.record(host, state.predicted_display_period.as_nanos(), focus.epoch);
                     if first {
                         first = false;
                         if self.eyes[0].direct {

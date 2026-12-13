@@ -164,6 +164,7 @@ pub fn offscreen(multiview: bool) -> Result<()> {
     }
     input.hands[1].trigger = 1.;
     let mut pair = StereoFrame {
+        focus_epoch: 1,
         input,
         focused: true,
         time: xr::Time::from_nanos(0),

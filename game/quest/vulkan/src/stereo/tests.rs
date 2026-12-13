@@ -188,6 +188,7 @@ fn seeded_focus_loss_without_a_frame() {
         for state in [true, true, false, true] {
             focus.set(state);
         }
+        assert_eq!(focus.epoch, 3);
         // No render callback between events. Returning must revoke focus too.
     }
     assert_eq!(events, [false, true, false, true, false]);
@@ -213,4 +214,18 @@ fn uncertain_completion_blocks_reuse_but_reported_errors_do_not() {
     assert!(lifecycle
         .complete::<()>(|| panic!("retried failed drain"))
         .is_err());
+}
+
+#[test]
+fn seeded_frame_timing_epoch() {
+    let mut stats = FrameTimings::default();
+    let ms = std::time::Duration::from_millis;
+    stats.record(ms(12), 11_000_000, 1);
+    assert_eq!((stats.frames, stats.over, stats.worst), (1, 1, 12000));
+    stats.record(ms(4), 11_000_017, 1);
+    assert_eq!((stats.frames, stats.over, stats.worst), (2, 1, 12000));
+    stats.record(ms(2), 11_000_000, 3);
+    assert_eq!((stats.frames, stats.over, stats.worst), (1, 0, 2000));
+    stats.record(ms(12), 13_000_000, 3);
+    assert_eq!((stats.frames, stats.over, stats.worst), (1, 0, 12000));
 }
