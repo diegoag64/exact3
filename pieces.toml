@@ -1151,6 +1151,7 @@ grow = [
     [44, "LLP 1187.003 D8: share floor spaces and haptics and support typed scene textures and optional APK features."],
     [393, "LLP 1187.003 D10: pool Vulkan compositor images, reuse released crops and submit ordered layers."],
     [4, "LLP 1187.003 D12: expose shared depth passes before preparation."],
+    [140, "LLP 1187.003 D17: request flagged OpenXR projection images independently of density maps."],
     [91, "LLP 1187.003 D15: load and replace private Android pipeline caches outside paced frames."],
     [40, "LLP 1187.003 D11: prepare persistent Vulkan resources before the first paced stereo frame."],
 ]

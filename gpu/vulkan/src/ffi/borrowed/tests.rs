@@ -384,9 +384,9 @@ fn check_image(
             );
             copy(&mut device, 1).unwrap();
             device.drain_images().unwrap();
-            readback(&device, &destination, extent, 1);
+            readback(&mut device, &destination, extent, 1);
         }
-        return readback(&device, &image, extent, layers);
+        return readback(&mut device, &image, extent, layers);
     }
     let mut invalid = source();
     invalid.commands.pop();
@@ -494,10 +494,15 @@ fn check_image(
         .collect();
     assert_eq!(ids, expected);
 
-    readback(&device, &image, extent, layers);
+    readback(&mut device, &image, extent, layers);
 }
 
-fn readback(device: &VulkanDevice, image: &super::super::Image, extent: vk::Extent3D, layers: u32) {
+fn readback(
+    device: &mut VulkanDevice,
+    image: &super::super::Image,
+    extent: vk::Extent3D,
+    layers: u32,
+) {
     let cx = &device.cx;
     // The backend has retired its view. The original image still belongs to us.
     let bytes = 16 * u64::from(layers);
@@ -550,7 +555,10 @@ fn readback(device: &VulkanDevice, image: &super::super::Image, extent: vk::Exte
         &[],
     );
     cx.end(cmd).unwrap();
-    let serial = device.serial + 1;
+    // A crop and the stereo image are read back consecutively. Reusing
+    // the crop's timeline value lets the second wait return before its copy.
+    device.serial += 1;
+    let serial = device.serial;
     assert!(cx.submit(cmd, serial, &Default::default()).is_ok());
     cx.wait(serial).unwrap();
     for pixel in output.read(0, bytes as _).as_chunks::<4>().0 {
