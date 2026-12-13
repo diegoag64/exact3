@@ -66,7 +66,46 @@ pub fn bake_vulkan(
     layouts: &[&[VertexLayout]],
     validator: &SpirvValidator,
 ) -> Result<BakedVulkanShader, String> {
+    bake(wgsl, layouts, validator, false)
+}
+
+/// Bake half-precision arithmetic with full-width resources. The pinned
+/// validator must accept every module without 16-bit storage capabilities.
+pub fn bake_vulkan_arithmetic(
+    wgsl: &str,
+    layouts: &[&[VertexLayout]],
+    validator: &SpirvValidator,
+) -> Result<BakedVulkanShader, String> {
+    bake(wgsl, layouts, validator, true)
+}
+
+fn narrow_buffer(module: &naga::Module, ty: naga::Handle<naga::Type>) -> bool {
+    use naga::TypeInner::*;
+    match &module.types[ty].inner {
+        Scalar(s) | Vector { scalar: s, .. } | Matrix { scalar: s, .. } | Atomic(s) => s.width == 2,
+        Array { base, .. } | BindingArray { base, .. } => narrow_buffer(module, *base),
+        Struct { members, .. } => members.iter().any(|m| narrow_buffer(module, m.ty)),
+        _ => false,
+    }
+}
+
+fn bake(
+    wgsl: &str,
+    layouts: &[&[VertexLayout]],
+    validator: &SpirvValidator,
+    arithmetic_only: bool,
+) -> Result<BakedVulkanShader, String> {
     let shader = Shader::parse(wgsl)?;
+    if arithmetic_only
+        && shader.module.global_variables.iter().any(|(_, v)| {
+            matches!(
+                v.space,
+                naga::AddressSpace::Uniform | naga::AddressSpace::Storage { .. }
+            ) && narrow_buffer(&shader.module, v.ty)
+        })
+    {
+        return Err("arithmetic-only Vulkan shaders require full-width buffers".into());
+    }
     if shader.reflection.entries.len() != shader.module.entry_points.len()
         || shader.reflection.entries.is_empty()
     {
@@ -138,6 +177,18 @@ pub fn bake_vulkan(
         let mut words = spv::write_vec(&shader.module, &shader.info, &options, Some(&pipeline))
             .map_err(|e| format!("Vulkan shader translation of {}: {e}", entry.name))?;
         coordinate_one::match_coordinate_type(&mut words);
+        if arithmetic_only {
+            // Naga declares both storage features even when all f16 values
+            // are local. Only inspect leading two-word OpCapability records.
+            let mut i = 5;
+            while words.get(i) == Some(&((2 << 16) | 17)) {
+                if matches!(words[i + 1], 4433 | 4434) {
+                    words.drain(i..i + 2);
+                } else {
+                    i += 2;
+                }
+            }
+        }
         validator
             .validate(&words)
             .map_err(|e| format!("{}: {e}", entry.name))?;
@@ -173,6 +224,17 @@ mod tests {
             std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()),
         )
         .unwrap();
+        let arithmetic = bake_vulkan_arithmetic(
+            "enable f16; @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f { return vec4f(f32(f16(n) * 0.5h)); }",
+            &[&[]], &validator,
+        ).unwrap();
+        assert!(arithmetic.requires_shader_f16());
+        assert!(!exact_gpu_manifest::vulkan::spirv_uses_16bit_storage(
+            &arithmetic.modules[0]
+        ));
+        let stored = "enable f16; @group(0) @binding(0) var<uniform> x: vec4h;
+            @vertex fn vs() -> @builtin(position) vec4f { return vec4f(x); }";
+        assert!(bake_vulkan_arithmetic(stored, &[&[]], &validator).is_err());
         let artifact = bake_vulkan(SHADER, &[&[]], &validator).unwrap();
         assert_eq!(artifact.modules[0][1], 0x0001_0300);
         artifact.verify().unwrap();
