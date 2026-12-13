@@ -61,6 +61,29 @@ pub(crate) struct Target {
     pub(crate) timing: Option<u32>,
 }
 
+fn check_target(
+    image: vk::Image,
+    format: vk::Format,
+    size: Size,
+    layers: u32,
+    mask: u32,
+) -> Result<(), String> {
+    if image == vk::Image::null()
+        || size.width == 0
+        || size.height == 0
+        || layers != mask.count_ones().max(1)
+        || !matches!(
+            format,
+            vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB
+        )
+    {
+        return Err(
+            "direct rendering requires a nonempty sRGB image matching the device view count".into(),
+        );
+    }
+    Ok(())
+}
+
 impl VulkanDevice {
     /// Render or resolve one clearing pass into an acquired attachment.
     /// Declare its single-sample texture and sole view afresh on each call.
@@ -136,17 +159,7 @@ impl VulkanDevice {
         crops: &[ImageCrop],
     ) -> Result<(), String> {
         let (image, format, size, layers) = target;
-        if image == vk::Image::null()
-            || layers != self.cx.view_mask.count_ones().max(1)
-            || !matches!(
-                format,
-                vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB
-            )
-        {
-            return Err(
-                "direct rendering requires an sRGB image matching the device view count".into(),
-            );
-        }
+        check_target(image, format, size, layers, self.cx.view_mask)?;
         if let Some((density, extent)) = map {
             let texel = self
                 .cx
@@ -350,9 +363,28 @@ impl VulkanDevice {
         Ok(())
     }
 
+    /// Finish work a runtime submitted on the shared queue before the first
+    /// application image. Use only between runtime calls with exclusive queue
+    /// access. A timeout ends this generation. Never use for frame pacing.
+    pub fn wait_runtime_queue(&mut self) -> Result<(), String> {
+        self.surface_live()?;
+        if !self.cx.instance.external {
+            return Err("a runtime-owned queue is required".into());
+        }
+        let until = std::time::Instant::now() + crate::present::BOUND;
+        self.cx.idle_until(until).map_err(|error| {
+            let reason = format!("wait for runtime queue: {error:?}");
+            self.mark_lost(reason.clone());
+            reason
+        })
+    }
+
     /// Wait for outstanding submissions and release their attachment views
     /// before the owner destroys the images. Do this at teardown, once.
     pub fn drain_images(&mut self) -> Result<(), String> {
+        if self.cx.idle_wait.borrow().is_some() {
+            return Err("runtime queue wait still pending".into());
+        }
         while !self.flight.is_empty() {
             let pending = self.flight.len();
             self.wait_oldest()?;
