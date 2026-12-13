@@ -1251,6 +1251,7 @@ grow = [
     [91, "LLP 1187.003 D15: load and replace private Android pipeline caches outside paced frames."],
     [40, "LLP 1187.003 D11: prepare persistent Vulkan resources before the first paced stereo frame."],
     [5845, "LLP 1187.003 fork: optional headset hosts, XR input, shared math and local validation"],
+    [26, "LLP 1187.003 fork: runtime-owned timeline feature and startup queue handoff on Windows"],
 ]
 
 [[piece]]
