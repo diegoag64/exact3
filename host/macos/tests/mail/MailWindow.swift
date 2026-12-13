@@ -58,6 +58,7 @@ extension ExactMacAppDelegate {
     let observeEdit = ProcessInfo.processInfo.environment["EXACT_MAIL_EDIT_TURN"] == "1"
     var firstPaletteEditTurn: [String: Double] = [:]
     var cursor = 0
+    var richTransfer = false
     var samples = [String: [Double]]()
     var counts = [String: [String: Int]]()
     func measure(_ label: String, _ action: () -> Void) {
@@ -133,7 +134,12 @@ extension ExactMacAppDelegate {
       if label == "tab_rows", let first = awaitRow {
         for index in first..<(first + required) {
           let children = host.snapshot!.children(find("thread-\(index)")!)
-          let subject = host.views[children[2]] as! SceneTextView
+          let avatar = host.views[children[1]] as! SceneImageView
+          let sender = host.views[children[2]] as! SceneTextView
+          precondition(avatar.accessibilityLabel() == sender.accessibilityLabel())
+          precondition(avatar.nodeId == find("avatar-\(index)"))
+          precondition(avatar.layer?.sublayers?.first?.contents != nil)
+          let subject = host.views[children[3]] as! SceneTextView
           precondition(subject.accessibilityLabel()?.hasSuffix(" #\(index)") == true)
         }
       }
@@ -143,6 +149,14 @@ extension ExactMacAppDelegate {
       key("escape", "\u{1b}", 53)
       expect("mode", "list")
     }
+    until("40 by 20 natural image and first sender bitmap") {
+      guard let id = find("natural"), let natural = host.snapshot?.node(id),
+        let avatar = find("avatar-0"), let view = host.views[avatar] as? SceneImageView
+      else { return false }
+      return natural.width == 40 && natural.height == 20 && view.bounds.width == 24
+        && view.layer?.sublayers?.first?.contents != nil && !macImagesPending(host)
+    }
+    print("Checked natural image size and sender bitmap")
     key("first_j", "j", 38)
     expect("cursor", "Thread 1")
     let usable =
@@ -161,9 +175,9 @@ extension ExactMacAppDelegate {
     }
     if macCoreOffMain {
       precondition(labelImage(0, 0) === labelImage(1, 0), "duplicate checkbox bitmap")
-      precondition(labelImage(1, 1) === labelImage(11, 1), "duplicate sender bitmap")
-      precondition(labelImage(1, 1) !== labelImage(6, 1), "different weights shared a bitmap")
-      precondition(labelImage(1, 1) !== labelImage(2, 1), "different senders shared a bitmap")
+      precondition(labelImage(1, 2) === labelImage(11, 2), "duplicate sender bitmap")
+      precondition(labelImage(1, 2) !== labelImage(6, 2), "different weights shared a bitmap")
+      precondition(labelImage(1, 2) !== labelImage(2, 2), "different senders shared a bitmap")
     }
     for cycle in 0..<24 {
       key("x", "x", 7)
@@ -208,7 +222,11 @@ extension ExactMacAppDelegate {
         }
         expect("mode", mode)
         let field = host.views[find("query")!] as! SceneTextField
-        measure(mode + "_focus") { precondition(window.makeFirstResponder(field)) }
+        func editingFilter() -> Bool {
+          guard let editor = field.currentEditor() else { return false }
+          return window.firstResponder === editor
+        }
+        measure(mode + "_focus") { until(mode + " editor focus", editingFilter) }
         let editor = field.currentEditor() as! NSTextView
         measure(mode + "_insert") {
           editor.insertText("i", replacementRange: NSRange(location: 0, length: 0))
@@ -228,6 +246,18 @@ extension ExactMacAppDelegate {
           until("first edit run-loop turn") { !firstPaletteEditTurn.isEmpty }
         }
         expect("filter-value", "i")
+        if mode == "search" && cycle == 0 {
+          precondition(host.performAccessiblePress(find("leave")!))
+          until("command-only blur and dark scheme") {
+            window.firstResponder === host && window.appearance?.name == .darkAqua
+          }
+          precondition(host.performAccessiblePress(find("resume")!))
+          until("command-only focus and system scheme") {
+            editingFilter() && window.appearance == nil
+          }
+          expect("filter-value", "i")
+          print("Checked automatic search focus, blur, scheme and refocus")
+        }
         if mode == "search" { precondition(text("count") != "200 loaded") }
         if cycle == 0 {
           if mode == "search" {
@@ -391,6 +421,7 @@ extension ExactMacAppDelegate {
         let selected = editor.selectedRange()
         precondition(host.performAccessiblePress(find("format")!))
         until("plain text") { editor.formatting == nil && !isItalic() }
+        precondition(!editor.readablePasteboardTypes.contains(MacMarkdownPaste.markdown))
         precondition(editor.selectedRange() == selected && editor.string == source)
         precondition(host.performAccessiblePress(find("format")!))
         until("restyled text") { isItalic() }
@@ -398,6 +429,88 @@ extension ExactMacAppDelegate {
         precondition(window.makeFirstResponder(editor))
         editor.undo(nil)
         until("undo markup") { text("body-value") == "a海🌊" }
+        @MainActor func checkHTML(_ fragment: String, _ expected: String?) {
+          let result = MacMarkdownPaste.decode(Data(fragment.utf8), type: .html)
+          guard result == expected else { fatalError("HTML produced \(result ?? "nil")") }
+        }
+        checkHTML(
+          #"<h2>Inbox</h2><ol start="7"><li><span style="font-weight: 700">Read</span></li><li><s>Done</s></li></ol>"#,
+          "## Inbox\n\n7. **Read**\n8. ~~Done~~")
+        checkHTML(
+          #"<script>ignored</script><p style="display:none">ignored</p><a href="file:///ignored">Name</a><img src="https://example.test/pic" alt="🍊">"#,
+          "Name🍊")
+        checkHTML(
+          #"<a href="https://example.test/a(b)">[Look]</a> <code>a`b</code>"#,
+          #"[\[Look\]](https://example.test/a%28b%29) ``a`b``"#)
+        checkHTML("<div><img src='https://example.test/pic'></div>", nil)
+        checkHTML(String(repeating: "<div>", count: 65) + "deep", nil)
+        precondition(MacMarkdownPaste.decode(Data("plain".utf8), type: .rtf) == nil)
+        let types = editor.readablePasteboardTypes
+        guard let html = types.firstIndex(of: .html), let rtf = types.firstIndex(of: .rtf),
+          let plain = types.firstIndex(of: .string), html < plain, rtf < plain
+        else { fatalError("formatted clipboard text is lost to the plain alternative") }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        if pasteboard.clearContents() > 0 {
+          let html = """
+            <p>Meet <strong>海🌊</strong> &amp; <em>review</em><br><a href="https://example.test/a">Plan</a></p>
+            """
+          precondition(pasteboard.setString("plain alternative", forType: .string))
+          precondition(pasteboard.setString(html, forType: .html))
+          editor.setSelectedRange(NSRange(location: 1, length: 3))
+          precondition(editor.readSelection(from: pasteboard))
+          let expected = "aMeet **海🌊** & *review*\n[Plan](https://example.test/a)"
+          guard editor.string == expected else {
+            fatalError("rich paste produced \(editor.string)")
+          }
+          until("HTML paste") { text("body-value") == expected }
+          editor.undo(nil)
+          until("undo HTML paste") { text("body-value") == "a海🌊" }
+          editor.redo(nil)
+          until("redo HTML paste") { text("body-value") == expected }
+          editor.undo(nil)
+          until("restore draft") { text("body-value") == "a海🌊" }
+          let source = "# Friday 🌊\n**Plan** with [link](https://example.test)\n"
+          pasteboard.clearContents()
+          let rtf = Data(#"{\rtf1\ansi Meet \b here\b0  right \i now\i0 .}"#.utf8)
+          precondition(pasteboard.setData(rtf, forType: .rtf))
+          precondition(pasteboard.setString("plain alternative", forType: .string))
+          editor.selectAll(nil)
+          precondition(editor.readSelection(from: pasteboard))
+          until("RTF paste") { text("body-value") == "Meet **here** right *now*." }
+          editor.selectAll(nil)
+          precondition(editor.readSelection(from: pasteboard, type: .string))
+          until("paste as plain text") { text("body-value") == "plain alternative" }
+          pasteboard.clearContents()
+          precondition(pasteboard.setString("<script>ignored</script>", forType: .html))
+          precondition(pasteboard.setString("readable fallback", forType: .string))
+          editor.selectAll(nil)
+          precondition(editor.readSelection(from: pasteboard))
+          until("empty rich fragment") { text("body-value") == "readable fallback" }
+          editor.selectAll(nil)
+          editor.insertText(source, replacementRange: editor.selectedRange())
+          until("source before copy") { text("body-value") == source }
+          editor.selectAll(nil)
+          pasteboard.clearContents()
+          precondition(editor.writeSelection(to: pasteboard, types: editor.writablePasteboardTypes))
+          precondition(pasteboard.string(forType: .string) == source)
+          precondition(pasteboard.string(forType: .html)?.contains("Friday") == true)
+          editor.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+          precondition(editor.readSelection(from: pasteboard))
+          until("exact Markdown round trip") { text("body-value") == source + source }
+          pasteboard.clearContents()
+          precondition(pasteboard.setString("<b>stay</b>", forType: .html))
+          editor.setMarkedText(
+            "かな", selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: editor.selectedRange())
+          precondition(!editor.readSelection(from: pasteboard, type: .html))
+          precondition(editor.hasMarkedText())
+          editor.insertText("", replacementRange: editor.markedRange())
+          editor.selectAll(nil)
+          editor.insertText("a海🌊", replacementRange: editor.selectedRange())
+          until("original draft after transfer") { text("body-value") == "a海🌊" }
+          richTransfer = true
+        }
         let tile = NSBitmapImageRep(
           bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 1, bitsPerSample: 8,
           samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
@@ -545,6 +658,36 @@ extension ExactMacAppDelegate {
       }
       until("burst " + direction) { text("cursor") == "Thread \(row)" }
     }
+    func showHelp() -> NSPanel {
+      precondition(host.performAccessiblePress(find("help")!))
+      until("acknowledged showModal") { appOpenDialogsCount(host) == 1 }
+      let panel = host.views[find("shortcuts")!]!.window as! NSPanel
+      precondition(panel.title == "Keyboard Shortcuts" && panel.canBecomeKey)
+      if visible { until("attached help panel") { panel.sheetParent === window } }
+      return panel
+    }
+    let help = showHelp()
+    help.cancelOperation(nil)
+    until("preventDefault") { text("hint") == "Press Escape to dismiss" }
+    precondition(appOpenDialogsCount(host) == 1 && macInputWindow(host) === help)
+    help.cancelOperation(nil)
+    until("close without a cancel edit") {
+      appOpenDialogsCount(host) == 0 && text("help-closes") == "Closed 1"
+    }
+    let reopened = showHelp()
+    help.cancelOperation(nil)
+    if macCoreOffMain {
+      let node = find("shortcuts")!
+      let dialogs = host.dialogHostStorage as! MacDialogHost
+      dialogs.resolveClose(
+        node, request: 2, generation: host.snapshot!.node(node)!.generation, allowed: true)
+    }
+    precondition(macInputWindow(host) === reopened && reopened !== help)
+    precondition(host.performAccessiblePress(find("done-help")!))
+    until("acknowledged close") {
+      appOpenDialogsCount(host) == 0 && text("help-closes") == "Closed 2"
+    }
+    print("Checked dialog commands, cancel veto, dismissal and reopen on the mail window")
     // A layout may produce different characters at the same physical key position.
     // Check this after the cold shortcut measurement to avoid initializing keyboard services.
     let chords: [(String, String, NSEvent.ModifierFlags, String)] = [
@@ -577,6 +720,7 @@ extension ExactMacAppDelegate {
       ]
     }
     var report: [String: Any] = [
+      "rich_transfer": richTransfer,
       "worker": macCoreOffMain, "sweep_late": lateTicks, "sweep_gaps": gaps,
       "sweep_cpu_pct": sweepCPU,
       "startup_settle_ms": settleTime, "visible": visible, "launch_rows_ms": launch,
@@ -610,6 +754,246 @@ extension ExactMacAppDelegate {
       report["idle_cpu_pct"] = cpuPercent(cpu, ProcessInfo.processInfo.systemUptime - start)
     }
     checkTruncatedSubjects(in: scroll.flippedDoc)
+
+    if !visible {
+      window.resignKey()
+      func point(_ name: String) {
+        guard let id = find(name), let view = host.views[id] else { fatalError("missing \(name)") }
+        let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+        host.updatePointerTarget(windowPoint: view.convert(center, to: nil))
+      }
+      point("thread-199")
+      until("archive action on row 199") { find("archive-199") != nil }
+      layout()
+      point("archive-199")
+      precondition(host.hoveredNode == find("thread-199"), "button lost its parent hover")
+      precondition(host.currentCursor == .pointingHand)
+      point("thread-198")
+      until("move to previous row") { find("archive-198") != nil && find("archive-199") == nil }
+      moveList(to: 0)
+      precondition(host.hoveredNode == nil)
+      settle()
+      until("retire hovered row") { find("thread-198") == nil }
+      moveList(to: axis.maximum)
+      settle()
+      until("return to previously hovered row") { find("thread-198") != nil }
+      precondition(find("archive-198") == nil, "recycled row kept a hover action")
+      moveList(to: axis.maximum - 1)
+      point("thread-199")
+      precondition(host.hoveredNode == nil, "moving rows should wait for scroll settlement")
+      settle()
+      point("thread-199")
+      until("second entry") { find("archive-199") != nil }
+      host.updatePointerTarget(windowPoint: NSPoint(x: -1, y: -1))
+      until("pointer exit") { find("archive-199") == nil }
+      point("thread-199")
+      until("archive after pointer exit") { find("archive-199") != nil }
+      layout()
+      let button = host.views[find("archive-199")!]!
+      let center = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
+      let location = button.convert(center, to: nil)
+      host.updatePointerTarget(windowPoint: location)
+      let target = host.hitTest(host.superview!.convert(location, from: nil))
+      precondition(target === button)
+      for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        let event = NSEvent.mouseEvent(
+          with: kind, location: location, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        if kind == .leftMouseDown {
+          button.mouseDown(with: event)
+        } else {
+          button.mouseUp(with: event)
+        }
+      }
+      until("archive clicked row") { text("done") == "1 done" && find("thread-199") == nil }
+      window.becomeKey()
+      key("undo_click", "z", 6)
+      until("restore clicked row") { text("done") == "0 done" && find("thread-199") != nil }
+      print("Checked row hover, nested click, undo and leave across recycling")
+
+      window.resignKey()
+      host.updatePointerTarget(windowPoint: NSPoint(x: -1, y: -1))
+      func showMenu(_ row: Int) {
+        let id = find("thread-\(row)")!
+        guard host.triggerContextMenu(for: id, at: .zero) else { fatalError("missing menu \(row)") }
+        until("menu for \(row)") { !host.lastContextMenuItems.isEmpty }
+        let items = host.lastContextMenuItems
+        guard items.map(\.title) == ["Archive \(row)", "Select thread"],
+          items[0].enabled == (row != 198), items[1].checked == (row == 198)
+        else { fatalError("row \(row) received \(items)") }
+      }
+      let menus = host.menuHostStorage as! MacMenuHost
+      showMenu(198)
+      let earlier = menus.activeContextMenu!
+      precondition(!earlier.items[0].isEnabled && earlier.items[1].state == .on)
+      precondition(host.triggerContextMenu(for: find("avatar-198")!, at: .zero))
+      showMenu(199)
+      showMenu(199)
+      let current = menus.activeContextMenu!
+      precondition(current.items[0].isEnabled && current.items[1].state == .off)
+      earlier.performActionForItem(at: 1)
+      current.performActionForItem(at: 0)
+      until("archive from the menu") { find("thread-199") == nil && text("done") == "1 done" }
+      expect("checked", "0 selected")
+      key("undo_menu", "z", 6)
+      until("restore menu row") { text("done") == "0 done" && find("thread-199") != nil }
+      print("Checked context menu titles, checkmarks, disabled items and archive target")
+      key("select_mode", "s", 1)
+      until("selection controls") { find("folder") != nil && find("check-199") != nil }
+      expect("batch-info", "later unread 10")
+      func rightClick(_ name: String) {
+        guard let view = host.views[find(name)!] else { fatalError("missing view \(name)") }
+        let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        let event = NSEvent.mouseEvent(
+          with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0,
+          windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1,
+          pressure: 1)!
+        host.rightMouseDown(with: event)
+      }
+      let plain = host.views[find("batch-menu")!]!
+      let plainCenter = NSPoint(x: plain.bounds.midX, y: plain.bounds.midY)
+      precondition(plain.hitTest(plain.convert(plainCenter, to: plain.superview)) == nil)
+      rightClick("batch-info")
+      guard menus.activeContextMenu !== current else { fatalError("missed plain menu target") }
+      until("right click on plain menu target") {
+        host.lastContextMenuItems.first?.title == "Archive 197"
+      }
+      rightClick("secondary")
+      until("parent context handler") { text("aim-result") == "More 196" }
+      precondition(menus.activeContextMenu == nil && host.lastContextMenuItems.isEmpty)
+      print("Checked right click on a plain row and a nested button")
+      func checkbox(_ index: Int) -> SceneCheckboxView {
+        let name = "check-\(index)"
+        guard let id = find(name), let box = host.views[id] as? SceneCheckboxView,
+          box.nodeId == id, box.button.accessibilityIdentifier() == name
+        else { fatalError("missing or stale checkbox \(index)") }
+        return box
+      }
+      let probe = SceneCheckboxView(nodeId: 0, frame: .zero)
+      for mixed in [true, false] {
+        probe.configure(
+          checked: false, indeterminate: mixed, disabled: false, label: "Select", testId: nil)
+        precondition(probe.button.state == (mixed ? .mixed : .off))
+        probe.button.performClick(nil)
+        precondition(probe.button.state == .on)
+      }
+      var opened: [String] = []
+      host.externalLinks.open = { url in
+        opened.append(url.absoluteString)
+        return true
+      }
+      func link(_ name: String) -> SceneControlView {
+        guard let id = find(name), let view = host.views[id] as? SceneControlView,
+          view.nodeId == id, view.accessibilityRole() == .link,
+          view.accessibilityIdentifier() == name
+        else { fatalError("missing or stale link \(name)") }
+        return view
+      }
+      func mouse(_ view: NSView, _ type: NSEvent.EventType) -> NSEvent {
+        let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        if type == .leftMouseDown {
+          guard host.hitTest(host.superview!.convert(point, from: nil)) === view else {
+            fatalError("missed link at \(point)")
+          }
+        }
+        return NSEvent.mouseEvent(
+          with: type, location: point, modifierFlags: [], timestamp: 0,
+          windowNumber: window.windowNumber, context: nil, eventNumber: 3, clickCount: 1,
+          pressure: 1)!
+      }
+      layout()
+      let contact = link("contact")
+      precondition(contact.accessibilityURL()?.absoluteString == "mailto:team@example.test")
+      precondition(contact.accessibilityPerformPress())
+      precondition(opened == ["mailto:team@example.test"])
+      moveList(to: scroll.mainAxis().maximum)
+      settle()
+      layout()
+      let lastLink = link("open-199")
+      precondition(lastLink.accessibilityURL()?.absoluteString == "https://example.test/thread/199")
+      lastLink.mouseDown(with: mouse(lastLink, .leftMouseDown))
+      lastLink.mouseUp(with: mouse(lastLink, .leftMouseUp))
+      precondition(opened.last == "https://example.test/thread/199")
+      let last = checkbox(199)
+      precondition(last.button.state == .off)
+      last.button.performClick(nil)
+      precondition(last.button.state == .on, "first click should check the row")
+      until("select last thread") { text("checked") == "1 selected" }
+      precondition(last.button.state == .on && checkbox(198).button.state == .off)
+      showMenu(199)
+      let beforeScroll = menus.activeContextMenu!
+      moveList(to: 0)
+      settle()
+      until("top checkboxes") { find("check-0") != nil && find("check-199") == nil }
+      beforeScroll.performActionForItem(at: 0)
+      let top = checkbox(0)
+      precondition(top.button.state == .off)
+      top.button.performClick(nil)
+      until("select first thread") { text("checked") == "2 selected" }
+      expect("done", "0 done")
+      top.button.performClick(nil)
+      until("deselect first thread") { text("checked") == "1 selected" }
+      precondition(top.button.state == .off)
+      layout()
+      let previousLinks = host.views.values.compactMap { $0 as? SceneLinkTextView }
+      let down = link("open-1")
+      down.mouseDown(with: mouse(down, .leftMouseDown))
+      let previousBoxes = host.views.values.compactMap { $0 as? SceneCheckboxView }
+      key("switch_selection", "\t", 48, awaitRow: 50_000)
+      until("new selection") { find("check-50000") != nil }
+      let newLink = link("open-50001")
+      if host.rowRecycleAllowed {
+        precondition(previousLinks.contains { $0 === newLink }, "expected link reuse")
+      }
+      precondition(
+        newLink.accessibilityURL()?.absoluteString == "https://example.test/thread/50001")
+      down.mouseUp(with: mouse(down, .leftMouseUp))
+      precondition(opened.count == 2, "mouse release opened a recycled link")
+      let enter = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, characters: "\r",
+        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+      newLink.keyDown(with: enter)
+      precondition(opened.count == 3 && opened.last == "https://example.test/thread/50001")
+      print("Checked external mail and thread links by accessibility, click and Return after reuse")
+      let replacement = checkbox(50_001)
+      if host.rowRecycleAllowed {
+        precondition(previousBoxes.contains { $0 === replacement }, "expected checkbox reuse")
+      }
+      precondition(replacement.button.state == .off)
+      expect("checked", "0 selected")
+      replacement.button.performClick(nil)
+      until("select a recycled row") { text("checked") == "1 selected" }
+      key("archive_selected", "e", 14)
+      until("archive only the recycled thread") {
+        find("thread-50000") != nil && find("thread-50001") == nil && text("done") == "1 done"
+      }
+      let folder = (host.views[find("folder")!] as! SceneSelectView).popup
+      precondition(folder.itemTitles == ["Read later", "Reference"], "unexpected folder titles")
+      folder.selectItem(at: 1)
+      precondition(folder.sendAction(folder.action, to: folder.target))
+      until("menu option value") { text("batch-info") == "saved unread 10" }
+      let include = (host.views[find("include")!] as! SceneSwitchView).toggle
+      include.state = .on
+      precondition(include.sendAction(include.action, to: include.target))
+      until("switch value") { text("batch-info") == "saved all 10" }
+      let slider = (host.views[find("batch")!] as! SceneRangeView).slider
+      slider.doubleValue = 24
+      precondition(slider.sendAction(slider.action, to: slider.target))
+      until("slider step") { text("batch-info") == "saved all 25" }
+      precondition(
+        slider.doubleValue == 25 && folder.indexOfSelectedItem == 1 && include.state == .on)
+      key("leave_selection", "s", 1)
+      until("remove controls") { find("folder") == nil && find("check-50000") == nil }
+      precondition(contact.accessibilityURL() == nil && newLink.accessibilityURL() == nil)
+      key("return_inbox", "\t", 48, awaitRow: 0)
+      until("original inbox") { find("thread-0") != nil && text("checked") == "0 selected" }
+      moveList(to: scroll.mainAxis().maximum)
+      settle()
+      window.becomeKey()
+      print("Checked native controls, selection after scrolling and archive after row reuse")
+    }
 
     // Exercise cache invalidation after collecting timing and memory samples.
     let sample = SceneTextView(frame: NSRect(x: 0, y: 0, width: 72.1, height: 24))

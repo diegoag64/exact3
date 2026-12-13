@@ -225,9 +225,18 @@ where
                 .and_then(|r| r.layout)
                 .and_then(|l| l.parent)
                 .is_some_and(|p| self.view.slot_inert(&reader, p));
-        let mut roots = Vec::with_capacity(2);
+        // Back removes the attached pair. Give the front pane first refusal,
+        // then the detail whose edits would also be lost.
+        let detail = self.inspected_detail(top).and_then(|visit| {
+            let (entry, _) = self.view.last.as_ref()?.tables.sides.entries.get(&visit)?;
+            self.view.numbers.id(entry.node)
+        });
+        let mut roots = Vec::with_capacity(2 + usize::from(detail.is_some()));
         if !entry_inert {
             roots.push(entry_slot);
+        }
+        if let Some(slot) = detail.filter(|s| !self.view.slot_inert(&reader, *s)) {
+            roots.push(slot);
         }
         if outlet_slot != entry_slot && !self.view.slot_inert(&reader, outlet_slot) {
             roots.push(outlet_slot);

@@ -750,3 +750,5 @@ test('a refused pointer observation leaves the rendered state intact', async () 
   }
  } finally { await host.close(); }
 },30000);
+
+import './viewport-composition-browser.test.mjs';

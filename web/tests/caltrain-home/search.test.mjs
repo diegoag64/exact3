@@ -313,3 +313,14 @@ test.skipIf(!publication)('a refusing marked edit stays visible until the compos
     expect(await values(page)).toEqual(['',0,2]);
   });
 });
+
+test.skipIf(!publication)('Back works on the first press while the station search has focus', async () => {
+  await drive(async page => {
+    await page.setViewportSize({width:390, height:844});
+    await page.getByTestId('change-station').click();
+    await search(page).fill('Palo');
+    await page.getByTestId('search-hint').waitFor();
+    await page.getByTestId('stations-back').click();
+    await page.waitForURL(new URL('/', page.url()).href);
+  }, {entry:'/'});
+});

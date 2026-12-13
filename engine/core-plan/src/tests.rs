@@ -23,6 +23,7 @@ pub(crate) const DYNAMIC: Links = Links {
         | CENTERED_CAPTION
         | TABS
         | WINDOWS
+        | SCROLL_ACTIONS
         | TIMERS,
     style_column: Some(StyleColumn::Web),
     layout: Some(exact_core_layout::driver_all_without_inline),

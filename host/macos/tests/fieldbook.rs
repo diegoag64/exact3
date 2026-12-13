@@ -830,6 +830,7 @@ fn markdown_editor_selects_only_editable_markdown_plans() {
         );
         assert_eq!(links.contains("class MacMarkdownArea:"), expected, "{view}");
         assert_eq!(links.contains("class MacInlineImage:"), expected, "{view}");
+        assert_eq!(links.contains("import libxml2"), expected, "{view}");
         if expected {
             assert!(selected.native_hints && !selected.no_std);
             assert!(links.contains(r#"["http", "https", "mailto", "tel"].contains(scheme)"#));

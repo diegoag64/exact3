@@ -61,6 +61,11 @@ final class AppViewport {
     let safe = view.safeAreaInsets
     let next = Sample(size: size, font: Float(NSFont.systemFontSize), insets: safe)
     let result = next == last ? 0 : report(next, session)
+    if result == -2 {
+      // A full worker queue leaves the last accepted sample unchanged.
+      DispatchQueue.main.async { [weak view] in view?.needsLayout = true }
+      return 0
+    }
     guard result >= 0 else { return result }
     if opening {
       // Opening can first reveal cover during this layout. Sample again

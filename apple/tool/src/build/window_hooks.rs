@@ -256,10 +256,7 @@ pub(super) fn emit_session_hooks(
 }
 
 /// Emit top-level `ExactApp` lifecycle and RAII `WeakSessionBox` callbacks when linked.
-pub(super) fn emit_app_hooks(out: &mut String, window_host: bool, in_app_abi: bool) {
-    if !(window_host && in_app_abi) {
-        return;
-    }
+pub(super) fn emit_app_hooks(out: &mut String, delivery: bool, carrier: bool) {
     out.push_str(
         "final class WeakSessionBox {\n  weak var view: SessionView?\n  init(_ view: SessionView) { self.view = view }\n}\n",
     );
@@ -269,11 +266,42 @@ pub(super) fn emit_app_hooks(out: &mut String, window_host: bool, in_app_abi: bo
     out.push_str(
         "func exactDropSessionBox(_ ctx: UnsafeMutableRawPointer?) {\n  guard let ctx else { return }\n  Unmanaged<WeakSessionBox>.fromOpaque(ctx).release()\n}\n",
     );
-    out.push_str(
-        "func ensureSharedExactApp(_ delegate: AppDelegate, _ slot: inout UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? {\n  if let existing = slot { return existing }\n  guard let data = try? loadBundledPlan() else { return nil }\n  let created = data.withUnsafeBytes { exact_app_create($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }\n  slot = created\n  return created\n}\n",
-    );
-    out.push_str(
-        "func destroySharedExactApp(_ delegate: AppDelegate, _ slot: inout UnsafeMutableRawPointer?) {\n  if let existing = slot { exact_app_destroy(existing) }\n  slot = nil\n}\n",
+    let (selected, close) = if delivery {
+        out.push_str(include_str!("../../../delivery/swift/WindowDelivery.swift"));
+        out.push_str(if carrier {
+            include_str!("../../../delivery/swift/WindowCarrierRelease.swift")
+        } else {
+            r#"
+private struct WindowRelease {
+  let plan: Data
+  init?(_ delegate: AppDelegate) {
+    guard let data = DeliveryHost.loadPlan(attachedTo: delegate) else { return nil }
+    plan = data
+  }
+}
+"#
+        });
+        (
+            "WindowDelivery.selected(for: delegate).plan ?? ",
+            "  DeliveryHost.detach(from: delegate)\n",
+        )
+    } else {
+        ("", "")
+    };
+    let _ = writeln!(
+        out,
+        r#"@MainActor
+func ensureSharedExactApp(_ delegate: AppDelegate, _ slot: inout UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? {{
+  if let existing = slot {{ return existing }}
+  guard let data = try? {selected}loadBundledPlan() else {{ return nil }}
+  let created = data.withUnsafeBytes {{ exact_app_create($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }}
+  slot = created
+  return created
+}}
+func destroySharedExactApp(_ delegate: AppDelegate, _ slot: inout UnsafeMutableRawPointer?) {{
+  if let existing = slot {{ exact_app_destroy(existing) }}
+{close}  slot = nil
+}}"#
     );
 }
 
@@ -282,6 +310,8 @@ pub(crate) struct OwnerPolicy {
     pub enabled: bool,
     pub keep_height: bool,
     pub owner_keyboard: bool,
+    pub inspector: bool,
+    pub search_detail: bool,
     pub inset_padding: bool,
     pub routed: bool,
 }
@@ -303,15 +333,24 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             b.kind == exact_plan::BindingKind::Prop
                 && b.id == exact_schema::PropId::NavigationBack as u16
         });
-    let owner_keyboard = routed
-        && plan.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && b.id == exact_schema::StyleId::SafeArea as u16
-        });
+    let inspector = !plan.route_inspectors.is_empty();
+    let owner_keyboard = inspector
+        || routed
+            && (crate::selection::header_search(plan)
+                || plan.bindings.iter().any(|b| {
+                    b.kind == exact_plan::BindingKind::Style
+                        && b.id == exact_schema::StyleId::SafeArea as u16
+                }));
     OwnerPolicy {
         enabled: widget.is_some() || local || owner_keyboard,
         routed,
         owner_keyboard,
+        inspector,
+        search_detail: owner_keyboard
+            && plan.bindings.iter().any(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == exact_schema::PropId::SearchResultsPlacement as u16
+            }),
         inset_padding: local
             || crate::selection::style_reads(plan, |s| s.contains("env(safe-area-inset-")),
         keep_height: owner_keyboard
@@ -321,6 +360,16 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
 
 pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     let owner = hooks.owner.enabled;
+    if !(hooks.header_search && hooks.owner.search_detail) {
+        out.push_str(r#"@MainActor @inline(__always) func bindSearchPanes(_ host: SessionView, _ scene: Snapshot, _ geometry: inout [UInt32]) {}
+@MainActor @inline(__always) func resultParent(_ host: SessionView, _ id: UInt32) -> UIView? { nil }
+@MainActor @inline(__always) func replacedSearchRoot(_ host: SessionView, _ scene: Snapshot) -> Bool { false }
+@MainActor @inline(__always) func layoutSearchPanes(_ host: SessionView) {}
+@MainActor @inline(__always) func reportSearchKeyboards(_ host: SessionView) {}
+@MainActor @inline(__always) func revealSearchResults(_ host: SessionView, _ bar: UISearchBar) {}
+@MainActor @inline(__always) func searchSidebar(_ host: SessionView, _ outlet: UInt32, _ frame: CGRect) -> CGRect { frame }
+"#);
+    }
     if owner && hooks.window_host && hooks.owner.routed {
         out.push_str("@MainActor func usesOwnerViewport(_ view: SessionView) -> Bool { true }\n");
     }
@@ -328,6 +377,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str(
             r#"@MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }
 @MainActor func refreshOwnerKeyboards(_ view: SessionView) {
+  reportSearchKeyboards(view)
   for controller in view.controllers.values {
     if let content = controller.viewIfLoaded as? SceneContent, content.window != nil {
       view.scheduleOwnerReport(content)

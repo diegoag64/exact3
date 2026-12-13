@@ -15,6 +15,12 @@ extension ExactMacAppDelegate {
         preconditionFailure(label + " " + host.sessionError())
       }
     }
+    precondition(macCoreOffMain == expectWorker)
+    waitFor("mounted message") { host.testIds.values.contains("message") }
+    if macCoreOffMain {
+      waitFor("mounted list") { host.testIds.values.contains("row-0") }
+      precondition(!host.testIds.values.contains("row-199"))
+    }
     guard let id = host.testIds.first(where: { $0.value == "message" })?.key,
       let reader = host.views[id] as? ExactWebViewReader
     else { preconditionFailure("no reader " + host.sessionError()) }
@@ -51,12 +57,35 @@ extension ExactMacAppDelegate {
     let inline = host.views[inlineID] as! ExactWebViewReader
     waitFor("first inline body") { host.snapshot?.node(inlineID)?.height == 90 }
     let first = inline.subviews.first as! WKWebView
+    let before = host.snapshot!.header
+    var oldBody = ExactSceneTarget(
+      revision: before.revision, node: inlineID,
+      generation: host.snapshot!.node(inlineID)!.generation)
+    precondition(macReaderPolicy(host.session!, before.session, &oldBody) != 0)
+    func scrollInbox(_ offset: Double, to row: String) {
+      guard macCoreOffMain else { return }
+      let list = host.testIds.first { $0.value == "rows" }!.key
+      precondition(scriptAppScroll(host, list, offset) && scriptAppScrollSettle(host, list))
+      waitFor("inbox " + row) { host.testIds.values.contains(row) }
+      precondition(host.views[id] === reader && reader.subviews.first === web)
+      precondition(host.snapshot?.node(id)?.height == 312)
+    }
+    scrollInbox(6_400, to: "row-199")
+    precondition(inline.subviews.first === first)
+    precondition(macReaderPolicy(host.session!, before.session, &oldBody) != 0)
     press("next")
     waitFor("new body at the same node") {
       host.snapshot?.node(inlineID)?.height == 218 && inline.subviews.first !== first
     }
     precondition(host.views[inlineID] === inline && first.superview == nil)
+    if macCoreOffMain {
+      precondition(
+        macReaderPolicy(host.session!, before.session, &oldBody) == 0,
+        "previous message is still current at the same node")
+    }
     let next = inline.subviews.first as! WKWebView
+    scrollInbox(0, to: "row-0")
+    precondition(inline.subviews.first === next)
     next.evaluateJavaScript("document.body.innerText", in: nil, in: .defaultClient) { reply in
       text = try? reply.get() as? String
     }
@@ -81,11 +110,10 @@ extension ExactMacAppDelegate {
     waitFor("a late measurement replaced the current document") {
       host.snapshot?.node(inlineID)?.height == 62 && inline.subviews.first is WKWebView
     }
-    let toggle = host.testIds.first(where: { $0.value == "toggle" })!.key
-    precondition(host.performAccessiblePress(toggle))
+    press("toggle")
     waitFor("removal") { host.views[id] == nil }
     waitFor("detached reader kept the guest") { reader.subviews.isEmpty }
-    precondition(host.performAccessiblePress(toggle))
+    press("toggle")
     waitFor("replacement") {
       host.views.values.contains {
         $0 is ExactWebViewReader && $0 !== inline && !$0.subviews.isEmpty
@@ -93,6 +121,31 @@ extension ExactMacAppDelegate {
     }
     let replacement = host.views.values.first { $0 is ExactWebViewReader && $0 !== inline }!
     precondition(replacement !== reader)
+    // Simulate a full queue. A newer body must cancel retries for the first one.
+    let probe = ExactWebViewReader(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+    func busy(_ body: String, _ receive: @escaping @MainActor (Float, Float) -> Bool) {
+      probe.present(
+        session: 1, node: 1, generation: 1, document: UInt32.max, source: body,
+        width: 200, policy: { true }, resized: receive, csp: "", rules: "")
+    }
+    var attempts = 0
+    busy("invalid-a") { _, _ in
+      attempts += 1
+      return false
+    }
+    waitFor("retry a refused height") { attempts >= 2 }
+    let stopped = attempts
+    var accepted = 0
+    busy("invalid-b") { _, _ in
+      accepted += 1
+      return true
+    }
+    waitFor("replace a refused height") { accepted == 1 }
+    precondition(attempts == stopped)
+    probe.detach()
+    print(
+      "Checked document sources, reader sizing, replacement, remount and height retries. Worker \(macCoreOffMain)"
+    )
     host.teardownForTermination()
     precondition(reader.subviews.isEmpty && replacement.subviews.isEmpty && inline.subviews.isEmpty)
   }

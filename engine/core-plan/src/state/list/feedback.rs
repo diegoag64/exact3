@@ -201,6 +201,27 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Some(list.offset)
     }
 
+    /// The event names the authored key, never an index identity or an overscan row.
+    pub fn first_visible_row(&self, id: SlotId, offset: f64, height: f64) -> Option<(Value, f64)> {
+        let list = self.list(id)?;
+        let index = list.index.borrow();
+        if height <= 0. {
+            return None;
+        }
+        let row = index.row_at(offset).ok()??;
+        let top = index.prefix(row)?;
+        let key = &list.row(row).key;
+        let text = match key.as_str() {
+            Some(_) => key.clone(),
+            None => {
+                let mut text = String::new();
+                exact_plan::value::push_json_number(key.as_number()?, &mut text);
+                Value::str(&text)
+            }
+        };
+        Some((Value::some(text), offset - top))
+    }
+
     pub fn window_position(&self, id: SlotId) -> Option<(f64, f64)> {
         let l = self.list(id)?;
         let port = f64::from(self.core.scroll_port(id)?.height);

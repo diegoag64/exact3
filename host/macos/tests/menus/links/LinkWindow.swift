@@ -4,10 +4,12 @@ extension ExactMacAppDelegate {
     guard let window, let host = sessionView,
       let registry = windowRegistryStorage as? MacWindowRegistry
     else { fatalError("missing link window") }
+    host.externalLinks.open = { _ in fatalError("internal route reached the system opener") }
     func click(_ name: String) {
       guard let id = host.testIds.first(where: { $0.value == name })?.key,
         let view = host.views[id]
       else { fatalError("missing link \(name)") }
+      precondition(view.accessibilityURL() == nil)
       let center = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
       func mouse(_ type: NSEvent.EventType) -> NSEvent {
         NSEvent.mouseEvent(

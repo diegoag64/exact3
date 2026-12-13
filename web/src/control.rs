@@ -681,6 +681,19 @@ impl Hooks {
         self.shared_activation(adopting)
     }
 
+    fn editor_input(&self, before: &str, observed: &str) -> String {
+        if !self.text {
+            return String::new();
+        }
+        let reader = pick(self.editable, "if(!n._input&&!n._change)return;");
+        format!(
+            "{before}n.oninput=e=>{{{reader}{observed}\
+             if(n.composing&&!e.isComposing)return finish(e);\
+             if(typeof n._ending==='string'){{const end=n._ending;n._ending=false;if(n.value===end)return}}\
+             return controlRun(n,e,n._input);}};"
+        )
+    }
+
     fn shared_activation(&self, adopting: bool) -> Result<String, String> {
         let values = self.text_rows || self.range;
         #[rustfmt::skip]
@@ -822,13 +835,8 @@ impl Hooks {
                 ("disabled", pick(self.select_default, "n.disabled&&n.model===undefined?0:")),
                 ("shown", shown),
         ])).transpose()?.unwrap_or_default();
-        let reader = pick(self.editable, "if(!n._input&&!n._change)return;");
         let observed = pick(self.routed && self.presses, OBSERVED_INPUT);
-        let editor_input = if self.text {
-            format!("n.oninput=e=>{{{reader}{observed}if(n.composing&&!e.isComposing)return finish(e);if(typeof n._ending==='string'){{const end=n._ending;n._ending=false;if(n.value===end)return}}return controlRun(n,e,n._input);}};")
-        } else {
-            String::new()
-        };
+        let editor_input = self.editor_input("", observed);
         let prior = pick(
             self.change_only_text,
             "n._before=n.value;n._prior=n._offer;",
@@ -942,7 +950,6 @@ impl Hooks {
             ("debt", &debt),
             ("settle", &settle),
             ("end-mark", end_mark),
-            ("hold-events", ""),
             ("blur", &if text_offer {
                 format!("n.addEventListener('focus',controlNextEdit);n.addEventListener('blur',()=>{{if(n._offer{})controlEnd(n);}});", pick(self.removable, "&&!n._retired&&r.contains(n)"))
             } else {

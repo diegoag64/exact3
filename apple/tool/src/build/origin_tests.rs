@@ -120,7 +120,7 @@ fn notebook_admits_its_origin_envelope_for_apple_selection() {
         &source,
         origin::Target::Standalone(&app, false),
         compiled,
-        origin::declaration_range,
+        origin::collection_declaration_range,
     )
     .unwrap();
     let decoded = CollectionPlan::decode(&selected.envelope, Admission::Open).unwrap();
@@ -216,7 +216,7 @@ fn an_origin_refusal_keeps_its_sentence_when_the_location_compile_fails() {
         &source,
         origin::Target::Standalone(&app.0, false),
         compiled,
-        |_, _| None,
+        |_| None,
     )
     .unwrap();
     let error = selected.window_refusal(&source);

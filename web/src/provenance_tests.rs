@@ -147,3 +147,33 @@ fn token_edits_keep_the_publications_omission_selection() {
             .unwrap();
     }
 }
+
+#[test]
+fn indexed_positions_match_diagnostic_ranges_at_every_byte() {
+    for text in ["", "\n", "a\r\n🐦é\n\nlast", "a\r\n🐦é\n\nlast\n"] {
+        let lines = Lines::new(text);
+        let offset = |line: u32, col: u32| {
+            text.split_inclusive('\n')
+                .take(line.saturating_sub(1) as usize)
+                .map(str::len)
+                .sum::<usize>()
+                + col.saturating_sub(1) as usize
+        };
+        for line in 0..=6 {
+            for col in 0..=text.len() as u32 + 1 {
+                for (end_line, end_col) in [(line, col + 1), (line + 1, 2), (1, 1)] {
+                    assert_eq!(
+                        lines.range("source", [line, col, end_line, end_col]),
+                        Range::in_text(
+                            "source",
+                            text,
+                            offset(line, col),
+                            offset(end_line, end_col)
+                        ),
+                        "{text:?} {line}:{col}..{end_line}:{end_col}"
+                    );
+                }
+            }
+        }
+    }
+}

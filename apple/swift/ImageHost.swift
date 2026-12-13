@@ -74,17 +74,27 @@ extension SessionView {
     (view as? SceneImageView)?.resetRecycledImage()
   }
 
-  func imageFace(_ id: UInt32) {
-    guard let snapshot = snapshot, let n = snapshot.node(id),
-      let view = views[id] as? SceneImageView
-    else { return }
-    let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
-    #if DEVELOPMENT
-      configuredImages.append(id)
-    #endif
-    configureImageMountProbe(view)
-    let source = row == nil ? "" : currentImageSource(snapshot, id)
-    let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
+  func buttonSymbol(_ snapshot: Snapshot, _ ids: inout [UInt32]) -> (UInt32, UIImage)? {
+    for index in ids.indices.dropFirst() {
+      let id = ids[index]
+      guard let row: ExactSceneImageSource = snapshot.row(id, .imagesource), row.kind == 2 else {
+        continue
+      }
+      // An unavailable symbol still owns its font. Keep it out of the title.
+      ids.remove(at: index)
+      guard
+        let symbol = UIImage(
+          systemName: currentImageSource(snapshot, id), compatibleWith: traitCollection)
+      else { return nil }
+      if let tint = imageTint(snapshot.row(id, .imagestyle)) {
+        return (id, symbol.withTintColor(tint, renderingMode: .alwaysOriginal))
+      }
+      return (id, symbol)
+    }
+    return nil
+  }
+
+  private func imageTint(_ style: ExactSceneImageStyle?) -> UIColor? {
     #if COLOUR_SCOPES
       let tint: UIColor? = style.flatMap { style in
         guard style.tint == 1 else { return nil }
@@ -100,6 +110,21 @@ extension SessionView {
             blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
         } : nil
     #endif
+    return tint
+  }
+
+  func imageFace(_ id: UInt32) {
+    guard let snapshot = snapshot, let n = snapshot.node(id),
+      let view = views[id] as? SceneImageView
+    else { return }
+    let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
+    #if DEVELOPMENT
+      configuredImages.append(id)
+    #endif
+    configureImageMountProbe(view)
+    let source = row == nil ? "" : currentImageSource(snapshot, id)
+    let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
+    let tint = imageTint(style)
     #if !CANVAS
       let revision = snapshot.header.revision
     #endif

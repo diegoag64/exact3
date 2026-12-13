@@ -378,16 +378,19 @@ impl<S: WorldSurface> HostedWorld<S> {
         }
     }
 
+    fn owes_tick(&self) -> bool {
+        !self.queue.is_empty()
+            || self.sim.input_waits()
+            || self.pending_steps > 0
+            || self.owes_absence()
+    }
+
     /// The ticks due at `target` and when the last of them falls. A tick runs
     /// only for input, a requested step, absence to tell or the first frame. The first tick after
     /// the start or an absence falls at `target`; later ones keep the rate's
     /// spacing from the previous tick, at most [`MAX_TICKS_PER_FRAME`] a frame.
     fn ticks_due(&mut self, target: HostTime) -> (u8, HostTime) {
-        if self.initial_done
-            && self.queue.is_empty()
-            && self.pending_steps == 0
-            && !self.owes_absence()
-        {
+        if self.initial_done && !self.owes_tick() {
             return (0, target);
         }
         let last = match self.last_tick {
@@ -771,8 +774,7 @@ impl<S: WorldSurface> World<AppleDeviceEvent> for HostedWorld<S> {
             self.dirty = false;
             self.publish_side_channels();
         }
-        let owed = !self.queue.is_empty() || self.pending_steps > 0 || self.owes_absence();
-        let next = if owed || self.dirty {
+        let next = if self.owes_tick() || self.dirty {
             Next::Frame
         } else {
             Next::Rest

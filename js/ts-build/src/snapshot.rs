@@ -4,7 +4,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, CallExpression, Declaration, ExportAllDeclaration, ExportFromDeclaration, Expression,
     ImportDeclaration, ImportExpression, Statement, StringLiteral, TSImportEqualsDeclaration,
-    TSImportType, TSModuleReference,
+    TSImportType, TSModuleReference, TSType,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
@@ -14,9 +14,38 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+#[derive(Debug)]
+pub(super) struct Snapshot {
+    dir: tempfile::TempDir,
+    pub(super) work: CheckerWork,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct CheckerWork {
+    bytes: u64,
+    expands_types: bool,
+}
+
+impl CheckerWork {
+    pub(super) fn small(&self, declarations: usize, harness: usize) -> bool {
+        !self.expands_types
+            && self
+                .bytes
+                .saturating_add(declarations as u64)
+                .saturating_add(harness as u64)
+                <= 128 * 1024
+    }
+}
+
+impl Snapshot {
+    pub(super) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
 /// Stage only the entry module, its transitively reachable modules and assets,
 /// and the `package.json` metadata needed to resolve them (LLP 1184).
-pub fn copy(req: &BuildRequest<'_>) -> Result<tempfile::TempDir, BuildError> {
+pub fn copy(req: &BuildRequest<'_>) -> Result<Snapshot, BuildError> {
     stage(req.app_dir, req.entry_file, req.dep_root, None, None)
 }
 
@@ -71,7 +100,7 @@ impl PackageRoots {
 pub(super) fn copy_hoisted(
     req: &BuildRequest<'_>,
     roots: &mut PackageRoots,
-) -> Result<tempfile::TempDir, BuildError> {
+) -> Result<Snapshot, BuildError> {
     if req.dep_root.is_some() {
         return Err(bundle_error(
             "select either a dependency root or hoisted packages",
@@ -110,7 +139,7 @@ fn stage(
     deps: Option<&Path>,
     roots: Option<&mut PackageRoots>,
     probes: Option<&mut BTreeSet<PathBuf>>,
-) -> Result<tempfile::TempDir, BuildError> {
+) -> Result<Snapshot, BuildError> {
     let stage = tempfile::tempdir()?;
     let app = app.canonicalize()?;
     let dep_root = deps
@@ -123,6 +152,7 @@ fn stage(
         roots,
         stage: stage.path().to_path_buf(),
         staged: BTreeSet::new(),
+        work: CheckerWork::default(),
         queue: VecDeque::new(),
         probes,
     };
@@ -138,7 +168,10 @@ fn stage(
     stager.stage_app_package_jsons(&entry_rel)?;
     stager.enqueue_file(&entry_rel)?;
     stager.drain()?;
-    Ok(stage)
+    Ok(Snapshot {
+        dir: stage,
+        work: stager.work,
+    })
 }
 
 struct Stager<'a> {
@@ -147,7 +180,8 @@ struct Stager<'a> {
     roots: Option<&'a mut PackageRoots>,
     stage: PathBuf,
     staged: BTreeSet<PathBuf>,
-    queue: VecDeque<PathBuf>,
+    work: CheckerWork,
+    queue: VecDeque<(PathBuf, ModuleRefs)>,
     probes: Option<&'a mut BTreeSet<PathBuf>>,
 }
 
@@ -224,8 +258,8 @@ impl Stager<'_> {
         if !self.staged.insert(rel.clone()) {
             return Ok(());
         }
-        if self.stage_file(&rel)? {
-            self.queue.push_back(rel);
+        if let Some(refs) = self.stage_file(&rel)? {
+            self.queue.push_back((rel, refs));
         }
         Ok(())
     }
@@ -243,9 +277,8 @@ impl Stager<'_> {
 
     /// Stage one file into `self.stage`, enforcing source-root containment and
     /// stripping input `sourceMappingURL` directives on JS/TS sources.
-    /// Returns `true` if the staged file is a JS/TS source that should be scanned
-    /// for transitive imports.
-    fn stage_file(&self, rel: &Path) -> Result<bool, BuildError> {
+    /// Queue only the references, so resolving a module never reopens its staged copy.
+    fn stage_file(&mut self, rel: &Path) -> Result<Option<ModuleRefs>, BuildError> {
         let Some((source, root)) = self.source_location(rel) else {
             return Err(bundle_error(format!(
                 "input {:?} is outside the staged sources",
@@ -272,25 +305,21 @@ impl Stager<'_> {
         }
         if let Ok(source_type) = SourceType::from_path(&dest) {
             let text = fs::read_to_string(&canonical)?;
-            let cleaned = without_input_map(text, source_type)?;
+            let (cleaned, refs) = scan_module(text, source_type)?;
             fs::write(&dest, &cleaned)?;
-            Ok(true)
+            self.work.bytes = self.work.bytes.saturating_add(cleaned.len() as u64);
+            self.work.expands_types |= refs.expands_types;
+            Ok(Some(refs))
         } else {
-            fs::copy(&canonical, &dest)?;
-            Ok(false)
+            let copied = fs::copy(&canonical, &dest)?;
+            self.work.bytes = self.work.bytes.saturating_add(copied);
+            Ok(None)
         }
     }
 
     fn drain(&mut self) -> Result<(), BuildError> {
-        while let Some(rel) = self.queue.pop_front() {
-            let dest = self.stage.join(&rel);
-            let Ok(source_type) = SourceType::from_path(&dest) else {
-                continue;
-            };
-            let text = fs::read_to_string(&dest)?;
+        while let Some((rel, refs)) = self.queue.pop_front() {
             let dir = rel.parent().unwrap_or_else(|| Path::new(""));
-            let refs = extract_references(&text, source_type);
-
             for path_ref in refs.reference_paths {
                 self.resolve_relative(dir, &path_ref)?;
             }
@@ -756,6 +785,7 @@ fn collect_types_versions_targets(types_versions: &Value, subpath: Option<&str>)
 
 #[derive(Default)]
 struct ModuleRefs {
+    expands_types: bool,
     specifiers: Vec<String>,
     reference_paths: Vec<String>,
     reference_types: Vec<String>,
@@ -770,6 +800,20 @@ fn literal_string(literal: &StringLiteral<'_>) -> String {
 }
 
 impl<'a> Visit<'a> for ModuleRefs {
+    fn visit_ts_type(&mut self, it: &TSType<'a>) {
+        // A few lines can expand to a large type graph. Leave scheduling
+        // and collection to the checker for these forms, even in dependencies.
+        self.expands_types |= matches!(
+            it,
+            TSType::TSConditionalType(_)
+                | TSType::TSMappedType(_)
+                | TSType::TSTemplateLiteralType(_)
+                | TSType::TSUnionType(_)
+                | TSType::TSIntersectionType(_)
+        );
+        walk::walk_ts_type(self, it);
+    }
+
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
         self.specifiers.push(literal_string(&it.source));
     }
@@ -813,13 +857,28 @@ impl<'a> Visit<'a> for ModuleRefs {
     }
 }
 
-fn extract_references(text: &str, ty: SourceType) -> ModuleRefs {
+fn scan_module(mut text: String, ty: SourceType) -> Result<(String, ModuleRefs), BuildError> {
     let arena = Allocator::default();
-    let parsed = Parser::new(&arena, text, ty).parse();
+    let parsed = Parser::new(&arena, &text, ty).parse();
+    let strip_map = text.contains("sourceMappingURL");
+    if strip_map && !parsed.diagnostics.is_empty() {
+        return Err(bundle_error(
+            "cannot identify source map comments in invalid module syntax",
+        ));
+    }
+    let mut markers = Vec::new();
     let mut refs = ModuleRefs::default();
     refs.visit_program(&parsed.program);
     for comment in &parsed.program.comments {
-        let content = comment.content_span().source_text(text).trim();
+        let span = comment.content_span();
+        let content = span.source_text(&text).trim_start();
+        if strip_map
+            && content
+                .strip_prefix(['#', '@'])
+                .is_some_and(|s| s.trim_start().starts_with("sourceMappingURL"))
+        {
+            markers.push(span.end as usize - content.len());
+        }
         let Some(rest) = content.strip_prefix('/') else {
             continue;
         };
@@ -834,7 +893,11 @@ fn extract_references(text: &str, ty: SourceType) -> ModuleRefs {
             refs.reference_types.push(types.to_owned());
         }
     }
-    refs
+    // Erasing one comment marker preserves offsets and all other references.
+    for at in markers {
+        text.replace_range(at..at + 1, " ");
+    }
+    Ok((text, refs))
 }
 
 fn extract_xml_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
@@ -878,36 +941,6 @@ pub fn input(stage: &Path, path: &str) -> Result<PathBuf, BuildError> {
 
 /// Esbuild composes input source maps when emitting its own. Disable just the
 /// comment directive in the snapshot so the output map describes immediate inputs.
-fn without_input_map(mut text: String, ty: SourceType) -> Result<String, BuildError> {
-    if !text.contains("sourceMappingURL") {
-        return Ok(text);
-    }
-    let arena = Allocator::default();
-    let parsed = Parser::new(&arena, &text, ty).parse();
-    if !parsed.diagnostics.is_empty() {
-        return Err(bundle_error(
-            "cannot identify source map comments in invalid module syntax",
-        ));
-    }
-    let markers: Vec<_> = parsed
-        .program
-        .comments
-        .iter()
-        .filter_map(|comment| {
-            let span = comment.content_span();
-            let content = span.source_text(&text).trim_start();
-            let directive = content.strip_prefix(['#', '@'])?.trim_start();
-            directive
-                .starts_with("sourceMappingURL")
-                .then(|| span.end as usize - content.len())
-        })
-        .collect();
-    for at in markers {
-        text.replace_range(at..at + 1, " ");
-    }
-    Ok(text)
-}
-
 /// The app's grant record is metadata. Keep its local value available to app
 /// code while removing it from the named source exports.
 pub fn entry_source(

@@ -1,6 +1,30 @@
 import AppKit
 import Foundation
 
+/// Entries are keyed by visit. A route needs a view even when its root has no
+/// paint, so AppKit can hide every descendant while retaining local state.
+final class AppRouteRoots {
+  private var nodes = Set<UInt32>()
+
+  func contains(_ node: UInt32) -> Bool { nodes.contains(node) }
+
+  @MainActor func update(
+    _ host: SessionView, _ snapshot: Snapshot, _ revision: Revision
+  ) -> Set<UInt32> {
+    guard
+      revision.header.whole != 0 || !revision.entries.isEmpty
+        || revision.removals.contains(where: { $0.table == SceneTable.entry.rawValue })
+    else { return [] }
+    let next = Set(snapshot.entries.map(\.node).filter { $0 != 0 })
+    let changed = nodes.symmetricDifference(next)
+    nodes = next
+    for id in changed where !next.contains(id) {
+      host.views[id]?.isHidden = false
+    }
+    return changed
+  }
+}
+
 /// Route-stack & tab-entry presentation for macOS (`ExactSceneEntry` stacks, `outlet` visibility,
 /// and Back / `⌘[` navigation; `LLP 1252` Slice 1c).
 extension SessionView {

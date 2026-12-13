@@ -9,8 +9,10 @@
 // written for its guard fails.
 import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { tool } from "../../../tools/browser/paths.mjs";
 import { suiteBrowser } from "../../../tools/browser/launch.mjs";
 
 const ROOT = resolve(import.meta.dir, "../../..");
@@ -231,3 +233,72 @@ test("each seeded adapter guard fails the check written for it, in chromium unle
   }
   expect(refused.length).toBe(SEEDS.length);
 }, 600_000);
+
+test("published package commands send named options after an accepted turn", async () => {
+  const exact = tool(ROOT, "exact", ["-p", "exact-cli", "--bin", "exact"]);
+  const app = mkdtempSync(join(tmpdir(), "exact-published-clipboard-"));
+  const browser = await suiteBrowser();
+  const manifest = {app: {id: "dev.exact.packagecopy", name: "Clipboard"}, packages: ["@exact/clipboard"]};
+  const source = `use writeText from "@exact/clipboard"
+component App:
+  state draft = ""
+  state count = 1
+  state divisor = 0
+  action edit(value: string):
+    draft = value
+  action refuse:
+    writeText(text="refused")
+    count = 1 / divisor
+  action copy:
+    writeText(text=draft)
+    writeText(text="finished")
+  view:
+    column:
+      input value=draft input=edit aria-label="Text to copy" testId="draft"
+      text count.toString() testId="count"
+      button press=refuse testId="refuse":
+        text "Refuse"
+      button press=copy testId="copy":
+        text "Copy"
+`;
+  try {
+    writeFileSync(join(app, "app.contract"), source);
+    function publish(grants, out, development) {
+      writeFileSync(join(app, "app.json"), JSON.stringify({...manifest, grants}));
+      const args = [exact, "--static-web", "build", app, "--out", out, "--json"];
+      if (development) args.push("--dev");
+      const result = Bun.spawnSync(args, {cwd: ROOT});
+      return JSON.parse(result.stdout.toString());
+    }
+    const denied = publish([], join(app, "denied"), false);
+    expect(denied.findings.map(f => f.message).join(" ")).toContain("clipboard.write");
+    for (const dev of [false, true]) {
+      const site = join(app, dev ? "dev" : "release");
+      const result = publish(["clipboard.write"], site, dev);
+      expect(result.verdict, JSON.stringify(result.findings)).toBe("pass");
+      const page = await browser.newPage();
+      try {
+        await page.route("https://package.example/**", route => {
+          const path = new URL(route.request().url()).pathname.slice(1) || "index.html";
+          return route.fulfill({path: join(site, path), contentType: path.endsWith(".mjs") ? "text/javascript" : "text/html"});
+        });
+        await page.addInitScript(() => {
+          globalThis.writes = [];
+          Object.defineProperty(navigator, "clipboard", {value: {writeText: async text => { writes.push(text); }}});
+        });
+        await page.goto("https://package.example/");
+        await page.getByTestId("draft").fill("Field notes 📝");
+        await page.getByTestId("refuse").click();
+        await page.getByTestId("copy").click();
+        await page.waitForFunction(() => writes.includes("finished"), null, {timeout: 3000});
+        expect(await page.evaluate(() => writes)).toEqual(["Field notes 📝", "finished"]);
+        expect(await page.getByTestId("count").textContent()).toBe("1");
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await browser.close();
+    rmSync(app, {recursive: true, force: true});
+  }
+}, 30000);

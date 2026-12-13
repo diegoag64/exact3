@@ -23,9 +23,13 @@ internal class ExactDialogHost(
     @Suppress("UNUSED_PARAMETER") onGestureCommit: (ExactCanvasView, Long, Int, Int, Int, String) -> Unit,
     @Suppress("UNUSED_PARAMETER") onCreateSheetFieldHost: (FrameLayout, ExactCanvasView?) -> ExactFieldHost,
     @Suppress("UNUSED_PARAMETER") onSheetLocalScroll: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onCaptureHostFieldFocus: () -> ExactFieldHost.SavedFieldFocus? = { null },
+    @Suppress("UNUSED_PARAMETER") onCaptureHostAxFocus: () -> Long = { 0L },
+    @Suppress("UNUSED_PARAMETER") onRestoreHostFocus: (ExactFieldHost.SavedFieldFocus?, Long) -> Unit = { _, _ -> },
 ) {
     fun clear() {}
     fun isDialogOpen(@Suppress("UNUSED_PARAMETER") nodeId: Int): Boolean = false
+    fun hasDesiredOpenDialog(): Boolean = false
     fun applyTail(@Suppress("UNUSED_PARAMETER") buf: ByteBuffer) {}
     fun sync(@Suppress("UNUSED_PARAMETER") darkMode: Boolean) {}
     fun invalidateCanvases() {}

@@ -277,11 +277,6 @@ fn validate(schema: &Schema) {
         .iter()
         .position(|t| t.component_extension)
         .unwrap();
-    let frames = schema
-        .tables
-        .iter()
-        .position(|t| t.component_frames_extension)
-        .unwrap_or(schema.tables.len());
     assert_eq!(comp, base_len + 1, "format: one list_maxima extension");
     for (i, t) in schema.tables.iter().enumerate() {
         assert_eq!(
@@ -294,11 +289,9 @@ fn validate(schema: &Schema) {
             i >= comp,
             "format: component extensions"
         );
-        assert_eq!(
-            t.component_frames_extension,
-            i >= frames,
-            "format: component frames extensions"
-        );
+        // Optional tables append in wire order. A new route table can follow
+        // frame tables without requiring the host to support component frames.
+        assert!(!t.component_frames_extension || t.component_extension);
         assert!(
             !t.omit_empty_tail || i + 1 == base_len,
             "format: omit_empty_tail"

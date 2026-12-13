@@ -70,7 +70,8 @@
     "layoutRtl",
     "fieldMultiline",
     "imageLazy",
-    "autofocus"
+    "autofocus",
+    "nativeContextMenu"
   ],
   "roles": [
     {
@@ -859,6 +860,10 @@
         "modal-on-compact",
         "modalOnCompact"
       ]
+    },
+    {
+      "name": "inspector",
+      "from": ["inspector"]
     }
   ],
   "observations": [
@@ -1310,7 +1315,10 @@
         "painted": "View",
         "android": "View"
       },
-      "presented": []
+      "presented": [
+        "appkit"
+      ],
+      "uikit_catalogue": "native"
     },
     {
       "name": "Video",
@@ -1558,7 +1566,7 @@
           "u32",
           [
             0,
-            3
+            4
           ]
         ],
         [
@@ -1580,16 +1588,16 @@
           "u32",
           [
             0,
-            2
+            3
           ],
-          "adaptive split column ordinal (0..=2); distinct from outlet (scene container NodeId) and modal_group (LLP 1212.000 D2)"
+          "adaptive split column ordinal (0..=3); distinct from outlet (scene container NodeId) and modal_group (LLP 1212.000 D2)"
         ]
       ],
       "rules": {
         "presented_stack": "Tab-stack selection exclusively (0 for non-tabbed roots or inactive tabs).",
         "modal_group": "Modal presentation group id exclusively (0 for non-modal entries; nonzero identifies the modal root and its pushed descendants).",
-        "column": "Adaptive split column ordinal exclusively (0..=2); outlet remains the navigation container scene NodeId.",
-        "presentation": "Selects Push (0), Sheet (1), FullScreen (2), or ModalOnCompact (3)."
+        "column": "Adaptive split column ordinal (0..=2, or 3 for an attached inspector); outlet remains the navigation container scene NodeId.",
+        "presentation": "Selects Push (0), Sheet (1), FullScreen (2), ModalOnCompact (3), or Inspector (4). An inspector is a sheet while modal_group is nonzero and occupies the trailing partition 3 when attached."
       }
     },
     {
@@ -2597,12 +2605,16 @@
           "u32"
         ],
         [
+          "results",
+          "u32"
+        ],
+        [
           "spec",
           "str"
         ]
       ],
       "rules": {
-        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
+        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled, bit 2 detail placement for a field; results is the controlled direct child of the route or zero; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
       }
     },
     {

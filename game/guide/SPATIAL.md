@@ -109,6 +109,154 @@ Use the same ids in each entity's `Solid::new(deck, teal)` look. A fixed palette
 
 `LookPreset` applies effects in linear-HDR order: `AmbientOcclusion` (horizon-based GTAO over scene depth before exposure) -> optional `ContactShadows` (screen-space sun grounding at sub-texel scale) -> `Grade` (linear EV exposure with a non-negative black floor) -> `Bloom` (selective glow only above the exposed threshold) -> `ToneMap::filmic()` -> `Vignette`. Use `apply_builtins(view)` with `post!(lit; builtins)` to omit `AmbientOcclusion`, `ContactShadows`, and `Bloom` completely from a web delivery.
 
+## Cull static scenery per view
+
+This viaduct has 129 piers over a kilometre. The portrait view below needs nine. Keep the total for the HUD in `present.global` and choose which piers to draw in `Game::view`. The session calls it when a view attaches or changes size, even while paused. Key each pier by its permanent position in the row so it keeps its identity as neighbours enter and leave.
+
+The camera looks down −Z with a 90° vertical field of view. At depth `d` the picture extends `d × width / height` metres to either side. Use the far face of the pier and add its half-width so a corner can enter before the centre. Dividing by the spacing gives the last index on either side without scanning the row.
+
+The native test in `main` builds frames without a GPU. It checks that a pier crosses each edge of the picture at all three sizes.
+
+```rust
+use exact_game_3d::{Fill, Material, MaterialId, Shape, ShapeId, Solid, Solids, Sun};
+use exact_game_core::math::{Pose, Vec3};
+use exact_game_core::*;
+use exact_game_native::{Session, Start};
+use exact_game_post::Post;
+use exact_game_render_core::Place;
+
+const PIERS: i32 = 129;
+const SPACING: f32 = 8.0;
+const DEPTH: f32 = 71.5;
+const HALF_WIDTH: f32 = 1.0;
+const HALF_DEPTH: f32 = 0.5;
+
+#[derive(Clone, Copy, Default, Data)]
+struct Args {
+    paused: bool,
+}
+
+struct Viaduct;
+impl Game for Viaduct {
+    type Args = Args;
+    fn registration() -> Registration {
+        Registration::new()
+            .pause("paused")
+            .list(publish::list())
+            .list(exact_game_render_core::list())
+            .list(exact_game_3d::list())
+    }
+    fn setup(_: &mut World, _: &Args) {}
+    fn tick(_: &mut World, _: &Input, _: &Args) {}
+
+    fn present(_: &Read, present: &mut Present, _: &Settings) {
+        present.global(|out| {
+            out.look(Publish::new(Publication::named("piers"), &PIERS));
+            out.instance("sun")
+                .look(Sun::new(Vec3::new(-0.4, -1.0, -0.3), 12.0));
+            out.instance("fill")
+                .look(Fill::new(Vec3::new(0.6, -0.4, 0.5), 2.0));
+        });
+    }
+
+    fn view(_: &Read, view: &mut ViewTick) {
+        let lens = Lens::perspective(std::f32::consts::FRAC_PI_2, 0.1);
+        view.camera(Camera::new(Pose::IDENTITY, lens));
+        let [width, height] = view.size_pixels();
+        let aspect = width as f32 / height as f32;
+        let span = (DEPTH + HALF_DEPTH) * aspect + HALF_WIDTH;
+        let last = ((span / SPACING) as i32).min(PIERS / 2);
+        for i in -last..=last {
+            let pose = Pose {
+                translation: Vec3::new(i as f32 * SPACING, 0.0, -DEPTH),
+                ..Pose::IDENTITY
+            };
+            view.instance(&i)
+                .look(Place(pose))
+                .look(Solid::new(ShapeId(0), MaterialId(0)));
+        }
+    }
+}
+
+fn check(session: &mut Session, id: ViewId, count: usize) {
+    let report = session.report(id, 1.0).unwrap();
+    assert_eq!(report.tick, Tick(0));
+    assert!(report.rejected.is_empty());
+    assert_eq!(report.seen.len(), count);
+    assert!(report.seen.iter().all(|seen| seen.overlay));
+    for edge in [0.0, report.pixels[0] as f32] {
+        assert!(report.seen.iter().any(|seen| {
+            let [left, _, right, _] = seen.placed.rect;
+            left < edge && edge < right
+        }));
+    }
+    session.frame(id, 1.0).unwrap();
+}
+
+fn main() {
+    let (main, side) = (ViewId(0), ViewId(1));
+    let start =
+        Start::<Viaduct>::new(Identity::default(), Args { paused: true }).producers(|renderer| {
+            let mut solids = Solids::new();
+            let pier = Shape::cuboid(Vec3::new(HALF_WIDTH, 5.0, HALF_DEPTH));
+            assert_eq!(solids.shape(pier), ShapeId(0));
+            let stone = Material::new([0.6, 0.4, 0.2]);
+            assert_eq!(solids.material(stone), MaterialId(0));
+            renderer.add(solids);
+            renderer.add(Post::builtins().lit());
+            renderer.light(ViewId(0));
+            renderer.light(ViewId(1));
+        });
+    let mut session = start.session(None).unwrap();
+    assert!(session.sim().unwrap().is_paused());
+    let save = session.save().unwrap();
+    let hash = session.hash().unwrap();
+    let desktop = [1280.0, 720.0];
+    let portrait = [390.0, 900.0];
+    session.attach(main, desktop, 1.0).unwrap();
+    let mut hud = session.publications();
+    let mut values = Vec::new();
+    session
+        .take_publications(&mut hud, &mut |event| {
+            let total = data::decode::<i32>(event.bytes().unwrap()).unwrap();
+            values.push((event.name(), total));
+        })
+        .unwrap();
+    assert_eq!(values, [("piers", PIERS)]);
+
+    session.attach(side, portrait, 1.0).unwrap();
+    check(&mut session, main, 33);
+    check(&mut session, side, 9);
+    session.resize(main, portrait, 1.0).unwrap();
+    check(&mut session, main, 9);
+    session.resize(main, [3200.0, 720.0], 1.0).unwrap();
+    check(&mut session, main, 81);
+    check(&mut session, side, 9);
+    session.detach(main).unwrap();
+    session.attach(main, desktop, 1.0).unwrap();
+    check(&mut session, main, 33);
+    assert_eq!(session.save().unwrap(), save);
+    assert_eq!(session.hash().unwrap(), hash);
+    session
+        .take_publications(&mut hud, &mut |_| panic!("HUD changed"))
+        .unwrap();
+}
+```
+
+Run `cargo test --manifest-path game/Cargo.toml -p exact-game-guide --doc` to exercise both views at tick zero. In the panorama the leftmost and rightmost visible piers have centres 320 metres from the axis, outside the picture at their depth. Their inner corners still show.
+
+To check a native game, save these lines as `resize.script` in its directory.
+
+```text
+0 size 390x900 1
+0 draw 1
+0 size 3200x720 1
+```
+
+Run `cargo run -- --held --ticks 0 --input resize.script --screenshot resized.png`. The explicit draw renders the portrait view offscreen. The final draw captures the panorama at the same tick. Compare it with a fresh draw from `cargo run -- --held --ticks 0 --size 3200x720 --screenshot wide.png`.
+
+Use this shortcut for a fixed camera and a regular row. For a moving camera or irregular terrain, try `Solids::cull()` for chunk culling. If you select chunks yourself, include geometry needed during interpolation and any offscreen shadow casters or reflections. Each view owns a separate set of these records. Keep shared scenery in `present` when all views need it.
+
 ## Make a 3D scene look great
 
 Every lit-3D feature is opt-in so a game pays only for what it enables:

@@ -260,6 +260,7 @@ func postFieldText(
   return true
 }
 
+func searchFieldOwner(_ field: UITextField) -> SessionView? { nil }
 final class Snapshot {
   let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
   deinit { raw.deallocate() }
@@ -276,6 +277,7 @@ final class Snapshot {
   func text(_ id: UInt32) -> String { texts[id] ?? "" }
   func font(_ id: UInt32) -> Float? { fonts[id] }
   func inert(_ id: UInt32) -> Bool { inertIds.contains(id) }
+  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { !inert(id) && node(id)?.generation == generation }
   func shown(_ target: ExactSceneTarget) -> ShownTarget? { ShownTarget(target: target) }
   func nativeTarget(_ id: UInt32) -> NativeTarget? {
     nodes[id].map { NativeTarget(target: ExactSceneTarget(revision: header.revision, node: id, generation: $0.generation)) }

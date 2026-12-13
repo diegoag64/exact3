@@ -1,7 +1,7 @@
 check = "cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform android"
-# The sum of its candidates' estimates: android-assistive-tree-defect and android-ime-composition-defect (90.0 s each).
+# The sum of the hourly estimates for the distinct active Android defect units.
 # Hourly derives the run deadline from the sum of its distinct candidates' effective phase allowances plus wrapper overhead.
-hourly_seconds = 180.0
+hourly_seconds = 840.0
 
 unavailable_exit = 77
 

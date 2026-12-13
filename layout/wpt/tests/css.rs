@@ -14,9 +14,11 @@ pub fn space(c: char) -> bool {
 
 type Specificity = (usize, usize, usize);
 
+#[derive(Clone)]
 pub struct Selectors {
     normal: Vec<(Selector, Specificity)>,
     before: Vec<(Selector, Specificity)>,
+    reads_attributes: bool,
 }
 
 impl Selectors {
@@ -84,11 +86,19 @@ impl Selectors {
                 normal.push((parsed, specificity));
             }
         }
-        Ok(Self { normal, before })
+        Ok(Self {
+            normal,
+            before,
+            reads_attributes: source.contains('['),
+        })
     }
 
     pub fn matches(&self, element: ElementRef<'_>) -> bool {
         self.specificity(element).is_some()
+    }
+
+    pub fn reads_attributes(&self) -> bool {
+        self.reads_attributes
     }
 
     fn specificity(&self, element: ElementRef<'_>) -> Option<Specificity> {
@@ -185,6 +195,13 @@ fn declarations(input: &mut Parser<'_>) -> Result<Vec<RawDeclaration>, String> {
 }
 
 pub struct Rule(Selectors, Result<Vec<RawDeclaration>, String>);
+
+impl Rule {
+    pub fn reads_attributes(&self) -> bool {
+        self.0.reads_attributes()
+    }
+}
+
 struct Rules;
 impl<'i> AtRuleParser<'i> for Rules {
     type Prelude = ();
@@ -298,7 +315,24 @@ impl Cascade {
         overrides: &BTreeMap<String, String>,
     ) -> Result<(), String> {
         for (prop, value) in overrides {
+            // An empty CSSOM assignment removes the inline declaration. With no
+            // original declaration the fresh cascade already has the right value.
+            if prop == "grid-template-areas" && value.is_empty() && self.get(prop).is_none() {
+                continue;
+            }
             let expanded = values::expand(prop, value)?;
+            for (name, new) in &expanded {
+                // The browser reading stores the winning declaration inline,
+                // losing whether an important rule came from a sheet.
+                let old = self.winners.get(name);
+                if old.is_some_and(|(priority, _)| priority.important) {
+                    return Err("script priority".into());
+                }
+                // Revalidation reuses the initial tree's calculation table.
+                if new.contains("calc(") || old.is_some_and(|(_, value)| value.contains("calc(")) {
+                    return Err("script dynamic calc".into());
+                }
+            }
             let decl = RawDeclaration {
                 important: false,
                 expanded,

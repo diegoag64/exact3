@@ -134,6 +134,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::AccessibilitySetSize => Attribute("aria-setsize", Printer::Number, Target::Any),
         P::ImageSource => Attribute("src", Printer::Image, Target::Image),
         P::Decoding => Attribute("decoding", Printer::String, Target::Image),
+        P::DefaultSurface => Inert("the browser paints its default popover surface"),
         P::SafeAreaExtend => Inert("the browser paints the image within its authored box"),
         P::Loading => Attribute("loading", Printer::String, Target::Image),
         P::Fetchpriority => Attribute("fetchpriority", Printer::String, Target::Image),
@@ -144,6 +145,8 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::Autocapitalize => Attribute("autocapitalize", Printer::String, Target::Input),
         P::Autocorrect => Attribute("autocorrect", Printer::String, Target::Input),
         P::Spellcheck => Attribute("spellcheck", Printer::String, Target::Input),
+        P::SearchResultsPlacement =>
+            Inert("the browser lays out the results in the authored tree and exposes aria-controls"),
         P::SmartQuotes | P::SmartDashes | P::TextReplacement =>
             Inert("the browser controls text substitutions in its editor"),
         P::Accept => Attribute("accept", Printer::String, Target::Input),
@@ -286,7 +289,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::IntersectMargin | P::ListRows |
         P::NavigationGrabber | P::Wakelock | P::MidiInputs | P::NavigationInitialDetent |
         P::Start | P::End | P::TextReservation |
-        P::Decorations | P::DecorationStyles | P::DefaultSurface | P::Partition | P::AppleAllowsBackForwardNavigationGestures | P::AppleAllowsMagnification | P::AppleInactiveSchedulingPolicy | P::Atoms |
+        P::Decorations | P::DecorationStyles | P::Partition | P::AppleAllowsBackForwardNavigationGestures | P::AppleAllowsMagnification | P::AppleInactiveSchedulingPolicy | P::Atoms |
         P::AtomStyles | P::AtomFaces | P::Orientationlock | P::KeepMounted |
         P::ParagraphDirs | P::NavigationHistory | P::ReturnPresses | P::SystemBarsHidden |
         P::SvgRelativeFontWeight | P::GlassInteractive | P::Tip | P::TipMessage |
@@ -485,44 +488,9 @@ fn publisher_data_names_are_reserved() {
     assert_eq!(unreserved(&seeded), [ACTIVE_SITE_WORD]);
 }
 
-pub(crate) fn part_rule(plan: &Plan, name: &str, value: &str) -> Result<(), String> {
-    let Some(&(part, _, property)) = contract_lower::dataset::PAINT_PARTS
-        .iter()
-        .find(|&&(_, key, _)| name.strip_prefix("data-") == Some(key))
-    else {
-        return Ok(());
-    };
-    if !contract_lower::dataset::part_value(property, value) {
-        return Err(format!("invalid {part}"));
-    }
-    let mut rules = plan.facts.part_rules.borrow_mut();
-    if part.starts_with("::slider-") {
-        let scalar = if matches!(property, "height" | "width") {
-            format!("{}px", value.strip_suffix("px").unwrap_or(value))
-        } else {
-            value.to_owned()
-        };
-        rules.insert(format!(
-            "input[{name}=\"{value}\"]{{--{}:{scalar}}}",
-            &name[5..]
-        ));
-        rules.insert(include_str!("slider.css").trim().to_owned());
-    } else if part.starts_with("::color-swatch ") {
-        let input = format!("input[type=color][{name}=\"{value}\"]");
-        let size = value.strip_suffix("px").unwrap_or(value);
-        rules.insert(format!(
-            "{input}::-webkit-color-swatch-wrapper{{padding:0}}"
-        ));
-        for pseudo in ["::-webkit-color-swatch", "::-moz-color-swatch"] {
-            rules.insert(format!("{input}{pseudo}{{{property}:{size}px}}"));
-        }
-    } else {
-        rules.insert(format!(
-            "dialog[{name}=\"{value}\"]::backdrop{{{property}:{value}}}"
-        ));
-    }
-    Ok(())
-}
+#[path = "paint_parts.rs"]
+mod paint_parts;
+pub(crate) use paint_parts::{part_rule, surface_paint};
 
 pub(crate) fn data_name(word: &str) -> Result<String, String> {
     let name = format!("data-{word}");
@@ -530,6 +498,7 @@ pub(crate) fn data_name(word: &str) -> Result<String, String> {
         return Err(format!("{name} needs lowercase words separated by hyphens"));
     }
     if reserved_data(word, DATA_MARKERS)
+        && contract_lower::part_colors::property(word).is_none()
         && !contract_lower::dataset::PAINT_PARTS
             .iter()
             .any(|&(_, key, _)| word == key)
@@ -664,6 +633,9 @@ fn attribute_with_plan(
         .map_err(|_| "dataset needs a record of text values")?;
         let mut out = String::new();
         for (word, value) in data {
+            if contract_lower::part_colors::property(&word).is_some() {
+                continue;
+            }
             let name = if word == "exact-gesture" {
                 "data-exact-gesture".into()
             } else {

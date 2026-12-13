@@ -961,3 +961,32 @@ fn an_interrupted_slot_leaves_foreign_files_and_never_blocks_a_retry() {
         }
     }
 }
+
+#[test]
+fn ios_spoken_names_report_the_invalid_entry_or_the_array_limit() {
+    let app = App::new();
+    let name = json!({ "name": "Notebook" });
+    let mut manifest = json!({ "name": "Notes", "app": { "id": "org.example.notes", "name": "Notes" },
+        "host": { "ios": { "alternativeNames": [name, {"name": "Field Notes"}, {"name": "Notes"}] } } });
+    app.manifest(&manifest);
+    contract::Manifest::read_diagnostics(&app.0).unwrap();
+    for (rows, suffix) in [
+        (json!([name, name, name, name]), ""),
+        (json!([{ "name": " " }]), "/0/name"),
+        (
+            json!([{ "name": "Notes", "pronunciationHint": "a\u{0}b" }]),
+            "/0/pronunciationHint",
+        ),
+        (json!([{ "pronunciationHint": "notes" }]), "/0/name"),
+    ] {
+        manifest["host"]["ios"]["alternativeNames"] = rows;
+        app.manifest(&manifest);
+        let errors = contract::Manifest::read_diagnostics(&app.0).err().unwrap();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.pointer == format!("/host/ios/alternativeNames{suffix}")),
+            "{errors:?}"
+        );
+    }
+}

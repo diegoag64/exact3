@@ -700,3 +700,365 @@ component App:
         "pressing projected Restore ChromeItem must run its action"
     );
 }
+
+#[cfg(all(exact_native, not(exact_host_appkit)))]
+#[test]
+fn header_search_uses_its_own_field_through_native_coverage() {
+    use exact_scene::{Chrome, ChromeItem, Kind, Observed, Phase, Target};
+    let source = r#"
+routes nav:
+  home "/"
+component App:
+  state query = ""
+  action send:
+    query = "Sent"
+  action keep:
+    preventDefault()
+  action search(v: string):
+    query = v
+  view:
+    main navigationBack="back" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            h2 "Library"
+            input type="search" value=query input=search submit=send placeholder="Find" aria-label="Find" testId="find"
+          text `Results: ${query}`
+"#;
+    for (attr, active) in [
+        ("", true),
+        ("cancel=keep", true),
+        ("disabled=true", false),
+        ("inert=true", false),
+    ] {
+        let plan = contract::compile(&source.replace("input type", &format!("input {attr} type")))
+            .unwrap();
+        let mut h = Host::new(&plan);
+        h.engine.install_field_submit();
+        h.engine.open("/").unwrap();
+        h.apply(&Op::Present);
+        let Ok(Answered::Node(Some(id))) = h.engine.sync(Question::Find {
+            test_id: "find".into(),
+        }) else {
+            panic!("missing field");
+        };
+        let head = h.scene.header;
+        let field = h.scene.item(id).unwrap().node;
+        assert_eq!(field.kind, Kind::Field as u32);
+        let item = h
+            .scene
+            .row::<ChromeItem>(id)
+            .expect("header owns search field")
+            .0;
+        let chrome = h.scene.row::<Chrome>(item.route).unwrap().0;
+        assert_eq!(chrome.header, item.header);
+        assert!(h.scene.inert(id), "the covered original stays hidden");
+        let target = Target::new(head.revision, id, field.generation);
+        assert_eq!(h.scene.accepts_target(&target), active, "{attr}");
+        for kind in [
+            exact_scene::NativeEvent::Focus,
+            exact_scene::NativeEvent::Blur,
+            exact_scene::NativeEvent::RequestClose,
+        ] {
+            let shown = Event::Shown {
+                revision: head.revision,
+                generation: field.generation,
+                input: Box::new(Event::Native {
+                    target,
+                    kind,
+                    request: 0,
+                    value: String::new(),
+                }),
+            };
+            assert_eq!(
+                h.engine.admit_shown_input(shown, true).is_ok(),
+                active,
+                "{kind:?} {attr}"
+            );
+        }
+        if !active {
+            continue;
+        }
+        let mut record = Observation::new(
+            head.session,
+            head.revision,
+            head.generation,
+            id,
+            field.generation,
+            1,
+            Observed::Value as u32,
+            Phase::Completed as u32,
+        );
+        record.value_count = 3;
+        assert_eq!(
+            h.engine.post(Event::Observed {
+                record,
+                value: b"Bay".to_vec()
+            }),
+            Verdict::Queued
+        );
+        h.engine.run();
+        h.apply(&Op::Take);
+        h.apply(&Op::Present);
+        assert!(h
+            .scene
+            .all_reading_order()
+            .into_iter()
+            .filter_map(|n| h.scene.row::<exact_scene::Text>(n))
+            .any(|(_, text)| text == "Results: Bay"));
+        assert_eq!(h.scene.item(id).unwrap().node.generation, field.generation);
+        assert_eq!(h.scene.row::<ChromeItem>(id).unwrap().0, item);
+        let revision = h.scene.header.revision;
+        let close = Event::Shown {
+            revision,
+            generation: field.generation,
+            input: Box::new(Event::Native {
+                target: Target::new(revision, id, field.generation),
+                kind: exact_scene::NativeEvent::RequestClose,
+                request: 37,
+                value: String::new(),
+            }),
+        };
+        assert_eq!(h.engine.enqueue(close, false, true), Verdict::Queued);
+        assert_eq!(h.engine.run(), Verdict::Accepted);
+        let answer = h.engine.native_decision();
+        assert_eq!(
+            (answer.request, answer.node, answer.generation),
+            (37, id, field.generation)
+        );
+        assert_eq!(answer.allowed != 0, attr != "cancel=keep");
+
+        let submit = Event::Shown {
+            revision,
+            generation: field.generation,
+            input: Box::new(Event::Submit {
+                target: Target::new(revision, id, field.generation),
+            }),
+        };
+        assert_eq!(h.engine.enqueue(submit, false, true), Verdict::Queued);
+        assert_eq!(h.engine.run(), Verdict::Accepted);
+        h.apply(&Op::Take);
+        h.apply(&Op::Present);
+        assert!(h
+            .scene
+            .all_reading_order()
+            .into_iter()
+            .filter_map(|n| h.scene.row::<exact_scene::Text>(n))
+            .any(|(_, text)| text == "Results: Sent"));
+    }
+}
+
+#[cfg(all(exact_native, not(exact_host_appkit)))]
+#[test]
+fn detail_search_resolves_only_its_own_result_and_accepts_its_container() {
+    use exact_engine_api::{ContentOwnerId, OwnerSample, SafeAreaInsets};
+    use exact_scene::ChromeItem;
+    let source = r#"
+routes nav:
+  home "/" split:
+    item "/item"
+component App:
+  view:
+    main navigationBack="back" width="100%" height="100%":
+      column id="found-outside" testId="unrelated"
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" inset=0 display="flex":
+          header:
+            h2 "Library"
+            input type="search" aria-controls=`found-${e.id}` searchResultsPlacement="detail" aria-label="Find" testId="find"
+          column id=`found-${e.id}` flex=1 testId="results":
+            text "Matches"
+"#;
+    for (selector, paired) in [("`found-${e.id}`", true), ("\"found-outside\"", false)] {
+        let plan = contract::compile(&source.replace(
+            "aria-controls=`found-${e.id}`",
+            &format!("aria-controls={selector}"),
+        ))
+        .unwrap();
+        let (mut h, _) = host(&plan);
+        let [field, result, other] = ["find", "results", "unrelated"].map(|name| {
+            let Ok(Answered::Node(Some(id))) = h.engine.sync(Question::Find {
+                test_id: name.into(),
+            }) else {
+                panic!("missing {name}")
+            };
+            id
+        });
+        let item = h.scene.row::<ChromeItem>(field).unwrap().0;
+        assert_ne!(item.flags & 4, 0);
+        assert_eq!(item.results, if paired { result } else { 0 });
+        let [owner, sibling] = [result, other].map(|node| ContentOwnerId {
+            node,
+            generation: h.scene.item(node).unwrap().node.generation,
+        });
+        let sample = OwnerSample {
+            width: 512.,
+            height: 600.,
+            safe_area: SafeAreaInsets {
+                top: 32.,
+                ..Default::default()
+            },
+            cover: 0,
+        };
+        assert_eq!(
+            h.engine.update_owner(sibling, Some(sample)),
+            Verdict::AppRefused
+        );
+        let changed = h
+            .engine
+            .update_owner_with_keyboard(owner, Some(sample), 100.);
+        if !paired {
+            assert_eq!(changed, Verdict::AppRefused);
+            continue;
+        }
+        assert_eq!(changed, Verdict::Accepted);
+        h.apply(&Op::Take);
+        h.apply(&Op::Present);
+        let root = h.scene.item(result).unwrap().node;
+        assert_eq!(
+            (root.x, root.y, root.width, root.height),
+            (0., 32., 512., 468.)
+        );
+        assert_eq!(
+            h.engine
+                .update_owner_with_keyboard(owner, Some(sample), 100.),
+            Verdict::Idle
+        );
+        assert_eq!(h.engine.update_owner(owner, None), Verdict::Accepted);
+    }
+}
+
+#[cfg(all(exact_native, not(exact_host_appkit)))]
+#[test]
+fn detail_search_tracks_authored_visibility_without_a_route_change() {
+    use exact_engine_api::{ContentOwnerId, OwnerSample};
+    use exact_scene::{ChromeItem, Observed, Phase};
+    let plan = contract::compile(r#"
+routes nav:
+  home "/" split:
+    item "/item"
+component App:
+  state query = ""
+  action search(v: string):
+    query = v
+  view:
+    main navigationBack="back" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" inset=0 display="flex":
+          header:
+            h2 "Library"
+            input type="search" value=query input=search aria-controls=`found-${e.id}` searchResultsPlacement="detail" aria-label="Find" testId="find"
+          column id=`found-${e.id}` display=(query == "" ? "none" : "flex") flex=1 testId="results":
+            text `Matches: ${query}`
+"#).unwrap();
+    let (mut h, _) = host(&plan);
+    let Ok(Answered::Node(Some(id))) = h.engine.sync(Question::Find {
+        test_id: "find".into(),
+    }) else {
+        panic!("missing search")
+    };
+    let generation = h.scene.item(id).unwrap().node.generation;
+    assert_eq!(h.scene.row::<ChromeItem>(id).unwrap().0.results, 0);
+    let mut previous = None;
+    let sample = OwnerSample {
+        width: 512.,
+        height: 600.,
+        safe_area: Default::default(),
+        cover: 0,
+    };
+    for (index, text) in ["e", "", "a"].into_iter().enumerate() {
+        let head = h.scene.header;
+        let mut record = Observation::new(
+            head.session,
+            head.revision,
+            head.generation,
+            id,
+            generation,
+            index as u32 + 1,
+            Observed::Value as u32,
+            Phase::Completed as u32,
+        );
+        record.value_count = text.len() as u32;
+        assert_eq!(
+            h.engine.post(Event::Observed {
+                record,
+                value: text.as_bytes().to_vec()
+            }),
+            Verdict::Queued
+        );
+        h.engine.run();
+        h.apply(&Op::Take);
+        h.apply(&Op::Present);
+        let item = h.scene.row::<ChromeItem>(id).unwrap().0;
+        assert_eq!(item.results != 0, !text.is_empty(), "query {text:?}");
+        assert_eq!(h.scene.item(id).unwrap().node.generation, generation);
+        if item.results != 0 {
+            let owner = ContentOwnerId {
+                node: item.results,
+                generation: h.scene.item(item.results).unwrap().node.generation,
+            };
+            assert_eq!(
+                h.engine.update_owner(owner, Some(sample)),
+                Verdict::Accepted
+            );
+            previous = Some(owner);
+        } else {
+            let owner = previous.take().unwrap();
+            assert_eq!(
+                h.engine.update_owner(owner, Some(sample)),
+                Verdict::AppRefused
+            );
+            assert_ne!(h.engine.update_owner(owner, None), Verdict::AppRefused);
+        }
+        h.apply(&Op::Take);
+        h.apply(&Op::Present);
+    }
+}
+
+/// Layout slots on the way out of a virtual row have no handler declarations.
+#[cfg(exact_native)]
+#[test]
+fn routed_list_link_reaches_the_navigation_root() {
+    let plan = contract::compile(
+        r#"
+routes nav:
+  home "/"
+  item "/item/:id"
+component App:
+  state rows = range(80)
+  action follow(url: string):
+    nav = push(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%":
+      list virtualized=true width=320 height=200 estimated-item-height=40 listStyle="none":
+        for i in rows key=`r${i}`:
+          row height=40:
+            link href="/item/0" testId=`open-${i}`:
+              text `Row ${i}`
+"#,
+    )
+    .unwrap();
+    let (mut h, _) = host(&plan);
+    h.engine.prepare_list_viewports().unwrap();
+    h.apply(&Op::Present);
+    let node = h.node("open-0");
+    let target = exact_scene::Target {
+        revision: h.scene.header.revision,
+        node,
+        generation: h.scene.item(node).unwrap().node.generation,
+    };
+    assert_eq!(
+        h.engine.post(Event::Native {
+            target,
+            kind: exact_scene::NativeEvent::Navigate,
+            request: 0,
+            value: "/item/0".into(),
+        }),
+        Verdict::Queued
+    );
+    assert_eq!(h.engine.run(), Verdict::Accepted);
+    assert_eq!(h.engine.url(), "/item/0");
+    h.apply(&Op::Present);
+    h.apply(&Op::Back);
+    assert_eq!(h.engine.url(), "/");
+}

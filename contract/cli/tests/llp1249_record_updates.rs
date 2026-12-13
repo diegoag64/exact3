@@ -36,6 +36,72 @@ fn count_op(plan: &Plan, action: &str, op: Opcode) -> usize {
 }
 
 #[test]
+fn legacy_record_copy_fix_updates_the_selected_base() {
+    let app = |expression: &str, display: &str| {
+        format!(
+            r#"type Entry = {{ label: string }}
+component App:
+  state on = true
+  state first = Entry(label="first")
+  state second = Entry(label="second")
+  derive label = {expression}
+  view:
+    text {display}
+"#
+        )
+    };
+    for (legacy, canonical, display) in [
+        (
+            r#"Entry(on ? first : second, label="updated")"#,
+            r#"(on ? first : second) with { label: "updated" }"#,
+            "label.label",
+        ),
+        (
+            r#"Entry(on ? first : second, label="updated").label"#,
+            r#"((on ? first : second) with { label: "updated" }).label"#,
+            "label",
+        ),
+        (
+            "Entry(on ? first : second).label",
+            "(on ? first : second).label",
+            "label",
+        ),
+        (
+            "Entry(// before base (,
+    on ? first : second, // before field )
+    label=\"updated\").label",
+            r#"((on ? first : second) with { label: "updated" }).label"#,
+            "label",
+        ),
+    ] {
+        let mut source = app(legacy, display);
+        let report = contract::check_path_source(Path::new("app.contract"), &source);
+        let diagnostic = report
+            .diagnostics
+            .iter()
+            .find(|d| d.error.id == "type-legacy-record-copy")
+            .unwrap();
+        let fix = diagnostic
+            .fixes
+            .first()
+            .expect("a retired record copy has a repair");
+        for edit in fix.files[0].replacements.iter().rev() {
+            source.replace_range(edit.start..edit.end, &edit.text);
+        }
+        for comment in ["// before base (,", "// before field )"] {
+            assert_eq!(source.contains(comment), legacy.contains(comment));
+        }
+        let repaired = contract::compile(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
+        let expected = contract::compile(&app(canonical, display)).unwrap();
+        assert_eq!(
+            repaired.encode(),
+            expected.encode(),
+            "{legacy} repaired to {source}"
+        );
+    }
+}
+
+#[test]
 fn postfix_record_update_emits_minimal_local_bind_and_works_in_chains_and_callbacks() {
     let src = r#"type Point = {
   x: number,

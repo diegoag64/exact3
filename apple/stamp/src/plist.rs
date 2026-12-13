@@ -73,9 +73,16 @@ pub fn sanitize_bundle_stem(name: &str) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlternativeName {
+    pub name: String,
+    pub pronunciation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlistOptions {
     pub bundle_id: String,
     pub display_name: Option<String>,
+    pub alternative_names: Vec<AlternativeName>,
     pub bundle_name: String,
     pub executable_name: String,
     pub short_version: String,
@@ -101,10 +108,32 @@ pub struct PlistOptions {
 }
 
 impl PlistOptions {
+    /// Include the spoken names from a schema-checked app manifest.
+    pub fn with_app_names(mut self, manifest: &contract::Manifest) -> Self {
+        self.alternative_names = manifest
+            .json
+            .pointer("/host/ios/alternativeNames")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                Some(AlternativeName {
+                    name: row.get("name")?.as_str()?.to_owned(),
+                    pronunciation: row
+                        .get("pronunciationHint")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                })
+            })
+            .collect();
+        self
+    }
+
     pub fn minimal(bundle_id: impl Into<String>, bundle_name: impl Into<String>) -> Self {
         Self {
             bundle_id: bundle_id.into(),
             display_name: None,
+            alternative_names: Vec::new(),
             bundle_name: bundle_name.into(),
             executable_name: "Hello".into(),
             short_version: "1.0".into(),
@@ -176,6 +205,18 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     w.str_entry("CFBundleVersion", &opts.build_version);
     w.str_entry("CFBundleShortVersionString", &opts.short_version);
     w.nl();
+    if !opts.alternative_names.is_empty() {
+        w.0.push_str("<key>INAlternativeAppNames</key><array>");
+        for entry in &opts.alternative_names {
+            w.0.push_str("<dict>");
+            w.str_entry("INAlternativeAppName", &entry.name);
+            if let Some(hint) = &entry.pronunciation {
+                w.str_entry("INAlternativeAppNamePronunciationHint", hint);
+            }
+            w.0.push_str("</dict>");
+        }
+        w.0.push_str("</array>\n");
+    }
     w.str_entry("MinimumOSVersion", &opts.minimum_os);
     w.0.push_str("<key>UIDeviceFamily</key><array>");
     for fam in &opts.device_family {
@@ -587,6 +628,7 @@ pub fn options_from_manifest(
     let plist = PlistOptions {
         bundle_id,
         display_name: Some(display_name),
+        alternative_names: Vec::new(),
         bundle_name: manifest.name.clone(),
         executable_name: executable_name.into(),
         short_version,
@@ -612,7 +654,8 @@ pub fn options_from_manifest(
         app_fonts: Vec::new(),
         sdk,
         usage_descriptions: BTreeMap::new(),
-    };
+    }
+    .with_app_names(manifest);
     let entitlements = EntitlementsOptions {
         associated_domains,
         keychain_access_groups: Vec::new(),

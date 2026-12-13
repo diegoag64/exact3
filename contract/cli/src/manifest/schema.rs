@@ -180,6 +180,16 @@ fn validate(value: &Value, node: &Value, root: &Value, at: &str, issues: &mut Is
         {
             issues.add("manifest-value", at, "Add the required array entries.");
         }
+        if let Some(max) = node["maxItems"]
+            .as_u64()
+            .filter(|&max| items.len() as u64 > max)
+        {
+            issues.add(
+                "manifest-value",
+                at,
+                format!("Use at most {max} array entries."),
+            );
+        }
         for (index, item) in items.iter().enumerate() {
             let at = format!("{at}/{index}");
             if node["uniqueItems"] == true && items[..index].contains(item) {

@@ -171,7 +171,10 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   private var documentCommands: [NSMenuItem] = []
   private var editorKeys: [(command: NSMenuItem, standard: NSMenuItem?, key: String)] = []
   private var editorOwnsKeys = true
-  private var activeContextMenu: NSMenu?
+  private(set) var activeContextMenu: NSMenu?
+  var locatingOwner = false
+  private var menuRequest: UInt64 = 0
+  private var context: (owner: UInt32, generation: UInt32, menu: UInt32, point: NSPoint)?
 
   var isTracking: Bool { trackingCount > 0 }
 
@@ -388,13 +391,59 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     return false
   }
 
-  /// Schedule a context menu popup on the main CFRunLoop in `.commonModes` — never via
-  /// `DispatchQueue.main.async`, which deadlocks during synchronous AppKit menu tracking (`Trap 25`).
-  /// Supports plain items, separators (`title == "-"`), and checkmarked state (`checked == true`).
-  func popUpContextMenu(
-    items: [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)],
-    at point: NSPoint, in view: NSView
-  ) {
+  func requestMenu(for id: UInt32, at point: NSPoint) -> Bool {
+    guard let host, let session = host.session, let snapshot = host.snapshot else { return false }
+    menuRequest += 1
+    let request = menuRequest
+    context = nil
+    host.lastContextMenuItems.removeAll()
+    activeContextMenu?.cancelTracking()
+    activeContextMenu = nil
+
+    var at = Int64(id)
+    var listener: UInt32?
+    while at >= 0 {
+      let owner = UInt32(at)
+      if let node = snapshot.node(owner), !snapshot.inert(owner),
+        node.flags & SceneFlag.disabled == 0
+      {
+        if listener == nil && node.flags & SceneFlag.nativeContextMenu != 0 { listener = owner }
+        if let menu = snapshotContextMenuTarget(snapshot, owner) {
+          context = (owner, node.generation, menu, point)
+          break
+        }
+      }
+      at = snapshot.parent(owner)
+    }
+    guard let target = context?.owner ?? listener, let node = snapshot.node(target) else {
+      return false
+    }
+    let shown = ExactSceneTarget(
+      revision: snapshot.header.revision, node: target, generation: node.generation)
+    let ticket = macCoreOffMain && context != nil ? request : 0
+    guard postAppNativeEventWithRequest(session, shown, 18, ticket, "", snapshot) else {
+      context = nil
+      return false
+    }
+    host.take()
+    if !macCoreOffMain { resolveMenu(request) }
+    return true
+  }
+
+  private func liveContext(_ request: UInt64) -> Snapshot? {
+    guard request == menuRequest, let context, let host, !host.retired,
+      let snapshot = host.snapshot, let owner = snapshot.node(context.owner),
+      owner.generation == context.generation, owner.flags & SceneFlag.disabled == 0,
+      !snapshot.inert(context.owner),
+      snapshotContextMenuTarget(snapshot, context.owner) == context.menu
+    else { return nil }
+    return snapshot
+  }
+
+  func resolveMenu(_ request: UInt64) {
+    guard let snapshot = liveContext(request), let context, let host else { return }
+    let items = collectAppContextMenuItems(snapshot, context.menu)
+    host.lastContextMenuItems = items
     guard !items.isEmpty else { return }
     let menu = NSMenu(title: "")
     menu.autoenablesItems = false
@@ -404,10 +453,12 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         continue
       }
+      guard let node = snapshot.node(entry.nodeId) else { continue }
       let item = NSMenuItem(
         title: entry.title, action: #selector(handleContextMenuItem(_:)), keyEquivalent: "")
       item.target = self
       item.tag = Int(entry.nodeId)
+      item.representedObject = (request, node.generation)
       item.isEnabled = entry.enabled
       if entry.checked {
         item.state = .on
@@ -415,16 +466,20 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
       menu.addItem(item)
     }
     activeContextMenu = menu
-    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { [weak view] in
-      guard let view, view.window != nil else { return }
-      menu.popUp(positioning: nil, at: point, in: view)
+    guard !ProcessInfo.processInfo.arguments.contains("--exact-background") else { return }
+    // Menu tracking can start before the main dispatch queue runs again.
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { [weak self] in
+      guard let self, self.liveContext(request) != nil, let view = self.host,
+        view.window != nil, view.isWindowKey
+      else { return }
+      menu.popUp(positioning: nil, at: context.point, in: view)
     }
     CFRunLoopWakeUp(CFRunLoopGetMain())
   }
 
   @objc private func handleProjectedMenuItem(_ sender: NSMenuItem) {
     guard validateMenuItem(sender) else { return }
-    handleContextMenuItem(sender)
+    _ = host?.performAccessiblePress(UInt32(clamping: sender.tag))
   }
 
   @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -438,7 +493,13 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   }
 
   @objc private func handleContextMenuItem(_ sender: NSMenuItem) {
-    let id = UInt32(clamping: sender.tag)
+    guard let (request, generation) = sender.representedObject as? (UInt64, UInt32),
+      let snapshot = liveContext(request), let context, let id = UInt32(exactly: sender.tag),
+      let node = snapshot.node(id), node.generation == generation, sender.isEnabled,
+      node.flags & SceneFlag.disabled == 0, !snapshot.inert(id),
+      snapshot.subtree([context.menu]).contains(id)
+    else { return }
+    self.context = nil
     _ = host?.performAccessiblePress(id)
   }
 }

@@ -2,6 +2,33 @@
 //! and the omitted-style and member-target hooks it places in that template.
 use super::*;
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
+pub(super) fn mutation_sends(plan: &Plan) -> Checked<(bool, bool)> {
+    use exact_plan::{bytecode::instructions, StrId};
+
+    let module = &plan.facts.app_module;
+    let mut any_send = false;
+    let mut app_send = false;
+    for action in &plan.actions {
+        let ops = instructions(plan.code(action.body))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("{error:?}"))?;
+        let mut sends = ops.iter().filter(|op| op.op == Opcode::Send).peekable();
+        if sends.peek().is_none() {
+            continue;
+        }
+        any_send = true;
+        app_send |= module.enabled()
+            && sends.any(|op| module.has_source(plan.str(StrId(op.args[1] as u32))));
+        if ops.iter().any(|op| {
+            op.op == Opcode::StoreSlot
+                && plan.mutations.iter().any(|m| m.slot.0 == op.args[0] as u32)
+        }) {
+            return Err("mutation actions cannot mix sends and mutation assignments; put the assignment in a separate action".into());
+        }
+    }
+    Ok((any_send, app_send))
+}
+
 pub(super) fn host_runtime(
     plan: &Plan,
     visit: bool,
@@ -208,6 +235,7 @@ pub(crate) fn transaction_template(source: &str, local: bool) -> Checked<String>
         false,
         false,
         false,
+        false,
         None,
     )
 }
@@ -221,6 +249,7 @@ pub(super) fn transaction_with_requests(
     normalized: bool,
     keyed: bool,
     keep_headers: bool,
+    app_mutations: bool,
     drawing_runtime: Option<(&str, bool)>,
 ) -> Checked<String> {
     if DELIVERY_MARKERS
@@ -237,6 +266,7 @@ pub(super) fn transaction_with_requests(
         normalized,
         keyed,
         keep_headers,
+        app_mutations,
     )?;
     let source = if local {
         crate::active::events::replace_once(&source, crate::resource::sources::GATES_END, "")?

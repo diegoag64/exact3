@@ -177,13 +177,23 @@ where
         let Some(row) = reader.get(slot) else {
             return Verdict::AppRefused;
         };
-        if row.layout.and_then(|l| l.parent).is_none()
-            || !matches!(
-                row.properties
-                    .owned(exact_core::scene_delta::StringProperty::NavigationKey),
-                Ok(Some(_))
-            )
-        {
+        let mounted = matches!(
+            row.properties
+                .owned(exact_core::scene_delta::StringProperty::NavigationKey),
+            Ok(Some(_))
+        );
+        #[cfg(exact_native)]
+        let mounted = mounted
+            || (next.is_none() && session.has_content_owner(slot))
+            || (owner.node != 0
+                && self
+                    .view
+                    .scene
+                    .snapshot()
+                    .rows::<exact_scene::ChromeItem>()
+                    .values()
+                    .any(|(item, _)| item.results == owner.node));
+        if !mounted || row.layout.and_then(|l| l.parent).is_none() {
             return Verdict::AppRefused;
         }
         let epoch = reader.epoch();
@@ -738,13 +748,34 @@ where
         from_core_fold(self.window.fold())
     }
 
+    /// Project only the primary scroll views referenced by the published route bars.
+    #[cfg(exact_native)]
+    pub fn navigation_scroll_clearances(&self) -> Vec<(u32, exact_engine_api::ScrollClearance)> {
+        let snapshot = self.view.scene.snapshot();
+        if snapshot.rows::<exact_scene::ViewportFit>().is_empty() {
+            return Vec::new();
+        }
+        snapshot
+            .rows::<exact_scene::Chrome>()
+            .values()
+            .filter_map(|(row, _)| {
+                let node = row.scroll;
+                if node == 0 {
+                    return None;
+                }
+                Some((node, self.scroll_clearance(snapshot.header.revision, node)?))
+            })
+            .collect()
+    }
+
     /// Whether the plan declares `viewport-fit="cover"`.
     #[cfg(exact_native)]
     pub fn viewport_cover(&self) -> bool {
         if self.view.scene.snapshot().header.revision > 0 {
             let snapshot = self.view.scene.snapshot();
-            if snapshot.rows::<exact_scene::ViewportFit>().is_empty() {
-                return false;
+            let fits = snapshot.rows::<exact_scene::ViewportFit>();
+            if fits.len() <= 1 {
+                return fits.values().next().is_some_and(|(row, _)| row.cover != 0);
             }
             for node in snapshot.all_reading_order() {
                 if let Some((row, _)) = snapshot.row::<exact_scene::ViewportFit>(node) {

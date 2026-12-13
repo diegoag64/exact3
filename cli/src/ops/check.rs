@@ -121,6 +121,21 @@ pub fn run(request: &Request) -> Outcome {
                             }
                         }
                     }
+                    contract::PortCompiled::Collection(coll) if host == "macos" => {
+                        match exact_macos::admit::admit_collection(&coll) {
+                            Ok(()) => Some((host, coll.plan.into_plan(), coll.map, true)),
+                            Err(message) => {
+                                let mut finding = Diagnostic::new(ids::CHECK_FINDING, message);
+                                if let Some(range) =
+                                    exact_apple_tool::build::collection_declaration_range(&coll.map)
+                                {
+                                    finding = finding.range(range);
+                                }
+                                target_findings.push(finding);
+                                None
+                            }
+                        }
+                    }
                     contract::PortCompiled::Collection(coll) => {
                         Some((host, coll.plan.into_plan(), coll.map, true))
                     }
@@ -210,8 +225,10 @@ pub fn run(request: &Request) -> Outcome {
         error_count += 1;
         overall_ok = false;
         if let Some(range) = &mut diagnostic.range {
-            let file = path.parent().unwrap_or(&request.cwd).join(&range.file);
-            range.file = rel_display(&request.cwd, &file.to_string_lossy());
+            if !range.file.starts_with("exact:") {
+                let file = path.parent().unwrap_or(&request.cwd).join(&range.file);
+                range.file = rel_display(&request.cwd, &file.to_string_lossy());
+            }
             text_lines.push(format!(
                 "{}:{}: {}",
                 range.file, range.line, diagnostic.message
@@ -237,10 +254,18 @@ pub fn run(request: &Request) -> Outcome {
             } else {
                 exact_core_plan::StyleColumn::Web
             };
-            match exact_core_link::dynamic_images(column).admit(&plan) {
+            let mut binding_sites = admit::BindingSites::new();
+            let admission = exact_core_link::dynamic_images(column).admit_with_binding_sites(
+                &plan,
+                |id, key| {
+                    binding_sites.entry(key.to_owned()).or_default().insert(id);
+                },
+            );
+            match admission {
                 Ok(adm) if !adm.missing.is_empty() => admit::push_admission_missing(
                     &ctx,
                     &adm.missing,
+                    &binding_sites,
                     |k| exact_macos::format_refusal_guidance(k).1,
                     &mut findings,
                     &mut text_lines,

@@ -9,7 +9,7 @@ gate = false
 
 package = "exact-static-web"
 
-paths = ["web/src", "web/tests/focus-controls-browser.test.mjs", "web/tests/support/browser.mjs", "tools/browser", "package.json", "bun.lock"]
+paths = ["web/src", "web/tests/focus-controls-browser.test.mjs", "web/tests/support/browser.mjs", "web/tests/support/selection-regressions.mjs", "tools/browser", "package.json", "bun.lock"]
 
 requires = ["command -v bun"]
 

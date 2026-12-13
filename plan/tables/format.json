@@ -1235,6 +1235,13 @@
         {"name": "arm", "codec": "opt:arms"},
         {"name": "order", "codec": "u32"}
       ]
+    },
+    {
+      "name": "route_inspectors", "format_extension": true, "component_extension": true,
+      "_comment": "Child sheets whose visit may attach to the selected detail (LLP 1263.001 D1).",
+      "fields": [
+        {"name": "route", "codec": "idx:routes"}
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",

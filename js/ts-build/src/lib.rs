@@ -256,7 +256,17 @@ fn build_snapshot(
             skip_typecheck: true,
         });
     let checker = (!skip)
-        .then(|| check::types(&tools.checker, &stage, req, &source, output, roots.as_ref()))
+        .then(|| {
+            check::types(
+                &tools.checker,
+                &stage,
+                req,
+                &source,
+                output,
+                roots.as_ref(),
+                &snapshot.work,
+            )
+        })
         .transpose()?;
     bundle(tools, &stage, req, public_env, grants, checker, output)
 }

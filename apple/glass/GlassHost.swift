@@ -367,7 +367,15 @@ final class GlassHost {
       if !text.isEmpty {
         config.title = text
       }
-      if let font = button.titleLabel?.font {
+      #if IMAGES
+        config.image = button.image(for: .normal)
+        config.preferredSymbolConfigurationForImage = button.preferredSymbolConfigurationForImage(
+          in: .normal)
+      #endif
+      // UIKit can replace the title label while updating a configuration.
+      // Resolve an authored title from the same snapshot as its symbol.
+      let title = ids.first { snapshot.node($0)?.kind == SceneKind.text.rawValue }
+      if let font = title.map({ session.platformFont($0) }) ?? button.titleLabel?.font {
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
           incoming in
           var out = incoming

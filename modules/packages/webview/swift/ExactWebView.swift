@@ -415,8 +415,25 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
     private var content: WKWebView?
     private var refusal: NSTextField?
 
+    // A full engine queue can defer a height. Only retry the latest measurement
+    // of the same document, even if its replacement has the same dimensions.
+    private var retry: Task<Void, Never>?
+
+    private func report(_ next: Float, _ send: @escaping @MainActor (Float, Float) -> Bool) {
+      retry?.cancel()
+      height = next
+      let measuredWidth = width
+      guard !send(measuredWidth, next) else { return }
+      retry = Task { @MainActor in
+        while !Task.isCancelled {
+          do { try await Task.sleep(nanoseconds: 1_000_000) } catch { return }
+          if Task.isCancelled || send(measuredWidth, next) { return }
+        }
+      }
+    }
+
     private func measureRefusal(
-      _ label: NSTextField, _ resized: @escaping @MainActor (Float, Float) -> Void
+      _ label: NSTextField, _ resized: @escaping @MainActor (Float, Float) -> Bool
     ) {
       // A width change can arrive mid-apply. Publish on the next turn and
       // discard the measurement if another document took this frame.
@@ -427,12 +444,11 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
         let rect = NSRect(x: 0, y: 0, width: CGFloat(self.width), height: .greatestFiniteMagnitude)
         let next = Float(ceil(cell.cellSize(forBounds: rect).height))
         guard next.isFinite, next > 0, next != self.height else { return }
-        self.height = next
-        resized(self.width, next)
+        self.report(next, resized)
       }
     }
 
-    private func refuse(_ resized: @escaping @MainActor (Float, Float) -> Void) {
+    private func refuse(_ resized: @escaping @MainActor (Float, Float) -> Bool) {
       gate?.detach()
       let label = NSTextField(
         wrappingLabelWithString:
@@ -468,6 +484,8 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
     }
 
     func detach() {
+      retry?.cancel()
+      retry = nil
       measureAfterLayout = false
       pending?.cancel()
       pending = nil
@@ -486,12 +504,13 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
       session: UInt64, node: UInt32, generation: UInt32, document: UInt32, source: String,
       width: Float,
       policy: @escaping @MainActor () -> Bool,
-      resized: @escaping @MainActor (Float, Float) -> Void, csp: String, rules: String
+      resized: @escaping @MainActor (Float, Float) -> Bool, csp: String, rules: String
     ) {
       let key = Document(
         session: session, node: node, generation: generation, resource: document, source: source)
       guard current != key else {
         if self.width != width {
+          retry?.cancel()
           self.width = width
           height = nil
           if let refusal {
@@ -511,8 +530,7 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
         guard let self, self.current == key, self.width > 0, policy() else { return }
         let next = Float(measured)
         guard next.isFinite, next != self.height else { return }
-        self.height = next
-        resized(self.width, next)
+        self.report(next, resized)
       }
       self.gate = gate
       pending = Task { @MainActor [weak self] in

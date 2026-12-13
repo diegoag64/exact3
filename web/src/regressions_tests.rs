@@ -41,6 +41,40 @@ fn resource_used_by_later_node_names_its_declaration() {
 }
 
 #[test]
+fn refused_commands_point_to_each_authored_call_in_shared_and_inlined_bodies() {
+    let source = r#"component App:
+  action copyPair:
+    copyText("x")
+    copyText("x")
+  action run:
+    copyPair()
+  action first:
+    copyText("x")
+  action second:
+    copyText("x")
+  view:
+    column:
+      button "Pair" press=run
+      button "First" press=first
+      button "Second" press=second
+"#;
+    let (_temp, request) = fixture(source);
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Findings, "{:?}", result.findings);
+    let mut ranges = result
+        .findings
+        .iter()
+        .map(|finding| {
+            assert!(finding.message.contains("copyText"), "{finding:?}");
+            let range = finding.range.as_ref().unwrap();
+            (range.start, &source[range.start..range.end])
+        })
+        .collect::<Vec<_>>();
+    ranges.sort_unstable();
+    assert_eq!(ranges, source.match_indices("copyText").collect::<Vec<_>>());
+}
+
+#[test]
 fn timer_without_handlers_does_not_borrow_a_text_range() {
     let source = "component App\n  action tick\n    let done = true\n  task clock mount\n    after(1000, tick, wait=frame)\n  view\n    text \"Static\"\n";
     let (_temp, request) = fixture(source);

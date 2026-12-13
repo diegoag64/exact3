@@ -53,6 +53,15 @@ let modalRetryDelay: TimeInterval = 0.05
   var order: [UInt32] = []
   var reportedBounds: [UInt32: CGSize] = [:]
   var boundsUpdatePending = false
+  var dismissalOwners: [UInt32: (visit: UInt64, node: UInt32, generation: UInt32)] = [:]
+
+  /// A fullscreen presentation detaches the presenter's view from its window.
+  var presentedWindow: UIWindow? {
+    for group in order.reversed() {
+      if let window = navigation[group]?.viewIfLoaded?.window { return window }
+    }
+    return nil
+  }
 
   /// The group whose navigation controller is `controller`.
   func group(of controller: UIViewController?) -> UInt32? {
@@ -68,6 +77,7 @@ let modalRetryDelay: TimeInterval = 0.05
         // while it presents another, UIKit would dismiss only that one and leave the group.
         nav.presentingViewController?.dismiss(animated: false)
       }
+      dismissalOwners.removeValue(forKey: group)
       outlets.removeValue(forKey: group)
       reportedBounds.removeValue(forKey: group)
     }

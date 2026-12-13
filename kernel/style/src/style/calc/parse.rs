@@ -19,7 +19,7 @@ pub(crate) mod refusal {
     pub(crate) const RELATIVE: &str =
         "em is not supported inside calc(), min(), max() or clamp(); write rem or px";
     pub(crate) const UNITLESS: &str = "a number where a length goes inside calc(), min(), max() or clamp() takes a unit, as CSS requires, zero too: 0px, 15px";
-    pub(crate) const NOT_A_LENGTH: &str = "calc(), min(), max() and clamp() take px (or rem, in, cm, mm, q, pt, pc, ch, lh) lengths, percentages, env(safe-area-inset-*), env(viewport-segment-* x y), env(titlebar-area-*), var(--exact-safe-area-inset-*), viewport lengths (vw, vh, vmin, vmax, svh, lvh, dvh, …), numbers and e, pi, infinity and NaN";
+    pub(crate) const NOT_A_LENGTH: &str = "calc(), min(), max() and clamp() take px (or rem, in, cm, mm, q, pt, pc, ch, lh) lengths, percentages, env(safe-area-inset-*), env(viewport-segment-* x y), env(titlebar-area-*), var(--exact-safe-area-inset-*), viewport lengths (vw, vh, vmin, vmax, svh, lvh, dvh, …), container lengths (cqw, cqh, cqi, cqb, cqmin, cqmax), numbers and e, pi, infinity and NaN";
     pub(crate) const FUNCTION: &str =
         "inside a length the functions are calc(), min(), max(), clamp(), env() and var(--exact-safe-area-inset-*)";
     pub(crate) const VAR: &str = "a length reads one custom property, its content owner's safe-area inset: var(--exact-safe-area-inset-top), -right, -bottom or -left";
@@ -109,35 +109,30 @@ pub(super) fn is_keyword(text: &str, word: &str) -> bool {
     p.expect_ident_matching(word).is_ok() && p.is_exhausted()
 }
 
-/// Whether a math function or parentheses stand among the top-level tokens
-/// of a text that is no math function itself (`max(…) + 4px`, `(max(…))`),
-/// so its refusal says where one goes. One level only: the work is bounded.
-fn misplaced(text: &str) -> bool {
-    let mut input = ParserInput::new(text);
-    let mut p = Parser::new(&mut input);
-    while let Ok(token) = p.next() {
-        match token {
-            Token::Function(name) if FUNCTIONS.iter().any(|f| name.eq_ignore_ascii_case(f)) => {
-                return true
-            }
-            Token::ParenthesisBlock => return true,
-            _ => {}
-        }
-    }
-    false
-}
-
-/// A math function's or `env()`'s text as the dimension it simplifies to;
-/// `Ok(None)` when the text is neither.
+/// Keep a lone container length in the same tree as a mixed expression.
+/// Other literals use their compact forms in the calling row.
 #[doc(hidden)]
 pub fn parse(text: &str) -> Result<Option<Dimension>, Refused> {
     let t = text.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
     if !names_math(t) {
-        // A math function inside something else: say where one goes
-        return match misplaced(t) {
-            true => Err(Refused::Comparison(refusal::TOP_SUM)),
-            false => Ok(None),
-        };
+        let mut input = ParserInput::new(t);
+        let mut p = Parser::new(&mut input);
+        let mut container = false;
+        while let Ok(token) = p.next() {
+            match token {
+                Token::Dimension { unit, .. } if super::ContainerUnit::parse(unit).is_some() => {
+                    container = true
+                }
+                Token::Function(name) if FUNCTIONS.iter().any(|f| name.eq_ignore_ascii_case(f)) => {
+                    return Err(Refused::Comparison(refusal::TOP_SUM))
+                }
+                Token::ParenthesisBlock => return Err(Refused::Comparison(refusal::TOP_SUM)),
+                _ => {}
+            }
+        }
+        if !container {
+            return Ok(None);
+        }
     }
     match calculation(t, true, Mode::Length) {
         Ok(node) => Ok(Some(super::dimension(super::simplify::simplify(node)))),
@@ -408,6 +403,8 @@ impl Calc {
                 } else if let Some(unit) = ViewportUnit::ALL.into_iter().find(|u| u.name() == lower)
                 {
                     Ok((Node::Value(n, Unit::Viewport(unit)), Ty::Length))
+                } else if let Some(unit) = super::ContainerUnit::parse(&lower) {
+                    Ok((Node::Value(n, Unit::Container(unit)), Ty::Length))
                 } else if lower == "rem" {
                     Ok((Node::Value(n, Unit::Rem), Ty::Length))
                 } else if lower == "em" {
@@ -850,6 +847,10 @@ pub(crate) fn signed(
         value,
         Dimension::Points(n) | Dimension::Percent(n) | Dimension::Viewport(_, n) if n < 0.0
     );
+    let negative = negative
+        || (!math
+            && matches!(&value, Dimension::Compare(c)
+        if matches!(c.node(),Some(Node::Value(n,Unit::Container(_))) if *n < 0.)));
     if negative && math && nonnegative_row(style) {
         return Ok(match value {
             Dimension::Percent(_) => Dimension::Percent(0.0),

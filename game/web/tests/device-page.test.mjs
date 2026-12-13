@@ -215,6 +215,26 @@ async function travel(mutate) {
   assert(!p.canvas.dispatch('wheel',{deltaMode:1,deltaY:1}).defaultPrevented);
 }
 
+test('a canvas-local wheel shares an absolute drag without requesting pointer lock', async () => {
+  const p = await devicePage({wheel:true, held:false});
+  try {
+    const wheel = (mode, x, y) => p.canvas.dispatch('wheel',{deltaMode:mode,deltaX:x,deltaY:y});
+    assert(wheel(0,0,0.25).defaultPrevented);
+    p.canvas.dispatch('pointerdown',pointer(7,1,[110,70]));
+    p.canvas.dispatch('pointermove',pointer(7,1,[116,75]));
+    assert(wheel(1,0,1).defaultPrevented);
+    assert(wheel(2,1,1).defaultPrevented);
+    p.canvas.dispatch('pointerup',pointer(7,0,[116,75]));
+    p.canvas.dispatch('click',{pointerType:'mouse'});
+    assert.equal(p.grants(),0);
+    assert.deepEqual(p.events().filter(e=>e.name==='Pointer'),[contact(0,[110,70]),contact(1,[116,75]),contact(2,[116,75])]);
+    assert.deepEqual(p.events().filter(e=>e.name==='Wheel').map(e=>e[0]),[[0,.25,1/16,1/16],[0,1,1,1],[1,1,800/16,600/16]]);
+    assert.equal(p.win.dispatch('wheel',{deltaMode:1,deltaY:1}).defaultPrevented,false);
+    await p.game.rebind('jump Space');
+    assert.equal(wheel(1,0,1).defaultPrevented,false);
+  } finally { await p.game.close(); }
+});
+
 test('the captured page forwards the callback table and converts wheel modes', () => travel(s => s));
 for (const [name, from, to] of [
   ['unowned motion', 'if (captured && owns()) device', 'if (true) device'],

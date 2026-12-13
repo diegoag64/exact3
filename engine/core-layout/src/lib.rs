@@ -618,6 +618,7 @@ impl CoreLayoutDriver {
         owner: &NodeMeta,
         label: &mut String,
         first_caption_font: &mut Option<exact_core::layout_seam::FontSize>,
+        symbol: &mut Option<SlotId>,
     ) {
         let Some(children) = &owner.captions else {
             return;
@@ -641,7 +642,10 @@ impl CoreLayoutDriver {
                     label.push_str(text);
                 }
             }
-            self.collect_button_caption(meta, label, first_caption_font);
+            if meta.kind == LayoutKind::Image && symbol.is_none() {
+                *symbol = Some(child);
+            }
+            self.collect_button_caption(meta, label, first_caption_font, symbol);
         }
     }
 
@@ -661,18 +665,20 @@ impl CoreLayoutDriver {
             let style = &button.style;
             let mut joined = String::new();
             let mut caption_font = None;
-            self.collect_button_caption(button, &mut joined, &mut caption_font);
+            let mut symbol = None;
+            self.collect_button_caption(button, &mut joined, &mut caption_font, &mut symbol);
+            let face = symbol.and_then(|child| self.intrinsic.get(&child).copied());
             let effective_font =
                 caption_font.unwrap_or_else(|| font_size(LayoutKind::Button, style));
-            // Single-source horizontal chrome in 1/64 px units: `20 * 64` = `1280` matching
-            // `Controls.swift`'s `insetX = 10 pt` per side (`0` for `appearance="none"`).
-            let chrome_x = if style.appearance == 2 { 0 } else { 20 * 64 };
+            // AppKit's push cell adds 24 pt to the rounded title width.
+            // The signed window checks this allowance against cellSize.
+            let chrome_x = if style.appearance == 2 { 0 } else { 24 * 64 };
             let leaf = leaf::CoreLeaf::with_natural(
                 LayoutKind::Button,
                 DriverText::from_owned(joined),
                 None,
                 effective_font,
-                None,
+                face,
                 Some(chrome_x),
                 self.measurer.clone(),
                 self.asked.clone(),
@@ -1352,12 +1358,22 @@ impl LayoutDriver for CoreLayoutDriver {
         self.settled_padding(id).unwrap_or_default()
     }
 
-    fn set_owner(&mut self, id: SlotId, owner: Option<exact_core::layout_seam::OwnerBlock>) {
+    fn set_owner(
+        &mut self,
+        id: SlotId,
+        owner: Option<exact_core::layout_seam::OwnerBlock>,
+        container: Option<(i32, Option<i32>)>,
+    ) {
         // An absolute route may be placed by the viewport across an unpositioned outlet.
         if let Some(parent) = self.nodes.find(&slot_key(id)).and_then(|m| m.placed_parent) {
             self.job.mark_dirty(parent);
         }
         let state = Rc::make_mut(self.observations.get_or_insert_with(Default::default));
+        if let Some(size) = container {
+            state.containers.insert(id, size);
+        } else {
+            state.containers.remove(&id);
+        }
         if let Some(report) = owner {
             state.owners.insert(id, report);
         } else {

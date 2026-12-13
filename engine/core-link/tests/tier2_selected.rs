@@ -424,3 +424,27 @@ component App
     }
     assert!(emitted.contains("Op::KeyboardBottom"));
 }
+
+#[test]
+fn container_units_stay_distinct_from_window_and_insets() {
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    column width="calc(10cqw + 5vw)" height="calc(50cqh - env(safe-area-inset-top) / 2)"
+      column height="clamp(10cqmin, 20cqb, 50cqmax)"
+"#,
+    )
+    .unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    for term in [
+        "Op::Container(Axis::Height",
+        "Op::Container(Axis::Width",
+        "Op::Container(Axis::Min",
+        "Op::Container(Axis::Max",
+        "Op::ViewportF64(Axis::Width",
+        "Op::EnvInset(0)",
+    ] {
+        assert!(emitted.contains(term), "{term}");
+    }
+}

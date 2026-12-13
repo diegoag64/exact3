@@ -468,10 +468,10 @@ extension SessionView {
     }
     let label = snapshot.name(id)
     let axLabel = label.isEmpty ? nil : label
-    if container.accessibilityLabel != axLabel {
-      container.accessibilityLabel = axLabel
-      container.isAccessibilityElement = axLabel != nil
-    }
+    if container.accessibilityLabel != axLabel { container.accessibilityLabel = axLabel }
+    // A label alone must leave the module's own controls reachable.
+    let element = axLabel != nil && snapshot.role(id) != .none
+    if container.isAccessibilityElement != element { container.isAccessibilityElement = element }
     container.configure(
       nodeId: id,
       tagName: tagName,

@@ -93,8 +93,13 @@ extension ExactMacAppDelegate {
     checkChoice(open, true)
     // AppKit can defer updates for a window that was never ordered front.
     for button in [all, open, sort, choice("Reload")] { button.updateLayer() }
-    guard open.layer?.borderWidth == 2, all.layer?.borderWidth == 1,
-      sort.layer?.borderWidth == 2, choice("Reload").layer?.borderWidth == 1
+    func bezel(_ button: SceneControlView, selected: Bool) -> Bool {
+      let faces = button.subviews.compactMap { $0 as? MacButtonFace }
+      return faces.count == 1 && faces[0].cell.isBordered == !selected
+        && button.layer?.borderWidth == (selected ? 2 : 0)
+    }
+    guard bezel(open, selected: true), bezel(all, selected: false),
+      bezel(sort, selected: true), bezel(choice("Reload"), selected: false)
     else { fatalError("selection did not follow the active controls") }
     open.frame = openFrame
     syncMacTabs(host, scene, [open.nodeId])
@@ -108,7 +113,7 @@ extension ExactMacAppDelegate {
     precondition(sort.accessibilityPerformPress())
     precondition(!sort.isAccessibilitySelected())
     sort.updateLayer()
-    precondition(sort.layer?.borderWidth == 1)
+    precondition(bezel(sort, selected: false))
     checkChoice(open, true)
     func arrow(left: Bool) {
       let key = left ? "\u{f702}" : "\u{f703}"

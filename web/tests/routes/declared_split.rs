@@ -471,3 +471,26 @@ fn published_pushing_list_requires_a_declared_split() {
         }
     }
 }
+
+#[test]
+fn container_units_use_the_open_split_column() {
+    let temp = tempfile::tempdir().unwrap();
+    let requested = std::env::var_os("EXACT_DECLARED_SPLIT_SITE").map(std::path::PathBuf::from);
+    let directory = requested
+        .as_deref()
+        .unwrap_or_else(|| temp.path())
+        .join("container");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("app.json"), MANIFEST).unwrap();
+    let source=CONTRACT.replace("            scroll height=170", "            column width=\"50cqw\" height=\"calc(10cqh - env(safe-area-inset-top) / 2)\" testId=`photo-${visit.name}`\n            scroll height=170");
+    fs::write(directory.join("app.contract"), source).unwrap();
+    for development in [false, true] {
+        let out = publish(&directory, development);
+        let html = fs::read_to_string(out.join("first/index.html")).unwrap();
+        assert!(html.contains("50cqw") && html.contains("10cqh"));
+        assert!(
+            html.contains("container-type:inline-size"),
+            "use the pane as a query container"
+        );
+    }
+}

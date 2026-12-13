@@ -241,6 +241,77 @@ fn seeded_native_blockers_and_raw_plist_entitlements_refused() {
 }
 
 #[test]
+fn seeded_gesture_feedback_needs_a_per_app_host() {
+    let app = TempDir::new().unwrap();
+    write_hello_app(
+        app.path(),
+        serde_json::json!({"app":{"id":"com.example.test","name":"Test"}}),
+    );
+    let source = app.path().join("app.contract");
+    let reorder = r#"component App
+  state rows = ["a", "b"]
+  action moved(item: string, before: option<string>)
+    rows = rows
+  view
+    list id="items" virtualized=true height=200 reorderdrop=moved
+      for n in rows key=n
+        column reorderFor="items" height=40
+          text n
+"#;
+    for (sdk, engine) in [
+        (SdkTarget::Simulator, "interim"),
+        (SdkTarget::Device, "core"),
+    ] {
+        let pack = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let manifest = build_host_pack(pack.path(), sdk, COMMIT_A, engine);
+        let req = StampRequest {
+            app_dir: app.path(),
+            out_dir: out.path(),
+            host_pack_dir: pack.path(),
+            sdk,
+            host_target: Target::MacArm64,
+            host_env: HostEnvironment::default(),
+            expected_commit: Some(COMMIT_A),
+            allow_unpinned_host_pack: false,
+            bundle_id_override: None,
+            version_override: None,
+            build_number_override: None,
+            part_pin: None,
+        };
+        let classify_app = || {
+            classify(&ClassifyRequest {
+                app_dir: app.path(),
+                flavor: Flavor::Development,
+                sdk,
+                host_target: req.host_target,
+                host_env: HostEnvironment::default(),
+                host_manifest: &manifest,
+                part_pin: None,
+            })
+            .unwrap()
+        };
+        fs::write(&source, "component App\n  action tap\n    haptic(\"success\")\n  view\n    button \"exact-gesture\" press=tap\n").unwrap();
+        assert!(classify_app().stampable);
+        let product = stamp(&req, |_| {}).unwrap();
+        let plan = product.bundle_path.join("hello.plan");
+        let before = fs::read(&plan).unwrap();
+        for text in [
+            "component App\n  view\n    column gesture=\"detents(translate, 0, 300)\"\n      text \"Sheet\"\n",
+            reorder,
+        ] {
+            fs::write(&source, text).unwrap();
+            let result = classify_app();
+            assert!(!result.stampable, "{sdk:?} lacks a gesture bridge");
+            assert!(result.native_reasons.iter().any(|r| r.kind == "gesture_bridge_unsupported"));
+            let error = stamp(&req, |_| {}).unwrap_err();
+            assert_eq!(error.code, "stamp.not-stampable");
+            assert_eq!(fs::read(&plan).unwrap(), before);
+        }
+    }
+}
+
+#[test]
 fn delivery_bootstrap_selects_per_app_link() {
     let app = TempDir::new().unwrap();
     write_hello_app(
@@ -486,6 +557,7 @@ fn seeded_xml_escaping_and_bundle_identity_validation() {
     let mut opts = PlistOptions::minimal("com.example.amp", "Alder & Spindle <Dev>");
     opts.display_name = Some("Alder & Spindle".into());
     let xml = render_info_plist(&opts);
+    assert!(!xml.contains("INAlternativeAppNames"));
     assert!(xml.contains("Alder &amp; Spindle &lt;Dev&gt;"));
     assert!(xml.contains("<key>CFBundleDisplayName</key><string>Alder &amp; Spindle</string>"));
 }
@@ -575,6 +647,10 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
             },
             "host": {
                 "ios": {
+                    "alternativeNames": [
+                        { "name": "Alder & Ink", "pronunciationHint": "all-der" },
+                        { "name": "Notebook" }
+                    ],
                     "minimumOS": "17.0",
                     "deviceFamily": ["iphone"],
                     "statusBarHidden": true,
@@ -637,6 +713,13 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
     assert!(plist.contains("<key>CFBundleShortVersionString</key><string>2.5.0</string>"));
     assert!(plist.contains("<key>CFBundleVersion</key><string>42</string>"));
     assert!(plist.contains("<key>CFBundleDisplayName</key><string>Alder &amp; Spindle</string>"));
+    let expected_names = concat!(
+        "<key>INAlternativeAppNames</key><array>",
+        "<dict><key>INAlternativeAppName</key><string>Alder &amp; Ink</string>",
+        "<key>INAlternativeAppNamePronunciationHint</key><string>all-der</string></dict>",
+        "<dict><key>INAlternativeAppName</key><string>Notebook</string></dict></array>"
+    );
+    assert!(plist.contains(expected_names));
     assert!(plist.contains("<key>LSRequiresIPhoneOS</key><true/>"));
     assert!(plist.contains("<key>DTSDKName</key><string>iphoneos18.0</string>"));
     assert!(plist.contains("<key>UIUserInterfaceStyle</key><string>Dark</string>"));

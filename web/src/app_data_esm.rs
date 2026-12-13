@@ -777,10 +777,15 @@ fn apply_edits(
     out
 }
 
-/// Convert a Contract positional-array value expression into the JS object/value form expected by `app.ts`.
-fn encode_arg(plan: &Plan, ty: TypesId, value: &str, depth: usize) -> Result<String, String> {
+/// Express a Contract value at a JavaScript call boundary, naming record fields by their declared type.
+pub(crate) fn encode_arg(
+    plan: &Plan,
+    ty: TypesId,
+    value: &str,
+    depth: usize,
+) -> Result<String, String> {
     if depth > 32 {
-        return Err("app.ts argument type nests deeper than 32".into());
+        return Err("JavaScript argument type nests deeper than 32".into());
     }
     let row = plan.type_(ty);
     Ok(match row.kind {
@@ -821,28 +826,35 @@ fn encode_arg(plan: &Plan, ty: TypesId, value: &str, depth: usize) -> Result<Str
     })
 }
 
-pub(crate) fn arguments(plan: &Plan, row: &ResourcesRow) -> Result<String, String> {
-    let source_name = plan.str(row.source);
+pub(crate) fn source_arguments(
+    plan: &Plan,
+    source_name: &str,
+    args: &[String],
+) -> Result<String, String> {
     let source_row = plan
         .sources
         .iter()
         .find(|s| plan.str(s.name) == source_name)
-        .ok_or("app.ts resource source declaration")?;
-    Ok(row
+        .ok_or("app.ts source declaration")?;
+    if args.len() != source_row.params.len as usize {
+        return Err(format!("app.ts source {source_name} argument count"));
+    }
+    Ok(source_row
+        .params
+        .iter()
+        .zip(args)
+        .map(|(id, arg)| encode_arg(plan, plan.source_params[id.0 as usize].ty, arg, 0))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(","))
+}
+
+pub(crate) fn arguments(plan: &Plan, row: &ResourcesRow) -> Result<String, String> {
+    let args = row
         .args
         .iter()
-        .enumerate()
-        .map(|(i, arg_id)| {
-            let raw = crate::expr::expr(plan, plan.arg(arg_id).expr)?;
-            if let Some(pid) = source_row.params.iter().nth(i) {
-                let pty = plan.source_params[pid.0 as usize].ty;
-                encode_arg(plan, pty, &raw, 0)
-            } else {
-                Ok(raw)
-            }
-        })
-        .collect::<Result<Vec<_>, String>>()?
-        .join(","))
+        .map(|id| crate::expr::expr(plan, plan.arg(id).expr))
+        .collect::<Result<Vec<_>, _>>()?;
+    source_arguments(plan, plan.str(row.source), &args)
 }
 
 /// Emit the `resources[i]` table entry for a resource backed by `app.ts` ESM.
@@ -941,20 +953,6 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
                 )?;
             }
         } else {
-            if runtime.contains("r.enabled=enabled;r.pending=enabled;") {
-                runtime = replace(
-                    &runtime,
-                    "r.enabled=enabled;r.pending=enabled;",
-                    "if(r.appEsm)continue;r.enabled=enabled;r.pending=enabled;",
-                )?;
-            }
-            if runtime.contains("resources.forEach((r,index)=>{if(!r.enabled)") {
-                runtime = replace(
-                    &runtime,
-                    "resources.forEach((r,index)=>{if(!r.enabled)",
-                    "resources.forEach((r,index)=>{if(r.appEsm)return;if(!r.enabled)",
-                )?;
-            }
             if runtime.contains("forced.clear();}") {
                 runtime = runtime.replacen("forced.clear();}", "appEsmSync();forced.clear();}", 1);
             }

@@ -522,3 +522,38 @@ fn scheme_only_fragment_publications() {
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     }
 }
+
+#[test]
+#[ignore = "browser publication matrix"]
+fn control_hover_token_publications() {
+    let out = std::path::PathBuf::from(std::env::var_os("EXACT_MODE_PINS_OUT").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    fixture(
+        app,
+        r##"routes nav:
+  tab home "/"
+  tab other "/other"
+component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    column:
+      button press=flip appearance="none" -exact-mode=(on ? "selection=selected" : "selection=idle"):
+        :hover:
+          background-color="var(--tool-hover)"
+        text `Tool ${on}`
+      button "Default" appearance="none":
+        :hover:
+          background-color="var(--tool-hover)"
+      button "Disabled" disabled=true background-color="#cccccc":
+        :hover:
+          background-color="var(--tool-hover)"
+"##,
+    );
+    std::fs::write(app.join("app.forma"), "forma toolbar\n\naxes\n  selection = idle | selected\n\ntheme\n  tool-hover = #222222\n    when selection=selected: light-dark(#444444, #bbbbbb)\n").unwrap();
+    for development in [false, true] {
+        build(app, &out.join(format!("hover-{development}")), development);
+    }
+}

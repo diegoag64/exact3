@@ -1,0 +1,83 @@
+use exact_macos::{
+    admit_plan,
+    build::{compile_app_plan, emit_links, select_for_plan},
+    MacosAppConfig,
+};
+use std::path::Path;
+
+#[test]
+fn seeded_popup_is_linked_only_for_a_plan_with_choices() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select");
+    let (plan, _) = compile_app_plan(&app).unwrap();
+    admit_plan(&plan, &app, false).unwrap();
+    let plain = contract::compile("component App:\n  view:\n    text \"Hi\"\n").unwrap();
+    let config = MacosAppConfig::load(&app).unwrap();
+    for release in [false, true] {
+        for (plan, expected) in [(&plan, true), (&plain, false)] {
+            let selected = select_for_plan(plan, &config, release);
+            let (_, links) = emit_links(&selected);
+            assert_eq!(links.contains("SceneSelectView("), expected);
+        }
+    }
+}
+
+#[test]
+fn pickup_choices_keep_distinct_values_and_follow_the_hours() {
+    use exact_core_engine::{CoreEngine, HostInputs};
+    use exact_engine_api::{
+        Acknowledgement, Engine, Event, Metrics, StyledPlatform, Verdict, Viewport,
+    };
+    use exact_scene::{flag, Snapshot, Text};
+
+    struct Measure;
+    impl StyledPlatform for Measure {
+        fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
+            let chars: usize = r.runs.iter().map(|run| run.text.chars().count()).sum();
+            Metrics::new(chars as f32 * 8., 16., 12.)
+        }
+    }
+    let plan = contract::compile(include_str!("select/app.contract")).unwrap();
+    let host = HostInputs {
+        viewport: Viewport {
+            width: 360.,
+            height: 400.,
+            font: 16.,
+        },
+        platform: Box::new(Measure),
+        column: exact_core_plan::StyleColumn::Web,
+    };
+    let mut engine = CoreEngine::new(&plan, 1, host).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let present = |engine: &mut CoreEngine, scene: &mut Snapshot| {
+        let revision = engine.take_revision().unwrap().unwrap();
+        scene.apply(&revision).unwrap();
+        let h = revision.header;
+        assert_eq!(
+            engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+            Verdict::Accepted
+        );
+    };
+    present(&mut engine, &mut scene);
+    let named = |label: &str| {
+        scene
+            .reading_order()
+            .into_iter()
+            .find(|&id| scene.name(id).as_deref() == Some(label))
+            .unwrap()
+    };
+    let popup = named("Pickup");
+    let hours = named("Hours");
+    let park = named("park");
+    for option in [named("west"), named("east")] {
+        assert_eq!(scene.parent(option), Some(popup));
+        assert_eq!(scene.row::<Text>(option).unwrap().1, "Library");
+    }
+    let disabled = |scene: &Snapshot| scene.item(park).unwrap().node.flags & flag::DISABLED != 0;
+    assert!(disabled(&scene));
+    assert_eq!(engine.post(Event::Press { node: hours }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    present(&mut engine, &mut scene);
+    assert!(!disabled(&scene));
+    assert_eq!(scene.row::<Text>(park).unwrap().1, "Park open");
+}

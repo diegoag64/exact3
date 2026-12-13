@@ -11,6 +11,7 @@ impl CoreLayoutDriver {
     ) -> Result<DriverStats, CoreFault> {
         unmounted!(self, "flush");
         self.poll_releases();
+        self.refresh_queries(slices).await?;
         self.refresh_tables()?;
         *self.measurer.borrow_mut() = text.clone();
         self.flush_dirty_buttons();

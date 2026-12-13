@@ -17,7 +17,9 @@ beforeAll(() => {
       const { pathname: path, searchParams } = new URL(request.url);
       if (path === '/away') return new Response('<link rel="icon" href="data:,">Left the app', { headers: { 'content-type': 'text/html' } });
       const fixture = searchParams.get('fixture') ?? request.headers.get('x-mode-fixture') ?? '';
-      const file = Bun.file(join(directory, fixture, path.endsWith('/') ? path + 'index.html' : path));
+      const entry = join(directory, fixture, path);
+      const asset = Bun.file(entry);
+      const file = !path.endsWith('/') && await asset.exists() ? asset : Bun.file(join(entry, 'index.html'));
       return await file.exists() ? new Response(file, { headers: { 'cache-control': 'no-store' } }) : new Response('Missing fixture', { status: 404 });
     },
   });
@@ -1303,3 +1305,41 @@ windowModeTests(publish, inBrowsers, () => ({ directory, server }));
 windowRepairTests(publish, inBrowsers, () => ({ directory, server }));
 windowOrderTests(publish, inBrowsers, () => ({ directory, server }));
 windowWriteBackTests(publish, inBrowsers, () => ({ directory, server }));
+
+test('a control hover follows its Forma token while the pointer stays still', async () => {
+  await publish('control_hover_token_publications');
+  await inBrowsers(async browser => {
+    const page = await browser.newPage();
+    const color = button => button.evaluate(el => getComputedStyle(el).backgroundColor);
+    try {
+      for (const dev of [false, true]) {
+        await page.setExtraHTTPHeaders({ 'x-mode-fixture': `hover-${dev}` });
+        for (const path of ['/', '/other']) {
+          await page.emulateMedia({ colorScheme: 'light' });
+          await page.goto(new URL(path, server.url).href);
+          const tool = page.getByRole('button', { name: /^Tool/ });
+          await tool.hover();
+          expect(await color(tool)).toBe('rgb(34, 34, 34)');
+          await page.mouse.down();
+          await page.mouse.up();
+          await page.getByRole('button', { name: 'Tool true' }).waitFor();
+          expect(await color(tool)).toBe('rgb(68, 68, 68)');
+          await page.emulateMedia({ colorScheme: 'dark' });
+          expect(await color(tool)).toBe('rgb(187, 187, 187)');
+          await tool.focus();
+          await page.keyboard.press('Space');
+          await page.getByRole('button', { name: 'Tool false' }).waitFor();
+          expect(await color(tool)).toBe('rgb(34, 34, 34)');
+          const plain = page.getByRole('button', { name: 'Default' });
+          await plain.hover();
+          expect(await color(plain)).toBe('rgb(34, 34, 34)');
+          const disabled = page.getByRole('button', { name: 'Disabled' });
+          await disabled.hover();
+          expect(await color(disabled)).toBe('rgb(204, 204, 204)');
+        }
+      }
+    } finally {
+      await page.close();
+    }
+  });
+}, 120000);

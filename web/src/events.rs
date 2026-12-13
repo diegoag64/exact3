@@ -70,7 +70,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Submit => Disposition::Lowered(Lowered { dom: "submit", inline: false, carried: Carried::None, attachment: Attachment::Form }),
         E::Load => Disposition::Lowered(Lowered { dom: "load", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Message => Disposition::Lowered(Lowered { dom: "message", inline: false, carried: Carried::Message, attachment: Attachment::Listener }),
-        E::Contextmenu => Disposition::Refused("contextmenu needs its own web delivery mechanism"),
+        E::Contextmenu => Disposition::Lowered(Lowered { dom: "contextmenu", inline: false, carried: Carried::Pointer, attachment: Attachment::Listener }),
         E::Dblclick => Disposition::Lowered(Lowered { dom: "dblclick", inline: false, carried: Carried::None, attachment: Attachment::Gesture }),
         E::Swiperight => Disposition::Lowered(Lowered { dom: "swiperight", inline: false, carried: Carried::None, attachment: Attachment::Gesture }),
         E::Scroll => Disposition::Lowered(Lowered { dom: "scroll", inline: false, carried: Carried::Scroll, attachment: Attachment::Frame }),
@@ -99,7 +99,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Select => Disposition::Refused("select needs its own web delivery mechanism"),
         E::Refresh => Disposition::Refused("refresh needs its own web delivery mechanism"),
         E::Input => Disposition::Lowered(Lowered { dom: "input", inline: true, carried: Carried::Text, attachment: Attachment::Listener }),
-        E::Cancel => Disposition::Refused("cancel needs its own web delivery mechanism"),
+        E::Cancel => Disposition::Lowered(Lowered { dom: "cancel", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Panrelease => Disposition::Lowered(Lowered { dom: "panrelease", inline: false, carried: Carried::PanRelease, attachment: Attachment::Gesture }),
         E::Pointerdown => Disposition::Lowered(Lowered { dom: "pointerdown", inline: false, carried: Carried::Pointer, attachment: Attachment::Pointer }),
         E::Pointerup => Disposition::Lowered(Lowered { dom: "pointerup", inline: false, carried: Carried::Pointer, attachment: Attachment::Pointer }),
@@ -124,7 +124,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Intersect => Disposition::Lowered(Lowered { dom: "intersect", inline: false, carried: Carried::Intersection, attachment: Attachment::Intersection }),
         E::Focusin => Disposition::Lowered(Lowered { dom: "focusin", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Focusout => Disposition::Lowered(Lowered { dom: "focusout", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
-        E::Close => Disposition::Refused("close needs its own web delivery mechanism"),
+        E::Close => Disposition::Lowered(Lowered { dom: "close", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Toggle => Disposition::Refused("toggle needs its own web delivery mechanism"),
         E::Keyboardgeometrychange => Disposition::Refused("keyboardgeometrychange requires a host keyboard geometry source"),
         E::Scrollend => Disposition::Refused("scrollend needs its own web delivery mechanism"),
@@ -307,6 +307,11 @@ pub(crate) fn keyboard(kind: EventKind) -> bool {
     )
 }
 
+pub(crate) fn menu_record(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
+    handler.event == EventKind::Contextmenu
+        && plan.action(handler.action).params.len > handler.args.len
+}
+
 pub(crate) fn key_record(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
     keyboard(handler.event) && plan.action(handler.action).params.len > handler.args.len + 1
 }
@@ -351,6 +356,7 @@ fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
         false,
         &crate::control_emission::RowHooks {
             retired_events: hover(plan),
+            menu_pointer: plan.handlers.iter().any(|h| menu_record(plan, &h)),
             settle_cancelled_input: plan.router.is_none(),
             route_blur: plan.router.is_some(),
             ..Default::default()
@@ -401,6 +407,9 @@ fn runtime_for(
     let resize = kinds.contains(&EventKind::Resize);
     if resize {
         removal.push_str(include_str!("resize.js"));
+    }
+    if pointers || (hooks.menu_pointer && kinds.contains(&EventKind::Contextmenu)) {
+        removal.push_str(include_str!("pointer-payload.js"));
     }
     if pointers {
         removal.push_str(include_str!("pointer.js"));
@@ -561,6 +570,9 @@ fn runtime_for(
     }
     if resize {
         out.push_str("if(row.event[1]==='Resize'){observeElement(n,run);return;}");
+    }
+    if kinds.contains(&EventKind::Close) {
+        out.push_str("if(row.event[0]==='close'){n.addEventListener('close',e=>{if(e.target===n&&!n.open)run(e)});return;}");
     }
     if rows.iter().any(|r| r.attachment == Attachment::Frame) {
         out.push_str("if(row.event[1]==='Frame'){");

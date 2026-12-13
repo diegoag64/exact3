@@ -3726,6 +3726,24 @@
    "absent": true,
    "inherited": false
   },
+  "animation=\"none\"": {
+   "generated": "animation:none;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "animation=\"probe 1s linear paused\"": {
+   "generated": "animation:1s linear 0s 1 normal none paused probe;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "animation=<absent>": {
+   "generated": "",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
   "x=12": {
    "generated": "width:50px;height:40px;x:12px;",
    "same": true,
@@ -6290,6 +6308,66 @@
   },
   "backdrop_filter=<absent>": {
    "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
+  "rotate=\"none\"": {
+   "generated": "position:relative;display:flex;rotate:unset;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "rotate=\"0deg\"": {
+   "generated": "position:relative;display:flex;rotate:0deg;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "rotate=\"45deg\"": {
+   "generated": "position:relative;display:flex;rotate:45deg;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "rotate=\"x 30deg\"": {
+   "generated": "position:relative;display:flex;rotate:x 30deg;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "rotate=\"1 2 3 20deg\"": {
+   "generated": "position:relative;display:flex;rotate:1 2 3 20deg;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "rotate=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
+  "filter=\"none\"": {
+   "generated": "filter:none;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "filter=\"blur(2px)\"": {
+   "generated": "filter:blur(2px);",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "filter=\"contrast(1.5) saturate(0.5)\"": {
+   "generated": "filter:contrast(1.5) saturate(0.5);",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "filter=<absent>": {
+   "generated": "",
    "same": true,
    "absent": true,
    "inherited": false

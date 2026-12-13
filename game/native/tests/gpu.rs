@@ -254,6 +254,32 @@ fn drift_picture<E: Tested>(seed: Option<Seed>) -> Check {
     .map(drop)
 }
 
+#[test]
+fn seeded_held_shader_refusal_points_into_the_producers_own_wgsl() {
+    if !adapter("seeded_held_shader_refusal_points_into_the_producers_own_wgsl") {
+        return;
+    }
+    let options = rejected_shader();
+    let command = Command {
+        report: Some("report.json".into()),
+        ..held(1)
+    };
+    let Err(reason) = held::run(&options, &command) else {
+        panic!("held accepted a reserved identifier");
+    };
+    let summary = reason.lines().last().unwrap();
+    for detail in [
+        "the device refuses command",
+        r"device lost overlay\r\nrain-ripples:3:16",
+        "/*水🌊*/ let cast = true;",
+        "reserved",
+        "fix:",
+    ] {
+        assert!(summary.contains(detail), "{reason}");
+    }
+    assert!(!reason.contains("descriptor"), "{reason}");
+}
+
 /// The report's painter bounds a layer's depth as the GPU does: a look on the near
 /// plane stays on it, tied with the layers above, and every layer ties on the far one.
 #[test]

@@ -192,6 +192,12 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
     if !selected(plan) {
         return String::new();
     }
+    // Only the split's inline axis is fixed. Leave content height intrinsic.
+    let container = if plan.facts.container_units.get() {
+        "container-type:inline-size;"
+    } else {
+        ""
+    };
     if !plan.route_splits.is_empty() {
         let mut style = String::from(
             "[data-route-top=false]{visibility:hidden;pointer-events:none}\
@@ -244,7 +250,7 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
                     "[data-route-list=\"{w}\"][data-route-min=\"{min_w}\"][data-route-top=true]~[data-route-split-empty]"
                 );
                 style.push_str(&format!(
-                    "{list},{list_empty},{detail},{empty}{{position:absolute!important;box-sizing:border-box!important;min-inline-size:0!important;max-inline-size:none!important}}\
+                    "{list},{list_empty},{detail},{empty}{{{container}position:absolute!important;box-sizing:border-box!important;min-inline-size:0!important;max-inline-size:none!important}}\
 {list},{list_empty}{{visibility:visible;pointer-events:auto;inset-inline-start:var(--exact-col-offset,0px)!important;inset-inline-end:auto!important;inline-size:var(--exact-col-width,{w}px)!important}}\
 {detail}{{inset-inline-start:var(--exact-detail-offset,{w}px)!important;inset-inline-end:0!important;inline-size:auto!important}}\
 {empty}{{display:block!important;inset-inline-start:var(--exact-detail-offset,{w}px)!important;inset-inline-end:0!important;inline-size:auto!important}}"
@@ -279,8 +285,8 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
             };
             style.push_str(&format!(
                 "@media (horizontal-viewport-segments:2){{\
-[data-route-list][data-route-top=false],[data-route-list][data-route-top=true]:has(~[data-route-split-empty]){{position:absolute!important;box-sizing:border-box!important;visibility:visible;pointer-events:auto;inset-inline:auto!important;left:env(viewport-segment-left 0 0)!important;width:env(viewport-segment-width 0 0)!important}}\
-[data-route-list][data-route-top=false]~[data-route-top=true]:not([data-route-modal]),[data-route-list][data-route-top=true]~[data-route-split-empty]{{display:block!important;position:absolute!important;box-sizing:border-box!important;inset-inline:auto!important;left:env(viewport-segment-left 1 0)!important;width:env(viewport-segment-width 1 0)!important}}\
+[data-route-list][data-route-top=false],[data-route-list][data-route-top=true]:has(~[data-route-split-empty]){{{container}position:absolute!important;box-sizing:border-box!important;visibility:visible;pointer-events:auto;inset-inline:auto!important;left:env(viewport-segment-left 0 0)!important;width:env(viewport-segment-width 0 0)!important}}\
+[data-route-list][data-route-top=false]~[data-route-top=true]:not([data-route-modal]),[data-route-list][data-route-top=true]~[data-route-split-empty]{{{container}display:block!important;position:absolute!important;box-sizing:border-box!important;inset-inline:auto!important;left:env(viewport-segment-left 1 0)!important;width:env(viewport-segment-width 1 0)!important}}\
 :dir(rtl) [data-route-list][data-route-top=false],:dir(rtl) [data-route-list][data-route-top=true]:has(~[data-route-split-empty]){{left:env(viewport-segment-left 1 0)!important;width:env(viewport-segment-width 1 0)!important}}\
 :dir(rtl) [data-route-list][data-route-top=false]~[data-route-top=true]:not([data-route-modal]),:dir(rtl) [data-route-list][data-route-top=true]~[data-route-split-empty]{{left:env(viewport-segment-left 0 0)!important;width:env(viewport-segment-width 0 0)!important}}\
 [data-route-col=\"0\"][data-route-split-fold-hide]{{visibility:hidden!important;pointer-events:none!important}}{hide_rail}}}"
@@ -301,13 +307,14 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         let detail = format!("{list}~[data-route-top=true]:not([data-route-modal])");
         style.push_str(&format!(
             concat!(
-                "{list},{detail}{{position:absolute!important;box-sizing:border-box!important;",
+                "{list},{detail}{{{container}position:absolute!important;box-sizing:border-box!important;",
                 "min-inline-size:0!important;max-inline-size:none!important}}",
                 "{list}{{visibility:visible;inset-inline-start:0!important;",
                 "inset-inline-end:auto!important;inline-size:{width}px!important}}",
                 "{detail}{{inset-inline-start:{width}px!important;",
                 "inset-inline-end:0!important;inline-size:auto!important}}"
             ),
+            container = container,
             list = list,
             detail = detail,
             width = width,

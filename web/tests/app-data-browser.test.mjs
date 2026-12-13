@@ -206,3 +206,173 @@ test('app source families settle in key order and discard retired answers', asyn
     rmSync(app, { recursive: true, force: true });
   }
 }, 90000);
+
+test('pure TypeScript mutation replies use Contract shapes, rollback and continuations', async () => {
+  const app = mkdtempSync(join(tmpdir(), 'exact-app-mutation-'));
+  let browser, server, site;
+  try {
+    copyFileSync('apps/hello/app.json', join(app, 'app.json'));
+    writeFileSync(join(app, 'app.ts'), `export function label(n: number) { return "hello " + n }
+export async function store(item: { text: string }) {
+  if (item.text === "invalid") return { text: 7 };
+  if (item.text === "throw") throw Error("declined");
+  return { text: item.text + " saved" };
+}`);
+    writeFileSync(join(app, 'app.contract'), `type Note = {
+  text: string,
+}
+source publish(text: string) -> Note:
+  url "https://feed.example/publish"
+  method "POST"
+  body json
+component App:
+  state choice = "café"
+  state landed = 0
+  resource greeting = label(landed) as shape string
+  mutation saved as shape Note queue refreshes greeting then received
+  action received:
+    landed = landed + 1
+  action edit(value: string):
+    choice = value
+  action save:
+    send saved = store(Note(text=choice))
+  action upload:
+    send saved = publish(choice)
+  action pair:
+    send saved = store(Note(text="first"))
+    send saved = store(Note(text="last"))
+  action refuse:
+    send saved = store(Note(text=choice))
+    landed = 1 / 0
+  view:
+    column:
+      input aria-label="Choice" value=choice input=edit
+      button "Save" press=save
+      button "Refuse" press=refuse
+      button "Save pair" press=pair
+      button "Publish" press=upload
+      text greeting testId="greeting"
+      text (match saved { case some(n) => n.text, case none => "empty" }) testId="reply"
+      match failure(saved):
+        some(f):
+          text f.code testId="failure"
+        none:
+          text "ok" testId="failure"
+`);
+    browser = await suiteBrowser();
+    server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+      const path = new URL(request.url).pathname;
+      return new Response(Bun.file(join(site, path === '/' ? 'index.html' : path)));
+    }});
+    for (const development of [false, true]) {
+      site = join(app, development ? 'dev' : 'release');
+      const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site,
+        ...(development ? ['--dev'] : [])]);
+      expect(build.exitCode, build.stdout.toString() + build.stderr.toString()).toBe(0);
+      const page = await browser.newPage();
+      try {
+        const posted = [];
+        await page.route('https://feed.example/publish', async route => {
+          posted.push(route.request().postDataJSON());
+          await route.fulfill({json: {text: 'published'}});
+        });
+        await page.goto(server.url.href);
+        const greeting = page.getByTestId('greeting');
+        const choice = page.getByLabel('Choice');
+        const save = page.getByRole('button', { name: 'Save', exact: true });
+        await greeting.filter({ hasText: 'hello 0' }).waitFor();
+        await page.getByRole('button', { name: 'Refuse' }).click();
+        await save.click();
+        await greeting.filter({ hasText: 'hello 1' }).waitFor();
+        expect(await page.getByTestId('reply').textContent()).toBe('café saved');
+        for (const [value, code] of [['invalid', 'shape'], ['throw', 'error']]) {
+          await choice.fill(value);
+          await save.click();
+          await page.getByTestId('failure').filter({ hasText: code }).waitFor();
+          expect(await greeting.textContent()).toBe('hello 1');
+          expect(await page.getByTestId('reply').textContent()).toBe('café saved');
+        }
+        await page.getByRole('button', {name: 'Save pair'}).click();
+        await greeting.filter({hasText: 'hello 3'}).waitFor();
+        expect(await page.getByTestId('reply').textContent()).toBe('last saved');
+        await page.getByRole('button', {name: 'Publish'}).click();
+        await greeting.filter({hasText: 'hello 4'}).waitFor();
+        expect(await page.getByTestId('reply').textContent()).toBe('published');
+        expect(posted).toEqual([{text: 'throw'}]);
+      } finally { await page.close(); }
+    }
+  } finally {
+    await browser?.close();
+    server?.stop(true);
+    rmSync(app, { recursive: true, force: true });
+  }
+}, 30000);
+
+test('a mutation-only page drops superseded and retired TypeScript replies', async () => {
+  const app = mkdtempSync(join(tmpdir(), 'exact-app-mutation-lifetime-'));
+  let browser, server, site;
+  try {
+    copyFileSync('apps/hello/app.json', join(app, 'app.json'));
+    writeFileSync(join(app, 'app.ts'), 'export function resolveText(text: string) { return text }');
+    writeFileSync(join(app, 'app.contract'), `component App:
+  state sends = 0
+  mutation saved as shape string
+  action save:
+    send saved = resolveText(sends.toString())
+    sends = sends + 1
+  action refuse:
+    send saved = resolveText("refused")
+    sends = 1 / 0
+  view:
+    column:
+      button "Save" press=save
+      button "Refuse" press=refuse
+      text (match saved { case some(s) => s, case none => "empty" }) testId="reply"
+`);
+    server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch(request) {
+      const path = new URL(request.url).pathname;
+      return new Response(Bun.file(join(site, path === '/' ? 'index.html' : path)));
+    }});
+    browser = await suiteBrowser();
+    for (const development of [false, true]) {
+      site = join(app, development ? 'dev' : 'release');
+      const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site,
+        ...(development ? ['--dev'] : [])]);
+      expect(build.exitCode, build.stdout.toString() + build.stderr.toString()).toBe(0);
+      const page = await browser.newPage();
+      try {
+        // Hold each reply at the ES module boundary so cancellation and retirement have a fixed order.
+        await page.route('**/assets/*.mjs', route => route.fulfill({
+          contentType: 'text/javascript',
+          body: 'export function resolveText(value){ return new Promise(resolve => globalThis.calls.push({value,resolve})) }',
+        }));
+        await page.goto(server.url.href);
+        await page.evaluate(() => { globalThis.calls = []; });
+        const save = page.getByRole('button', {name: 'Save'});
+        const reply = page.getByTestId('reply');
+        await page.getByRole('button', {name: 'Refuse'}).click();
+        for (const count of [1, 2]) {
+          await save.click();
+          await page.waitForFunction(n => calls.length === n, count);
+        }
+        expect(await page.evaluate(() => calls.map(call => call.value))).toEqual(['0', '1']);
+        await page.evaluate(() => calls[1].resolve('newest'));
+        await reply.filter({hasText: 'newest'}).waitFor();
+        await page.evaluate(() => calls[0].resolve('superseded'));
+        await save.click();
+        await page.waitForFunction(() => calls.length === 3);
+        expect(await reply.textContent()).toBe('newest');
+        await page.evaluate(() => {
+          dispatchEvent(new PageTransitionEvent('pagehide', {persisted: false}));
+          calls[2].resolve('retired');
+          return new Promise(resolve => requestAnimationFrame(resolve));
+        });
+        expect(await reply.textContent()).toBe('newest');
+      } finally { await page.close(); }
+    }
+  } finally {
+    await browser?.close();
+    server?.stop(true);
+    rmSync(app, {recursive: true, force: true});
+  }
+}, 30000);

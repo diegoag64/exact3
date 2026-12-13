@@ -58,6 +58,13 @@ fn request_with_secrets(
     secret: impl Fn(&str) -> Option<String>,
 ) -> Result<HttpRequest, Failure> {
     let source = plan.str(plan.sources[row.source.0 as usize].name);
+    if plan.str(row.origin) == Plan::SERVING_ORIGIN {
+        return Err(Failure::new(
+            "refused",
+            &format!("{source}: {}", Plan::MISSING_SERVING_ORIGIN),
+            "",
+        ));
+    }
     let fields: Vec<_> = plan.fetch_parts(row.params).map(|(n, _)| n).collect();
     let argument = |name: &str| {
         let value = args.get(fields.iter().position(|&field| field == name)?)?;
@@ -353,3 +360,26 @@ fn conforms(plan: &Plan, ty: TypesId, v: &Value, held: Option<&Value>) -> bool {
 
 mod listed;
 pub use listed::{listed, listing};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_without_a_serving_origin_explains_the_missing_grant() {
+        let source = r#"source load() -> string:
+  url "/api/text"
+  origin serving
+component App:
+  resource answer = load() as shape string
+  view:
+    text answer
+"#;
+        let plan = contract::compile(source).unwrap();
+        let error = request(&plan, &plan.fetches[0], &[]).err().unwrap();
+        assert_eq!(
+            error.message(),
+            Some(format!("load: {}", Plan::MISSING_SERVING_ORIGIN).as_str())
+        );
+    }
+}

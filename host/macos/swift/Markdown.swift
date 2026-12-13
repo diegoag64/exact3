@@ -15,6 +15,13 @@ private func macMarkdown(
   return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
 }
 
+private func macMarkdownURL(_ href: String) -> URL? {
+  guard let url = URL(string: href), let scheme = url.scheme?.lowercased(),
+    ["$schemes"].contains(scheme)
+  else { return nil }
+  return url
+}
+
 private struct MacMarkdownStyle: Sendable {
   let paragraphs: [[Int]]
   let spans: [(NSRange, Int, String)]
@@ -180,9 +187,7 @@ private struct MacMarkdownStyle: Sendable {
         storage.addAttribute(
           .strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
       }
-      if bits & 16 != 0, let url = URL(string: href),
-        let scheme = url.scheme?.lowercased(), ["$schemes"].contains(scheme)
-      {
+      if bits & 16 != 0, let url = macMarkdownURL(href) {
         storage.addAttribute(.link, value: url, range: range)
       }
       if bits & 64 != 0 {

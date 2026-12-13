@@ -63,7 +63,11 @@ impl Sites {
         let row = occurrence
             .or_else(|| self.nodes.get(&target).map(|n| n.0))
             .ok_or(EventError::UnknownTarget(target))?;
-        p.node(row)
+        // A virtual list inserts layout wrappers between a link and its
+        // navigation handler. These slots have no declaration in the plan.
+        p.nodes
+            .get(row.0 as usize)
+            .ok_or(EventError::UnknownTarget(target))?
             .handlers
             .iter()
             .map(|id| p.handler(id))

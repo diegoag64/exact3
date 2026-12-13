@@ -1,16 +1,15 @@
 package exact.android
 
-import android.content.res.AssetManager
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manages pre-boot HTTP preloads (`assets/launch.exls` and `Native.launchRequests`)
  * and local-dev `--origin FROM=TO` URL rewriting (`LLP 1240.002` D3).
  */
-internal class ExactPreloadCache(private val assets: AssetManager) {
+internal class ExactPreloadCache(private val openAsset: (String) -> InputStream) {
     private data class PreloadKey(
         val method: String,
         val url: String,
@@ -18,12 +17,13 @@ internal class ExactPreloadCache(private val assets: AssetManager) {
         val bodyDigest: String,
     )
 
-    private val preloads = ConcurrentHashMap<PreloadKey, CompletableFuture<HttpReply>>()
+    private val preloads = HashMap<PreloadKey, CompletableFuture<HttpReply>>()
+    private var finished = false
 
     // A build given `--origin FROM=TO` carries the asset; other builds read nothing.
     private val originRewrite: Pair<String, String>? by lazy {
         try {
-            val lines = assets.open("exact-origin.txt").use { it.readBytes() }.toString(Charsets.UTF_8).lines()
+            val lines = openAsset("exact-origin.txt").use { it.readBytes() }.toString(Charsets.UTF_8).lines()
             if (lines.size >= 2 && lines[0].isNotEmpty()) lines[0] to lines[1] else null
         } catch (_: IOException) {
             null
@@ -42,7 +42,7 @@ internal class ExactPreloadCache(private val assets: AssetManager) {
         val exlsFuture = CompletableFuture<ExlsReader.Manifest?>()
         if (!scheduleIo {
                 val manifest = try {
-                    assets.open("launch.exls").use { input ->
+                    openAsset("launch.exls").use { input ->
                         ExlsReader.decode(input.readBytes(), allowCleartextHttp = originRewrite != null)
                     }
                 } catch (_: Throwable) {
@@ -83,7 +83,18 @@ internal class ExactPreloadCache(private val assets: AssetManager) {
         url: String,
         headers: List<Pair<String, String>>,
         body: ByteArray,
-    ): CompletableFuture<HttpReply>? = preloads.remove(preloadKey(method, url, headers, body))
+    ): CompletableFuture<HttpReply>? = synchronized(preloads) {
+        if (preloads.isEmpty()) null else preloads.remove(preloadKey(method, url, headers, body))
+    }
+
+    /** The first loader drain claims the launch rows. A later visit must fetch fresh data. */
+    fun finishLaunch() {
+        val unclaimed = synchronized(preloads) {
+            finished = true
+            preloads.values.toList().also { preloads.clear() }
+        }
+        unclaimed.forEach { it.cancel(false) }
+    }
 
     private fun enqueuePreload(
         httpTransport: HttpTransport,
@@ -93,8 +104,12 @@ internal class ExactPreloadCache(private val assets: AssetManager) {
         body: ByteArray,
     ) {
         val key = preloadKey(method, url, headers, body)
-        preloads.computeIfAbsent(key) {
-            val future = CompletableFuture<HttpReply>()
+        val future = CompletableFuture<HttpReply>()
+        synchronized(preloads) {
+            if (finished || preloads.putIfAbsent(key, future) != null) return
+        }
+        // A launch row has no loader ID yet. Cancellation follows its future across adoption.
+        val handle = try {
             httpTransport.execute(
                 id = 0L,
                 method = method,
@@ -104,7 +119,13 @@ internal class ExactPreloadCache(private val assets: AssetManager) {
                 maxBytes = API_BODY_CEILING_BYTES,
                 priority = HTTP_PRIORITY_NORMAL,
             ) { reply -> future.complete(reply) }
-            future
+        } catch (_: RuntimeException) {
+            // A synchronous rejection must not strand the owner waiting for the manifest.
+            future.complete(refusedHttpRequest())
+            return
+        }
+        future.whenComplete { _, _ ->
+            if (future.isCancelled) handle.cancel()
         }
     }
 

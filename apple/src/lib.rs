@@ -627,6 +627,26 @@ pub unsafe extern "C" fn exact_session_run(raw: *mut c_void) -> bool {
     (*raw.cast::<Session>()).run()
 }
 
+/// A synchronous receiver for indices into `exact_plan::HAPTIC_KINDS`.
+pub type HapticEmit = Option<extern "C" fn(*mut c_void, u8)>;
+
+/// # Safety
+/// The session is live and exclusive. The callback may write to its supplied
+/// context and must not reenter the session.
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+pub unsafe extern "C" fn exact_session_take_haptics(
+    raw: *mut Session,
+    context: *mut c_void,
+    emit: HapticEmit,
+) {
+    let (Some(session), Some(emit)) = (raw.as_mut(), emit) else {
+        return;
+    };
+    if let Some(loaded) = session.engine.as_mut() {
+        loaded.engine.take_haptics(|kind| emit(context, kind));
+    }
+}
+
 /// # Safety
 /// Session is live and exclusive. Call before the first development drive.
 #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
@@ -874,6 +894,43 @@ pub use exact_core_engine::{Lifecycle, LifecyclePublisher, DEFAULT_VIEWPORT};
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
 pub mod captured_session;
+
+/// Flat C-ABI projection of one `Table::Reorder` row and its mounted row layout (`LLP 1215.004`).
+/// Shared across `exact-apple-session` and `exact-apple-images` (`P11`) so the gesture bridge
+/// never casts an opaque snapshot pointer across crate boundaries.
+#[cfg(any(exact_native, feature = "gestures"))]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ExactReorderRow {
+    pub node: u32,
+    pub role: u32,
+    pub parent_list: u32,
+    pub row_node: u32,
+    pub flags: u32,
+    pub index: u32,
+    pub id_len: u32,
+    pub row_y: f32,
+    pub row_height: f32,
+}
+
+/// Callback receiving each `Table::Reorder` row visited from a held snapshot.
+#[cfg(any(exact_native, feature = "gestures"))]
+pub type ExactReorderRowEmit = unsafe extern "C" fn(
+    ctx: *mut c_void,
+    row: *const ExactReorderRow,
+    text: *const u8,
+    text_len: usize,
+);
+
+/// Snapshot visitor callback (`exact_snapshot_visit_reorders` or
+/// `exact_images_snapshot_visit_reorders`) passed into `exact_gesture_reorder_sync_snapshot`.
+#[cfg(any(exact_native, feature = "gestures"))]
+pub type ExactReorderVisit = unsafe extern "C" fn(
+    snapshot_raw: *const c_void,
+    ctx: *mut c_void,
+    emit: Option<ExactReorderRowEmit>,
+);
+
 #[cfg(feature = "gestures")]
 pub mod gestures;
 #[cfg(feature = "ibex-carrier")]

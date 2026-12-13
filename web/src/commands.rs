@@ -4,7 +4,7 @@ use crate::projection::props::{self, idref};
 use exact_plan::{Code, Opcode};
 use std::{cell::Cell, rc::Rc};
 
-const ROWS: &[(&str, &str)] = &[("showModal", "dialog")];
+const ROWS: &[(&str, &str)] = &[("showModal", "dialog"), ("close", "dialog")];
 /// The dialog transaction's helper, in order. A part marked `true` is the popover stack: it
 /// records each auto and hint popover as it opens, saves the open ones before the turn's first
 /// `showModal()` hides them, and reopens them when the turn is refused. Only a page that can hold
@@ -27,13 +27,17 @@ const HELPER: [(bool, &str); 11] = [
 pub(crate) struct Selection {
     browser: bool,
     dialog: bool,
+    close_dialog: bool,
+    observes_close: bool,
     pub(crate) focus: bool,
     select_text: bool,
     reveal: bool,
     geometry: bool,
     blur: bool,
     event_commands: bool,
+    module_command: bool,
     pub(crate) scheme: bool,
+    pub(crate) root_font: bool,
     pub window: bool,
     pub(crate) open_window: bool,
     /// True only when a synchronous user-input handler reaches a command requiring
@@ -41,6 +45,7 @@ pub(crate) struct Selection {
     /// asynchronously replayed click under `data_split` cannot satisfy (`LLP 1243.001` D4).
     activation_gated_handler: bool,
     pub(crate) post_message: bool,
+    pub(crate) game_message: bool,
 }
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
@@ -87,9 +92,9 @@ pub(crate) fn handler_body(
         });
         command_scope
     });
-    let body = census.expression(
+    let body = census.action_expression(
         plan,
-        plan.action(handler.action).body,
+        handler.action,
         command_scope.as_ref().unwrap_or(scope),
         site,
     );
@@ -101,7 +106,12 @@ pub(crate) fn handler_body(
 
 pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
     plan.facts.commands.get_or_init(|| {
-        let mut seen = Selection::default();
+        let mut seen = Selection {
+            observes_close: plan
+                .view_handlers()
+                .any(|h| h.event == exact_plan::EventKind::Close),
+            ..Default::default()
+        };
         let codes = if plan.facts.cold_region.is_some() {
             crate::regions::codes(plan)
         } else {
@@ -140,14 +150,20 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 "setScheme" => seen.scheme = true,
                 "openWindow" => seen.open_window = true,
                 "postMessage" if plan.facts.worlds.enabled() => seen.post_message = true,
-                _ if plan.facts.modules.has_operation(name) => {}
+                "sendGameMessage" => seen.game_message = true,
+                _ if plan.facts.modules.has_operation(name) => {
+                    seen.module_command = true;
+                    seen.browser = true;
+                }
                 _ => {
                     seen.browser = true;
-                    seen.dialog |= name == "showModal";
+                    seen.dialog |= matches!(name, "showModal" | "close");
+                    seen.close_dialog |= name == "close";
                     seen.focus |= matches!(name, "focus" | "selectText" | "scrollIntoView");
                     seen.reveal |= name == "scrollIntoView";
                     seen.select_text |= name == "selectText";
                     seen.blur |= name == "blur";
+                    seen.root_font |= name == "setRootFontSize";
                     seen.event_commands |= matches!(name, "preventDefault" | "stopPropagation");
                 }
             }
@@ -170,7 +186,13 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
         seen.activation_gated_handler = reached(plan, sync_handler_codes).any(|name| {
             !matches!(
                 name,
-                "setMode" | "setScheme" | "showModal" | "close" | "blur" | "scrollIntoView"
+                "setMode"
+                    | "setScheme"
+                    | "setRootFontSize"
+                    | "showModal"
+                    | "close"
+                    | "blur"
+                    | "scrollIntoView"
             )
         });
         seen
@@ -189,8 +211,12 @@ pub(crate) fn handles_key(plan: &Plan, handler: &exact_plan::HandlersRow) -> boo
                 .any(|name| matches!(name, "preventDefault" | "stopPropagation")))
 }
 
-pub(crate) fn show_modal(plan: &Plan, i: &exact_plan::bytecode::Instruction) -> bool {
-    i.op == Opcode::Command && plan.str(exact_plan::StrId(i.args[0] as u32)) == "showModal"
+pub(crate) fn dialog_command(plan: &Plan, i: &exact_plan::bytecode::Instruction) -> bool {
+    i.op == Opcode::Command
+        && matches!(
+            plan.str(exact_plan::StrId(i.args[0] as u32)),
+            "showModal" | "close"
+        )
 }
 
 pub(crate) fn prove_row_ids(plan: &Plan) {
@@ -236,7 +262,7 @@ pub(crate) fn prove_row_ids(plan: &Plan) {
 fn body_shows_dialog(plan: &Plan, body: Code) -> bool {
     exact_plan::bytecode::instructions(plan.code(body))
         .flatten()
-        .any(|i| show_modal(plan, &i))
+        .any(|i| dialog_command(plan, &i))
 }
 
 fn can_remove_dialog(plan: &Plan, body: Code, dialog: usize) -> bool {
@@ -281,6 +307,9 @@ pub(crate) fn lower(
             _ => Err("openWindow needs a url and optional reuse flag".into()),
         };
     }
+    if name == "sendGameMessage" {
+        return crate::world::send(plan, args);
+    }
     if name == "postMessage" && plan.facts.worlds.enabled() {
         let [text, target] = args else {
             return Err("postMessage needs a command string and a surface target".into());
@@ -289,22 +318,21 @@ pub(crate) fn lower(
             "browserCommands.push([worldPost,{text},{target}]);"
         ));
     }
-    if let Some((ext, op)) = plan.facts.modules.operation(name) {
-        return Ok(format!(
-            "moduleCommand({},{},[{}]);",
-            crate::resource::quote(ext),
-            crate::resource::quote(op),
-            args.join(",")
-        ));
+    if let Some(call) = plan.facts.modules.call(plan, name, args)? {
+        return Ok(format!("browserCommands.push([moduleCommand,[{call}]]);"));
     }
     match (name, args) {
+        ("copyText", _) => return Err("Replace `copyText(value)` with the web clipboard package operation `writeText(text=value)`. Run `contract vocab native-module` for the import and write grant.".into()),
         ("preventDefault" | "stopPropagation", [])
-            if handler.is_some_and(|site| crate::events::keyboard(site.event)) =>
+            if handler.is_some_and(|site| {
+                crate::events::keyboard(site.event)
+                    || site.event == exact_plan::EventKind::Contextmenu
+            }) =>
         {
             return Ok(format!("browserCommands.push([()=>e.{name}()]);"));
         }
         ("preventDefault", [])
-            if handler.is_some_and(|site| site.event == exact_plan::EventKind::Wheel) =>
+            if handler.is_some_and(|site| matches!(site.event, exact_plan::EventKind::Wheel | exact_plan::EventKind::Cancel)) =>
         {
             return Ok("browserCommands.push([()=>e.preventDefault()]);".into());
         }
@@ -322,6 +350,9 @@ pub(crate) fn lower(
             }
             return Ok(format!("browserCommands.push([{name}ById,{id},k]);"));
         }
+        ("setRootFontSize", [value]) => {
+            return Ok(format!("browserCommands.push([setRootFontSize,{value}]);"));
+        }
         ("blur", []) => return Ok("browserCommands.push([blurActive]);".into()),
         ("blur", [id]) => return Ok(format!("browserCommands.push([blurActive,{id}]);")),
         ("focus" | "selectText", _) => {
@@ -338,12 +369,23 @@ pub(crate) fn lower(
     };
     let target: String = serde_json::from_str(argument)
         .map_err(|_| format!("browser Command {name} needs a constant target id. Pass a literal id or a component prop that expands to one."))?;
-    let dialog = idref::command_target(plan, handler.map(|site| site.node), &target, tag)?;
+    let dialog = idref::command_target(plan, handler.map(|site| site.node), &target, tag, name)?;
+    let apply = if name == "close" {
+        "closeBrowserDialog"
+    } else {
+        "openBrowserDialog"
+    };
     if dialog.scoped {
-        let handler =
-            handler.ok_or("browser Command showModal in a dialog copy needs its own handler")?;
+        let handler = handler.ok_or_else(|| {
+            format!("browser Command {name} in a dialog copy needs its own handler")
+        })?;
         if can_remove_dialog(plan, handler.body, dialog.site) {
-            return Err(format!("browser Command showModal target {target:?} may be removed by this handler. Keep its arm and row unchanged while opening it."));
+            let operation = if name == "close" {
+                "closing"
+            } else {
+                "opening"
+            };
+            return Err(format!("browser Command {name} target {target:?} may be removed by this handler. Keep its arm and row unchanged while {operation} it."));
         }
         plan.facts.scoped_dialog.set(true);
         let id = if idref::repeated_site(plan, dialog.site) {
@@ -356,13 +398,11 @@ pub(crate) fn lower(
         } else {
             argument.clone()
         };
-        return Ok(format!(
-            "browserCommands.push([openBrowserDialog,{id},true]);"
-        ));
+        return Ok(format!("browserCommands.push([{apply},{id},true]);"));
     }
     plan.facts.unscoped_dialog.set(true);
     Ok(if selected(plan).ordered() {
-        format!("browserCommands.push([openBrowserDialog,{argument}]);")
+        format!("browserCommands.push([{apply},{argument}]);")
     } else {
         format!("dialogCommands.push({argument});")
     })
@@ -370,7 +410,15 @@ pub(crate) fn lower(
 
 impl Selection {
     fn ordered(&self) -> bool {
-        self.focus || self.blur || self.event_commands || self.post_message
+        self.focus
+            || self.blur
+            || self.event_commands
+            || self.post_message
+            || self.game_message
+            || self.module_command
+            || self.root_font
+            || self.close_dialog
+            || self.dialog && self.observes_close
     }
 }
 
@@ -482,8 +530,13 @@ pub(crate) fn wire(
     let mut script = String::new();
     if selection.dialog {
         if scoped || selection.ordered() {
-            script.push_str(&crate::routes::select_template(
+            let dialog = crate::routes::select_template(
                 include_str!("focus-dialog.js"),
+                "close-dialog",
+                selection.close_dialog,
+            );
+            script.push_str(&crate::routes::select_template(
+                &dialog,
                 "scoped-dialog",
                 scoped,
             ));
@@ -508,6 +561,9 @@ pub(crate) fn wire(
             selection.reveal,
             selection.geometry,
         )?);
+    }
+    if selection.root_font {
+        script.push_str(include_str!("root-font.js"));
     }
     if selection.blur {
         script.push_str(include_str!("blur-target.js"));

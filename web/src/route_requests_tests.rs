@@ -21,6 +21,7 @@ fn seeded_route_request_templates_refuse_missing_and_duplicate_hooks() {
                 true,
                 false,
                 false,
+                false,
             )
             .is_err());
         }
@@ -420,7 +421,16 @@ component App:
         "keyed source plan must still launch root resource: {}",
         launched_keyed.html
     );
-    let wired = wire_transport(include_str!("mutation.js"), true, None, true, true, false).unwrap();
+    let wired = wire_transport(
+        include_str!("mutation.js"),
+        true,
+        None,
+        true,
+        true,
+        false,
+        false,
+    )
+    .unwrap();
     assert!(
         wired.contains("resources[e.resource]?.family??e.resource"),
         "keyed transport must promote via declared family index"

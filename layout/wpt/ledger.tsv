@@ -1,10 +1,10 @@
 directory	selected	matched	differs	unsupported	refused	trapped	matched-sha256
 css/CSS2	18	4	0	14	0	0	3ce5b03b6433665e08578d0caedff66153c11948b6b8e0736279bf3a521927f4
-css/css-align	107	58	0	49	0	0	06e1d4a65ff1f0b23950636221054b041cfffda2f2d070ab9f3685d95e5bb21d
+css/css-align	107	62	0	45	0	0	6252cd2f93979dc9e256223a2c805e25449a23b48f9d931bf5a58bffb2053f84
 css/css-box	8	0	0	8	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-flexbox	235	85	0	150	0	0	5c611d92a6748cfa7b714a88d4d881b35271b2413b00cd85e08361f1e92f9515
-css/css-grid	574	196	0	378	0	0	dd1b9636ce2de49c0c53e1087a5ee2cc9407cfd87ca4455b82bae1312c7cf0b5
+css/css-grid	574	201	0	373	0	0	bba28e63296d6ee2b40f6fa0810a63da5a6f1766f25c058ac91b985b7d1a007a
 css/css-position	4	0	0	4	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 css/css-sizing	100	16	0	84	0	0	63a5cbc7e99e01e125d9fdaeda639d3f42f008e1465b297b08ea4f0be80f5a3e
 css/css-values	10	0	0	10	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
@@ -52,6 +52,10 @@ css/css-align/abspos/justify-self-vrl-ltr-vrl.html
 css/css-align/abspos/justify-self-vrl-rtl-htb.html
 css/css-align/abspos/justify-self-vrl-rtl-vlr.html
 css/css-align/abspos/justify-self-vrl-rtl-vrl.html
+css/css-align/abspos/stretch-intrinsic-size-htb-htb.html
+css/css-align/abspos/stretch-intrinsic-size-htb-vrl.html
+css/css-align/abspos/stretch-intrinsic-size-vrl-htb.html
+css/css-align/abspos/stretch-intrinsic-size-vrl-vrl.html
 css/css-align/blocks/align-content-block-float-001.html
 css/css-align/blocks/justify-self-htb-ltr-htb.html
 css/css-align/blocks/justify-self-htb-ltr-vlr.html
@@ -330,8 +334,11 @@ css/css-grid/grid-definition/flex-content-resolution-columns-001.html
 css/css-grid/grid-definition/flex-content-resolution-columns-002.html
 css/css-grid/grid-definition/flex-factor-sum-less-than-1-001.html
 css/css-grid/grid-definition/grid-auto-explicit-rows-001.html
+css/css-grid/grid-definition/grid-auto-fill-rows-001.html
+css/css-grid/grid-definition/grid-auto-fit-rows-001.html
 css/css-grid/grid-definition/grid-auto-repeat-intrinsic-001.html
 css/css-grid/grid-definition/grid-auto-repeat-min-max-size-001.html
+css/css-grid/grid-definition/grid-change-auto-repeat-tracks.html
 css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-002.html
 css/css-grid/grid-items/grid-item-border-box-sizing-001.html
 css/css-grid/grid-items/grid-item-fixed-margin-001.html
@@ -352,6 +359,8 @@ css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-vertical-lr-001
 css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-vertical-lr-002.html
 css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-vertical-rl-001.html
 css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-vertical-rl-002.html
+css/css-grid/placement/grid-container-change-grid-tracks-recompute-child-positions-001.html
+css/css-grid/placement/grid-container-change-named-grid-recompute-child-positions-001.html
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html
 css/css-sizing/aspect-ratio/replaced-element-042.html
 css/css-sizing/aspect-ratio/replaced-element-044.html

@@ -215,6 +215,9 @@ impl AppleGestureSession {
     /// Detaches all gesture programs on `node`.
     pub fn detach_node(&mut self, node: u64) {
         let evs = self.runtime.detach_node(node, &mut self.engine);
+        self.engine.remove(node);
+        self.pending_commits.retain(|commit| commit.node != node);
+        self.pending_haptics.retain(|cue| cue.node != node);
         self.record_events(evs);
     }
 
@@ -239,7 +242,7 @@ impl AppleGestureSession {
         self.observe(node, property, value, now_s)
     }
 
-    /// Drains queued haptic cues into `out` and clears the internal haptic queue.
+    /// Takes all queued haptic cues in order.
     pub fn take_haptics(&mut self) -> Vec<HapticCue> {
         core::mem::take(&mut self.pending_haptics)
     }
@@ -489,7 +492,7 @@ pub unsafe extern "C" fn exact_gesture_handoff_bounds(
     true
 }
 
-/// Drains up to `cap` queued haptic kinds (`0=Selection,1=Light,2=Medium,3=Commit`) into `out_kinds`.
+/// Writes up to `cap` kinds (`0=Selection,1=Light,2=Medium,3=Commit`) and leaves the rest queued.
 ///
 /// # Safety
 /// `raw` must be a live handle and `out_kinds` valid for `cap` `u32`s when `cap > 0`.
@@ -499,23 +502,18 @@ pub unsafe extern "C" fn exact_gesture_take_haptics(
     out_kinds: *mut u32,
     cap: usize,
 ) -> usize {
-    if raw.is_null() {
+    if raw.is_null() || cap == 0 || out_kinds.is_null() {
         return 0;
     }
-    let session = &mut *raw.cast::<AppleGestureSession>();
-    let haptics = session.take_haptics();
-    if cap == 0 || out_kinds.is_null() {
-        return 0;
-    }
-    let slice = core::slice::from_raw_parts_mut(out_kinds, cap);
+    let haptics = &mut (*raw.cast::<AppleGestureSession>()).pending_haptics;
     let n = haptics.len().min(cap);
-    for (i, cue) in haptics.into_iter().take(n).enumerate() {
-        slice[i] = match cue.kind {
+    for (i, cue) in haptics.drain(..n).enumerate() {
+        out_kinds.add(i).write(match cue.kind {
             HapticKind::Selection => 0,
             HapticKind::ImpactLight => 1,
             HapticKind::ImpactMedium => 2,
             HapticKind::Commit => 3,
-        };
+        });
     }
     n
 }
@@ -606,117 +604,134 @@ pub type ExactReorderListQuery =
 /// Callback invoked once per mounted reorder handle `(handle_node, disabled)`.
 pub type ExactReorderHandleEmit = extern "C" fn(ctx: *mut c_void, handle_node: u32, disabled: bool);
 
-/// Synchronizes `ReorderSession` directly from the held `exact_scene::Snapshot`'s `Table::Reorder`
-/// side table, querying Swift only for each mounted list's live viewport rect and scroll offset.
+/// Synchronizes `ReorderSession` from a held snapshot's `Table::Reorder` side table via the
+/// snapshot's own `visit` C ABI entry (`exact_snapshot_visit_reorders` or
+/// `exact_images_snapshot_visit_reorders`), querying Swift only for each mounted list's live
+/// viewport rect and scroll offset.
 ///
 /// # Safety
-/// `raw` must be a live `AppleGestureSession` handle and `snapshot_raw` a live `snapshot::Held` handle.
+/// `raw` must be a live `AppleGestureSession` handle, `snapshot_raw` must match the snapshot
+/// implementation behind `visit`, and callbacks must remain valid for the duration of this call.
 #[no_mangle]
 pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
     raw: *mut c_void,
-    snapshot_raw: *mut c_void,
+    snapshot_raw: *const c_void,
+    visit: Option<crate::ExactReorderVisit>,
     now_s: f64,
     ctx: *mut c_void,
     query_list: Option<ExactReorderListQuery>,
     emit_handle: Option<ExactReorderHandleEmit>,
 ) -> bool {
-    #[cfg(not(exact_native))]
-    {
-        let _ = (raw, snapshot_raw, now_s, ctx, query_list, emit_handle);
+    if raw.is_null() || snapshot_raw.is_null() {
         return false;
     }
-    #[cfg(exact_native)]
-    {
-        if raw.is_null() || snapshot_raw.is_null() {
-            return false;
+    let Some(visit) = visit else {
+        return false;
+    };
+    let session = &mut *raw.cast::<AppleGestureSession>();
+    let mut rows: Vec<(crate::ExactReorderRow, String)> = Vec::new();
+    unsafe extern "C" fn collect(
+        ctx: *mut c_void,
+        row: *const crate::ExactReorderRow,
+        text: *const u8,
+        text_len: usize,
+    ) {
+        if ctx.is_null() || row.is_null() {
+            return;
         }
-        let session = &mut *raw.cast::<AppleGestureSession>();
-        let held = &*snapshot_raw.cast::<crate::snapshot::Held>();
-        let reorders = held.scene.rows::<exact_scene::Reorder>();
-        if reorders.is_empty() && !session.runtime.reorder().has_lists() {
-            return false;
-        }
-        let Some(query_list) = query_list else {
-            return false;
-        };
-        let mut lists: Vec<ReorderListDesc> = Vec::new();
-        for (row, text) in reorders.values() {
-            if row.role != 0 {
-                continue;
-            }
-            let mut geom = [0.0f64; 7];
-            if !query_list(ctx, row.node, geom.as_mut_ptr()) {
-                continue;
-            }
-            let split = (row.id_len as usize).min(text.len());
-            let list_id = text.get(..split).unwrap_or(text).to_owned();
-            let group = text
-                .get(split..)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            lists.push(ReorderListDesc {
-                list_node: u64::from(row.node),
-                list_id,
-                group,
-                viewport_origin: [geom[0], geom[1]],
-                viewport_size: [geom[2], geom[3]],
-                scroll_y: geom[4],
-                max_scroll_y: geom[5],
-                content_extent: geom[6],
-                total_count: row.index as usize,
-                slots: Vec::new(),
-            });
-        }
-        for (row, text) in reorders.values() {
-            if row.role != 1 {
-                continue;
-            }
-            let Some(item) = held.scene.item(row.row_node) else {
-                continue;
+        let out = &mut *ctx.cast::<Vec<(crate::ExactReorderRow, String)>>();
+        let s = if text_len == 0 || text.is_null() {
+            String::new()
+        } else {
+            let Ok(valid) = core::str::from_utf8(core::slice::from_raw_parts(text, text_len))
+            else {
+                return;
             };
-            if item.node.height <= 0.0 {
-                continue;
-            }
-            if let Some(list) = lists
-                .iter_mut()
-                .find(|l| l.list_node == u64::from(row.parent_list))
-            {
-                list.slots.push(ReorderSlot {
-                    row_node: u64::from(row.row_node),
-                    logical_index: row.index as usize,
-                    key: text.clone(),
-                    y: f64::from(item.node.y),
-                    height: f64::from(item.node.height),
-                });
-            }
-        }
-        for list in &mut lists {
-            list.slots.sort_by_key(|s| s.logical_index);
-        }
-        let mut handles: Vec<ReorderHandleDesc> = Vec::new();
-        for (row, _) in reorders.values() {
-            if row.role != 2 {
-                continue;
-            }
-            let disabled = row.flags != 0;
-            handles.push(ReorderHandleDesc {
-                handle_node: u64::from(row.node),
-                row_node: u64::from(row.row_node),
-                list_node: u64::from(row.parent_list),
-                disabled,
-            });
-            if let Some(emit) = emit_handle {
-                emit(ctx, row.node, disabled);
-            }
-        }
-        let evs =
-            session
-                .runtime
-                .reorder_mut()
-                .sync_lists(lists, handles, &mut session.engine, now_s);
-        session.record_events(evs);
-        session.runtime.reorder().is_active()
+            valid.to_owned()
+        };
+        out.push((*row, s));
     }
+    visit(snapshot_raw, (&raw mut rows).cast(), Some(collect));
+    if rows.is_empty() && !session.runtime.reorder().has_lists() {
+        return false;
+    }
+    let Some(query_list) = query_list else {
+        return false;
+    };
+    let mut lists: Vec<ReorderListDesc> = Vec::new();
+    for (row, text) in &rows {
+        if row.role != 0 {
+            continue;
+        }
+        let mut geom = [0.0f64; 7];
+        if !query_list(ctx, row.node, geom.as_mut_ptr()) {
+            continue;
+        }
+        let split = (row.id_len as usize).min(text.len());
+        let list_id = text.get(..split).unwrap_or(text.as_str()).to_owned();
+        let group = text
+            .get(split..)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        lists.push(ReorderListDesc {
+            list_node: u64::from(row.node),
+            list_id,
+            group,
+            viewport_origin: [geom[0], geom[1]],
+            viewport_size: [geom[2], geom[3]],
+            scroll_y: geom[4],
+            max_scroll_y: geom[5],
+            content_extent: geom[6],
+            total_count: row.index as usize,
+            slots: Vec::new(),
+        });
+    }
+    for (row, text) in &rows {
+        if row.role != 1
+            || !row.row_y.is_finite()
+            || !row.row_height.is_finite()
+            || row.row_height <= 0.0
+        {
+            continue;
+        }
+        if let Some(list) = lists
+            .iter_mut()
+            .find(|l| l.list_node == u64::from(row.parent_list))
+        {
+            list.slots.push(ReorderSlot {
+                row_node: u64::from(row.row_node),
+                logical_index: row.index as usize,
+                key: text.clone(),
+                y: f64::from(row.row_y),
+                height: f64::from(row.row_height),
+            });
+        }
+    }
+    for list in &mut lists {
+        list.slots.sort_by_key(|s| s.logical_index);
+    }
+    let mut handles: Vec<ReorderHandleDesc> = Vec::new();
+    for (row, _) in &rows {
+        if row.role != 2 {
+            continue;
+        }
+        let disabled = row.flags != 0;
+        handles.push(ReorderHandleDesc {
+            handle_node: u64::from(row.node),
+            row_node: u64::from(row.row_node),
+            list_node: u64::from(row.parent_list),
+            disabled,
+        });
+        if let Some(emit) = emit_handle {
+            emit(ctx, row.node, disabled);
+        }
+    }
+    let evs = session
+        .runtime
+        .reorder_mut()
+        .sync_lists(lists, handles, &mut session.engine, now_s);
+    session.record_events(evs);
+    session.runtime.reorder().is_active()
 }
 
 /// Steps one root/window-space pointer sample through `ReorderSession`.
@@ -1033,6 +1048,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recycled_photo_starts_at_identity_and_only_live_releases_are_delivered() {
+        let mut session = AppleGestureSession::new();
+        let dsl = "photo-transform(min-scale=0.6, max-scale=3.0)";
+        for (node, start) in [(41, 0.0), (42, 1.0)] {
+            session.register_dsl(node, dsl).unwrap();
+            for (id, phase, x, time) in [
+                (1, PointerPhase::Down, -40., 0.),
+                (2, PointerPhase::Down, 40., 0.005),
+                (1, PointerPhase::Move, -70., 0.03),
+                (2, PointerPhase::Move, 90., 0.035),
+                (1, PointerPhase::Up, -70., 0.05),
+                (2, PointerPhase::Up, 90., 0.055),
+            ] {
+                session
+                    .step_pointer(PointerSample::new(id, phase, x, 0., start + time), &[node])
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            session
+                .pending_commits
+                .iter()
+                .map(|event| event.node)
+                .collect::<Vec<_>>(),
+            [41, 42]
+        );
+        session.detach_node(41);
+        session.register_dsl(41, dsl).unwrap();
+        let (replacement, _) = session.sample_transform(41, 2.);
+        assert_eq!(&replacement[..3], &[0., 0., 1.]);
+        let commits = session.take_commits();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].node, 42);
+        assert!(
+            matches!(commits[0].kind, GestureCommitKind::TransformRelease { scale, .. } if scale > 1.)
+        );
+    }
+
+    #[test]
     fn seeded_apple_hybrid_scroll_arbitration_and_haptics() {
         // 1. Session-scoped isolation + DSL registration + UIKit scroll delegate bitmask.
         let mut s = AppleGestureSession::new();
@@ -1231,53 +1285,28 @@ mod tests {
                     viewport_origin: [0.0, 100.0],
                     viewport_size: [320.0, 200.0],
                     scroll_y: 0.0,
-                    max_scroll_y: 0.0,
-                    content_extent: 150.0,
-                    total_count: 3,
-                    slots: vec![
-                        ReorderSlot {
-                            row_node: 101,
-                            logical_index: 0,
-                            key: "a".into(),
-                            y: 0.0,
+                    max_scroll_y: 600.0,
+                    content_extent: 800.0,
+                    total_count: 16,
+                    slots: ('a'..='p')
+                        .enumerate()
+                        .map(|(i, key)| ReorderSlot {
+                            row_node: 101 + i as u64,
+                            logical_index: i,
+                            key: key.to_string(),
+                            y: i as f64 * 50.0,
                             height: 50.0,
-                        },
-                        ReorderSlot {
-                            row_node: 102,
-                            logical_index: 1,
-                            key: "b".into(),
-                            y: 50.0,
-                            height: 50.0,
-                        },
-                        ReorderSlot {
-                            row_node: 103,
-                            logical_index: 2,
-                            key: "c".into(),
-                            y: 100.0,
-                            height: 50.0,
-                        },
-                    ],
+                        })
+                        .collect(),
                 }];
-                let handles = vec![
-                    ReorderHandleDesc {
-                        handle_node: 201,
-                        row_node: 101,
+                let handles = (101..=116)
+                    .map(|row_node| ReorderHandleDesc {
+                        handle_node: row_node + 100,
+                        row_node,
                         list_node: 100,
                         disabled: false,
-                    },
-                    ReorderHandleDesc {
-                        handle_node: 202,
-                        row_node: 102,
-                        list_node: 100,
-                        disabled: false,
-                    },
-                    ReorderHandleDesc {
-                        handle_node: 203,
-                        row_node: 103,
-                        list_node: 100,
-                        disabled: false,
-                    },
-                ];
+                    })
+                    .collect();
                 let evs = s
                     .runtime
                     .reorder_mut()
@@ -1344,26 +1373,47 @@ mod tests {
             ));
             assert!(offsets.iter().any(|&(r, dy)| r == 102 && dy < -1.0));
 
+            let mut cues = [0; 8];
+            let take =
+                |buf: &mut [u32]| exact_gesture_take_haptics(raw, buf.as_mut_ptr(), buf.len());
+            assert_eq!(take(&mut cues), 2);
+            assert_eq!(&cues[..2], &[2, 0]);
+            // Cross ten gaps without another pointer event, then release the row.
+            for step in 1..=10 {
+                assert!(exact_gesture_reorder_step_scroll(
+                    raw,
+                    100,
+                    f64::from(step) * 50.0,
+                    600.0,
+                    0.15 + f64::from(step) * 0.01
+                ));
+            }
             let _ = exact_gesture_reorder_step_pointer(
                 raw,
                 1,
                 2,
                 20.0,
                 190.0,
-                0.20,
+                0.26,
                 core::ptr::null(),
                 0,
             );
+            assert_eq!(take(&mut []), 0);
+            assert_eq!(take(&mut cues), 8);
+            assert_eq!(cues, [0; 8]);
+            assert_eq!(take(&mut cues), 3);
+            assert_eq!(&cues[..3], &[0, 0, 3]);
+            assert_eq!(take(&mut cues), 0);
             let mut commits: Vec<(u64, u32, String)> = Vec::new();
             let count =
                 exact_gesture_take_commits(raw, (&raw mut commits).cast(), Some(collect_commit));
             assert_eq!(count, 1);
             assert_eq!(commits[0].0, 100);
             assert_eq!(commits[0].1, 17);
-            assert_eq!(commits[0].2, r#"["a","c","tasks","tasks"]"#);
+            assert_eq!(commits[0].2, r#"["a","m","tasks","tasks"]"#);
 
             // Reject hold settles cleanly to idle when lifted() advances past spring duration.
-            exact_gesture_reorder_reject_hold(raw, 0.25);
+            exact_gesture_reorder_reject_hold(raw, 0.30);
             assert!(
                 !exact_gesture_reorder_lifted(raw, 2.0, nodes.as_mut_ptr(), vals.as_mut_ptr()),
                 "settling overlay must retire to idle once spring settles"

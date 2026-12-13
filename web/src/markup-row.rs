@@ -78,7 +78,7 @@ impl Readers {
             let Ok(Some(text)) = text_binding(plan, NodesId(site as u32)) else {
                 continue;
             };
-            if literal(plan, text.expr) {
+            if super::fixed_text(plan, text.expr).is_ok_and(|text| text.is_some()) {
                 continue;
             }
             match inspect(plan, site, text.expr, node.arm, &mut authored) {
@@ -86,10 +86,16 @@ impl Readers {
                     readers.insert(site, reader);
                 }
                 Err(reason) => {
-                    let mutable = crate::active::depends(plan, text.expr);
+                    let slots = crate::active::access(plan, text.expr, Opcode::LoadSlot);
+                    let mutable = !slots.is_disjoint(crate::active::writable(plan));
                     let in_each =
                         frames(plan, node.arm).any(|id| plan.region(id).kind == RegionKind::Each);
-                    let diag = if mutable && !in_each && reason == "text is not a row field path" {
+                    let diag = if !in_each
+                        && reason == "text is not a row field path"
+                        && slots
+                            .iter()
+                            .any(|&slot| !crate::bindings::fixed_slot(plan, slot))
+                    {
                         *mutable_markdown_refusal(site, map, app)
                     } else {
                         *refusal(site, &reason, map, app)
@@ -256,13 +262,6 @@ fn written_root(mut expr: &Expr) -> Option<&str> {
         Expr::Ident(name, _) => Some(name),
         _ => None,
     }
-}
-
-fn literal(plan: &Plan, code: Code) -> bool {
-    matches!(
-        crate::lowering::lower(plan, code),
-        Ok(body) if matches!(body.value, crate::lowering::Expr::Text(_))
-    )
 }
 
 fn inspect(

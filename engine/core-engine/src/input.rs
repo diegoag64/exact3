@@ -186,7 +186,11 @@ where
 
     /// A navigation's target: as a shown input's, but a link need not take input.
     #[cfg(exact_native)]
-    pub(super) fn navigable(&self, target: Target) -> Option<exact_core::SlotId> {
+    pub(super) fn navigable(
+        &self,
+        target: Target,
+        kind: exact_scene::NativeEvent,
+    ) -> Option<exact_core::SlotId> {
         self.displayed(target, |scene, t| {
             let held = scene.header.revision;
             t.revision != 0
@@ -195,7 +199,17 @@ where
                     i.node.generation == t.generation
                         && i.node.flags & exact_scene::flag::DISABLED == 0
                 })
-                && !scene.inert(t.node)
+                && (!scene.inert(t.node)
+                    || matches!(
+                        kind,
+                        exact_scene::NativeEvent::Focus
+                            | exact_scene::NativeEvent::Blur
+                            | exact_scene::NativeEvent::Key
+                            | exact_scene::NativeEvent::RequestClose
+                    ) && scene
+                        .item(t.node)
+                        .is_some_and(|item| item.node.kind == exact_scene::Kind::Field as u32)
+                        && scene.accepts_target(t))
         })
     }
 
@@ -770,7 +784,6 @@ where
         Verdict::Accepted
     }
 
-    #[cfg(exact_native)]
     fn deliver_action_args(
         &mut self,
         id: exact_core::SlotId,
@@ -904,41 +917,34 @@ where
                 (verdict, false)
             }
             exact_scene::NativeEvent::RequestClose => {
-                let prior_commands = self
-                    .session
-                    .as_mut()
-                    .expect("displayed document")
-                    .drain_commands();
+                let session = self.session.as_mut().expect("displayed document");
+                let event = exact_plan::EventKind::Cancel;
+                let has = session.handler(id, event).is_some();
+                let mut prior_commands = session.drain_commands();
                 #[cfg(not(exact_core_no_std))]
                 let dialog_cmds_before = self.pending_dialog_command_count();
-                let event = exact_plan::EventKind::Cancel;
-                let has = self
-                    .session
-                    .as_ref()
-                    .expect("displayed document")
-                    .handler(id, event)
-                    .is_some();
                 let verdict = if has {
                     self.deliver_action(id, event, None, writes)
                 } else {
                     Verdict::Accepted
                 };
-                let commands = self
-                    .session
-                    .as_mut()
-                    .expect("displayed document")
-                    .drain_commands();
                 #[cfg(not(exact_core_no_std))]
                 let dialog_cmds_added = self.pending_dialog_command_count() > dialog_cmds_before;
                 #[cfg(exact_core_no_std)]
                 let dialog_cmds_added = false;
-                if !prior_commands.is_empty() {
-                    self.session
-                        .as_mut()
-                        .expect("displayed document")
-                        .restore_commands(prior_commands);
+                let session = self.session.as_mut().expect("displayed document");
+                let mut allowed = !dialog_cmds_added;
+                for command in session.drain_commands() {
+                    if command.0 == "haptic" {
+                        prior_commands.push(command);
+                    } else {
+                        allowed = false;
+                    }
                 }
-                (verdict, commands.is_empty() && !dialog_cmds_added)
+                if !prior_commands.is_empty() {
+                    session.restore_commands(prior_commands);
+                }
+                (verdict, allowed)
             }
             _ => return Verdict::Dropped,
         };
@@ -1226,6 +1232,10 @@ where
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return Vec::new();
         }
+        // A blocked take also returns None. Keep later commands for the next projection.
+        if self.view.status.in_flight() {
+            return Vec::new();
+        }
         self.resolve_host_commands();
         core::mem::take(&mut self.window.resolved_host_commands)
     }
@@ -1445,10 +1455,10 @@ where
                 Some(dim) => {
                     self.host
                         .image_intrinsics
-                        .insert((node, id.generation), Some(dim));
+                        .insert(node, (id.generation, dim));
                 }
                 None => {
-                    self.host.image_intrinsics.remove(&(node, id.generation));
+                    self.host.image_intrinsics.remove(&node);
                 }
             }
         }

@@ -1027,3 +1027,31 @@ component ArticlePage(slug: string):
         "shared module publication ({total} B) must be < half of monolithic ({whole} B)"
     );
 }
+
+#[test]
+fn nested_tab_stacks_read_the_tab_beyond_the_panel_and_condition() {
+    let source = r#"routes nav
+  tab home "/"
+  tab next "/next"
+component App
+  state visible = true
+  view
+    main
+      for tab in nav.tabs key=tab.name
+        for panel in ["left", "right"] key=panel
+          if visible
+            for visit in tab.stack key=visit.id
+              text visit.name
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let gates: Vec<_> = (0..plan.regions.len())
+        .filter_map(|i| {
+            let id = exact_plan::RegionsId(i as u32);
+            let scope = crate::expr::Scope::at_arm(&plan, plan.region(id).arm?);
+            super::tab_panel_active_expr(&plan, id, &scope, true)
+        })
+        .collect();
+    assert_eq!(gates.len(), 1);
+    assert!(gates[0].contains("nav[0]===items[2][0]||items[2][1].some("));
+}

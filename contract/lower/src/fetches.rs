@@ -100,6 +100,21 @@ fn origin(url: &str) -> Result<String, String> {
     contract_types::normalize_http_origin(url)
 }
 
+fn grant(url: &str, serving: bool) -> Result<String, String> {
+    if !serving {
+        return origin(url);
+    }
+    if !url.starts_with('/')
+        || url.starts_with("//")
+        || url.contains('\\')
+        || url.trim() != url
+        || url.chars().any(char::is_control)
+    {
+        return Err("`origin serving` needs a root-relative URL beginning with a single slash and containing no backslash or control character".into());
+    }
+    Ok(exact_plan::Plan::SERVING_ORIGIN.to_owned())
+}
+
 /// Whether `name` is an HTTP field name (RFC 9110 §5.6.2, a `token`).
 fn token(name: &str) -> bool {
     !name.is_empty()
@@ -186,6 +201,7 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
         }
         Ok(())
     };
+    let serving = decl.lines.iter().any(|l| l.key == "origin");
     let mut method = None;
     for line in &decl.lines {
         let at = line.span;
@@ -205,12 +221,17 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
             }
         }
         match key {
+            "origin" => {
+                if one().as_deref() != Some(exact_plan::Plan::SERVING_ORIGIN) {
+                    bad("Use `origin serving` with a root-relative URL, or write an absolute URL without an origin line.".into());
+                }
+            }
             "url" => match one() {
                 Some(url) => {
                     if url.contains('#') {
                         bad("the URL has no fragment (`#…`): a fragment never reaches the server".into());
                     }
-                    match (origin(&url), template(&url, false)) {
+                    match (grant(&url, serving), template(&url, false)) {
                         (Ok(o), Ok(())) => fetch.origin = o,
                         (Err(why), _) | (_, Err(why)) => bad(why),
                     }
@@ -272,7 +293,7 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
                 at,
             )),
             other => bad(format!(
-                "`{other}` is no line of a `source`: it takes `url`, `method`, `header`, `body json`, `graphql` and `pointer`"
+                "`{other}` is no line of a `source`: it takes `url`, `origin serving`, `method`, `header`, `body json`, `graphql` and `pointer`"
             )),
         }
     }
@@ -625,6 +646,25 @@ mod tests {
         assert!(origin("ftp://example.com/x").is_err());
         assert!(origin("https://user@example.com/x").is_err());
         assert!(origin("/relative").is_err());
+    }
+
+    #[test]
+    fn a_serving_grant_accepts_only_a_root_relative_path() {
+        assert_eq!(
+            grant("/api/{id}", true).unwrap(),
+            exact_plan::Plan::SERVING_ORIGIN
+        );
+        assert!(grant("/api/{id}", false).is_err());
+        for url in [
+            "//other/path",
+            "/\\other/path",
+            "https://example.com/path",
+            "relative",
+            "/x\ny",
+            "/x ",
+        ] {
+            assert!(grant(url, true).is_err(), "{url:?}");
+        }
     }
 
     #[test]

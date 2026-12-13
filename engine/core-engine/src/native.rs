@@ -315,6 +315,24 @@ impl Navigation {
             if header != 0 && bar != Bar::Hidden as u32 {
                 side(sides, exact_scene::Covered::new(header, 1));
                 if let Some(shape) = &shape {
+                    // A field keeps its own value, traits and input target. The bar row
+                    // identifies the one header whose cover the native editor can cross.
+                    if let Some(id) = shape.search.filter(|_| !cfg!(exact_host_appkit)) {
+                        let disabled = self.nodes[&id].disabled;
+                        let results = self.search_results(reader, numbers, id, r.node, header);
+                        insert(
+                            sides,
+                            exact_scene::ChromeItem::new(
+                                id,
+                                r.node,
+                                header,
+                                0,
+                                (u32::from(disabled) << 1) | (u32::from(results.is_some()) << 2),
+                                results.unwrap_or(0),
+                            ),
+                            encode_chrome_spec("", "", ""),
+                        );
+                    }
                     let mut emit_items = |ids: &[u32], trailing: bool| {
                         for (ordinal, &item_id) in ids.iter().enumerate() {
                             let Some(nav_node) = self.nodes.get(&item_id) else {
@@ -344,6 +362,7 @@ impl Navigation {
                                     header,
                                     ordinal as u32,
                                     flags,
+                                    0,
                                 ),
                                 spec,
                             );
@@ -360,6 +379,39 @@ impl Navigation {
             );
         }
         Ok(())
+    }
+
+    // An unresolved relation still declares placement. Its controller may
+    // already be active when the app first mounts the result list.
+    fn search_results(
+        &self,
+        reader: &ReaderProjection,
+        numbers: &NodeNumbers,
+        field: u32,
+        route: u32,
+        header: u32,
+    ) -> Option<u32> {
+        let row = reader.get(numbers.resolve(reader, field)?)?;
+        let props = row.properties.carried()?;
+        if !matches!(props.get(PropId::SearchResultsPlacement as u16), Some(Value::Str(s)) if *s == "detail")
+        {
+            return None;
+        }
+        let Some(Value::Str(name)) = props.get(PropId::AccessibilityControls as u16) else {
+            return Some(0);
+        };
+        Some(name.with_str(|name| {
+            let mut matches = self.nodes[&route].children.iter().copied().filter(|&id| {
+                id != header
+                    && !name.is_empty()
+                    && !self.routes.contains_key(&id)
+                    && self.nodes.get(&id).and_then(|n| n.name.as_deref()) == Some(name)
+            });
+            match (matches.next(), matches.next()) {
+                (Some(id), None) if self.nodes[&id].facts & fact::HIDDEN == 0 => id,
+                _ => 0,
+            }
+        }))
     }
 
     fn chrome_item_spec(&self, node: u32, sides: &Sides) -> (String, String, String) {
@@ -828,11 +880,9 @@ pub(super) fn field(
     Ok(())
 }
 
-fn extract_json_string(raw: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let after_key = raw.split_once(&needle)?.1;
-    let after_colon = after_key.trim_start().strip_prefix(':')?.trim_start();
-    let rest = after_colon.strip_prefix('"')?;
+fn gesture_spec(dataset: &str) -> Option<String> {
+    // NativeProps emits compact JSON and escapes quotes inside dataset values.
+    let (_, rest) = dataset.split_once("\"exact-gesture\":\"")?;
     let mut out = String::new();
     let mut chars = rest.chars();
     while let Some(c) = chars.next() {
@@ -869,10 +919,7 @@ pub(super) fn record_gesture(
     let Ok(raw) = raw.try_string() else {
         return;
     };
-    if !raw.contains("\"exact-gesture\"") {
-        return;
-    }
-    let Some(spec) = extract_json_string(&raw, "exact-gesture") else {
+    let Some(spec) = gesture_spec(&raw) else {
         return;
     };
     let mut mask = 0u32;

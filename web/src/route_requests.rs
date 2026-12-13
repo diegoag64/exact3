@@ -623,11 +623,17 @@ pub(crate) fn wire_transport(
     normalized: bool,
     keyed: bool,
     keep_headers: bool,
+    app_mutations: bool,
 ) -> Result<String, String> {
-    let prepare = if launch {
-        "const requestFor=(source,args)=>{const request=sources[source](args);if(launch)request[requestArgs]=args;return request;};"
+    let factory = if app_mutations {
+        "typeof source==='string'?{appSource:source,args}:sources[source](args)"
     } else {
-        "const requestFor=(source,args)=>sources[source](args);"
+        "sources[source](args)"
+    };
+    let prepare = if launch {
+        format!("const requestFor=(source,args)=>{{const request={factory};if(launch)request[requestArgs]=args;return request;}};")
+    } else {
+        format!("const requestFor=(source,args)=>{factory};")
     };
     let encode = if launch {
         ""
@@ -677,7 +683,16 @@ pub(crate) fn wire_transport(
     } else {
         "const row=entry.mutation===undefined?resources[entry.resource]:mutations[entry.mutation],source=entry.mutation===undefined?row.source:sourceNames[entry.source],origin=entry.mutation===undefined?row.origin:origins[entry.source];"
     };
-    let carrier = carrier + "\n";
+    let (send, decode) = if app_mutations {
+        (format!("if(entry.request.appSource!==undefined){{appMutationStart(entry);continue;}}{send}"),
+         format!("if(entry.request.appSource!==undefined)return appMutationReply(entry,reply);{decode}"))
+    } else {
+        (send, decode.to_owned())
+    };
+    let mut carrier = carrier + "\n";
+    if app_mutations {
+        carrier.push_str(include_str!("app-mutation.js"));
+    }
     let (direct, deferred, retirement) = if startup.is_some() {
         ("", carrier.as_str(), "entry.controller?.abort();")
     } else {
@@ -685,13 +700,13 @@ pub(crate) fn wire_transport(
     };
     let mut source = source.to_owned();
     for (anchor, content) in [
-        ("/*request.factory*/", prepare),
+        ("/*request.factory*/", prepare.as_str()),
         ("/*request.encode*/", encode),
         ("/*request.transport*/", direct),
         ("/*request.startup*/", deferred),
         ("/*request.grant*/", grant),
         ("/*request.send*/", &send),
-        ("/*request.decode*/", decode),
+        ("/*request.decode*/", decode.as_str()),
     ] {
         source = active::events::replace_once(&source, anchor, content)?;
     }

@@ -23,6 +23,15 @@ protocol TextInputView: UIView, UITextInput {
   func textInputApplyEnabled(_ enabled: Bool, editable: Bool, readonly: Bool)
   func textInputRetireDelegate()
 }
+extension Snapshot {
+  // A native editor can cross its own header cover. The scene still checks
+  // modal ownership, other covers and authored inert ancestors.
+  func fieldInert(_ id: UInt32) -> Bool {
+    guard inert(id) else { return false }
+    guard let n = node(id) else { return true }
+    return !acceptsTarget(id, generation: n.generation)
+  }
+}
 extension UITextField: TextInputView {
   var textInputText: String {
     get { text ?? "" }
@@ -30,7 +39,7 @@ extension UITextField: TextInputView {
   }
   var textInputIsEditing: Bool { isEditing }
   var textInputIsEnabled: Bool { isEnabled }
-  var textInputHost: SessionView? { delegate as? SessionView }
+  var textInputHost: SessionView? { delegate as? SessionView ?? searchFieldOwner(self) }
   var textInputIsSecure: Bool { isSecureTextEntry }
   func textInputResetRecycled() {}
   func textInputApplyStyle(
@@ -247,7 +256,7 @@ extension SessionView: UITextFieldDelegate {
     func permitsFieldEdit(_ field: UITextField, continuingComposition: Bool = false) -> Bool {
       let id = UInt32(clamping: field.tag)
       guard views[id] === field, let snapshot, let node = snapshot.node(id),
-        !snapshot.inert(id), node.flags & SceneFlag.disabled == 0
+        !snapshot.fieldInert(id), node.flags & SceneFlag.disabled == 0
       else { return false }
       return (continuingComposition && field.markedTextRange != nil) || permitsEdit(node.flags)
     }
@@ -312,7 +321,7 @@ extension SessionView: UITextFieldDelegate {
   func textInputPermitsEdit(_ input: TextInputView, continuingComposition: Bool = false) -> Bool {
     let id = UInt32(clamping: input.tag)
     guard views[id] === input, let snapshot, let node = snapshot.node(id),
-      !snapshot.inert(id), node.flags & SceneFlag.disabled == 0,
+      !snapshot.fieldInert(id), node.flags & SceneFlag.disabled == 0,
       node.flags & SceneFlag.editable != 0
     else { return false }
     return (continuingComposition && input.markedTextRange != nil)
@@ -387,7 +396,8 @@ extension SessionView: UITextFieldDelegate {
     let id = UInt32(clamping: input.tag)
     guard let snapshot, views[id] === input, let n = snapshot.node(id) else { return }
     let allowed =
-      !snapshot.inert(id) && n.flags & SceneFlag.disabled == 0 && n.flags & SceneFlag.editable != 0
+      !snapshot.fieldInert(id) && n.flags & SceneFlag.disabled == 0
+      && n.flags & SceneFlag.editable != 0
       && textInputPermitsPolicyEdit(n.flags)
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: id, generation: n.generation)
@@ -603,7 +613,8 @@ extension SessionView: UITextFieldDelegate {
     let id = UInt32(clamping: field.tag)
     guard let snapshot, views[id] === field, let n = snapshot.node(id) else { return }
     var allowed =
-      !snapshot.inert(id) && n.flags & SceneFlag.disabled == 0 && n.flags & SceneFlag.editable != 0
+      !snapshot.fieldInert(id) && n.flags & SceneFlag.disabled == 0
+      && n.flags & SceneFlag.editable != 0
     #if FIELD_POLICY
       allowed = allowed && permitsEdit(n.flags)
     #endif

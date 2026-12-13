@@ -682,6 +682,13 @@ impl PlanBuilder {
         RouteSplitsId(self.plan.route_splits.len() as u32 - 1)
     }
 
+    /// Allow a child sheet to join the selected detail on a supporting host.
+    pub fn route_inspector(&mut self, route: RoutesId) {
+        self.plan
+            .route_inspectors
+            .push(RouteInspectorsRow { route });
+    }
+
     /// Declare a non-default inbound window targeting policy on a route (`LLP 1212.000` D3).
     pub fn route_window(&mut self, route: RoutesId, policy: u32) -> RouteWindowsId {
         self.plan

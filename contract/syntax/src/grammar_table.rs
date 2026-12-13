@@ -148,6 +148,7 @@ pub const STATE_PSEUDOS: &[&str] = &[
 /// Pseudo-element part names admitted in `style` and element blocks.
 pub const PART_PSEUDOS: &[&str] = &[
     "placeholder",
+    "selection",
     "backdrop",
     "color-swatch",
     "slider-track",

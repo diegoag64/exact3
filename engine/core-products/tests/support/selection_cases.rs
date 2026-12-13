@@ -23,6 +23,12 @@ component App:
         "true",
     ),
     (
+        "route-font",
+        include_str!("../../../core-plan/tests/fixtures/route-font.contract"),
+        r#"top(nav).name == "home""#,
+        "true",
+    ),
+    (
         "prefix-rows",
         include_str!("../../../core-plan/tests/fixtures/prefix-rows.contract"),
         "code.startsWith(typed)",
@@ -33,6 +39,7 @@ component App:
     ("schedule", "component App\n  mutation answer as shape number queue\n  action ask\n    send answer = read(7)\n  view\n    button \"Ask\" press=ask testId=\"apply\"\n", " queue", ""),
     ("state", "component App\n  state a = \"A\"\n  view\n    text a\n", "  state a = \"A\"\n  view\n    text a", "  view\n    text \"A\""),
     ("styles", "component App\n  view\n    text \"A\" width=80\n", " width=80", ""),
+    ("hidden-text", "component App\n  view\n    text \"A\" font-size=16 visibility=\"hidden\"\n", " visibility=\"hidden\"", ""),
     ("binding", "component App\n  state a = 40\n  action resize\n    a = 50\n  view\n    button \"Size\" press=resize testId=\"apply\" width=a\n", "width=a", "width=40"),
     (
         "display-toggle",
@@ -133,16 +140,14 @@ component App:
         "endsWith",
     ),
     (
+        "display-index-of",
+        include_str!("../../../core-plan/tests/fixtures/display-index-of.contract"),
+        "indexOf(name) == 2",
+        "includes(name)",
+    ),
+    (
         "display-includes",
-        r#"component App:
-  state filter = "friends"
-  action toggle:
-    filter = (filter == "friends" ? "work" : "friends")
-  view:
-    column:
-      view height=24 display=(filter.includes("friend") ? "flex" : "none")
-      button "Toggle" press=toggle testId="apply"
-"#,
+        include_str!("../../../core-plan/tests/fixtures/display-includes.contract"),
         "filter.includes",
         "!filter.includes",
     ),
@@ -159,6 +164,12 @@ component App:
     ("bound-paint", "component App\n  state a = \"x\"\n  action go\n    a = (a == \"x\" ? \"y\" : \"x\")\n  view\n    column\n      button \"Edit\" press=go testId=\"apply\"\n      view width=(a == \"x\" ? 20 : 40) background-color=(a == \"x\" ? \"red\" : \"blue\")\n", "background-color=(a == \"x\" ? \"red\" : \"blue\")", "background-color=\"red\""),
     ("bound-box", "component App\n  state a = \"x\"\n  action go\n    a = (a == \"x\" ? \"y\" : \"x\")\n  view\n    column\n      button \"Edit\" press=go testId=\"apply\"\n      view width=(a == \"x\" ? 20 : 40) background-color=(a == \"x\" ? \"red\" : \"blue\")\n", "width=(a == \"x\" ? 20 : 40)", "width=20"),
     ("bound-value", "component App\n  state a = \"x\"\n  action go\n    a = (a == \"x\" ? \"y\" : \"x\")\n  view\n    column\n      button \"Edit\" press=go testId=\"apply\"\n      view background-color=(a == \"x\" ? \"red\" : \"blue\")\n", "\"blue\"", "\"green\""),
+    (
+        "display-first",
+        include_str!("../../../core-plan/tests/fixtures/display-first.contract"),
+        "first(items)",
+        r#"(items.isEmpty() ? none : some("shop"))"#,
+    ),
     (
         "display-empty",
         r#"component App:

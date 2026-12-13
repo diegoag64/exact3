@@ -252,21 +252,6 @@ pub(crate) fn prune_dead_mutation_runtime(
     runtime
 }
 
-/// Specialize `scopeRetire` inside the binding-scope header on release non-tabbed
-/// single-session documents with a zero-Map cold-boot fast path (`!old`) and
-/// allocation-free diff walk.
-pub(crate) fn optimize_scope_retire(plan: &Plan, development: bool, head: String) -> String {
-    if development
-        || (!plan.facts.tx_split && (crate::routes::visit_state(plan) || plan.nodes.len() < 48))
-    {
-        return head;
-    }
-    head.replace(
-        "function scopeRetire(old,next){const locals=new Map(),entries=new Map(),add=(map,key,n)=>map.set(key,(map.get(key)||0)+n);function walk(a,b){if(a===b)return;for(const [field,changes]of [['locals',locals],['entries',entries]]){for(const key of a?.[field]||[])if(!b?.[field].has(key))add(changes,key,-1);for(const key of b?.[field]||[])if(!a?.[field].has(key))add(changes,key,1);}for(const [id,scope]of a?.children||[])walk(scope,b?.children.get(id));for(const [id,scope]of b?.children||[])if(!a?.children.has(id))walk(null,scope);}walk(old,next);for(const [key,n]of locals){const count=(scopeRefs.get(key)||0)+n;if(count)scopeRefs.set(key,count);else{scopeRefs.delete(key);routeLocals.delete(key);}}for(const [key,n]of entries){const count=(cacheRefs.get(key)||0)+n;if(count)cacheRefs.set(key,count);else{cacheRefs.delete(key);const cache=key[0]==='b'?bindingCache:key[0]==='r'?regionCache:deriveCache;cache.delete(key.slice(2));}}}",
-        "function scopeRetire(old,next){if(!old){if(!next)return;function addAll(s){for(const k of s.locals)scopeRefs.set(k,(scopeRefs.get(k)||0)+1);for(const k of s.entries)cacheRefs.set(k,(cacheRefs.get(k)||0)+1);for(const c of s.children.values())addAll(c);}addAll(next);return;}const locals=new Map(),entries=new Map();function walk(a,b){if(a===b)return;if(a){for(const k of a.locals)if(!b||!b.locals.has(k))locals.set(k,(locals.get(k)||0)-1);for(const k of a.entries)if(!b||!b.entries.has(k))entries.set(k,(entries.get(k)||0)-1);}if(b){for(const k of b.locals)if(!a||!a.locals.has(k))locals.set(k,(locals.get(k)||0)+1);for(const k of b.entries)if(!a||!a.entries.has(k))entries.set(k,(entries.get(k)||0)+1);}if(a)for(const[id,s]of a.children)walk(s,b?b.children.get(id):null);if(b)for(const[id,s]of b.children)if(!a||!a.children.has(id))walk(null,s);}walk(old,next);for(const[k,n]of locals){const c=(scopeRefs.get(k)||0)+n;if(c)scopeRefs.set(k,c);else{scopeRefs.delete(k);routeLocals.delete(k);}}for(const[k,n]of entries){const c=(cacheRefs.get(k)||0)+n;if(c)cacheRefs.set(k,c);else{cacheRefs.delete(k);(k[0]==='b'?bindingCache:k[0]==='r'?regionCache:deriveCache).delete(k.slice(2));}}}",
-    )
-}
-
 /// Remove the unused `function adopt(parent,rows){...}` declaration when `coldPatch`
 /// handles cold boot without an early-press fallback path.
 fn strip_adopt_fn(runtime: &mut String) {
@@ -1367,9 +1352,9 @@ pub(crate) fn emit_source_tables(
         let then_fn = row
             .then
             .map(|id| {
-                let body = census.expression(
+                let body = census.action_expression(
                     plan,
-                    plan.action(id).body,
+                    id,
                     &crate::expr::Scope::default(),
                     &format!("mutation:{mutation_id}"),
                 );
@@ -1421,9 +1406,9 @@ pub(crate) fn emit_hoisted_mutations(
             let then_fn = row
                 .then
                 .map(|id| {
-                    let body = census.expression(
+                    let body = census.action_expression(
                         plan,
-                        plan.action(id).body,
+                        id,
                         &crate::expr::Scope::default(),
                         &format!("mutation:{mutation_id}"),
                     );
@@ -1466,9 +1451,9 @@ pub(crate) fn emit_sibling_mutation_registration(
         let then_fn = row
             .then
             .map(|id| {
-                let body = census.expression(
+                let body = census.action_expression(
                     plan,
-                    plan.action(id).body,
+                    id,
                     &crate::expr::Scope::default(),
                     &format!("mutation:{m}"),
                 );

@@ -41,9 +41,9 @@ pub use panels::{native_bar, tabs};
 mod queries;
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
-    app_source_names, app_sources, back_guards_required, dialog_commands_required, has_app_sources,
-    list_seek_required, needs_dialogs, never_wakes, root_font_command_required,
-    surface_resource_reads,
+    app_source_names, app_sources, back_guards_required, dialog_commands_required,
+    haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
+    root_font_command_required, surface_resource_reads,
 };
 mod regions;
 mod sites;
@@ -51,6 +51,7 @@ mod state;
 pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use sites::{button_box, needs_clips, Site};
+pub mod visibility;
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions};
 pub use state::{
@@ -73,10 +74,11 @@ pub use links::{
     LaunchRoute, PlanRef, Product, RegionOccurrence, RegionOccurrences, RegionRender, RegionShape,
     Repeated, RouteLinks, RouterCheck, RunLink, SourceLinks, ThemeLink, BORDERS, BOUND_STYLE,
     CALL_SENDS, CARRIED, CENTERED_CAPTION, CLIPS, COMPONENTS, CONTROLS, DECODE_COMPONENTS,
-    DISPLAY_TOGGLE, GUARD_CALLS, HOST_COMMANDS, HTTP_SENDS, IMAGES, KEYED_REGIONS, LAUNCH_ROOTED,
-    LISTS, LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, PAINT_ORDER,
-    PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS, SOURCES,
-    STATEFUL, STYLED, TABS, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WINDOWS,
+    DISPLAY_TOGGLE, GUARD_CALLS, HIDDEN_TEXT, HOST_COMMANDS, HTTP_SENDS, IMAGES, KEYED_REGIONS,
+    LAUNCH_ROOTED, LISTS, LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY,
+    PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED,
+    SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, THEME, TIMERS,
+    UNREAD_ROWS, VIEWPORT_MINIMA, WINDOWS,
 };
 pub use regions::RegionLinks;
 pub use theme::{family as theme_family, fixed_literal as theme_fixed_literal, FULL_THEME};
@@ -92,7 +94,7 @@ pub struct Links {
     /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
     /// table with no unit, makes a call in a guard, toggles display or matches an option, sets a
     /// native bar, or declares a tab. The bits are [`PROPERTY_WORDS`], [`LISTS`], [`WINDOWS`],
-    /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`], [`NATIVE_BAR`] and [`TABS`].
+    /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`], [`NATIVE_BAR`], [`TABS`] and [`HIDDEN_TEXT`].
     pub property_mask: u32,
     pub body: BodyLink,
     /// The opcode names admission accepts: the evaluator's own table where admission is
@@ -172,27 +174,7 @@ impl Links {
             }
         }) | (if self.run.is_some() { STATEFUL } else { 0 })
             | (if self.columns.is_some() { CARRIED } else { 0 })
-            | (self.property_mask
-                & (PROPERTY_WORDS
-                    | LISTS
-                    | WINDOWS
-                    | CENTERED_CAPTION
-                    | IMAGES
-                    | ROOT_FONT
-                    | TIMERS
-                    | CONTROLS
-                    | HOST_COMMANDS
-                    | UNREAD_ROWS
-                    | DELIVERED
-                    | GUARD_CALLS
-                    | DISPLAY_TOGGLE
-                    | OPTIONAL_DISPLAY
-                    | NATIVE_BAR
-                    | PAINT_ORDER
-                    | VIEWPORT_MINIMA
-                    | TABS
-                    | DECODE_COMPONENTS
-                    | COMPONENTS))
+            | (self.property_mask & links::PROPERTY_SELECTION)
             | (if matches!(self.data, Some(d) if d.schedule) {
                 SCHEDULED
             } else {
@@ -235,6 +217,11 @@ impl Links {
                     }
                 })
                 .or_else(|| theme::lookup_extra::<SELECT>(self, key))
+                .or_else(|| {
+                    (SELECT & self.property_mask & HIDDEN_TEXT != 0
+                        && key == support::VISIBILITY_KEY)
+                        .then_some(Lower::Metadata)
+                })
                 // A row with no unit is in the table of the links that select it.
                 .or_else(|| {
                     support::unread_key::<SELECT>(self.property_mask, key)
@@ -244,11 +231,21 @@ impl Links {
     }
 
     pub fn admit(self, p: &Plan) -> Result<Admission, String> {
-        inspect(
+        self.admit_with_binding_sites(p, |_, _| {})
+    }
+
+    /// Inspect the dynamic product and identify bindings behind value and scope refusals.
+    pub fn admit_with_binding_sites(
+        self,
+        p: &Plan,
+        site: impl FnMut(exact_plan::BindingsId, &str),
+    ) -> Result<Admission, String> {
+        inspect_selected::<true, { u32::MAX }>(
             p,
             self.lookup::<{ u32::MAX }>(),
             &mut code::Scan::default(),
             self,
+            site,
         )
     }
 
@@ -266,6 +263,7 @@ impl Links {
             self.lookup::<SELECT>(),
             &mut code::Scan::default(),
             self,
+            |_, _| {},
         )
     }
 
@@ -337,7 +335,7 @@ fn inspect(
     scan: &mut code::Scan,
     links: Links,
 ) -> Result<Admission, String> {
-    inspect_selected::<true, { u32::MAX }>(p, lookup, scan, links)
+    inspect_selected::<true, { u32::MAX }>(p, lookup, scan, links, |_, _| {})
 }
 
 fn inspect_selected<const DATA: bool, const SELECT: u32>(
@@ -345,6 +343,7 @@ fn inspect_selected<const DATA: bool, const SELECT: u32>(
     lookup: impl Fn(&str) -> Option<Lower>,
     scan: &mut code::Scan,
     links: Links,
+    mut binding_site: impl FnMut(exact_plan::BindingsId, &str),
 ) -> Result<Admission, String> {
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
@@ -680,7 +679,12 @@ fn inspect_selected<const DATA: bool, const SELECT: u32>(
     let (mut missing_typography, mut missing_stacking) = (false, false);
     #[cfg(exact_native)]
     let mut native_required = 0;
-    for b in p.bindings.iter() {
+    for (index, b) in p.bindings.iter().enumerate() {
+        let id = exact_plan::BindingsId(index as u32);
+        let mut mapped = |key: String, count| {
+            binding_site(id, &key);
+            mapped(key, count);
+        };
         if need_typography && style_selection::typography_style(&b) {
             missing_typography = true;
             need_typography = false;
@@ -867,6 +871,7 @@ fn inspect_selected<const DATA: bool, const SELECT: u32>(
                         && style == Some(exact_core::style_ir::StylePropId::GRID_COLUMNS)
                         && links.property_mask & CONTROLS != 0
                     {
+                        binding_site(id, "style-binding.computed");
                         refused_grids += 1;
                     } else if !computed_style
                         && !dynamic_field_type
@@ -955,6 +960,7 @@ fn inspect_selected<const DATA: bool, const SELECT: u32>(
     } else {
         Default::default()
     };
+    let mut hidden_span = None;
     for (i, n) in p.nodes.iter().enumerate() {
         if SELECT & BOUND_STYLE != 0
             && control_ancestors.contains(&(i as u32))
@@ -1151,6 +1157,7 @@ fn inspect_selected<const DATA: bool, const SELECT: u32>(
                         if owner
                             .is_some_and(|id| !grid_guard.is_some_and(|check| check(p, n.arm, id)))
                         {
+                            binding_site(id, "style-binding.computed");
                             refused_grids += 1;
                         }
                     }
@@ -1190,6 +1197,20 @@ fn inspect_selected<const DATA: bool, const SELECT: u32>(
                         })
                 })
             {
+            }
+            if SELECT & links.property_mask & HIDDEN_TEXT != 0 && visibility::declaration(&b) {
+                let node = exact_plan::NodesId(i as u32);
+                let span =
+                    hidden_span.get_or_insert_with(|| links.regions.and_then(|r| (r.interval)(p)));
+                if !visibility::hidden_label(p, &n)
+                    || children[i] != 0
+                    || regions::in_forest(p, *span, n)
+                    || p.regions.iter().any(|r| r.parent == Some(node))
+                    || p.component_uses.iter().any(|u| u.parent == Some(node))
+                    || p.component_slots.iter().any(|s| s.parent == Some(node))
+                {
+                    mapped(format!("value.{}", support::VISIBILITY_KEY), 1);
+                }
             }
         }
         boxes.push(box_style);

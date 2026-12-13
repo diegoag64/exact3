@@ -1,7 +1,5 @@
-//! Real macOS hardware qualification & AppKit floor measurement suite (`LLP 1252` D4/D5, `P16`).
-//!
-//! The offscreen window check runs by default on macOS. Full bundle measurements are ignored.
-//! Run on macOS via:
+//! AppKit hardware checks and floor measurements (LLP 1252 D4/D5, P16).
+//! The offscreen check runs by default on macOS. For full bundle measurements run
 //! `cargo test --locked -p exact-macos --test appkit_hardware -- --ignored --nocapture --test-threads=1`
 #![cfg(target_os = "macos")]
 
@@ -958,54 +956,6 @@ fn slice2_and_3_verifies_origin_control_server_metal_world_and_dmg_packaging() {
 }
 
 #[test]
-#[ignore = "builds a wrapping row and hit-tests its buttons in AppKit"]
-fn nested_buttons_survive_row_background_changes() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    fs::write(
-        root.join("app.contract"),
-        r##"component Buttons:
-  state gray = true
-  state hit = ""
-  action flip:
-    gray = !gray
-  action clear(over: bool):
-    gray = false
-  action point(name: string, over: bool):
-    hit = over ? name : hit
-  view:
-    column width=300 height=300 background-color="#ffffff":
-      row width=270 height=120 flex-wrap="wrap" background-color=(gray ? "#888888" : "transparent"):
-        column width=100 height=100:
-          button testId="a" hover=point("A") press=flip width=100 height=100 background-color="#ff0000":
-            text "A"
-        button testId="b" hover=point("B") press=flip width=100 height=100 background-color="#0000ff":
-          text "B"
-      button testId="toggle" press=flip:
-        text "Toggle"
-      button testId="clear" hover=clear:
-        text "Clear"
-      text `${gray ? "gray" : "clear"}:${hit}`
-"##,
-    )
-    .unwrap();
-    let output = workspace_root().join("target/macos-nested-buttons");
-    let app = build_app(root, &release_in(output)).unwrap();
-    // Scene text survives a detached view. Hover goes through AppKit hit testing.
-    for (steps, expected) in [
-        ("hover:a", "gray:A"),
-        ("press:toggle;hover:b;hover:a", "clear:A"),
-        ("press:toggle;press:toggle;hover:a", "gray:A"),
-        ("hover:clear;hover:a;hover:b", "clear:B"),
-        ("hover:clear;hover:a", "clear:A"),
-    ] {
-        let probe = run_with_probe_and_script(&app.executable, &root.join("hit.json"), Some(steps));
-        let texts = probe_texts(&probe);
-        assert!(texts.contains(&expected), "{steps}: {texts:?}");
-    }
-}
-
-#[test]
 #[ignore = "builds and launches overlapping cards on macOS"]
 fn reversing_keyed_siblings_reorders_existing_views() {
     let dir = tempfile::tempdir().unwrap();
@@ -1427,14 +1377,24 @@ fn build_window_fixture(
         (chrome, "Chrome"),
         (selected.archive_plan.images, "Images"),
         (selected.vectors, "Vectors"),
+        (selected.custom_fonts, "Fonts"),
         (selected.clock, "Wake"),
+        (selected.transport, "TransportHost"),
     ] {
         if enabled {
             compile.arg(host.join(format!("{file}.swift")));
         }
     }
+    if selected.transport {
+        compile.arg(ws.join("apple/transport/Carrier.swift"));
+    }
     if selected.worker_engine {
         compile.arg(ws.join("apple/worker/CoreTextMeasure.swift"));
+    }
+    if selected.video {
+        compile
+            .arg(host.join("VideoView.swift"))
+            .args(["-framework", "AVFoundation"]);
     }
     if selected.webview {
         compile.arg(ws.join("modules/packages/webview/swift/ExactWebView.swift"));
@@ -1484,14 +1444,17 @@ fn run_window(home: &tempfile::TempDir, name: &str, argument: Option<&str>) {
     }
 }
 
-#[path = "mail/mod.rs"]
 mod mail;
 
 #[path = "reader/mod.rs"]
 mod reader;
 
-#[path = "menus/mod.rs"]
 mod menus;
 
-#[path = "tabs/mod.rs"]
 mod tabs;
+
+#[path = "select/mod.rs"]
+mod select;
+
+#[path = "buttons/mod.rs"]
+mod buttons;

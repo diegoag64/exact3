@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct SwiftLinkInputs<'a> {
     pub app: &'a str,
     pub app_dir: &'a Path,
+    pub manifest: &'a contract::Manifest,
     pub out: &'a Path,
     pub bundle: &'a Path,
     pub executable: &'a Path,
@@ -659,13 +660,18 @@ fn link_and_finalize(
             sites_symbol: sites_symbol.as_str(),
         },
     )?;
-    let plist = ctx.own.named(publication::plist_for_app(
+    let opts = publication::plist_options(
         ctx.identifier,
+        "Hello",
         ctx.images,
         !ctx.app_worlds.is_empty(),
         ctx.multiple_scenes,
         ctx.app_fonts.to_vec(),
-    ));
+    )
+    .with_app_names(ctx.manifest);
+    let plist = ctx
+        .own
+        .named(exact_apple_stamp::plist::render_info_plist(&opts));
     Ok(Some(publication::finalize_bundle(
         ctx.out,
         ctx.bundle.to_path_buf(),

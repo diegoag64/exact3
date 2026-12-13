@@ -439,10 +439,15 @@ pub const CONTROLS: u32 = 1 << 21;
 pub const HOST_COMMANDS: u32 = 1 << 22;
 /// A session that can override the host's root font size.
 pub const ROOT_FONT: u32 = 1 << 30;
-/// Admission flag signalling a literal-colour target (`--cfg exact_no_scene_colours`, `LLP 1252` D2.2).
-pub const LITERAL_COLOURS: u32 = 1 << 23;
+/// Send a changed native scroll position to an authored action.
+pub const SCROLL_ACTIONS: u32 = 1 << 31;
+/// Admission-only bit in `Links::property_mask` for a literal-colour target (LLP 1252 D2.2).
+/// The product's selection obtains this position from its column link.
+pub const LITERAL_COLOURS: u32 = 1;
 /// A native button inherits a direction and its only caption declares centre alignment.
 pub const CENTERED_CAPTION: u32 = 1 << 28;
+/// Measure hidden labels and project their frames as inert boxes.
+pub const HIDDEN_TEXT: u32 = 1 << 23;
 /// The bits of the admission table's rows with no unit, one a row. A product's links hold
 /// the bit of each row its plan declares ([`crate::unread_rows`]), and the dynamic loader's hold
 /// them all; an entry compiled without a row's bit holds nothing of the row.
@@ -466,52 +471,45 @@ pub const TABS: u32 = 1 << 13;
 pub const PAINT_ORDER: u32 = 1 << 12;
 /// Absolute children of a full viewport root with zero minimum dimensions.
 pub const VIEWPORT_MINIMA: u32 = 1 << 29;
-const _: () = assert!(
-    (UNREAD_ROWS
-        | GUARD_CALLS
-        | DISPLAY_TOGGLE
-        | OPTIONAL_DISPLAY
-        | NATIVE_BAR
-        | TABS
-        | PAINT_ORDER
-        | VIEWPORT_MINIMA
-        | WINDOWS
-        | IMAGES
-        | TIMERS
-        | DECODE_COMPONENTS
-        | COMPONENTS
-        | CONTROLS
-        | ROOT_FONT
-        | HOST_COMMANDS
-        | CENTERED_CAPTION
-        | LITERAL_COLOURS)
-        & (CARRIED
-            | SCHEDULED
-            | STATEFUL
-            | STYLED
-            | BOUND_STYLE
-            | MOUNTED_STYLE
-            | BORDERS
-            | PROPERTY_WORDS
-            | LISTS)
-        == 0
-        && (UNREAD_ROWS | crate::DELIVERED)
-            & (GUARD_CALLS
-                | DISPLAY_TOGGLE
-                | OPTIONAL_DISPLAY
-                | NATIVE_BAR
-                | TABS
-                | PAINT_ORDER
-                | VIEWPORT_MINIMA
-                | WINDOWS
-                | IMAGES
-                | TIMERS
-                | DECODE_COMPONENTS
-                | COMPONENTS
-                | ROOT_FONT
-                | CONTROLS
-                | CENTERED_CAPTION
-                | HOST_COMMANDS
-                | LITERAL_COLOURS)
+
+/// Bits copied from the plan's property mask into its executable selection.
+/// Other selection bits are derived from the linked units in `Links::selection`.
+pub(crate) const PROPERTY_SELECTION: u32 = {
+    let properties = [
+        PROPERTY_WORDS,
+        LISTS,
+        UNREAD_ROWS,
+        crate::DELIVERED,
+        PAINT_ORDER,
+        TABS,
+        NATIVE_BAR,
+        GUARD_CALLS,
+        WINDOWS,
+        IMAGES,
+        TIMERS,
+        DECODE_COMPONENTS,
+        COMPONENTS,
+        CONTROLS,
+        HOST_COMMANDS,
+        HIDDEN_TEXT,
+        DISPLAY_TOGGLE,
+        OPTIONAL_DISPLAY,
+        CENTERED_CAPTION,
+        VIEWPORT_MINIMA,
+        ROOT_FONT,
+        SCROLL_ACTIONS,
+    ];
+    let mut mask = 0;
+    let mut i = 0;
+    while i < properties.len() {
+        assert!(mask & properties[i] == 0);
+        mask |= properties[i];
+        i += 1;
+    }
+    assert!(mask & LITERAL_COLOURS == 0);
+    assert!(
+        mask & (CARRIED | SCHEDULED | STATEFUL | STYLED | BOUND_STYLE | MOUNTED_STYLE | BORDERS)
             == 0
-);
+    );
+    mask
+};

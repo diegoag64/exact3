@@ -303,7 +303,7 @@ pub(super) fn project_vector_paint(
 }
 
 #[cfg(exact_canvas_images)]
-pub(super) fn raster_tint(
+pub(super) fn image_tint(
     sides: &mut exact_scene::Sides,
     node: u32,
     row: &exact_core::scene_delta::TextNode,

@@ -2,7 +2,7 @@ import {test, expect} from 'bun:test';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
-import {cdpBrowser} from '../../tools/browser/launch.mjs';
+import {cdpBrowser, suiteBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
 
 const root=resolve(import.meta.dir,'../..');
@@ -27,8 +27,10 @@ test('finite CSS alternatives follow runner states and row frames in Chrome',asy
       try {
         await call('Page.enable');await call('Page.navigate',{url:server.url.href});
         await fixtureReady({evaluate},'style choices',"!!document.querySelector('[data-testid=next]')?.onclick");
-        for(const state of data.states){
+        for(const [step,state] of data.states.entries()){
           const actual=await evaluate(`Object.fromEntries(${JSON.stringify(Object.keys(state))}.map(id=>{const e=document.querySelector('[data-testid="'+id+'"]'),s=getComputedStyle(e);const c=s.color.match(/[0-9.]+/g).slice(0,3).map(Number);return [id,{color:'#'+c.map(x=>x.toString(16).padStart(2,'0')).join('')+'ff',width:e.style.width}]}))`);
+          const effects = await evaluate(`(() => {const s=getComputedStyle(document.querySelector('[data-testid=effects]'));return [s.rotate,s.filter]})()`);
+          expect(effects).toEqual([['none','none'],['y 30deg','contrast(1.5) blur(2px)'],['0deg','none']][step]);
           for(const [id,s] of Object.entries(state)){
             expect(actual[id].color,id+' color').toBe(s.color);
             expect(actual[id].width,id+' width').toBe(s.width==='Auto'?'':Number(/Points\((.*)\)/.exec(s.width)[1])+'px');
@@ -51,6 +53,57 @@ test('finite CSS alternatives follow runner states and row frames in Chrome',asy
     console.info('style choices: 3 runner states, 9 node comparisons; no helper bytes');
   } finally {await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
 },120000);
+
+test('root font commands resize rem lengths on accepted turns', async () => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'exact-root-font-'));
+  let browser, server;
+  try {
+    const fixture = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'root', 'root_font_command_publishes_only'], {
+      cwd: root, env: {...process.env, EXACT_ROOT_FONT_SITE: dir}, stdout: 'inherit', stderr: 'inherit',
+    });
+    expect(await fixture.exited).toBe(0);
+    browser = await suiteBrowser();
+    for (const mode of ['dev', 'release']) {
+      let html = readFileSync(resolve(dir, mode, 'index.html'), 'utf8');
+      server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: () => new Response(html, {headers: {'content-type': 'text/html'}})});
+      const page = await browser.newPage();
+      try {
+        await page.goto(server.url.href);
+        const sample = page.getByTestId('sample');
+        const width = () => sample.evaluate(node => node.getBoundingClientRect().width);
+        const settings = await page.context().newCDPSession(page);
+        const setDefault = standard => settings.send('Page.setFontSizes', {fontSizes: {standard}});
+        await setDefault(20);
+        expect(await width()).toBe(40);
+        await page.getByRole('button', {name: 'Relative'}).click();
+        expect(await width()).toBe(54);
+        await setDefault(24);
+        expect(Math.abs(await width() - 64.8)).toBeLessThan(1 / 32);
+        for (const [label, expected] of [['Fixed', 42], ['Refuse', 42], ['Invalid', 42], ['Reset', 48]]) {
+          await page.getByRole('button', {name: label, exact: true}).click();
+          expect(Math.abs(await width() - expected), label).toBeLessThan(1 / 32);
+        }
+        expect(await sample.textContent()).toBe('0');
+        if (mode === 'release') {
+          const queued = 'browserCommands.push([setRootFontSize,30]);';
+          expect(html.split(queued)).toHaveLength(2);
+          html = html.replace(queued, 'setRootFontSize(30);');
+          await page.reload();
+          await page.getByRole('button', {name: 'Refuse'}).click();
+          expect(await width()).toBe(60);
+          expect(await sample.textContent()).toBe('0');
+        }
+      } finally {
+        await page.close();
+        server.stop(true);
+      }
+    }
+  } finally {
+    await browser?.close();
+    server?.stop(true);
+    rmSync(dir, {recursive: true, force: true});
+  }
+}, 120000);
 
 test('document head follows runner depth, order, navigation and removal in Chrome',async()=>{
   const dir=mkdtempSync(resolve(tmpdir(),'exact-root-head-'));

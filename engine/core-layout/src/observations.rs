@@ -6,6 +6,8 @@ use exact_core::layout_seam::OwnerBlock;
 pub(super) struct Observations {
     expansions: BTreeMap<SlotId, Expansion>,
     padding: BTreeMap<SlotId, [i32; 4]>,
+    pub(super) containers: BTreeMap<SlotId, (i32, Option<i32>)>,
+    pub(super) queries: BTreeMap<SlotId, [Option<i32>; 2]>,
     pub(super) owners: BTreeMap<SlotId, OwnerBlock>,
     pub(super) readers: BTreeMap<SlotId, [i32; 5]>,
 }
@@ -42,6 +44,74 @@ impl CoreLayoutDriver {
         Some((used, limits))
     }
 
+    pub(super) fn observe_query(&mut self, slot: SlotId) {
+        let state = self.observations.get_or_insert_with(Default::default);
+        if !state.queries.contains_key(&slot) {
+            Rc::make_mut(state).queries.insert(slot, [None; 2]);
+        }
+    }
+
+    // Pane constraints are fixed before layout. A fitted axis reads the
+    // next fixed ancestor, even through an intervening scroll view.
+    pub(super) async fn refresh_queries(
+        &mut self,
+        slices: &LayoutCheckpoints,
+    ) -> Result<(), CoreFault> {
+        let Some(state) = self.observations.as_ref() else {
+            return Ok(());
+        };
+        let mut changed = Vec::new();
+        let mut cache = BTreeMap::new();
+        let mut chain = Vec::new();
+        for (&slot, &old) in &state.queries {
+            slices.charge().await;
+            let mut size = [None; 2];
+            if !state.containers.is_empty() {
+                let mut at = Some(slot);
+                while let Some(id) = at {
+                    slices.charge().await;
+                    if let Some(&known) = cache.get(&id) {
+                        size = known;
+                        break;
+                    }
+                    let declared = state.containers.get(&id).copied();
+                    chain.push((id, declared));
+                    if matches!(declared, Some((_, Some(_)))) {
+                        break;
+                    }
+                    at = self.nodes.find(&slot_key(id)).and_then(|m| m.parent);
+                }
+                // Cache only this pass. Reparenting and withdrawal need no invalidation.
+                while let Some((id, declared)) = chain.pop() {
+                    slices.charge().await;
+                    if let Some((w, h)) = declared {
+                        size = [Some(w), h.or(size[1])];
+                    }
+                    cache.insert(id, size);
+                }
+            }
+            if size != old {
+                changed.push((slot, size));
+            }
+        }
+        for (id, size) in changed {
+            slices.charge().await;
+            Rc::make_mut(self.observations.as_mut().unwrap())
+                .queries
+                .insert(id, size);
+            let Some(meta) = self.nodes.find(&slot_key(id)) else {
+                continue;
+            };
+            let Some(key) = meta.key else { continue };
+            let (kind, style) = (meta.kind, meta.style.clone());
+            let (_, next) = self.styled_for(id, kind, &style)?;
+            if self.job.tree().style(key) != &*next {
+                self.job.txn_set_shared_style(key, next);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn observe_reader(&mut self, slot: SlotId) {
         let state = self.observations.get_or_insert_with(Default::default);
         if !state.readers.contains_key(&slot) {
@@ -51,12 +121,16 @@ impl CoreLayoutDriver {
 
     pub(super) fn forget_observations(&mut self, slot: SlotId) {
         if let Some(state) = self.observations.as_mut() {
-            if state.readers.contains_key(&slot)
+            if state.queries.contains_key(&slot)
+                || state.containers.contains_key(&slot)
+                || state.readers.contains_key(&slot)
                 || state.owners.contains_key(&slot)
                 || state.expansions.contains_key(&slot)
                 || state.padding.contains_key(&slot)
             {
                 let state = Rc::make_mut(state);
+                state.containers.remove(&slot);
+                state.queries.remove(&slot);
                 state.owners.remove(&slot);
                 state.expansions.remove(&slot);
                 state.padding.remove(&slot);

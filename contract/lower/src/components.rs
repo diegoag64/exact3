@@ -1208,7 +1208,13 @@ impl<'a> Lowerer<'a> {
                 inner.push(params);
                 let mut asm = exact_plan::asm::Asm::new();
                 let mut locals = 0u16;
-                self.block(&mut asm, &a.body, &inner, &mut locals)?;
+                self.block(
+                    def.local_actions[ai],
+                    &mut asm,
+                    &a.body,
+                    &inner,
+                    &mut locals,
+                )?;
                 let code = self.b.code(asm);
                 self.b.set_action_body(def.local_actions[ai], code);
             }

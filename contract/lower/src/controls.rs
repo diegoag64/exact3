@@ -62,6 +62,43 @@ fn canonical_type_expr(value: &Expr) -> Option<Expr> {
     }
 }
 
+pub(crate) fn check_search_results(
+    tag: &str,
+    parent: Option<&str>,
+    attrs: &[contract_syntax::Attr],
+) -> Result<(), LowerError> {
+    let Some(request) = attrs.iter().find(|a| a.name == "searchResultsPlacement") else {
+        return Ok(());
+    };
+    let value = |key: &str| attrs.iter().find(|a| a.name == key).map(|a| &a.value);
+    if tag != "input"
+        || parent != Some("header")
+        || !matches!(value("type"), Some(Expr::Str(kind, _)) if kind == "search")
+    {
+        return err(
+            "lower-attr-tag",
+            "use searchResultsPlacement on a header’s input type=\"search\"",
+            request.span,
+        );
+    }
+    if !value("aria-controls").is_some_and(|v| !matches!(v, Expr::Str(s, _) if s.trim().is_empty()))
+    {
+        return err(
+            "lower-attr-tag",
+            "searchResultsPlacement needs aria-controls naming the results container",
+            request.span,
+        );
+    }
+    if !matches!(&request.value, Expr::Str(s, _) if s == "detail") {
+        return err(
+            "lower-attr-value",
+            "use searchResultsPlacement=\"detail\" or omit it for local results",
+            request.span,
+        );
+    }
+    Ok(())
+}
+
 /// @ref LLP 1141.002 D1 — `rel` has HTML's meaning on a `link` or `form`,
 /// and on a tab, where `search` names the app's search tab; anywhere else it
 /// is refused. `role="search"` on a tab (a control that names a panel) is

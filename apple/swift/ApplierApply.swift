@@ -313,6 +313,8 @@ extension SessionView {
     where r.table != SceneTable.node.rawValue && r.table != SceneTable.entry.rawValue {
       touched.insert(UInt32(truncatingIfNeeded: r.key))
     }
+    prepareHeaderSearch(
+      self, snapshot, revision, navChanged || !generations.isEmpty, &touched, &gates, &geometry)
     var ancestors = Set<UInt32>()
     for id in Array(touched) {
       var at = snapshot.parent(id)
@@ -544,6 +546,10 @@ extension SessionView {
     #endif
     for id in gates {
       guard let view = views[id], let n = snapshot.node(id) else { continue }
+      if nativeSearchField(view) {
+        applySearchGate(view, snapshot, n)
+        continue
+      }
       worked("gates", id)
       let enabled = !inputInert(id) && n.flags & SceneFlag.disabled == 0
       #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
@@ -711,7 +717,9 @@ extension SessionView {
     #if SCROLL && VIEWPORT
       retireScrollInset(id, view, keepingDisplay: departing)
     #endif
-    if let view, !departing && !poolRemovedView(id, view) { view.removeFromSuperview() }
+    if let view, !nativeSearchField(view) && !departing && !poolRemovedView(id, view) {
+      view.removeFromSuperview()
+    }
     #if APPEARANCE
       if let layer = layers.removeValue(forKey: id) {
         paintCache.removeValue(forKey: ObjectIdentifier(layer))
@@ -758,6 +766,12 @@ extension SessionView {
   }
   func update(_ id: UInt32, skipAccess: Bool = false) {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
+    if let editor = views[id], nativeSearchField(editor) {
+      editor.accessibilityLabel = snapshot.name(id)
+      editor.accessibilityIdentifier = testIdentifier(id)
+      controlFace(id)
+      return
+    }
     worked("updated", id)
     #if APPEARANCE && HOVER
       let tier = n.flags & SceneFlag.nativeHover != 0 ? SceneTier.view : snapshot.tier(n)
@@ -920,6 +934,7 @@ extension SessionView {
         (parent, frame.origin.x) = (c.view, frame.origin.x + rect.minX)
         frame.origin.y += rect.minY
       }
+      if parent == nil { parent = resultParent(self, id) }
       if parent == nil { entryPlacement(id) }
     #endif
     while parent == nil && at >= 0 {
@@ -931,7 +946,8 @@ extension SessionView {
             x: frame.origin.x + CGFloat(node.x), y: frame.origin.y + CGFloat(node.y))
         }
         #if NAVIGATION
-          entryPlacement(UInt32(at))
+          parent = resultParent(self, UInt32(at))
+          if parent == nil { entryPlacement(UInt32(at)) }
         #endif
       }
       at = snapshot.parent(at)
@@ -1041,6 +1057,7 @@ extension SessionView {
       #if ALERTS && FIELD
         if adoptedPromptFields.contains(id) { return target }
       #endif
+      if nativeSearchField(object) { return target }
       if mountTabBarAccessoryHook(self, id, object, frame, framing) { return target }
       if tail && !skipOrder {
         worked("parented", id)

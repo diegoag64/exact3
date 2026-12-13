@@ -1,5 +1,6 @@
 //! Bounded mail workload for the production AppKit presenter (LLP 1252).
 mod load;
+mod network;
 mod store;
 
 use super::*;
@@ -86,6 +87,234 @@ fn ibex_mail_on_appkit() {
     exercise_mail(true);
 }
 
+#[test]
+#[ignore = "checks native text dimensions and face selection on macOS"]
+fn list_fonts_on_appkit() {
+    exercise_list_fonts(true);
+}
+
+#[test]
+#[ignore = "checks native font layout with the worker disabled"]
+fn list_fonts_on_main() {
+    exercise_list_fonts(false);
+}
+
+fn exercise_list_fonts(worker: bool) {
+    let ws = workspace_root();
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    fs::create_dir_all(dir.join("assets/fonts")).unwrap();
+    fs::copy(
+        ws.join("layout/corpus/data/flow-square.ttf"),
+        dir.join("assets/fonts/square.ttf"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app.contract"),
+        r#"font "Tiles" = "assets/fonts/square.ttf"
+component App
+  state rows = range(80)
+  view
+    column width="100%" height="100%"
+      list virtualized=true width="100%" height=200 testId="rows"
+        for i in rows key=`r${i}`
+          row width="100%" height=40 gap=8
+            text "iiiii" font-family="Tiles" font-size=18 testId=`square-${i}`
+            text "iiiii" font-family="Missing Face, Georgia, serif" font-size=18 font-weight=700 font-style="italic" testId=`serif-${i}`
+            text "iiiii" font-family="Menlo" font-size=18 testId=`mono-${i}`
+            text "iiiii" font-family="Missing Face, ui-monospace" font-size=18 testId=`fixed-${i}`
+            text "Reminder" font-family="ui-rounded" font-size=18 font-weight=425 testId=`round-${i}`
+            text "Incoming mail" font-family="ui-serif" font-size=21 font-weight=500 font-style="italic" testId=`book-${i}`
+            text "1111111" font-family="Missing Face, system-ui" font-size=18 font-variant-numeric="tabular-nums" testId=`digits-${i}`
+            text "ii0" font-family="Tiles, Menlo" font-size=18 testId=`fallback-${i}`
+"#,
+    ).unwrap();
+    fs::write(
+        dir.join("app.json"),
+        serde_json::json!({
+            "app":{"name":"ListFonts","id":"org.example.listfonts"},
+            "host":{"macos":{"workerEngine":worker}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = if worker {
+        "target/macos-list-fonts"
+    } else {
+        "target/macos-list-fonts-direct"
+    };
+    let fixture = include_str!("FontsWindow.swift");
+    let _home = exercise_window(
+        dir,
+        &ws.join(out),
+        "ListFonts",
+        &format!("private let expectsWorker = {worker}\n{fixture}"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "exercises scroll callbacks and pagination on the AppKit worker"]
+fn scroll_actions_on_appkit() {
+    exercise_scroll_actions(true);
+}
+
+#[test]
+#[ignore = "checks the same callbacks with the worker disabled"]
+fn scroll_actions_on_main() {
+    exercise_scroll_actions(false);
+}
+
+fn exercise_scroll_actions(worker: bool) {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    fs::write(
+        dir.join("app.contract"),
+        r#"component App
+  state count = 80
+  state starts = 0
+  state moves = 0
+  state position = "-"
+  state page = "-"
+  action started
+    starts = starts + 1
+  action more(batch: number)
+    count = count + batch
+  action moved(label: string, x: number, y: number, e: ScrollEvent)
+    moves = moves + 1
+    position = `${label}:${x}:${y}:${e.firstVisibleKey ?? "-"}:${e.firstVisibleOffset}`
+  action paged(x: number, y: number, e: ScrollEvent)
+    page = `${x}:${y}:${e.scrollLeft}:${e.scrollWidth}:${e.clientWidth}`
+  view
+    column width="100%" height="100%"
+      text `${starts}:${count}:${moves}:${position}` testId="status"
+      list virtualized=true listStyle="none" width=320 height=200 estimated-item-height=40 testId="rows" reach-margin="0px" reachstart=started reachend=more(10) scroll=moved("row")
+        for i in range(count) key=`r${i}`
+          row width="100%" height=40
+            text `Row ${i}` testId=`item-${i}`
+      text page testId="page"
+      scroll width=240 height=60 overflow-x="auto" overflow-y="hidden" scroll=paged testId="strip"
+        row width=720 height=40 flex-shrink=0
+          text "Pages"
+"#,
+    ).unwrap();
+    fs::write(
+        dir.join("app.json"),
+        serde_json::json!({
+            "app":{"name":"ScrollActions","id":"org.example.scrollactions"},
+            "host":{"macos":{"workerEngine":worker}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = if worker {
+        "target/macos-scroll-actions"
+    } else {
+        "target/macos-scroll-actions-direct"
+    };
+    let fixture = include_str!("ScrollWindow.swift");
+    let _home = exercise_window(
+        dir,
+        &workspace_root().join(out),
+        "ScrollActions",
+        &format!("private let expectsWorker = {worker}\n{fixture}"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "exercises AppKit route changes, Back and toolbar insets on the worker"]
+fn list_navigation_on_appkit() {
+    exercise_list_navigation(true);
+}
+
+#[test]
+#[ignore = "checks list navigation with the worker disabled"]
+fn list_navigation_on_main() {
+    exercise_list_navigation(false);
+}
+
+#[test]
+#[ignore = "exercises AppKit list windows and sibling wakeups on the worker"]
+fn list_windows_on_appkit() {
+    exercise_list_fixture(
+        true,
+        "Windows",
+        include_str!("windows.contract"),
+        include_str!("WindowsWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "checks list windows with the worker disabled"]
+fn list_windows_on_main() {
+    exercise_list_fixture(
+        false,
+        "Windows",
+        include_str!("windows.contract"),
+        include_str!("WindowsWindow.swift"),
+    );
+}
+
+fn exercise_list_navigation(worker: bool) {
+    exercise_list_fixture(
+        worker,
+        "Navigation",
+        include_str!("navigation.contract"),
+        include_str!("NavigationWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "plays and retires bundled video in a worker list"]
+fn list_video_on_appkit() {
+    exercise_list_video(true);
+}
+
+#[test]
+#[ignore = "plays and retires bundled video with the worker disabled"]
+fn list_video_on_main() {
+    exercise_list_video(false);
+}
+
+fn exercise_list_video(worker: bool) {
+    exercise_list_fixture(
+        worker,
+        "Video",
+        include_str!("video.contract"),
+        include_str!("VideoWindow.swift"),
+    );
+}
+
+fn exercise_list_fixture(worker: bool, case: &str, contract: &str, fixture: &str) {
+    let name = format!("List{case}");
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    fs::write(dir.join("app.contract"), contract).unwrap();
+    if case == "Video" {
+        fs::create_dir(dir.join("assets")).unwrap();
+        fs::write(dir.join("assets/clip.mp4"), include_bytes!("clip.mp4")).unwrap();
+    }
+    fs::write(
+        dir.join("app.json"),
+        serde_json::json!({
+            "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
+            "host":{"macos":{"workerEngine":worker}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let suffix = if worker { "" } else { "-direct" };
+    let out = format!("target/macos-{}{suffix}", case.to_lowercase());
+    let _home = exercise_window(
+        dir,
+        &workspace_root().join(out),
+        &name,
+        &format!("private let expectsWorker = {worker}\n{fixture}"),
+        false,
+    );
+}
+
 fn exercise_mail(ibex: bool) {
     let ws = workspace_root();
     let out = std::env::var_os("EXACT_MAIL_OUT")
@@ -99,6 +328,12 @@ fn exercise_mail(ibex: bool) {
     let app = if requested.is_some() || ibex {
         fs::create_dir_all(&copy).unwrap();
         fs::copy(app.join("app.contract"), copy.join("app.contract")).unwrap();
+        fs::create_dir_all(copy.join("assets")).unwrap();
+        fs::copy(
+            app.join("assets/sender.png"),
+            copy.join("assets/sender.png"),
+        )
+        .unwrap();
         if ibex {
             fs::copy(app.join("ibex.ts"), copy.join("app.ts")).unwrap();
         } else {

@@ -139,7 +139,7 @@ component ArticlePage(slug: string) {
 
 - **Decision:**
   - On any settled **non-live (`!live`) static document** (including literal `render=build` routes and enumerated `render=build pages="@static"` routes), allow `web/src/projection.rs` to parse `markup="markdown"` directly from the settled `node.props.str(PropId::Text)` value produced by `plan.boot(url)` for that concrete URL — passing through the exact same `exact_markdown::pieces` + safe-link sanitizer in `web/src/markup.rs` (0 B JS!).
-  - On **live (`live == true`)** documents, retain strict constant/row-Markdown admission so client re-renders never silently lose Markdown formatting (`P13`).
+  - On **live (`live == true`)** documents, retain strict constant/row-Markdown admission so client re-renders never silently lose Markdown formatting (`P13`). This includes text the publisher can evaluate from fixed root state and its derives. Persisted state and state that can change after boot remain live inputs.
   - Gate `web/src/markup-row.rs::Readers::inspect` so a non-constant `markup="markdown"` site is refused only when a live document actually reaches it (allowing `!live` static pages to project settled Markdown cleanly).
 
 ### D5. Declarative `routes` (`outlet`) zero-JS support and docs

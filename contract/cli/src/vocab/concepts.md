@@ -95,7 +95,7 @@ component App
 - A refresh keeps the last answer on screen (`pending(feed)` is true meanwhile): show the
   spinner only while nothing is loaded.
 
-More: docs/recipes/fetch-loading-error.md (retry, pull to refresh, the data module)
+More: docs/recipes/fetch-loading-error.md (typed HTTP reads, retained rows and retry)
 
 ## plural: a count with its noun ("1 card", "2 cards")
 names: plurals, pluralize, count-noun
@@ -592,27 +592,36 @@ component App
 
 More: docs/recipes/timers.md
 
-## mutation: a write to the data module, and its reply (send)
+## mutation: send a write and observe its reply
 names: send, mutate, post, put, patch, request
 
-`mutation name as shape T` is the reply slot, an option (`none` until the reply lands);
-`send name = source(args)` in an action asks the data module's source. `pending(name)` is true
-while it is in flight; `refreshes res` asks a resource again when the reply lands, `then act`
-runs an action (no parameters) after it. A send forgets the one in flight; `queue` keeps sends
-in order, one at a time; `parallel` asks each at once and lands every reply (no `then`).
+A mutation holds its most recent shaped reply. Its value is `none` until a reply lands.
+On the web, declare the write's HTTP method, URL and body in Contract. An action calls
+it with `send`. Use `pending(name)` while the request is in flight. A shaped reply
+refreshes the reads named in `refreshes` and runs the action named in `then`.
+A second send replaces the outstanding request by default. Use `queue` to send one at
+a time or `parallel` to accept replies as they arrive. Parallel sends have no `then`.
 
 ```contract
 type Reply = {
   ok: bool,
 }
 
-component App
+source loadItems() -> string[]:
+  url "https://items.example/items"
+
+source addItem(name: string) -> Reply:
+  url "https://items.example/items"
+  method "POST"
+  body json
+
+component App:
   resource items = loadItems() as shape string[] else empty()
   mutation added as shape Reply refreshes items
-  action add
+  action add:
     send added = addItem("Milk")
-  view
-    button press=add disabled=pending(added) testId="add"
+  view:
+    button press=add disabled=pending(added) testId="add":
       text `Add (${items.length})`
 ```
 

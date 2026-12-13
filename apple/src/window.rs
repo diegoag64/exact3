@@ -100,8 +100,8 @@ pub unsafe fn write_target_id_out<E: Engine>(
 
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn write_window_intent_out<E: Engine>(
-    s: &mut SessionState<E>,
+pub unsafe fn write_window_intent_out(
+    io: &mut WindowIo,
     intent: Option<WindowIntent>,
     url_out: *mut *const u8,
     url_len_out: *mut usize,
@@ -138,7 +138,6 @@ pub unsafe fn write_window_intent_out<E: Engine>(
             reuse,
             issued_epoch,
         } => {
-            let io = s.window_io();
             io.intent_url = url;
             io.intent_target = target_id.unwrap_or_default();
             if !url_out.is_null() {
@@ -306,20 +305,49 @@ pub unsafe fn build_core_styled_in_app(
     } else {
         Some(read(initial_url, initial_url_len)?.to_owned())
     };
-    if app_raw.is_null() {
-        return Err("missing ExactApp handle".into());
-    }
-    let handle = &*app_raw.cast::<AppHandle>();
-    let mut engine = crate::exact_engine_selected::engine_styled_in_app(
-        handle.app.clone(),
+    let app = retain_app(app_raw).ok_or("missing ExactApp handle")?;
+    let engine = styled_window(
+        app,
         id,
+        primary,
+        rooted,
+        viewport,
         Box::new(crate::PlatformStyledMeasure(measure)),
+        move || wake_box.call(),
+    )?;
+    Ok((engine, initial))
+}
+
+/// # Safety
+/// The caller owns a live app handle for this call. Clone before handing off to a worker.
+#[cfg(exact_core_product)]
+pub unsafe fn retain_app(
+    raw: *mut c_void,
+) -> Option<alloc::sync::Arc<exact_core_engine::ExactApp>> {
+    raw.cast::<AppHandle>().as_ref().map(|h| h.app.clone())
+}
+
+/// Construct and register one window on its engine's owning thread.
+#[cfg(exact_core_product)]
+pub fn styled_window(
+    app: alloc::sync::Arc<exact_core_engine::ExactApp>,
+    id: u64,
+    primary: bool,
+    rooted: bool,
+    viewport: Viewport,
+    platform: Box<dyn exact_engine_api::StyledPlatform>,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> Result<crate::CoreEngine, String> {
+    let mut engine = crate::exact_engine_selected::engine_styled_in_app(
+        app.clone(),
+        id,
+        platform,
         viewport,
         crate::exact_engine_selected::COLUMN,
     )?;
     engine.set_rooted(rooted);
-    engine.attach_app(handle.app.clone(), primary, move || wake_box.call());
-    Ok((engine, initial))
+    engine.attach_app(app, primary, wake);
+    Ok(engine)
 }
 
 /// # Safety
@@ -394,6 +422,30 @@ pub unsafe extern "C" fn exact_session_set_modal_bounds(
     {
         let _ = (s, modal_group, width, height);
         0
+    }
+}
+
+/// # Safety
+/// The session is live and exclusive. The owner identifies a mounted visit.
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+pub unsafe extern "C" fn exact_session_attach_inspector(
+    raw: *mut c_void,
+    visit: u64,
+    owner: exact_engine_api::ContentOwnerId,
+    attached: bool,
+) -> i32 {
+    let s = &mut *raw.cast::<Session>();
+    #[cfg(not(exact_apple_canvas))]
+    {
+        let result = s
+            .engine()
+            .map(|loaded| loaded.engine.attach_inspector(visit, owner, attached));
+        s.record_resize_with_insets(result)
+    }
+    #[cfg(exact_apple_canvas)]
+    {
+        let _ = (s, visit, owner, attached);
+        -1
     }
 }
 
@@ -500,7 +552,7 @@ pub unsafe extern "C" fn exact_session_take_window_intent(
     #[cfg(not(exact_core_product))]
     let intent = None;
     write_window_intent_out(
-        s,
+        s.window_io(),
         intent,
         url_out,
         url_len_out,
@@ -686,11 +738,7 @@ pub unsafe extern "C" fn exact_session_take_host_commands(
         let count = cmds.len() as u32;
         if let Some(cb) = receive {
             for cmd in cmds {
-                let (kind, arg) = match cmd {
-                    exact_core_engine::HostCommand::SetScheme(v) => (1u32, u32::from(v)),
-                    exact_core_engine::HostCommand::Focus(n) => (2u32, n),
-                    exact_core_engine::HostCommand::Blur => (3u32, 0u32),
-                };
+                let (kind, arg) = host_command_wire(cmd);
                 cb(context, kind, arg);
             }
         }
@@ -727,11 +775,7 @@ pub unsafe extern "C" fn exact_session_acknowledge_host_commands(
         let count = cmds.len() as u32;
         if let Some(cb) = receive {
             for cmd in cmds {
-                let (kind, arg) = match cmd {
-                    exact_core_engine::HostCommand::SetScheme(v) => (1u32, u32::from(v)),
-                    exact_core_engine::HostCommand::Focus(n) => (2u32, n),
-                    exact_core_engine::HostCommand::Blur => (3u32, 0u32),
-                };
+                let (kind, arg) = host_command_wire(cmd);
                 cb(context, kind, arg);
             }
         }
@@ -1007,9 +1051,18 @@ pub unsafe extern "C" fn exact_session_take_surface_message(
     )
 }
 
-#[cfg(all(exact_core_product, not(exact_core_no_std)))]
 #[doc(hidden)]
 pub use exact_core_engine::HostCommand;
+
+/// Shared by the direct, captured and worker presenters (LLP 1258.001 D3).
+#[doc(hidden)]
+pub fn host_command_wire(command: HostCommand) -> (u32, u32) {
+    match command {
+        HostCommand::SetScheme(v) => (1, u32::from(v)),
+        HostCommand::Focus(node) => (2, node),
+        HostCommand::Blur => (3, 0),
+    }
+}
 
 /// Multi-window, split/fold geometry, auth-fence, and NavSnapshot C ABI exports for
 /// captured-input Apple sessions (`LLP 1212.003` D1/D2).
@@ -1079,6 +1132,30 @@ macro_rules! window_entries {
             {
                 let _ = (s, modal_group, width, height);
                 0
+            }
+        }
+
+        /// # Safety
+        /// The session is live and exclusive. The owner identifies a mounted visit.
+        #[export_name = concat!($prefix, "attach_inspector")]
+        pub unsafe extern "C" fn exact_session_attach_inspector(
+            raw: *mut c_void,
+            visit: u64,
+            owner: $crate::ContentOwnerId,
+            attached: bool,
+        ) -> i32 {
+            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            #[cfg(not(exact_apple_canvas))]
+            {
+                let result = s
+                    .engine()
+                    .map(|loaded| loaded.engine.attach_inspector(visit, owner, attached));
+                s.record_resize_with_insets(result)
+            }
+            #[cfg(exact_apple_canvas)]
+            {
+                let _ = (s, visit, owner, attached);
+                -1
             }
         }
 
@@ -1237,11 +1314,7 @@ macro_rules! window_entries {
                 let count = cmds.len() as u32;
                 if let Some(cb) = receive {
                     for cmd in cmds {
-                        let (kind, arg) = match cmd {
-                            $crate::window::HostCommand::SetScheme(v) => (1u32, u32::from(v)),
-                            $crate::window::HostCommand::Focus(n) => (2u32, n),
-                            $crate::window::HostCommand::Blur => (3u32, 0u32),
-                        };
+                        let (kind, arg) = $crate::window::host_command_wire(cmd);
                         cb(context, kind, arg);
                     }
                 }
@@ -1276,11 +1349,7 @@ macro_rules! window_entries {
                 let count = cmds.len() as u32;
                 if let Some(cb) = receive {
                     for cmd in cmds {
-                        let (kind, arg) = match cmd {
-                            $crate::window::HostCommand::SetScheme(v) => (1u32, u32::from(v)),
-                            $crate::window::HostCommand::Focus(n) => (2u32, n),
-                            $crate::window::HostCommand::Blur => (3u32, 0u32),
-                        };
+                        let (kind, arg) = $crate::window::host_command_wire(cmd);
                         cb(context, kind, arg);
                     }
                 }
@@ -1328,7 +1397,7 @@ macro_rules! window_entries {
             #[cfg(not(exact_core_product))]
             let intent = None;
             $crate::window::write_window_intent_out(
-                s,
+                s.window_io(),
                 intent,
                 url_out,
                 url_len_out,

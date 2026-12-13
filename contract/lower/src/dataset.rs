@@ -305,6 +305,21 @@ pub const PAINT_PARTS: &[(&str, &str, &str)] = &[
         "exact-slider-fill",
         "background-color",
     ),
+    (
+        "::slider-thumb box-shadow",
+        "exact-slider-thumb-shadow",
+        "box-shadow",
+    ),
+    (
+        ":hover::slider-thumb box-shadow",
+        "exact-slider-thumb-hover-shadow",
+        "box-shadow",
+    ),
+    (
+        ":active::slider-thumb box-shadow",
+        "exact-slider-thumb-active-shadow",
+        "box-shadow",
+    ),
     ("::slider-thumb width", "exact-slider-thumb-size", "width"),
     (
         "::slider-thumb background-color",
@@ -336,6 +351,11 @@ pub const PAINT_PARTS: &[(&str, &str, &str)] = &[
 /// Check the literal before using it in both a CSS attribute selector and a declaration.
 pub fn part_value(property: &str, value: &str) -> bool {
     match property {
+        "box-shadow" => {
+            !value.contains(['"', '\\', '<', '>'])
+                && !value.chars().any(char::is_control)
+                && exact_kernel_style::style::BoxShadows::check(value).is_ok()
+        }
         "background-color" => value.strip_prefix('#').is_some_and(|hex| {
             matches!(hex.len(), 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
         }),
@@ -356,9 +376,13 @@ pub fn part_value(property: &str, value: &str) -> bool {
 }
 
 pub(crate) fn paint_part(name: &str) -> bool {
-    name.starts_with("::backdrop ")
+    name.starts_with("::selection ")
+        || name == "scrollbar-color"
+        || name.starts_with("::backdrop ")
         || name.starts_with("::color-swatch ")
         || name.starts_with("::slider-")
+        || name.starts_with(":hover::slider-thumb ")
+        || name.starts_with(":active::slider-thumb ")
 }
 
 impl Lowerer<'_> {
@@ -391,8 +415,15 @@ impl Lowerer<'_> {
         }
         let mut words: Vec<&Attr> = attrs.iter().filter(|a| word(&a.name).is_some()).collect();
         for a in attrs.iter().filter(|a| paint_part(&a.name)) {
+            if let Some((_, property)) = crate::part_colors::declaration(&a.name) {
+                match self.check_part_colors(property, a, scope) {
+                    Ok(()) => words.push(a),
+                    Err(error) => self.errors.push(error),
+                }
+                continue;
+            }
             let swatch = a.name.starts_with("::color-swatch ");
-            let slider = a.name.starts_with("::slider-");
+            let slider = a.name.contains("::slider-");
             let owner = if swatch || slider {
                 let input_type = if slider { "range" } else { "color" };
                 tag == "input"
@@ -416,8 +447,10 @@ impl Lowerer<'_> {
             } else {
                 self.errors.push(LowerError {
                     id: "lower-attr-tag",
-                    message: if slider {
-                        "Use a range input with a literal track height, thumb width or part background-color.".into()
+                    message: if a.name.starts_with("::selection ") {
+                        "Use color or background-color in ::selection.".into()
+                    } else if slider {
+                        "Use a range input with a literal track height, thumb width, thumb box-shadow or part background-color.".into()
                     } else if swatch {
                         "Use literal border-width or border-radius in whole pixels on an input type=\"color\" ::color-swatch.".into()
                     } else {
@@ -474,6 +507,10 @@ impl Lowerer<'_> {
                 continue;
             }
             if let Some(&(_, key, _)) = PAINT_PARTS.iter().find(|&&(name, ..)| a.name == name) {
+                keyed.insert(key, a);
+                continue;
+            }
+            if let Some((key, _)) = crate::part_colors::declaration(&a.name) {
                 keyed.insert(key, a);
                 continue;
             }

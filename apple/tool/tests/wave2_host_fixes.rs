@@ -1470,3 +1470,23 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         "unexpected Chrome bar items seed stderr: {seeded_err}"
     );
 }
+
+#[test]
+fn detail_search_keeps_a_push_visible_across_result_replacement() {
+    let root = repo_root();
+    let source = root.join("apple/swift/SearchResults.swift");
+    let probe = root.join("apple/tool/tests/navigation/DetailSearch.swift");
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("detail_search");
+    compile_swift(&[&source, &probe], &[], &bin);
+    let Some(sim) = acquire_simulator() else {
+        eprintln!("no simulator runtime; verified compilation only");
+        return;
+    };
+    let out = run_on_sim(&sim, &bin);
+    assert!(
+        out.status.success()
+            && String::from_utf8_lossy(&out.stdout).contains("Search replacement passed"),
+        "{out:?}"
+    );
+}

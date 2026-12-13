@@ -844,14 +844,23 @@ impl Active {
     }
 }
 
-// The plan's decoder supplies operand boundaries and transitive dependencies.
 pub(crate) fn walk(
     plan: &Plan,
-    mut pending: Vec<exact_plan::Code>,
+    pending: Vec<exact_plan::Code>,
 ) -> Vec<exact_plan::bytecode::Instruction> {
+    let mut result = vec![];
+    visit(plan, pending, |i, _| result.push(i));
+    result
+}
+
+// Roots share a worklist so a derive or resource input is decoded only once.
+fn visit(
+    plan: &Plan,
+    mut pending: Vec<exact_plan::Code>,
+    mut emit: impl FnMut(exact_plan::bytecode::Instruction, &mut Vec<exact_plan::Code>),
+) {
     use exact_plan::{Opcode, Operand};
     let mut seen = BTreeSet::new();
-    let mut result = vec![];
     while let Some(code) = pending.pop() {
         if !seen.insert((code.offset, code.len)) {
             continue;
@@ -865,21 +874,22 @@ pub(crate) fn walk(
                     pending.extend(resource_inputs(plan, &plan.resources[id as usize]));
                 }
             }
-            result.push(i);
+            emit(i, &mut pending);
         }
     }
-    result
 }
 pub(crate) fn access(
     plan: &Plan,
     code: exact_plan::Code,
     wanted: exact_plan::Opcode,
 ) -> BTreeSet<u32> {
-    walk(plan, vec![code])
-        .iter()
-        .filter(|i| i.op == wanted)
-        .map(|i| i.args[0] as u32)
-        .collect()
+    let mut ids = BTreeSet::new();
+    visit(plan, vec![code], |i, _| {
+        if i.op == wanted {
+            ids.insert(i.args[0] as u32);
+        }
+    });
+    ids
 }
 pub(crate) fn handler_codes<'a>(
     plan: &'a Plan,
@@ -936,18 +946,17 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
             .flat_map(|t| [t.gate, t.key, plan.action(t.action).body]),
     );
     codes.extend(plan.route_guards.iter().map(|g| g.predicate));
-    for code in codes {
-        reached.extend(access(plan, code, Opcode::LoadSlot));
-    }
-    loop {
-        let before = reached.len();
-        for id in reached.clone() {
-            reached.extend(access(plan, plan.slots[id as usize].init, Opcode::LoadSlot));
+    // Follow initializers only for reached slots. A slot already seeded by a
+    // write, mutation or component frame still needs its initializer visited.
+    codes.extend(reached.iter().map(|&id| plan.slots[id as usize].init));
+    visit(plan, codes, |i, pending| {
+        if i.op == Opcode::LoadSlot {
+            let id = i.args[0] as u32;
+            if reached.insert(id) {
+                pending.push(plan.slots[id as usize].init);
+            }
         }
-        if reached.len() == before {
-            break;
-        }
-    }
+    });
     reached
         .into_iter()
         .filter(|id| plan.router != Some(exact_plan::SlotsId(*id)))

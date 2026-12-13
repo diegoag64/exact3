@@ -6,6 +6,7 @@ use exact_plan::Plan;
 /// The panel's declaration in the product fixture.
 const PANEL: &str = "display=(e.id == top(nav).id ? \"flex\" : \"none\")";
 const INCLUDES: &str = r#"display=(e.name.includes("home") ? "flex" : "none")"#;
+const INDEX_OF: &str = r#"display=(e.name.indexOf(top(nav).name) == -1 ? "none" : "flex")"#;
 const STARTS_WITH: &str = r#"display=(e.name.startsWith("home") ? "flex" : "none")"#;
 const ENDS_WITH: &str = r#"display=(e.name.endsWith("home") ? "flex" : "none")"#;
 const UNSUPPORTED: &str = r#"display=(e.name.toLowerCase() == "home" ? "flex" : "none")"#;
@@ -56,6 +57,7 @@ fn a_panel_requires_a_supported_guard_and_closed_display_values() {
         "display=(e.id == top(nav).id ? \"flex\" : (e.name == \"cart\" ? \"none\" : \"flex\"))";
     let seeds = [
         UNSUPPORTED,
+        r#"overflow-x=(e.name.indexOf("om") == 1 ? "hidden" : "visible")"#,
         "overflow-x=(e.id == top(nav).id ? \"hidden\" : \"visible\")",
     ];
     for seed in seeds {
@@ -85,7 +87,7 @@ fn a_panel_requires_a_supported_guard_and_closed_display_values() {
         }
     }
     assert_eq!(refused(&plain("flex", "none")), [""; 0]);
-    for admitted in [PANEL, nested, INCLUDES, STARTS_WITH, ENDS_WITH] {
+    for admitted in [PANEL, nested, INCLUDES, INDEX_OF, STARTS_WITH, ENDS_WITH] {
         let plan = page(admitted);
         assert!(refused(&plan).is_empty(), "{admitted}");
         assert_eq!(
@@ -123,7 +125,7 @@ const WITHOUT: Links = Links {
 #[test]
 fn links_without_the_block_refuse_the_guard_by_its_keys() {
     let links = WITHOUT.in_column(StyleColumn::Web);
-    for guard in [PANEL, INCLUDES, STARTS_WITH, ENDS_WITH] {
+    for guard in [PANEL, INCLUDES, INDEX_OF, STARTS_WITH, ENDS_WITH] {
         let admission = links
             .admit_linked::<true, { WITHOUT.selection() }>(&page(guard))
             .unwrap();
@@ -178,10 +180,11 @@ fn the_generator_selects_the_block_only_for_a_plan_whose_guard_calls() {
         "exact_core_plan::baked::prepare_guarded".to_owned(),
         format!("_with::<{block}>()"),
     ];
-    for guard in [PANEL, INCLUDES, STARTS_WITH, ENDS_WITH] {
+    for guard in [PANEL, INCLUDES, INDEX_OF, STARTS_WITH, ENDS_WITH] {
         let links = exact_core_link::emit(&page(guard)).unwrap();
         assert_eq!(mask(&links) & block, block);
         assert_eq!(links.contains("calls::includes"), guard == INCLUDES);
+        assert_eq!(links.contains("calls::index_of"), guard == INDEX_OF);
         assert_eq!(links.contains("calls::starts_with"), guard == STARTS_WITH);
         assert_eq!(links.contains("calls::ends_with"), guard == ENDS_WITH);
         for name in &selected {
@@ -221,6 +224,13 @@ fn check_tab_switch<const DATA: bool, const SELECT: u32>(
         .action(exact_plan::ActionsId(0), &[])
         .expect("the cart tab is selected");
     assert_eq!(laid_out(&session), [("cart", true), ("home", false)]);
+}
+
+#[test]
+fn retained_panels_follow_index_of_on_a_tab_change() {
+    check_tab_switch(
+        exact_core_link::boot(&page(INDEX_OF), 7, Default::default(), StyleColumn::Web).unwrap(),
+    );
 }
 
 #[test]
@@ -266,7 +276,7 @@ fn a_product_shows_the_panel_its_route_selects() {
         exact_core_plan::boot_linked::<false, SELECT>(&plan, 7, Default::default(), "/", 0., links)
             .unwrap();
     check_tab_switch(session);
-    for guard in [INCLUDES, STARTS_WITH, ENDS_WITH] {
+    for guard in [INCLUDES, INDEX_OF, STARTS_WITH, ENDS_WITH] {
         let refused = links.admit_linked::<false, SELECT>(&page(guard)).unwrap();
         assert_eq!(
             refused.missing.keys().collect::<Vec<_>>(),
@@ -297,4 +307,20 @@ fn a_product_shows_the_panel_its_route_selects() {
         .admit_linked::<false, { SELECT & !exact_core_plan::GUARD_CALLS }>(&plan)
         .unwrap();
     assert_eq!(refused.missing.keys().collect::<Vec<_>>(), COMPUTED[1..]);
+}
+
+#[test]
+fn display_first_matches_the_first_entry_to_the_selected_tab() {
+    let panel = page(r#"display=(first(t.stack)?.name == some(nav.tab) ? "flex" : "none")"#);
+    let links = exact_core_link::emit(&panel).unwrap();
+    assert!(links.contains("calls::first"));
+    check_tab_switch(
+        exact_core_link::boot(&panel, 7, Default::default(), StyleColumn::Web).unwrap(),
+    );
+    let missing = WITHOUT
+        .in_column(StyleColumn::Web)
+        .admit_linked::<true, { WITHOUT.selection() }>(&panel)
+        .unwrap()
+        .missing;
+    assert_eq!(missing.keys().collect::<Vec<_>>(), COMPUTED);
 }
