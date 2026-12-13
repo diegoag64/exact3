@@ -176,6 +176,14 @@ impl Instance {
                 ]);
             }
         }
+        if let Some(provider) = provider {
+            extensions.extend(
+                provider
+                    .instance_extensions()
+                    .iter()
+                    .map(|name| name.as_ptr()),
+            );
+        }
         if validation {
             extensions.push(ext::debug_utils::NAME.as_ptr());
         }

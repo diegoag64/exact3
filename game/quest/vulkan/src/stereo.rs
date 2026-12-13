@@ -1,6 +1,6 @@
 //! Primary stereo projection from independent eyes or a shared array swapchain.
-use super::{controls, vk, xr, Headset, StereoMode, VulkanDevice};
-use super::{layers::Pool, Layers};
+use super::{Headset, StereoMode, VulkanDevice, controls, vk, xr};
+use super::{Layers, layers::Pool};
 use ash::vk::Handle;
 use exact_game_xr::XrInput;
 use exact_gpu_device::{Device, Format, Frame, Reply, ReplyBody, Size, SubmissionId};
@@ -276,7 +276,6 @@ impl Guard {
                 } = host;
                 drop((session, waiter, stream));
                 check_messages(device.close_with_validation_messages()?)?;
-                super::log(false, "Vulkan live validation complete");
             }
         }
         Ok(())
@@ -466,7 +465,8 @@ impl Headset {
             )
         };
         super::log(false, &format!("reference {reference:?}"));
-        if self.validation {
+        let validation = self.validation;
+        if validation {
             super::log(false, "Vulkan live validation enabled");
         }
         let foveated = self.projection.fixed_medium;
@@ -485,6 +485,9 @@ impl Headset {
                     render(pair, color_format, vibrate, layers)
                 });
         guard.finish()?;
+        if validation && result.is_ok() {
+            super::log(false, "Vulkan live validation complete");
+        }
         if foveated && result.is_ok() {
             super::log(false, "Vulkan fixed foveation medium complete");
         }
@@ -649,7 +652,7 @@ impl Active {
             if exit_requested
                 .is_some_and(|start| start.elapsed() >= std::time::Duration::from_secs(3))
             {
-                return Err("OpenXR did not stop after the activity was destroyed".into());
+                return Err("OpenXR did not stop after exit was requested".into());
             }
             let focused = focus.current;
             if !running {
@@ -705,7 +708,12 @@ impl Active {
                     &mut self.pool.begin(session),
                 )?
                 else {
+                    focus.set(false);
                     session.request_exit()?;
+                    #[cfg(target_os = "android")]
+                    {
+                        exit_requested = Some(std::time::Instant::now());
+                    }
                     exiting = true;
                     return Ok(None);
                 };
@@ -832,7 +840,7 @@ impl StereoFrame {
 }
 
 fn camera(view: xr::View, size: Size, near: f32) -> Result<exact_game_render_core::ViewMath> {
-    use exact_game_core::math::{tan, Pose, Quat, Vec3};
+    use exact_game_core::math::{Pose, Quat, Vec3, tan};
     let p = view.pose.position;
     let q = view.pose.orientation;
     let pose = Pose {

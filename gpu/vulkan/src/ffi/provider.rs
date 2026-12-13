@@ -13,6 +13,11 @@ use std::rc::Rc;
 /// ownership with the default allocator. Retain no pointers into the calls.
 /// Returned objects must remain valid independently of the provider.
 pub unsafe trait VulkanProvider {
+    /// Extra dependencies of instance extensions injected by the runtime.
+    fn instance_extensions(&self) -> &[&std::ffi::CStr] {
+        &[]
+    }
+
     /// Use a dedicated two-view device for every scene pass.
     fn stereo_multiview(&self) -> bool {
         false

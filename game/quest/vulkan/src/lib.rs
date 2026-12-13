@@ -94,6 +94,16 @@ unsafe impl VulkanProvider for Runtime<'_> {
         self.mode == StereoMode::Multiview
     }
 
+    #[cfg(target_os = "android")]
+    fn instance_extensions(&self) -> &[&std::ffi::CStr] {
+        // Quest adds KHR_surface_protected_capabilities during instance creation
+        // but omits its dependencies from the application extension list.
+        &[
+            ash::khr::surface::NAME,
+            ash::khr::get_surface_capabilities2::NAME,
+        ]
+    }
+
     fn fragment_density_map(&self) -> bool {
         self.projection.fixed_medium
     }
