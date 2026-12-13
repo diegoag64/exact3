@@ -8,11 +8,11 @@ use exact_apple_session::{
     exact_app_auth_epoch, exact_app_create, exact_app_destroy, exact_app_find_window_by_target,
     exact_revision_header, exact_revision_release, exact_session_acknowledge,
     exact_session_create_in_app, exact_session_error, exact_session_free, exact_session_open,
-    exact_session_scroll_terms, exact_session_set_dual_screen, exact_session_set_fold_geometry,
-    exact_session_set_modal_bounds, exact_session_take, exact_session_update_owner,
-    exact_session_url, exact_snapshot_all, exact_snapshot_apply, exact_snapshot_create,
-    exact_snapshot_entries, exact_snapshot_free, exact_snapshot_node, ContentOwnerId, OwnerSample,
-    ScrollTerms,
+    exact_session_scroll_clearance, exact_session_scroll_padding, exact_session_scroll_terms,
+    exact_session_set_dual_screen, exact_session_set_fold_geometry, exact_session_set_modal_bounds,
+    exact_session_take, exact_session_update_owner, exact_session_url, exact_snapshot_all,
+    exact_snapshot_apply, exact_snapshot_create, exact_snapshot_entries, exact_snapshot_free,
+    exact_snapshot_node, ContentOwnerId, OwnerSample, ScrollTerms,
 };
 use exact_scene::{Acknowledgement, Metrics};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -184,7 +184,7 @@ component Home
 component Edit
   view
     column width="100%" height="100%"
-      scroll flex=1 min-height=0
+      scroll flex=1 min-height=0 padding-top="max(16px, var(--exact-safe-area-inset-top, 0px))" padding-bottom="var(--exact-safe-area-inset-bottom, 0px)"
         column height=960
           text "Sheet"
 
@@ -281,8 +281,11 @@ component NotFound
         };
         assert_eq!(exact_session_update_owner(session, stale, &report), -1);
         assert!(exact_session_take(session).is_null());
+        let mut covered = report;
+        covered.cover = 1;
         for (sample, expected) in [
             (ptr::from_ref(&report), (47., 390., 763.)),
+            (ptr::from_ref(&covered), (0., 390., 844.)),
             (ptr::null(), (0., 653., 385.)),
         ] {
             assert_eq!(exact_session_update_owner(session, owner, sample), 1);
@@ -290,6 +293,49 @@ component NotFound
             assert!(!revision.is_null());
             assert!(exact_snapshot_apply(snap, revision));
             let h = *exact_revision_header(revision);
+            let mut padding = OwnerSample::default().safe_area;
+            padding.top = -1.;
+            for (revision, node) in [(h.revision - 1, scroller), (h.revision, modal.node)] {
+                assert!(!exact_session_scroll_padding(
+                    session,
+                    revision,
+                    node,
+                    &mut padding
+                ));
+                assert_eq!(padding.top, -1.);
+            }
+            assert!(exact_session_scroll_padding(
+                session,
+                h.revision,
+                scroller,
+                &mut padding
+            ));
+            let covers = sample == ptr::from_ref(&covered);
+            let mut measured = exact_apple_session::ScrollClearance::default();
+            assert!(exact_session_scroll_clearance(
+                session,
+                h.revision,
+                scroller,
+                &mut measured
+            ));
+            assert_eq!(measured.credit, padding);
+            assert_eq!(measured.padding.top, if covers { 47. } else { 16. });
+            let saved = measured;
+            assert!(!exact_session_scroll_clearance(
+                session,
+                h.revision - 1,
+                scroller,
+                &mut measured
+            ));
+            assert_eq!(measured, saved);
+            assert_eq!(
+                padding,
+                if covers {
+                    covered.safe_area
+                } else {
+                    OwnerSample::default().safe_area
+                }
+            );
             let mut terms = ScrollTerms::default();
             terms.reach.bottom = -1.;
             assert!(!exact_session_scroll_terms(
@@ -305,8 +351,11 @@ component NotFound
             assert!(exact_session_scroll_terms(
                 session, h.revision, scroller, &mut terms
             ));
-            assert_eq!(terms.reach.bottom, if sample.is_null() { 0. } else { 34. });
-            assert_eq!(terms.overlap.bottom, 0.);
+            assert_eq!(
+                terms.reach.bottom,
+                if sample.is_null() || covers { 0. } else { 34. }
+            );
+            assert_eq!(terms.overlap.bottom, if covers { 34. } else { 0. });
             assert!(exact_session_acknowledge(
                 session,
                 &Acknowledgement::new(h.session, h.revision, h.generation)

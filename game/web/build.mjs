@@ -299,6 +299,9 @@ export async function bundleJs(entry, sources, { minify = true, marks = false } 
     return { main: chunks.find(c => c.isEntry), chunks };
   } finally { await b.close(); }
 }
+export const bundleScripts = (sources, { embed, heard, minify }) => Promise.all([
+  embed ? ['./host.mjs', './embed.mjs'] : './host.mjs', './worker.mjs', ...(heard ? ['./worklet.mjs'] : []),
+].map(entry => bundleJs(entry, sources, { minify })));
 export function stripRingFixture(source) {
   const out = source.replace('\n  #module;\n', '\n').replace(/\n  \/\*\*[^*]*\*\/\n  async encode_fixture\([^)]*\) \{[\s\S]*?\n  \}\n/, '\n');
   assert(out !== source && !out.includes('encode_fixture') && !out.includes('fixture.wasm'), 'ring.mjs encode_fixture strip missed; fix: update stripRingFixture');
@@ -534,9 +537,9 @@ export async function build(argv = process.argv) {
   // Opt-in EXACT_GPU_COMPUTE detection and feature-absent equality gate (LLP 1232.002 D5; 0 B on non-compute deliveries) add 28 build lines.
   // Development timestamp opt-out (`game.timestamps === false` / `--no-timestamps`) propagates EXACT_GPU_TIMESTAMPS into dev ring.mjs (7 build lines).
   // Opt-in OS_TEXT OffscreenCanvas 2D bridge, compute staged/custom-hook exports, and deletion-equivalence gate (0 B when unused) add 31 Rust lines, 256 shipped JS lines, and 7 build lines.
-  // Page render scale controls (`maxPixelRatio`, `renderScale`, live `renderScale(...)`) add 19 shipped JS lines and 2 build comment lines.
+  // Page render scale controls (`maxPixelRatio`, `renderScale`, live `renderScale(...)`) add 19 shipped JS lines and 2 build comment lines. The embed handle’s named messages, cancellation fence and live scale add 12 shipped JS lines.
   // Re-queuing a session's unprocessed events before a recoverable refusal (#355) adds 10 Rust lines and 1 build comment line.
-  const ceilings = [946 + 685 + 120 + 120 + 14 + 118 + 13 + 76 + 20 + 122 + 272 + 9 + 31 + 10, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 30 + 17 + 3 + 6 + 72 + 2 + 256 + 19, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4 + 16 + 3 + 1 + 6 + 14 + 3 + 2 + 1 + 3 + 1 + 1 + 1 + 3 + 1 + 3 + 2 + 2 + 1 + 2 + 39 + 28 + 7 + 7 + 2 + 1];
+  const ceilings = [946 + 685 + 120 + 120 + 14 + 118 + 13 + 76 + 20 + 122 + 272 + 9 + 31 + 10, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 30 + 17 + 3 + 6 + 72 + 2 + 256 + 19 + 12, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4 + 16 + 3 + 1 + 6 + 14 + 3 + 2 + 1 + 3 + 1 + 1 + 1 + 3 + 1 + 3 + 2 + 2 + 1 + 2 + 39 + 28 + 7 + 7 + 2 + 1];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   const markers = [...deliveryRefusalMarkers, ...storeRefusalMarkers(await readFile('game/store/src/refusal.rs', 'utf8')), ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
@@ -648,14 +651,11 @@ export async function build(argv = process.argv) {
   assert.equal(Object.keys(refusals).length, tables.reduce((n, t) => n + Object.keys(t).length, 0), 'refusal codes are unique across crates');
   if (heard) refusals.names = JSON.parse(await run(['cargo', 'run', '--manifest-path', place.manifest, '-p', game.package, '--example', 'sounds', '--quiet'], schemaEnv));
   await writeFile(`${dist}/refusals.json`, JSON.stringify(refusals));
-  const baseSources = {
-    './schema.mjs': shapes + (game.embed && !bridge ? '\nexport const publications = {};\n' : '\n'), './protocol.mjs': protocol(messages),
-    './host.mjs': await readFile('game/web/host.mjs', 'utf8'), './worker.mjs': await readFile('game/web/worker.mjs', 'utf8'),
-    './refusal.mjs': await readFile('game/web/refusal.mjs', 'utf8'), './wire.mjs': await readFile('game/web/wire.mjs', 'utf8'),
-    './record.mjs': await readFile('game/web/record.mjs', 'utf8'),
-    './ring/ring.mjs': await readFile('gpu/ring/ring.mjs', 'utf8'), './ring/command-reader.mjs': await readFile('gpu/ring/command-reader.mjs', 'utf8'),
-    './ring/reply-schema.mjs': await readFile('gpu/ring/reply-schema.mjs', 'utf8'), './ring/shared/replies.mjs': await readFile('gpu/web/shared/replies.mjs', 'utf8'),
-  };
+  const baseSources = { './schema.mjs': shapes + (game.embed && !bridge ? '\nexport const publications = {};\n' : '\n'),
+    './protocol.mjs': protocol(messages) };
+  for (const name of ['host', 'worker', 'refusal', 'wire', 'record']) baseSources[`./${name}.mjs`] = await readFile(`game/web/${name}.mjs`, 'utf8');
+  for (const name of ['ring', 'command-reader', 'reply-schema']) baseSources[`./ring/${name}.mjs`] = await readFile(`gpu/ring/${name}.mjs`, 'utf8');
+  baseSources['./ring/shared/replies.mjs'] = await readFile('gpu/web/shared/replies.mjs', 'utf8');
   const omitted = Object.entries(schemaValues?.publications ?? {}).filter(([, shape]) => publication(shape).plain === null).map(([name]) => name);
   baseSources['./worker.mjs'] = baseSources['./worker.mjs'].replace('OMITTED_PUBLICATIONS', JSON.stringify(omitted));
   if (game.embed) baseSources['./plain.mjs'] = await readFile('game/web/plain.mjs', 'utf8');
@@ -726,11 +726,10 @@ export async function build(argv = process.argv) {
       hostExports.push(...game.check.exports);
     }
     const minify = !argv.includes('--seed-unminified');
-    const hostB = await bundleJs(game.embed ? ['./host.mjs', './embed.mjs'] : './host.mjs', prodSources, { minify }), workerB = await bundleJs('./worker.mjs', prodSources, { minify });
-    // The worklet runs on the audio thread, in a scope of its own: a bundle of its own.
-    const workletB = heard && await bundleJs('./worklet.mjs', prodSources, { minify });
+    const scripts = await bundleScripts(prodSources, { embed: game.embed, heard, minify });
+    const [hostB, workerB] = scripts;
     await writeFile(`${dist}/index.html`, prodHtml);
-    for (const bundle of [hostB, workerB, ...(heard ? [workletB] : [])]) { const emitted = bundle.chunks.map(c => c.file); for (const c of bundle.chunks) { assertMinifiedJs(c.file, c.code, emitted); if (files.includes(c.file)) assert.equal(await readFile(`${dist}/${c.file}`, 'utf8'), c.code, `${c.file} differs between entry bundles`); else { await writeFile(`${dist}/${c.file}`, c.code); files.push(c.file); } } }
+    for (const bundle of scripts) { const emitted = bundle.chunks.map(c => c.file); for (const c of bundle.chunks) { assertMinifiedJs(c.file, c.code, emitted); if (files.includes(c.file)) assert.equal(await readFile(`${dist}/${c.file}`, 'utf8'), c.code, `${c.file} differs between entry bundles`); else { await writeFile(`${dist}/${c.file}`, c.code); files.push(c.file); } } }
     assertWorkerWasmUrl(workerB.main.code, false);
     if (!unpreserved) assertDeliveryPreserved(hostB.chunks.map(c => c.code).join('\n'), workerB.chunks.map(c => c.code).join('\n'), messages, hostExports, ['bindEncoder', 'encodeWire', 'decodeReplies', 'decodeReport', 'encode', 'input', 'argumentsShape', 'seed']);
     for (const [kind, absent, optional] of [['sound', !heard, soundFiles], ['assets', !game.assets, ['assets.mjs']], ['embed', !game.embed, ['embed.mjs', 'plain.mjs']], ['osText', !game.osText, ['os-text.mjs']], ['timestamps', !timestamps, []], ['compute', !compute, []]]) if (absent && !unpreserved) for (const [entry, shipped] of [[game.embed ? ['./host.mjs', './embed.mjs'] : './host.mjs', hostB], ['./worker.mjs', workerB]]) {
@@ -739,9 +738,10 @@ export async function build(argv = process.argv) {
       const without = await bundleJs(entry, sources, { minify }), files = b => b.chunks.map(c => [c.file, c.code]);
       assert(JSON.stringify(files(shipped)) === JSON.stringify(files(without)), `${game.name}'s ${entry.slice(2)} is not what it bundles to with its ${kind} glue deleted and its modules absent; fix: keep authored text outside engine capability gates`);
     }
-    sourceModules = sourceAttribution([...hostB.chunks, ...workerB.chunks, ...(heard ? workletB.chunks : [])], prodSources);
+    const chunks = scripts.flatMap(b => b.chunks);
+    sourceModules = sourceAttribution(chunks, prodSources);
     if (!game.store) assert(!Object.values(sourceModules).flat().some(row => row.file === 'store.mjs'), 'a page without store includes its module; fix: keep the store source out of its bundle graph');
-    assertNoCheckOnly(WebAssembly.Module.exports(module).map(e => e.name), [hostB, workerB, ...(heard ? [workletB] : [])].flatMap(b => b.chunks.map(c => c.code)).join('\n'));
+    assertNoCheckOnly(WebAssembly.Module.exports(module).map(e => e.name), chunks.map(c => c.code).join('\n'));
   }
   let mixer;
   if (heard) {

@@ -22,6 +22,8 @@ pub(super) struct SavedPane {
     props: [Option<StyleOperand>; 8],
     bounds: Option<(i32, Option<i32>)>,
     owner: Option<OwnerBlock>,
+    clearance: [i32; 4],
+    intrinsic_height: bool,
 }
 
 impl SavedPane {
@@ -29,12 +31,12 @@ impl SavedPane {
     fn overrides(&self) -> [Option<StyleValue>; 8] {
         use StyleValue::{Auto, Keyword, Length};
         let (x, y, width, height) = if let Some(owner) = self.owner {
-            let [top, right, bottom, left] = if owner.cover { [0; 4] } else { owner.band };
+            let [top, right, bottom, left] = self.clearance;
             (
                 left,
                 top,
                 owner.size.width - left - right,
-                Some(owner.size.height - top - bottom),
+                (!self.intrinsic_height).then_some(owner.size.height - top - bottom),
             )
         } else if let Some((w, h)) = self.bounds {
             (0, 0, w, h)
@@ -103,26 +105,83 @@ impl PaneStyleState {
 }
 
 impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
+    fn ignored_edges(&self, slot: SlotId) -> Option<exact_schema::safe_area::Ignore> {
+        let site = self.node_site(slot)?;
+        let b = self
+            .plan
+            .node(site)
+            .bindings
+            .iter()
+            .map(|id| self.plan.binding(id))
+            .find(|b| {
+                b.kind == exact_plan::BindingKind::Style
+                    && b.id == exact_schema::StyleId::SafeArea as u16
+            })?;
+        let word = crate::direct(self.plan.code(b.expr), exact_plan::Opcode::Str)?;
+        exact_schema::safe_area::Ignore::from_plan(self.plan.str(exact_plan::StrId(word)))
+    }
+
     /// Stage one mounted route's allocation in the same transaction as layout.
     pub fn update_owner(
         &mut self,
         slot: SlotId,
         owner: Option<OwnerBlock>,
+        modal_route: Option<u32>,
+        resize_content: bool,
     ) -> Result<bool, exact_core::CoreVerdict> {
-        let Some(state) = self.state.as_mut() else {
+        let Some(state) = self.state.as_ref() else {
             return Ok(false);
         };
-        let saved = &mut state.split_saved_styles.saved;
-        let mut pane = saved.get(&slot).cloned().unwrap_or_default();
-        if pane.owner == owner {
+        let mut pane = state
+            .split_saved_styles
+            .saved
+            .get(&slot)
+            .cloned()
+            .unwrap_or_default();
+        // A fit detent measures the content. Feeding its current sheet height back
+        // as a constraint would lock that measurement to the last selected stop.
+        let intrinsic_height = owner.is_some()
+            && modal_route.is_some_and(|route| route_uses_fit_content_detent(&self.plan, route));
+        let owner = owner.map(|mut block| {
+            let ignore = self.ignored_edges(slot).unwrap_or_default();
+            block.reserved = if block.cover {
+                0
+            } else {
+                15 & !ignore.container
+            };
+            if resize_content && !ignore.keyboard {
+                block.reserved |= 16;
+            }
+            block
+        });
+        if pane.owner == owner && pane.intrinsic_height == intrinsic_height {
             return Ok(false);
         }
         let previous = pane.overrides();
+        if let Some(block) = owner {
+            pane.clearance = block.band;
+            for (edge, depth) in pane.clearance.iter_mut().enumerate() {
+                if block.reserved & (1 << edge) == 0 {
+                    *depth = 0;
+                }
+            }
+            if block.reserved & 16 != 0 {
+                // Physical regions overlap. Preserve the full measurement for
+                // readers even if the keyboard covers the entire content box.
+                let keys = block
+                    .keyboard
+                    .unwrap_or_default()
+                    .min(block.size.height - pane.clearance[0]);
+                pane.clearance[2] = pane.clearance[2].max(keys);
+            }
+        }
         pane.owner = owner;
+        pane.intrinsic_height = intrinsic_height;
         self.core.turn(|turn| {
             pane.apply(turn, slot, previous)?;
             turn.set_owner(slot, owner)
         })?;
+        let saved = &mut self.state.as_mut().unwrap().split_saved_styles.saved;
         if pane.owner.is_none() && pane.bounds.is_none() {
             saved.remove(&slot);
         } else {
@@ -134,7 +193,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
     /// Depth of the nearest reported band's overlap with a box, in layout units.
     pub fn local_safe_area(&self, slot: SlotId) -> Option<[i32; 4]> {
         self.port_observation(slot, None)
-            .map(|(overlap, _, _)| overlap)
+            .map(|(overlap, _, _, _)| overlap)
     }
 
     /// Per-edge overlap, reach and distance from the extended bottom to the owner edge.
@@ -142,7 +201,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         &self,
         slot: SlotId,
         document: Option<OwnerBlock>,
-    ) -> Option<([i32; 4], [i32; 4], i64)> {
+    ) -> Option<([i32; 4], [i32; 4], i64, Option<i32>)> {
         let saved = &self.state.as_ref()?.split_saved_styles.saved;
         let mut id = slot;
         let mut layout = self.core.layout_output(id)?;
@@ -155,7 +214,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
             let reported = saved.get(&id).and_then(|pane| pane.owner);
             if let Some(owner) = reported.or_else(|| document.filter(|_| layout.parent.is_none())) {
                 if consumed {
-                    return Some(([0; 4], [0; 4], i64::MAX));
+                    return Some(([0; 4], [0; 4], i64::MAX, None));
                 }
                 let overlap = owner.overlap(x, y, width, height);
                 let gaps = [
@@ -170,7 +229,12 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                         reach[i] = owner.band[i];
                     }
                 }
-                return Some((overlap, reach, (gaps[2] - i64::from(reach[2])).max(0)));
+                return Some((
+                    overlap,
+                    reach,
+                    (gaps[2] - i64::from(reach[2])).max(0),
+                    owner.keyboard,
+                ));
             }
             id = layout.parent?;
             layout = self.core.layout_output(id)?;

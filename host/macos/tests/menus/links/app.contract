@@ -1,0 +1,14 @@
+routes nav:
+  home "/"
+  preferences "/preferences"
+
+component Links:
+  view:
+    column width=360 height=240:
+      if top(nav).name == "home":
+        link href="/preferences" window="reuse" aria-keyshortcuts="Meta+," width=160 height=40 testId="preferences":
+          text "Configure"
+        link href="/preferences" target="_blank" width=160 height=40 testId="fresh":
+          text "New window"
+      else:
+        text "Preferences panel"

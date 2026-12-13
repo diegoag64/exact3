@@ -91,9 +91,10 @@ pub(crate) fn populate_images(sides: &mut Sides, node: u32) {
         key,
         (ImageSource { node, kind: 0, ..ImageSource::default() }, format!("img-{node}")),
     );
-    sides
-        .imagery
-        .insert(key, (ImageStyle { node, fit: 1, tint: 0, light: 0, dark: 0 }, String::new()));
+    sides.imagery.insert(
+        key,
+        (ImageStyle { node, fit: 1, extend: 0, tint: 0, light: 0, dark: 0 }, String::new()),
+    );
 }
 
 #[cfg(all(test, not(exact_canvas_images)))]

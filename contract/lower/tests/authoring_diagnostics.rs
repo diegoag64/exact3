@@ -44,13 +44,17 @@ fn click_tap_and_css_attr_hints_name_the_repair() {
     );
 
     let (id, msg) = compile_err(
-        "component App:\n  view:\n    image \"https://example.com/a.png\" alt=\"a\" decoding=\"async\"\n",
+        "component App:\n  view:\n    image \"https://example.com/a.png\" alt=\"a\" decoding=\"immediate\"\n",
     );
-    assert_eq!(id, "lower-unknown-attr");
+    assert_eq!(id, "lower-attr-value");
     assert!(
-        msg.contains("off the main thread"),
-        "expected honest refusal for decoding, got: {msg}"
+        msg.contains("sync, async, auto"),
+        "expected the supported decoding hints, got: {msg}"
     );
+    let (id, msg) =
+        compile_err("component App:\n  view:\n    column -exact-safe-area-extend=\"top\"\n");
+    assert_eq!(id, "lower-attr-tag");
+    assert!(msg.contains("belongs to `image`"), "{msg}");
 }
 
 #[test]

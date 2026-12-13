@@ -9,29 +9,28 @@ extension SessionView {
   /// traversal (`selectKeyView(following:/preceding:)`, `selectNextKeyView`, `selectPreviousKeyView`).
   /// Never runs during ordinary non-Tab key turns (`W10`: 0 visits on non-Tab keys).
   func rebuildKeyViewLoopIfNeeded() {
-    guard keyViewLoopDirty, let snapshot, let window else { return }
+    guard keyViewLoopDirty, let snapshot, let owner = macInputWindow(self) else { return }
     keyViewLoopDirty = false
     keyLoopRebuildCount += 1
     var focusables: [NSView] = []
     for id in snapshot.order {
-      guard let view = views[id], !view.isHiddenOrHasHiddenAncestor, view.acceptsFirstResponder,
-        let node = snapshot.node(id), node.width > 0 || node.height > 0
+      guard let view = workspaceKeyView(self, id) ?? macTabKeyView(views[id]) ?? views[id],
+        view.window === owner, !view.isHiddenOrHasHiddenAncestor,
+        view.acceptsFirstResponder,
+        let node = snapshot.node(id), node.width > 0, node.height > 0,
+        node.flags & SceneFlag.disabled == 0
       else { continue }
       if snapshot.inert(id) { continue }
       focusables.append(view)
     }
-    if focusables.isEmpty {
-      self.nextKeyView = nil
-      return
+    // Link the session before closing the ring to preserve Shift-Tab wraparound.
+    // A child window owns a separate ring with no path back into the document.
+    if owner === window { nextKeyView = focusables.first }
+    for (index, view) in focusables.enumerated() {
+      view.nextKeyView = focusables[(index + 1) % focusables.count]
     }
-    // Link `self.nextKeyView` BEFORE closing the ring so `focusables[0].previousKeyView`
-    // stays `focusables.last` for Shift-Tab wraparound (`Exact2 Trap 16`).
-    self.nextKeyView = focusables[0]
-    for i in 0..<focusables.count {
-      focusables[i].nextKeyView = focusables[(i + 1) % focusables.count]
-    }
-    if window.firstResponder === window {
-      window.makeFirstResponder(self)
+    if owner === window && !focusables.isEmpty && owner.firstResponder === owner {
+      owner.makeFirstResponder(self)
     }
   }
 
@@ -226,7 +225,7 @@ extension SessionView {
     //    `SceneTextAreaView` and `SceneBoxView`) before falling back to document order so
     //    field `keydown=` handlers are never shadowed by listening ancestors (`Wave 6a B3`).
     var targetId: UInt32?
-    if let responder = window?.firstResponder as? NSView {
+    if let responder = macInputWindow(self)?.firstResponder as? NSView {
       var cur: NSView? = responder
       while let v = cur {
         if let fid = macFieldNodeId(v), let fNode = snapshot.node(fid),
@@ -409,6 +408,12 @@ func macKeyCodeToW3C(_ keyCode: UInt16) -> (String?, String) {
 final class ExactWindow: NSWindow {
   weak var sessionView: SessionView?
 
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    let accepted = super.makeFirstResponder(responder)
+    syncAppEditorKeys(self)
+    return accepted
+  }
+
   override func selectKeyView(following view: NSView) {
     sessionView?.rebuildKeyViewLoopIfNeeded()
     super.selectKeyView(following: view)
@@ -441,5 +446,6 @@ final class ExactWindow: NSWindow {
     super.resignKey()
     // Update visual window key state without blurring logical text-field focus (`LLP 1252` D3.3).
     sessionView?.isWindowKey = false
+    if let sessionView { deactivateAppWindowMenus(sessionView) }
   }
 }

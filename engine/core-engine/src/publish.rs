@@ -129,17 +129,7 @@ where
         #[cfg(not(exact_native))]
         {
             let next = self.delta(false)?;
-            let revision = next.as_ref().map(|r| r.header.revision);
-            let session = self.session.as_mut().expect("a booted session");
-            session
-                .taken(&mut self.view.status, revision)
-                .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
-            if ROUTES {
-                self.view.covered.forget();
-            }
-            if EDITS && revision.is_some() {
-                session.release_records();
-            }
+            self.freeze_revision(next.as_ref())?;
             Ok(next)
         }
     }
@@ -243,7 +233,7 @@ where
                     #[cfg(not(exact_core_no_std))]
                     self.bind_dialog_revision(next.as_ref());
                     self.view.numbers = numbers;
-                    self.freeze_native(next.as_ref())?;
+                    self.freeze_revision(next.as_ref())?;
                     if ROUTES {
                         self.view.covered.forget();
                     }
@@ -283,7 +273,7 @@ where
                         },
                     )?;
                     self.view.numbers = staged_numbers;
-                    self.freeze_native(next.as_ref())?;
+                    self.freeze_revision(next.as_ref())?;
                     return Ok(next);
                 }
             }
@@ -391,8 +381,6 @@ where
         };
         #[cfg(not(exact_core_no_std))]
         self.resolve_dialog_commands(&numbers);
-        #[cfg(not(exact_core_no_std))]
-        self.resolve_host_commands(&numbers);
         #[allow(unused_mut)]
         let mut next = self.view.scene.walked(tables)?;
         #[cfg(not(target_os = "android"))]
@@ -422,9 +410,35 @@ where
         };
         #[cfg(not(exact_core_no_std))]
         self.bind_dialog_revision(next.as_ref());
+        self.view.numbers = numbers;
+        self.view.last = Some(projection);
+        self.freeze_revision(next.as_ref())?;
+        if ROUTES {
+            self.view.covered.forget();
+        }
+        self.receiver.retire(retired);
+        Ok(next)
+    }
+
+    pub(super) fn freeze_revision(&mut self, next: Option<&Revision>) -> Result<(), String> {
+        let session = self.session.as_mut().expect("a booted session");
+        session
+            .taken(&mut self.view.status, next.map(|r| r.header.revision))
+            .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
+        #[cfg(not(exact_native))]
+        {
+            if ROUTES {
+                self.view.covered.forget();
+            }
+            // Release the record pools while the take still pays for the size of this revision.
+            if EDITS && next.is_some() {
+                session.release_records();
+            }
+        }
         #[cfg(not(exact_core_no_std))]
         if const { SELECT & exact_core_plan::HOST_COMMANDS != 0 } {
-            if let Some(rev) = next.as_ref() {
+            self.resolve_host_commands();
+            if let Some(rev) = next {
                 let h = rev.header;
                 let ack = exact_scene::Acknowledgement::new(h.session, h.revision, h.generation);
                 let cmds = core::mem::take(&mut self.window.resolved_host_commands);
@@ -433,23 +447,7 @@ where
                 }
             }
         }
-        self.view.numbers = numbers;
-        self.view.last = Some(projection);
-        self.freeze_native(next.as_ref())?;
-        if ROUTES {
-            self.view.covered.forget();
-        }
-        self.receiver.retire(retired);
-        Ok(next)
-    }
-
-    #[cfg(exact_native)]
-    fn freeze_native(&mut self, next: Option<&Revision>) -> Result<(), String> {
-        self.session
-            .as_mut()
-            .expect("a booted session")
-            .taken(&mut self.view.status, next.map(|r| r.header.revision))
-            .map_err(|e| format!("freeze published core epoch: {e:?}"))
+        Ok(())
     }
 
     /// A revision built from the pending delta's rows: from the rows it updates when it only

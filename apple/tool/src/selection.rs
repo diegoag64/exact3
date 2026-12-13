@@ -1,6 +1,7 @@
 use crate::{tool_command, Result};
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
 use exact_plan::collection::{Admission, CollectionPlan};
+use exact_schema::{NodeType, PropId};
 include!("../../link_table.rs");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -84,7 +85,6 @@ fn scan_required_links(
     each_unit: impl FnOnce(&mut dyn FnMut(exact_plan::Code)),
 ) -> RequiredLinks {
     use exact_plan::{bytes::Reader, BindingKind, Opcode, Operand, Stdlib, StrId};
-    use exact_schema::{NodeType, PropId};
 
     let node = |kind: NodeType| plan.nodes.iter().any(|n| n.node_type == kind as u8);
     let mut format = plan.format.is_some();
@@ -474,7 +474,7 @@ fn check_canvas_colour(
     Ok(())
 }
 
-pub(crate) fn literal_string(plan: &exact_plan::Plan, expr: exact_plan::Code) -> Option<&str> {
+pub fn literal_string(plan: &exact_plan::Plan, expr: exact_plan::Code) -> Option<&str> {
     use exact_plan::{Opcode, StrId};
     let [op, index @ .., ret] = plan.read_code(plan.code(expr)).0 else {
         return None;
@@ -723,6 +723,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         .filter(|route| route.tab)
         .nth(1)
         .is_some()
+        || field_insets(plan)
         || authored_native_hints(plan)
 }
 
@@ -798,24 +799,13 @@ pub(crate) fn accessibility_hidden(plan: &exact_plan::Plan) -> bool {
 
 /// A dynamic role can produce a heading; the property id comes from the kernel table.
 pub fn heading(plan: &exact_plan::Plan) -> bool {
-    let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../../kernel/tables/schema.json"))
-            .expect("kernel schema");
-    let role = schema["props"]
-        .as_array()
-        .expect("props")
-        .iter()
-        .find(|p| p["name"] == "accessibilityRole")
-        .expect("role property")["id"]
-        .as_u64()
-        .unwrap();
-    plan.bindings
-        .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Prop && u64::from(b.id) == role)
+    native_property(plan, &[PropId::AccessibilityRole])
 }
 
-fn control_matches(plan: &exact_plan::Plan, n: &exact_plan::NodesRow, want: &str) -> bool {
-    use exact_schema::{ControlKind, NodeType, PropId};
+fn control_kind(
+    plan: &exact_plan::Plan,
+    n: &exact_plan::NodesRow,
+) -> Option<exact_schema::ControlKind> {
     let (mut ty, mut role, mut has_val) = (None, None, false);
     for b in n
         .bindings
@@ -830,135 +820,32 @@ fn control_matches(plan: &exact_plan::Plan, n: &exact_plan::NodesRow, want: &str
             _ => {}
         }
     }
-    ControlKind::from_parts(NodeType::Control, ty, role, has_val)
-        .is_some_and(|k| format!("{k:?}") == want)
+    exact_schema::ControlKind::from_parts(NodeType::Control, ty, role, has_val)
 }
 
-/// The currently admitted native kinds select their own Swift sources from the scene table.
+/// Select Swift sources with the complete catalogue. The base catalogue omits Image.
 pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
-    let scene: serde_json::Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
-            .expect("scene schema");
-    let kernel: serde_json::Value =
-        serde_json::from_str(include_str!("../../../kernel/tables/schema.json"))
-            .expect("kernel schema");
-    scene["kinds"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["name"] == kind)
-        .flat_map(|r| r["from"].as_array().unwrap())
-        .any(|from| {
-            let spec = from.as_str().unwrap();
-            let (name, subtype) = spec
-                .split_once(':')
-                .map_or((spec, None), |(a, b)| (a, Some(b)));
-            kernel["nodeTypes"].as_array().unwrap().iter().any(|n| {
-                n["name"] == name
-                    && plan.nodes.iter().any(|p| {
-                        Some(u64::from(p.node_type)) == n["id"].as_u64()
-                            && subtype.is_none_or(|want| control_matches(plan, &p, want))
-                    })
-            })
-        })
-}
-
-/// Whether the plan contains any multiline `textarea` (`NodeType::TextInput` with
-/// `PropId::SemanticTag == "textarea"`, or dynamic `SemanticTag` on a `TextInput`).
-/// Selects `apple/swift/TextArea.swift` via `Links.swift` (`LLP 1245.000` S2, `P9`: 0 B in
-/// `apps/hello`, `apps/shop`, `apps/caltrain`, and single-line-only apps).
-pub fn textarea(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::BindingKind;
-    use exact_schema::{NodeType, PropId};
-    plan.nodes
-        .iter()
-        .filter(|node| node.node_type == NodeType::TextInput as u8)
-        .any(|node| {
-            node.bindings.iter().any(|id| {
-                let binding = plan.binding(id);
-                binding.kind == BindingKind::Prop
-                    && PropId::from_wire(binding.id) == Some(PropId::SemanticTag)
-                    && literal_string(plan, binding.expr)
-                        .is_none_or(|value| value.eq_ignore_ascii_case("textarea"))
-            })
-        })
-}
-
-/// A field with a value and only an input handler already uses the ordinary editor.
-pub(crate) fn field_policy(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::{BindingKind, EventKind};
-    use exact_schema::{NodeType, PropId};
-    plan.nodes
-        .iter()
-        .filter(|node| node.node_type == NodeType::TextInput as u8)
-        .any(|node| {
-            let mut has_value = false;
-            for id in node.bindings.iter() {
-                let binding = plan.binding(id);
-                if binding.kind == BindingKind::Prop {
-                    match PropId::from_wire(binding.id) {
-                        Some(PropId::Value) => has_value = true,
-                        Some(PropId::Editable) => return true,
-                        Some(PropId::Type) if field_type_may_be_secure(plan, binding.expr) => {
-                            return true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            let mut handlers = node.handlers.iter();
-            !has_value
-                || !matches!((handlers.next(), handlers.next()),
-                    (Some(id), None) if plan.handler(id).event == EventKind::Input)
-        })
-}
-
-fn field_type_may_be_secure(plan: &exact_plan::Plan, expr: exact_plan::Code) -> bool {
-    literal_string(plan, expr).is_none_or(|value| value.eq_ignore_ascii_case("password"))
-}
-
-pub(crate) fn secure_field_text(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::BindingKind;
-    use exact_schema::{NodeType, PropId};
-    plan.nodes
-        .iter()
-        .filter(|node| node.node_type == NodeType::TextInput as u8)
-        .any(|node| {
-            node.bindings.iter().any(|id| {
-                let binding = plan.binding(id);
-                binding.kind == BindingKind::Prop
-                    && PropId::from_wire(binding.id) == Some(PropId::Type)
-                    && field_type_may_be_secure(plan, binding.expr)
-            })
-        })
-}
-
-/// Apple installs readers only for the compiled handlers they can receive.
-pub(crate) fn field_handles(plan: &exact_plan::Plan, event: exact_plan::EventKind) -> bool {
+    let Some(want) = exact_scene_images::Kind::named(kind).filter(|k| k.name() == kind) else {
+        return false;
+    };
     plan.nodes.iter().any(|node| {
-        node.node_type == exact_schema::NodeType::TextInput as u8
-            && node
-                .handlers
-                .iter()
-                .any(|handler| plan.handler(handler).event == event)
+        let Some(ty) = NodeType::from_wire(node.node_type) else {
+            return false;
+        };
+        let control = if ty == NodeType::Control {
+            control_kind(plan, &node)
+        } else {
+            None
+        };
+        exact_scene_images::kind_of_schema(ty, control) == Some(want)
     })
 }
 
-pub(crate) fn field_submit(plan: &exact_plan::Plan) -> bool {
-    field_handles(plan, exact_plan::EventKind::Submit)
-}
-
-pub(crate) fn field_completion(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::EventKind::{Change, Input};
-    plan.nodes.iter().any(|node| {
-        node.node_type == exact_schema::NodeType::TextInput as u8
-            && [Input, Change].into_iter().all(|event| {
-                node.handlers
-                    .iter()
-                    .any(|handler| plan.handler(handler).event == event)
-            })
-    })
-}
+mod fields;
+pub use fields::textarea;
+pub(crate) use fields::{
+    field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
+};
 
 fn scene_table() -> serde_json::Value {
     serde_json::from_str(include_str!("../../../scene/tables/scene.json")).expect("scene schema")
@@ -1071,7 +958,7 @@ pub fn style_refusals(plan: &exact_plan::Plan) -> Vec<(u32, &'static str)> {
 
 /// Unsupported authored style refusals for Tier 1 (`tier2 = false`) or Tier 2 (`tier2 = true`).
 pub fn style_refusals_for_tier(plan: &exact_plan::Plan, tier2: bool) -> Vec<(u32, &'static str)> {
-    use exact_schema::{NodeType, StyleId};
+    use exact_schema::StyleId;
     let vectors = vector_sites(plan);
     plan.nodes
         .iter()
@@ -1091,6 +978,7 @@ pub fn style_refusals_for_tier(plan: &exact_plan::Plan, tier2: bool) -> Vec<(u32
                         exact_scene_images::uikit_style(id).expect("a plan style has a kernel row");
                     let carried = carried
                         || exact_scene::uikit_style(id).is_some_and(|r| r.1)
+                        || exact_core_plan::plain_text_style(plan, &n, &b) == Some(true)
                         || (tier2 && tier2_carried_style(id))
                         || (gesture && gesture_carried_style(id))
                         || (reorder_handle && id == StyleId::TouchAction as u32)
@@ -1105,19 +993,9 @@ pub fn style_refusals_for_tier(plan: &exact_plan::Plan, tier2: bool) -> Vec<(u32
 /// A list's window and edges read the offset UIKit's scroll views report (LLP 1172.005 E2):
 /// an app with no list carries no report.
 pub fn reports(plan: &exact_plan::Plan) -> bool {
-    let kernel: serde_json::Value =
-        serde_json::from_str(include_str!("../../../kernel/tables/schema.json"))
-            .expect("kernel schema");
-    let list = kernel["nodeTypes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["name"] == "List")
-        .expect("list row")["id"]
-        .as_u64();
     plan.nodes
         .iter()
-        .any(|n| Some(u64::from(n.node_type)) == list)
+        .any(|n| n.node_type == NodeType::List as u8)
 }
 /// Select a native wake handler when the engine can report a deadline.
 pub fn clock(plan: &exact_plan::Plan) -> bool {
@@ -1133,7 +1011,6 @@ fn ancestor_nodes(
 
 /// An image below a pressable control must pass the hit to that control.
 pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {
-    use exact_schema::NodeType;
     plan.nodes
         .iter()
         .filter(|node| node.node_type == NodeType::Image as u8)
@@ -1287,25 +1164,21 @@ pub fn typography(plan: &exact_plan::Plan) -> bool {
 
 /// Native dialogs and invokers select their own presentation and input adapter.
 pub fn alerts(plan: &exact_plan::Plan) -> bool {
-    let kernel: serde_json::Value =
-        serde_json::from_str(include_str!("../../../kernel/tables/schema.json")).unwrap();
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop
-            && kernel["props"].as_array().unwrap().iter().any(|p| {
-                p["id"] == b.id
-                    && match p["name"].as_str().unwrap() {
-                        "commandfor" | "popovertarget" | "popover" => true,
-                        "semanticTag" => names_role(plan, b.expr, &["dialog".into()]),
-                        "accessibilityRole" => names_role(plan, b.expr, &["alertdialog".into()]),
-                        _ => false,
-                    }
-            })
+            && match PropId::from_wire(b.id) {
+                Some(PropId::Commandfor | PropId::Popovertarget | PropId::Popover) => true,
+                Some(PropId::SemanticTag) => names_role(plan, b.expr, &["dialog".into()]),
+                Some(PropId::AccessibilityRole) => {
+                    names_role(plan, b.expr, &["alertdialog".into()])
+                }
+                _ => false,
+            }
     })
 }
 
 pub(crate) fn prompt_fields(plan: &exact_plan::Plan) -> bool {
     use exact_plan::{BindingKind, NodesId};
-    use exact_schema::{NodeType, PropId};
 
     let alert_role = ["alertdialog".into()];
     plan.nodes.iter().enumerate().any(|(index, field)| {
@@ -1340,58 +1213,53 @@ pub fn snap(plan: &exact_plan::Plan) -> bool {
     native_style_group(plan, "snap")
 }
 pub fn visual_effects(plan: &exact_plan::Plan) -> bool {
-    native_style_group(plan, "effects") || {
-        let kernel: serde_json::Value =
-            serde_json::from_str(include_str!("../../../kernel/tables/schema.json")).unwrap();
-        let id = kernel["props"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["name"] == "disabledStyled")
-            .unwrap()["id"]
-            .as_u64()
-            .unwrap();
-        plan.bindings
-            .iter()
-            .any(|b| b.kind == exact_plan::BindingKind::Prop && u64::from(b.id) == id)
-    }
+    native_style_group(plan, "effects") || native_property(plan, &[PropId::DisabledStyled])
 }
 pub fn appearance_effects(plan: &exact_plan::Plan) -> bool {
     visual_effects(plan) || snap(plan)
 }
 
-fn native_property(plan: &exact_plan::Plan, names: &[&str]) -> bool {
-    let kernel: serde_json::Value =
-        serde_json::from_str(include_str!("../../../kernel/tables/schema.json")).unwrap();
+fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
     plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && kernel["props"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|p| p["id"] == b.id && names.contains(&p["name"].as_str().unwrap()))
+        b.kind == exact_plan::BindingKind::Prop && props.iter().any(|&prop| b.id == prop as u16)
     })
 }
+pub fn autofocus(plan: &exact_plan::Plan) -> bool {
+    native_property(plan, &[PropId::Autofocus])
+}
+
 pub fn navigation_chrome(plan: &exact_plan::Plan) -> bool {
     plan.router.is_some()
-        && (native_property(plan, &["navigationBar", "navigationScroll", "viewportFit"])
-            || plan
-                .handlers
-                .iter()
-                .any(|h| h.event == exact_plan::EventKind::Navigate))
+        && (native_property(
+            plan,
+            &[
+                PropId::NavigationBar,
+                PropId::NavigationScroll,
+                PropId::ViewportFit,
+            ],
+        ) || plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Navigate))
 }
 pub fn hrefs(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &["href"])
+    native_property(plan, &[PropId::Href])
 }
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &["viewportFit"])
+    native_property(plan, &[PropId::ViewportFit])
+}
+
+pub fn keyboard_geometry(plan: &exact_plan::Plan) -> bool {
+    plan.handlers
+        .iter()
+        .any(|h| h.event == exact_plan::EventKind::Keyboardgeometrychange)
 }
 
 /// Opt-in foldable posture & layout-region sampling selection (`LLP 1245.000` S1, `P9`).
 ///
 /// Select sampling for split routes, viewport fields and styles that read fold geometry.
 pub fn fold_env(plan: &exact_plan::Plan) -> bool {
-    if !plan.route_splits.is_empty() {
+    if !plan.route_splits.is_empty() || keyboard_geometry(plan) {
         return true;
     }
     let reads_viewport_fold = plan.resources.iter().any(|res| {
@@ -1473,10 +1341,7 @@ pub fn vector_sites(plan: &exact_plan::Plan) -> std::collections::BTreeSet<u32> 
 
 /// UIKit selects the identifier reader from the plan's compiled property bindings.
 pub fn test_identifiers(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().any(|binding| {
-        binding.kind == exact_plan::BindingKind::Prop
-            && binding.id == exact_schema::PropId::TestId as u16
-    })
+    native_property(plan, &[PropId::TestId])
 }
 
 /// Opt-in SDUI host bridge selection (`LLP 1210.000`, `P9`: 0 B on apps without SDUI surfaces).

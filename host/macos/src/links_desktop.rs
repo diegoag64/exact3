@@ -5,11 +5,46 @@
 use crate::build::SelectedPlan;
 
 pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    emit_window_focus(selected, header, swift);
     emit_video_and_world_links(selected, swift);
     emit_form_control_links(selected, swift);
     emit_box_shadow_links(selected, swift);
     emit_shortcut_and_context_menu_links(selected, swift);
     emit_multi_window_and_host_command_links(selected, header, swift);
+}
+
+fn emit_window_focus(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    if !selected.window_focus {
+        swift.push_str("@inline(__always) func publishWindowFocus(_ host: SessionView) {}\n");
+        return;
+    }
+    let entry = if selected.worker_engine {
+        "exact_worker_window_focus"
+    } else {
+        "exact_mac_window_focus"
+    };
+    header.push_str(&format!("int32_t {entry}(void *, bool);\n"));
+    swift.push_str(&format!(
+        r#"
+func publishWindowFocus(_ host: SessionView) {{
+  guard !host.retired, let raw = host.session else {{ return }}
+  let key = host.isWindowKey
+  let status = {entry}(raw, key)
+  if status < 0 {{
+    // A full input queue must not leave the final activation unreported.
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(8)) {{ [weak host] in
+      guard let host, host.isWindowKey == key else {{ return }}
+      publishWindowFocus(host)
+    }}
+  }} else if status == 0 {{
+    host.presentRefusal(host.sessionError())
+  }} else if !macCoreOffMain {{
+    // A key change can arrive inside take() while installing a child window.
+    DispatchQueue.main.async {{ [weak host] in host?.take() }}
+  }}
+}}
+"#
+    ));
 }
 
 fn emit_video_and_world_links(selected: &SelectedPlan, swift: &mut String) {
@@ -373,50 +408,12 @@ func dispatchAppShortcutSpec(_ host: SessionView, _ spec: String) -> Bool {
   }
   return false
 }
-func dispatchAppSettingsShortcut(_ host: SessionView) -> Bool {
-  dispatchAppShortcutSpec(host, "Meta+,")
-}
 "#,
         );
     } else {
         swift.push_str(
             "@inline(__always) func dispatchAppMenuKeyEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool { false }\n\
-             @inline(__always) func dispatchAppShortcutSpec(_ host: SessionView, _ spec: String) -> Bool { false }\n\
-             @inline(__always) func dispatchAppSettingsShortcut(_ host: SessionView) -> Bool { false }\n",
-        );
-    }
-
-    if selected.shortcuts && selected.native_hints {
-        swift.push_str(
-            r#"func syncAppShortcuts(_ host: SessionView, _ snapshot: Snapshot, whole: Bool, revision: Revision, topologyChanged: Bool) {
-  guard let mh = host.menuHostStorage as? MacMenuHost else { return }
-  let touchedShortcuts =
-    whole || topologyChanged
-    || revision.removals.contains(where: { $0.table == SceneTable.shortcut.rawValue })
-    || revision.nodes.contains(where: { snapshot.row($0.node, .shortcut) as ExactSceneShortcut? != nil })
-  guard touchedShortcuts else { return }
-  var items: [(nodeId: UInt32, chord: MacKeyChord, enabled: Bool)] = []
-  for id in snapshot.all {
-    guard (snapshot.row(id, .shortcut) as ExactSceneShortcut?) != nil,
-      let node = snapshot.node(id)
-    else { continue }
-    let raw = stringBytes {
-      exact_snapshot_side_text(snapshot.raw, SceneTable.shortcut.rawValue, UInt64(id), $0)
-    }
-    let enabled = !snapshot.inert(id) && (node.flags & SceneFlag.disabled) == 0
-    for token in raw.split(whereSeparator: \.isWhitespace) {
-      if let chord = MacKeyChord.parse(String(token)) {
-        items.append((nodeId: id, chord: chord, enabled: enabled))
-      }
-    }
-  }
-  mh.rebuildShortcutIndex(items: items)
-}
-"#,
-        );
-    } else {
-        swift.push_str(
-            "@inline(__always) func syncAppShortcuts(_ host: SessionView, _ snapshot: Snapshot, whole: Bool, revision: Revision, topologyChanged: Bool) {}\n",
+             @inline(__always) func dispatchAppShortcutSpec(_ host: SessionView, _ spec: String) -> Bool { false }\n",
         );
     }
 
@@ -448,7 +445,7 @@ func collectAppContextMenuItems(
     let destructive = (part?.style ?? 0) == 2
     let enabled = (sn.flags & SceneFlag.disabled) == 0 && !snapshot.inert(sub)
     let authored: ExactSceneAuthored? = snapshot.row(sub, .authored)
-    let checked = ((authored?.state ?? 0) & 1) != 0
+    let checked = ((authored?.state ?? 0) & macChoiceMask) != 0
     items.append((
       title: label.isEmpty ? "Action" : label, nodeId: sub, enabled: enabled,
       destructive: destructive, checked: checked))
@@ -582,7 +579,7 @@ func drainAppWindowIntents(_ host: SessionView) {
       }
     } else if kind == 2 {
       if !host.isPrimaryWindow {
-        host.window?.close()
+        host.window?.performClose(nil)
       }
     }
   }

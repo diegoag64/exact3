@@ -3,7 +3,49 @@ import UIKit
 #if SCROLL && VIEWPORT
   struct ViewportScrollInsets {
     var cover = false
-    var applied: [UInt32: UIEdgeInsets] = [:]
+    // UIKit can clamp the offset as soon as the document shrinks. Record
+    // edge attachment against the old extent, before assigning contentSize.
+    struct Position {
+      let offset: CGPoint
+      let top, bottom, left, right: Bool
+      @MainActor init(_ scroll: UIScrollView) {
+        offset = scroll.contentOffset
+        let inset = scroll.adjustedContentInset
+        top = offset.y <= -inset.top + 0.5
+        bottom =
+          !top && offset.y >= scroll.contentSize.height + inset.bottom - scroll.bounds.height - 0.5
+        left = offset.x <= -inset.left + 0.5
+        right =
+          !left && offset.x >= scroll.contentSize.width + inset.right - scroll.bounds.width - 0.5
+      }
+    }
+    struct Contribution: Equatable {
+      var content = UIEdgeInsets.zero
+      var indicators = UIEdgeInsets.zero
+      var padding = UIEdgeInsets.zero
+
+      @MainActor func replace(_ old: Contribution, on scroll: UIScrollView) {
+        func changed(_ value: UIEdgeInsets, _ next: UIEdgeInsets, _ before: UIEdgeInsets)
+          -> UIEdgeInsets
+        {
+          UIEdgeInsets(
+            top: value.top + (next.top - before.top),
+            left: value.left + (next.left - before.left),
+            bottom: value.bottom + (next.bottom - before.bottom),
+            right: value.right + (next.right - before.right))
+        }
+        if content != old.content {
+          scroll.contentInset = changed(scroll.contentInset, content, old.content)
+        }
+        if indicators != old.indicators {
+          scroll.verticalScrollIndicatorInsets = changed(
+            scroll.verticalScrollIndicatorInsets, indicators, old.indicators)
+          scroll.horizontalScrollIndicatorInsets = changed(
+            scroll.horizontalScrollIndicatorInsets, indicators, old.indicators)
+        }
+      }
+    }
+    var applied: [UInt32: Contribution] = [:]
     // A nil route names scrolls directly in the window's viewport.
     var routes: [UInt32: UInt32?] = [:]
     var scrolls: [UInt32?: Set<UInt32>] = [:]
@@ -16,10 +58,10 @@ import UIKit
       scrolls[route, default: []].insert(id)
       if mounted[id] == nil { mounted[id] = previous == nil }
     }
-    mutating func remove(_ id: UInt32) {
+    mutating func remove(_ id: UInt32) -> Contribution? {
       if let route = routes.removeValue(forKey: id) { unlink(id, from: route) }
       mounted.removeValue(forKey: id)
-      applied.removeValue(forKey: id)
+      return applied.removeValue(forKey: id)
     }
     private mutating func unlink(_ id: UInt32, from route: UInt32?) {
       scrolls[route]?.remove(id)
@@ -27,6 +69,11 @@ import UIKit
     }
   }
   extension SessionView {
+    func retireScrollInset(_ id: UInt32, _ view: UIView?, keepingDisplay: Bool) {
+      if let old = scrollInsets.remove(id), !keepingDisplay, let scroll = view as? UIScrollView {
+        ViewportScrollInsets.Contribution().replace(old, on: scroll)
+      }
+    }
     func locateScrollInset(_ id: UInt32, under parent: UIView) {
       if views[id] is UITextView { return }
       var route: UInt32?
@@ -50,62 +97,90 @@ import UIKit
     }
     // Apply the change in our contribution, retaining the scroll view's own
     // content and indicator insets. Keep a scrolled reader on the same row.
-    func applyReportedInsets() {
+    func applyReportedInsets(_ positions: [UInt32: ViewportScrollInsets.Position] = [:]) {
       guard let revision = snapshot?.header.revision, revision != 0 else { return }
-      // The keyboard guide is measured in the host. An auto-fit session may
-      // already end above the host bottom before Core clears the port.
-      let hostGap = Float(max(0, (superview?.bounds.maxY ?? frame.maxY) - frame.maxY))
       for id in scrollInsets.routes.keys {
-        guard let scroll = views[id] as? UIScrollView, !(scroll is UITextView),
-          let terms = scrollTermsHook(self, revision, id)
-        else { continue }
+        guard let scroll = views[id] as? UIScrollView, !(scroll is UITextView) else { continue }
+        let reported = scrollTermsHook(self, revision, id)
+        if usesScrollTerms(self) && reported == nil { continue }
+        let terms = reported ?? ExactScrollTerms()
         let overlap = terms.overlap
-        let bottom = max(overlap.bottom, terms.keyboard.bottom - hostGap - terms.reach.bottom)
-        let next = UIEdgeInsets(
-          top: CGFloat(overlap.top), left: CGFloat(overlap.left),
-          bottom: CGFloat(bottom), right: CGFloat(overlap.right))
-        let old = scrollInsets.applied[id] ?? .zero
-        guard
-          old != next || scroll.contentInsetAdjustmentBehavior != .never
-            || scrollInsets.applied[id] == nil
-        else { continue }
-        let offset = scroll.contentOffset
+        let bottom = max(overlap.bottom, terms.keyboard.bottom - terms.reach.bottom)
         let before = scroll.adjustedContentInset
-        let atTop = offset.y <= -before.top + 0.5
-        let atBottom =
-          !atTop
-          && offset.y >= scroll.contentSize.height + before.bottom - scroll.bounds.height - 0.5
-        func adjusted(_ insets: UIEdgeInsets) -> UIEdgeInsets {
+        let own = scroll.contentInset
+        let safe = scroll.safeAreaInsets
+        // UIKit can reserve refresh space in addition to the safe area.
+        // Only the safe portion pays down the controller's contribution.
+        func remainder(_ top: CGFloat, _ left: CGFloat, _ low: CGFloat, _ right: CGFloat)
+          -> UIEdgeInsets
+        {
           UIEdgeInsets(
-            top: insets.top + next.top - old.top, left: insets.left + next.left - old.left,
-            bottom: insets.bottom + next.bottom - old.bottom,
-            right: insets.right + next.right - old.right)
+            top: max(0, CGFloat(overlap.top) - max(0, top)),
+            left: max(0, CGFloat(overlap.left) - max(0, left)),
+            bottom: max(0, CGFloat(bottom) - max(0, low)),
+            right: max(0, CGFloat(overlap.right) - max(0, right)))
         }
-        if scroll.contentInsetAdjustmentBehavior != .never {
-          scroll.contentInsetAdjustmentBehavior = .never
+        let native = UIEdgeInsets(
+          top: min(safe.top, before.top - own.top), left: min(safe.left, before.left - own.left),
+          bottom: min(safe.bottom, before.bottom - own.bottom),
+          right: min(safe.right, before.right - own.right))
+        var content = remainder(native.top, native.left, native.bottom, native.right)
+        var padding = UIEdgeInsets.zero
+        if usesScrollPadding(self) {
+          guard let measured = scrollPaddingHook(self, revision, id) else { continue }
+          let paid = measured.credit
+          padding = UIEdgeInsets(
+            top: CGFloat(measured.padding.top), left: CGFloat(measured.padding.left),
+            bottom: CGFloat(measured.padding.bottom), right: CGFloat(measured.padding.right))
+          // Document padding already moves the rows. Credit it only against
+          // the matching safe area, leaving indicators and refresh space intact.
+          func credit(_ value: Float, _ overlap: Float, _ native: CGFloat) -> CGFloat {
+            min(CGFloat(value), max(CGFloat(overlap), native))
+          }
+          content.top -= credit(paid.top, overlap.top, native.top)
+          content.left -= credit(paid.left, overlap.left, native.left)
+          content.bottom -= credit(paid.bottom, bottom, native.bottom)
+          content.right -= credit(paid.right, overlap.right, native.right)
         }
-        scroll.automaticallyAdjustsScrollIndicatorInsets = false
-        if next != old {
-          scroll.contentInset = adjusted(scroll.contentInset)
-          scroll.verticalScrollIndicatorInsets = adjusted(scroll.verticalScrollIndicatorInsets)
-          scroll.horizontalScrollIndicatorInsets = adjusted(scroll.horizontalScrollIndicatorInsets)
-        }
+        let indicators =
+          scroll.automaticallyAdjustsScrollIndicatorInsets
+          ? remainder(safe.top, safe.left, safe.bottom, safe.right)
+          : remainder(0, 0, 0, 0)
+        let next = ViewportScrollInsets.Contribution(
+          content: content, indicators: indicators, padding: padding)
+        let old = scrollInsets.applied[id] ?? .init()
+        guard old != next else { continue }
+        let position = positions[id] ?? .init(scroll)
+        let offset = position.offset
+        scrollInsets.applied[id] = next == .init() ? nil : next
+        next.replace(old, on: scroll)
+        guard next.content != old.content || padding != old.padding else { continue }
         let after = scroll.adjustedContentInset
-        var restored = offset
-        if atTop { restored.y = -after.top }
-        if atBottom {
-          restored.y = max(
-            -after.top, scroll.contentSize.height + after.bottom - scroll.bounds.height)
+        // Moving clearance into the document shifts every row. Keep the
+        // reading position independent of that shift on both axes.
+        func resolve(_ value: CGFloat, _ start: Bool, _ end: Bool, _ low: CGFloat, _ high: CGFloat)
+          -> CGFloat
+        {
+          if start { return low }
+          if end { return max(low, high) }
+          return max(low, min(high, value))
         }
-        if offset.x <= -before.left + 0.5 { restored.x = -after.left }
+        let restored = CGPoint(
+          x: resolve(
+            offset.x + (padding.left - old.padding.left), position.left, position.right,
+            -after.left, scroll.contentSize.width + after.right - scroll.bounds.width),
+          y: resolve(
+            offset.y + (padding.top - old.padding.top), position.top, position.bottom,
+            -after.top, scroll.contentSize.height + after.bottom - scroll.bounds.height))
         if restored != scroll.contentOffset { scroll.contentOffset = restored }
-        scrollInsets.applied[id] = next
       }
       scrollInsets.mounted.removeAll(keepingCapacity: true)
     }
-    func applyScrollInsets(cover: Bool, barChanges: [UInt32]) {
+    func applyScrollInsets(
+      cover: Bool, barChanges: [UInt32], positions: [UInt32: ViewportScrollInsets.Position] = [:]
+    ) {
       if usesScrollTerms(self) {
-        applyReportedInsets()
+        applyReportedInsets(positions)
         return
       }
       var affected = Set(scrollInsets.mounted.keys)
@@ -151,6 +226,9 @@ import UIKit
       }
       scrollInsets.mounted.removeAll(keepingCapacity: true)
       scrollInsets.cover = cover
+      if usesScrollPadding(self) && (cover || !scrollInsets.applied.isEmpty) {
+        applyReportedInsets(positions)
+      }
     }
     private func isNestedHorizontalScroll(_ scroll: UIScrollView) -> Bool {
       let horizontal =
@@ -280,3 +358,7 @@ private func sendViewportSample<T: UIView>(
 @inline(__always) private func scrollTermsHook<T: UIView>(
   _: T, _: UInt64, _: UInt32
 ) -> ExactScrollTerms? { nil }
+@inline(__always) func usesScrollPadding<T: UIView>(_: T) -> Bool { false }
+@inline(__always) private func scrollPaddingHook<T: UIView>(
+  _: T, _: UInt64, _: UInt32
+) -> ExactScrollClearance? { nil }

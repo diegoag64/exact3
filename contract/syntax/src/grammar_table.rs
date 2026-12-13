@@ -109,8 +109,22 @@ pub const KNOWN_UNITS: &[&str] = &[
     "px", "ms", "s", "deg", "rem", "em", "vh", "vw", "dvh", "dvw", "fr", "ch",
 ];
 
-/// Compound and single-character punctuation/operators, ordered longest-first.
-pub const OPERATORS: &[&str] = &[
+// Literal prefixes let the compiler specialize each comparison in the scanner.
+macro_rules! operators {
+    ($($op:literal),* $(,)?) => {
+        /// Compound and single-character punctuation/operators, ordered longest-first.
+        pub const OPERATORS: &[&str] = &[$($op),*];
+
+        pub(crate) fn match_operator(rest: &str) -> Option<&'static str> {
+            $(if rest.starts_with($op) {
+                return Some($op);
+            })*
+            None
+        }
+    };
+}
+
+operators![
     "===", "!==", "/-", "??", "?.", "::", "==", "!=", "<=", ">=", "&&", "||", "=>", "->", "..",
     "(", ")", "{", "}", "[", "]", ",", ":", ";", "?", ".", "=", "+", "-", "*", "/", "%", "<", ">",
     "!", "&", "|", "@",
@@ -132,7 +146,14 @@ pub const STATE_PSEUDOS: &[&str] = &[
 ];
 
 /// Pseudo-element part names admitted in `style` and element blocks.
-pub const PART_PSEUDOS: &[&str] = &["placeholder", "backdrop"];
+pub const PART_PSEUDOS: &[&str] = &[
+    "placeholder",
+    "backdrop",
+    "color-swatch",
+    "slider-track",
+    "slider-fill",
+    "slider-thumb",
+];
 
 /// Whether `word` is an admitted physical unit suffix (excluding `%`).
 pub fn is_known_unit(word: &str) -> bool {

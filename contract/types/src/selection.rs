@@ -76,6 +76,7 @@ pub fn event_record(attr: &str) -> Option<&'static str> {
         "atompress" => Some("AtomEvent"),
         "keydown" | "key" | "keycapture" | "keyup" => Some("KeyboardEvent"),
         "scroll" => Some("ScrollEvent"),
+        "keyboardgeometrychange" => Some("KeyboardGeometryEvent"),
         // A scroll drag's release, as UIKit's `scrollViewWillEndDragging` gives it (:value`).
         "scrolldragend" => Some("ScrollDragEvent"),
         "toggle" => Some("ToggleEvent"),
@@ -404,6 +405,10 @@ pub(super) fn declare(shapes: &mut Shapes) {
         .into_iter()
         .chain(modifiers)
         .collect(),
+    );
+    shapes.map.insert(
+        "KeyboardGeometryEvent".into(),
+        vec![("height".into(), Ty::Number)],
     );
     // What a `scroll` handler's action hears after the offsets when it takes
     // one more parameter, in the order `exact_runner::ScrollEvent` writes it:

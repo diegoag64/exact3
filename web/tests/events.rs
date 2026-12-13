@@ -38,7 +38,8 @@ fn every_generated_event_has_one_disposition() {
             ),
         }
     }
-    assert_eq!(kinds.len(), 87);
+    assert_eq!(kinds.len(), 88);
+    assert!(admit(E::Keyboardgeometrychange).is_err());
 }
 
 #[test]

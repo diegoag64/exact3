@@ -50,6 +50,7 @@ fn self_only_style_change(
         || old_s.scrollbar_gutter != new_s.scrollbar_gutter
         || !old_s.same_flex_factors(new_s)
         || old_s.flex_basis != new_s.flex_basis
+        || old_s.flex_outset != new_s.flex_outset
         || old_s.flex_item_keywords != new_s.flex_item_keywords
         || old_s.align_self != new_s.align_self
         || old_s.order != new_s.order

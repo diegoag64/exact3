@@ -18,7 +18,9 @@ pub(crate) const DYNAMIC: Links = Links {
         | UNREAD_ROWS
         | GUARD_CALLS
         | DISPLAY_TOGGLE
+        | OPTIONAL_DISPLAY
         | NATIVE_BAR
+        | CENTERED_CAPTION
         | TABS
         | WINDOWS
         | TIMERS,
@@ -34,7 +36,7 @@ pub(crate) const DYNAMIC: Links = Links {
         insets: Some(exact_core::layout_seam::enable_insets),
         named: Some(NAMED_STYLES),
         metric: Some(dynamic_style::metric),
-        baked: Some(baked::prepare_guarded),
+        baked: Some(baked::prepare_with::<{ GUARD_CALLS | DISPLAY_TOGGLE | OPTIONAL_DISPLAY }>),
         paint: Some(const { &paint::dynamic_bound_with::<{ UNREAD_ROWS | GUARD_CALLS }>() }),
         parse: dynamic_style::parse,
         bind: Some(bind_painted_style),
@@ -42,7 +44,13 @@ pub(crate) const DYNAMIC: Links = Links {
     routes: Some(ROUTES),
     regions: Some(KEYED_REGIONS),
     clips: Some(CLIPS),
-    data: Some(&SOURCES.with_members().with_viewport().with_host_facts()),
+    data: Some(
+        &SOURCES
+            .with_members()
+            .with_viewport()
+            .with_host_facts()
+            .with_page(),
+    ),
     fetches: None,
     theme: Some(THEME),
     columns: Some(&COLUMNS),
@@ -738,4 +746,20 @@ fn catalog_roles_match_scene_role_ordinals() {
             .iter()
             .all(|(n, _)| *n != "image" && *n != "img"));
     }
+}
+
+#[test]
+fn spellcheck_selects_the_native_field_reader() {
+    let readers = |attr| {
+        let plan = contract::compile(&format!(
+            "component App:\n  state draft = \"\"\n  view:\n    input bind=draft aria-label=\"Draft\" {attr}\n"
+        ))
+        .unwrap();
+        native_tables::selection_for_native(&plan, false)
+    };
+    let default = readers("");
+    let field = readers(r#"autocorrect="off""#);
+    assert_ne!(default, field);
+    assert_eq!(readers("spellcheck=false"), field);
+    assert_eq!(readers(r#"spellcheck="true""#), field);
 }

@@ -206,27 +206,14 @@ cargo run --quiet --offline --manifest-path "$root/Cargo.toml" --profile host-de
     gen-launch-exls "$stage/assets/app.plan" "$stage/assets/launch.exls" >/dev/null
 
 echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profile)..."
-has_images=$(cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev \
+# Decode the plan once. The answers follow the query order.
+cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev \
     -p exact-core-link --bin exact-core-link -- \
-    --has-images "$stage/assets/app.plan")
-has_clock=$(cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev \
-    -p exact-core-link --bin exact-core-link -- \
-    --has-clock "$stage/assets/app.plan")
-has_video=$(cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev \
-    -p exact-core-link --bin exact-core-link -- \
-    --has-video "$stage/assets/app.plan")
-has_fonts=$(cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev \
-    -p exact-core-link --bin exact-core-link -- \
-    --has-fonts "$stage/assets/app.plan")
-has_font_typography=$(cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev \
-    -p exact-core-link --bin exact-core-link -- \
-    --has-font-typography "$stage/assets/app.plan")
-has_color_scheme=$(cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev \
-    -p exact-core-link --bin exact-core-link -- \
-    --has-color-scheme "$stage/assets/app.plan")
-has_dialogs=$(cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev \
-    -p exact-core-link --bin exact-core-link -- \
-    --has-dialogs "$stage/assets/app.plan")
+    --has-images --has-clock --has-video --has-fonts \
+    --has-font-typography --has-color-scheme --has-dialogs --tier2-text \
+    "$stage/assets/app.plan" > "$stage/plan-flags"
+read -r has_images has_clock has_video has_fonts \
+    has_font_typography has_color_scheme has_dialogs has_tier2 < "$stage/plan-flags"
 if [ "$has_fonts" != "1" ] && [ -d "$app_dir/assets/fonts" ] && [ ! -L "$app_dir/assets/fonts" ]; then
     if find "$app_dir/assets/fonts" -maxdepth 4 -type f \( -iname '*.ttf' -o -iname '*.otf' \) -print -quit 2>/dev/null | grep -q .; then
         has_fonts="1"
@@ -237,9 +224,6 @@ if [ "$has_fonts" = "1" ]; then
         -p exact-core-link --bin exact-core-link -- \
         --font-stacks "$stage/assets/app.plan" "$stage/assets/font-stacks.json" >/dev/null
 fi
-has_tier2=$(cargo run --quiet --manifest-path "$root/Cargo.toml" --profile host-dev \
-    -p exact-core-link --bin exact-core-link -- \
-    --tier2-text "$stage/assets/app.plan")
 if [ "$force_tier2" = "1" ]; then
     has_tier2="1"
 fi

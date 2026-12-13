@@ -35,6 +35,7 @@ impl CoreEngine {
         static ACCOUNT_SOURCES: exact_core_plan::SourceLinks = exact_core_plan::SOURCES
             .with_viewport()
             .with_host_facts()
+            .with_page()
             .with_members()
             .with_accounts();
         let property_mask = (base.property_mask & !TABS) | tabs(&plan) | IMAGES;

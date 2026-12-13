@@ -67,6 +67,7 @@ final class MacDialogHost {
   private var openAlerts: [UInt32: NSWindow] = [:]
   private var openAlertTargets: [UInt32: ExactSceneTarget] = [:]
   private var openPopovers: Set<UInt32> = []
+  private var stack: [UInt32] = []
   private var requestSeq: UInt64 = 0
   private(set) var presentedCount = 0
 
@@ -74,9 +75,13 @@ final class MacDialogHost {
     Set(openSheets.keys).union(openAlertTargets.keys).union(openPopovers)
   }
 
+  var inputWindow: NSWindow? {
+    guard let id = stack.last else { return nil }
+    return host?.views[id]?.window
+  }
+
   func requestCloseTopmost() {
-    guard let top = openSheets.keys.max() ?? openPopovers.max() ?? openAlertTargets.keys.max()
-    else { return }
+    guard let top = stack.last else { return }
     requestCloseDialog(top)
   }
 
@@ -94,9 +99,7 @@ final class MacDialogHost {
   /// Whether `dialogId` is currently hosted in an external modal sheet or popover container
   /// so `Applier.apply()` must preserve its superview instead of reparenting it into `SessionView`.
   func isExternallyHostedDialog(_ dialogId: UInt32) -> Bool {
-    if openBackgroundOverlays[dialogId] != nil { return true }
-    if ProcessInfo.processInfo.arguments.contains("--exact-background") { return false }
-    return openSheets[dialogId] != nil || openPopovers.contains(dialogId)
+    openSheets[dialogId] != nil || openPopovers.contains(dialogId)
   }
 
   /// Resolve the owning `SessionView` when a view lives inside a hosted modal sheet or popover window.
@@ -118,9 +121,18 @@ final class MacDialogHost {
     reportPresentedStack()
   }
 
+  private func present(_ id: UInt32) {
+    presentedCount += 1
+    stack.append(id)
+    reportPresentedStack()
+  }
+
   private func reportPresentedStack() {
+    let open = openDialogIds
+    stack.removeAll { !open.contains($0) }
+    host?.keyViewLoopDirty = true
     guard let session = host?.session else { return }
-    publishAppDialogStack(session, Array(openDialogIds).sorted())
+    publishAppDialogStack(session, stack)
   }
 
   /// Sync dialog visibility when revisions retire a dialog node.
@@ -193,8 +205,7 @@ final class MacDialogHost {
     if spec.kind == 0 || spec.kind == 2 {
       // Alert / action sheet -> native `NSAlert` sheet (or immediate non-blocking record in headless probe).
       openAlertTargets[dialogId] = dTarget
-      presentedCount += 1
-      reportPresentedStack()
+      present(dialogId)
       if ProcessInfo.processInfo.arguments.contains("--exact-background") {
         // In `--exact-background` probe mode, keep logical alert open so scripted tests can
         // invoke actions or `request-close` without blocking on a modal window sheet.
@@ -239,13 +250,22 @@ final class MacDialogHost {
       return
     }
 
+    func focusInitialField() {
+      if let initial = snapshot.subtree([dialogId]).first(where: { id in
+        guard let node = snapshot.node(id) else { return false }
+        return node.flags & (SceneFlag.autofocus | SceneFlag.disabled) == SceneFlag.autofocus
+          && !snapshot.inert(id)
+      }) {
+        host.focusMacNodeById(initial, notifyEngine: false)
+      }
+    }
+
     if spec.kind == 3, let content = host.views[dialogId] {
       let anchorView = invoker.flatMap { host.views[$0] } ?? host
       let invokerId = invoker ?? 0
       openPopovers.insert(dialogId)
       content.isHidden = false
-      presentedCount += 1
-      reportPresentedStack()
+      present(dialogId)
       if ProcessInfo.processInfo.arguments.contains("--exact-background") {
         let w = max(180, spec.width > 0 ? spec.width : 280)
         let h = max(80, spec.height > 0 ? spec.height : 180)
@@ -282,6 +302,7 @@ final class MacDialogHost {
           self?.popoverClosedByPlatform(closedId)
         }
       }
+      focusInitialField()
       return
     }
 
@@ -289,20 +310,23 @@ final class MacDialogHost {
     guard let parentWin = host.window, let content = host.views[dialogId] else { return }
     let w = max(240, spec.width > 0 ? spec.width : 360)
     let h = max(120, spec.height > 0 ? spec.height : 240)
-    let sheetWin = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: w, height: h),
-      styleMask: [.titled, .closable],
-      backing: .buffered,
-      defer: false)
+    let frame = NSRect(x: 0, y: 0, width: w, height: h)
+    let background = ProcessInfo.processInfo.arguments.contains("--exact-background")
+    let sheetWin: NSWindow
+    if let panel = macGlassPanel(self, dialogId, snapshot, frame) {
+      sheetWin = panel
+    } else {
+      sheetWin = NSWindow(
+        contentRect: frame, styleMask: [.titled, .closable], backing: .buffered, defer: background)
+      sheetWin.isOpaque = true
+      sheetWin.backgroundColor = NSColor.windowBackgroundColor
+    }
     sheetWin.isReleasedWhenClosed = false
     sheetWin.title = spec.title
     sheetWin.appearance = parentWin.appearance ?? host.appearance ?? parentWin.effectiveAppearance
-    sheetWin.isOpaque = true
-    sheetWin.backgroundColor = NSColor.windowBackgroundColor
     openSheets[dialogId] = sheetWin
-    presentedCount += 1
-    reportPresentedStack()
-    if ProcessInfo.processInfo.arguments.contains("--exact-background") {
+    present(dialogId)
+    if background && !(sheetWin is NSPanel) {
       // Present the modal `<dialog>` centered over a dimmed backdrop scrim inside `SessionView`
       // with an outer shadow container and inner clipped card so rounded corners AND elevation
       // shadow both render cleanly in headless PNG captures (`Wave 4b B4`, `Wave 5c P1`).
@@ -333,6 +357,7 @@ final class MacDialogHost {
       scrim.addSubview(shadowHost)
       host.addSubview(scrim)
       openBackgroundOverlays[dialogId] = scrim
+      focusInitialField()
       return
     }
     // Host `content` inside a flipped container view rather than assigning the `SceneBoxView`
@@ -347,6 +372,8 @@ final class MacDialogHost {
     container.addSubview(content)
     sheetWin.contentView = container
     refreshSheetSubtreeDisplay(content)
+    focusInitialField()
+    if background { return }
     transitions.enqueue { [weak self, weak parentWin, weak sheetWin, weak content] done in
       guard let self, let parentWin, let sheetWin else {
         done()
@@ -357,7 +384,10 @@ final class MacDialogHost {
         return
       }
       parentWin.beginSheet(sheetWin) { _ in
-        self.openSheets.removeValue(forKey: dialogId)
+        // An immediate reopen can have a new sheet for the same scene id.
+        if self.openSheets[dialogId] === sheetWin {
+          self.dismissDialog(dialogId, notifyClose: true)
+        }
         done()
       }
       if let content {
@@ -418,6 +448,7 @@ final class MacDialogHost {
       }
     }
     if let sheetWin {
+      sheetWin.makeFirstResponder(nil)
       if let overlay = openBackgroundOverlays.removeValue(forKey: dialogId) {
         if let content = host?.views[dialogId] {
           content.removeFromSuperview()

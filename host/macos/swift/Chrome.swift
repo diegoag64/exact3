@@ -1,8 +1,7 @@
 import AppKit
 import Foundation
 
-/// Native macOS window chrome, `NSToolbar` projection (`#303`, `#3903`), `NSSplitViewController`
-/// multi-column layout (`#3642`, `Trap 29`), `window-controls-overlay` drag regions (`Trap 28`),
+/// Native macOS window chrome, toolbar projection, workspace installation, drag regions,
 /// and translucent/Liquid Glass material surfaces (`Trap 24`) (`LLP 1115.002`, `LLP 1252` Slice 2).
 
 /// Native macOS toolbar delegate minting fresh `NSToolbarItem` instances per toolbar so multi-window
@@ -11,11 +10,21 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
   struct ItemSpec: Equatable {
     let identifier: String
     let title: String
+    let toolTip: String?
     let symbolName: String?
     let nodeId: UInt32
     let enabled: Bool
   }
 
+  struct Action: Equatable {
+    let route: UInt32
+    let ordinal: UInt32
+    let trailing: Bool
+    let item: ItemSpec
+  }
+
+  var primaryScrolls: [UInt32: UInt32] = [:]
+  var actions = MacProjectionIndex<Action>()
   weak var host: SessionView?
   private(set) var toolbar: NSToolbar
   private var items: [ItemSpec] = []
@@ -79,7 +88,7 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
     // Always mint a fresh `NSToolbarItem` per toolbar (`Exact2 Trap 29`).
     let item = NSToolbarItem(itemIdentifier: itemIdentifier)
     item.label = spec.title
-    item.toolTip = spec.title
+    item.toolTip = spec.toolTip ?? spec.title
     item.isEnabled = spec.enabled
     item.tag = Int(spec.nodeId)
     if let sym = spec.symbolName,
@@ -91,6 +100,7 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
       btn.bezelStyle = .texturedRounded
       btn.tag = Int(spec.nodeId)
       btn.isEnabled = spec.enabled
+      btn.toolTip = item.toolTip
       item.view = btn
     }
     item.target = self
@@ -198,6 +208,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     win.sessionView = view
     win.initialFirstResponder = view
     _ = register(win, sessionId: sessionId, targetId: targetId)
+    MainActor.assumeIsolated { installMacWorkspace(win, view) }
     view.bootIfNeeded()
     if !ProcessInfo.processInfo.arguments.contains("--exact-background") {
       win.makeKeyAndOrderFront(nil)
@@ -205,10 +216,17 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     return win
   }
 
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    guard let window = sender as? ExactWindow else { return true }
+    return canCloseMacWorkspace(window)
+  }
+
   func windowWillClose(_ notification: Notification) {
     guard let win = notification.object as? ExactWindow else { return }
     if let sv = win.sessionView {
       deactivateAppWindowMenus(sv)
+      sv.retireWindow()
+      (NSApp.delegate as? ExactMacAppDelegate)?.releasePrimaryWindow(win)
     }
     // Re-resolve key safely without retaining a stale array index (`Exact2 Trap 27`).
     if let pair = windows.first(where: { $0.value === win }) {
@@ -221,59 +239,4 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   }
 
   var liveCount: Int { windows.count }
-}
-
-/// Translucent AppKit material / macOS 26 Liquid Glass container (`Trap 24`).
-/// Never pins `.appearance` on native controls; uses `NSGlassEffectView` on macOS 26+ when
-/// glass material is authored, falling back cleanly to `NSVisualEffectView`.
-final class MacMaterialView: NSView {
-  private let effectView: NSVisualEffectView
-
-  override init(frame: NSRect) {
-    self.effectView = NSVisualEffectView(frame: NSRect(origin: .zero, size: frame.size))
-    super.init(frame: frame)
-    wantsLayer = true
-    effectView.blendingMode = .withinWindow
-    effectView.state = .followsWindowActiveState
-    effectView.material = .hudWindow
-    effectView.autoresizingMask = [.width, .height]
-    addSubview(effectView)
-  }
-
-  required init?(coder: NSCoder) {
-    preconditionFailure("create MacMaterialView programmatically")
-  }
-
-  override var isFlipped: Bool { true }
-
-  override func hitTest(_ point: NSPoint) -> NSView? {
-    // Backdrop material views never intercept pointer hits meant for sibling/parent controls.
-    nil
-  }
-
-  func syncAppearance(_ ap: NSAppearance?) {
-    appearance = ap
-    effectView.appearance = ap
-    effectView.needsDisplay = true
-    needsDisplay = true
-  }
-
-  func applyMaterial(_ ordinal: UInt32, cornerRadius: CGFloat) {
-    switch ordinal {
-    case 1, 6, 11, 22:
-      effectView.material = .underWindowBackground
-    case 2, 7, 12, 21:
-      effectView.material = .popover
-    case 4, 9, 14:
-      effectView.material = .sidebar
-    case 5, 10, 15:
-      effectView.material = .titlebar
-    default:
-      effectView.material = .hudWindow
-    }
-    effectView.wantsLayer = true
-    effectView.layer?.cornerRadius = cornerRadius
-    effectView.layer?.cornerCurve = .continuous
-    effectView.layer?.masksToBounds = cornerRadius > 0
-  }
 }

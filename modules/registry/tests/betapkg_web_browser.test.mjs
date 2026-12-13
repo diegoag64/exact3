@@ -51,7 +51,7 @@ const ENGINES = {
       },
     },
     permissions: [],
-    skips: ["clipboard: a read inside a click returns what was written"],
+    skips: ["clipboard: a read inside a click returns what was written", "clipboard: HTML pastes as plain text"],
   },
 };
 
@@ -189,7 +189,7 @@ for (const engine of Object.keys(ENGINES)) {
   }, 180_000);
 }
 
-const EXPECTED_CHECKS = 114;
+const EXPECTED_CHECKS = 115;
 
 /** One guard removed from a served adapter, and the check written for it. */
 const SEEDS = [

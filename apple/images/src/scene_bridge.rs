@@ -452,7 +452,7 @@ fn convert_tables(
                 row.source.clone(),
             ),
         );
-        if row.fit != 0 || row.tint.is_some() {
+        if row.fit != 0 || row.tint.is_some() || row.extend != 0 {
             let (has_tint, light, dark) = match row.tint {
                 Some([l, d]) => (1, l, d),
                 None => (0, 0, 0),
@@ -460,7 +460,7 @@ fn convert_tables(
             sides.imagery.insert(
                 u64::from(row.node),
                 (
-                    scene::ImageStyle::new(row.node, row.fit, has_tint, light, dark),
+                    scene::ImageStyle::new(row.node, row.fit, row.extend, has_tint, light, dark),
                     String::new(),
                 ),
             );

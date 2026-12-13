@@ -44,6 +44,7 @@ enum Call<C> {
     Post(Event, Option<Arrival>),
     Deliver(C, Reply),
     Resize(Viewport),
+    WindowFocus(bool),
     Acknowledge(Acknowledgement),
     Refuse(Acknowledgement),
     Open(String),
@@ -139,7 +140,17 @@ where
         construct: impl FnOnce() -> E + Send + 'static,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
-        Self::start_worker(capacity, construct, wake, None, None)
+        Self::start_worker(capacity, construct, wake, None, None, None)
+    }
+
+    /// Deliver window changes on the owning thread in the same FIFO as typing and opens.
+    pub fn start_with_window_focus(
+        capacity: usize,
+        construct: impl FnOnce() -> E + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+        focus: Option<fn(&mut E, bool) -> Verdict>,
+    ) -> std::io::Result<Self> {
+        Self::start_worker(capacity, construct, wake, None, None, focus)
     }
 
     /// Start a worker whose posts carry the host's clock reading at admission.
@@ -158,6 +169,7 @@ where
             wake,
             Some(Box::new(sample)),
             Some(post_at),
+            None,
         )
     }
 
@@ -167,6 +179,7 @@ where
         wake: impl Fn() + Send + Sync + 'static,
         sample: Option<Box<dyn Fn() -> f64 + Send + Sync>>,
         post_at: Option<PostAt<E>>,
+        focus: Option<fn(&mut E, bool) -> Verdict>,
     ) -> std::io::Result<Self> {
         if capacity == 0 {
             return Err(std::io::Error::new(
@@ -242,6 +255,9 @@ where
                             }
                             Call::Deliver(c, r) => e.deliver(&c, r),
                             Call::Resize(v) => e.resize(v),
+                            Call::WindowFocus(key) => {
+                                focus.map_or(Verdict::AppRefused, |apply| apply(&mut e, key))
+                            }
                             Call::Acknowledge(a) => e.acknowledge(a),
                             Call::Refuse(a) => e.refuse(a),
                             Call::Open(url) => {
@@ -409,6 +425,9 @@ where
     }
     pub fn deliver(&self, capability: E::Capability, reply: Reply) -> Result<Sequence, Verdict> {
         self.enqueue(Call::Deliver(capability, reply), false, false)
+    }
+    pub fn set_window_focus(&self, focused: bool) -> Result<Sequence, Verdict> {
+        self.enqueue(Call::WindowFocus(focused), false, false)
     }
     pub fn resize(&self, viewport: Viewport) -> Result<Sequence, Verdict> {
         self.enqueue(Call::Resize(viewport), false, false)

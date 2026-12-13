@@ -140,7 +140,7 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
     let (log_tx, log) = channel();
     let (enter, entered) = channel();
     let (release, released) = channel();
-    let worker = Worker::start(
+    let worker = Worker::start_with_window_focus(
         capacity,
         move || Probe {
             log: log_tx,
@@ -159,6 +159,7 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
         move || {
             let _ = wake.send(());
         },
+        Some(|probe: &mut Probe, key| probe.record(format!("focus {key}"))),
     )
     .unwrap();
     worker.mailbox.shared.state.lock().unwrap().seed = seed;
@@ -284,12 +285,14 @@ fn bounded(seed: Seed) -> bool {
     let second = h.worker.post(Event::Press { node: 2 }).unwrap();
     let start = Instant::now();
     let full = h.worker.post(Event::Press { node: 3 });
+    let focus = h.worker.set_window_focus(false);
     let elapsed = start.elapsed();
     h.release.send(()).unwrap();
     barrier(&h.worker);
     let notifications = h.worker.drain().notifications;
     let log: Vec<_> = h.log.try_iter().collect();
     full == Err(Verdict::QueueFull)
+        && focus == Err(Verdict::QueueFull)
         && elapsed < Duration::from_millis(5)
         && log == ["Back", "Press { node: 1 }", "Press { node: 2 }"]
         && [first, second].iter().all(|s| {
@@ -314,7 +317,7 @@ fn schedules() -> Vec<Vec<u64>> {
             (0..16)
                 .map(|_| {
                     rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    (rng >> 32) % 4
+                    (rng >> 32) % 5
                 })
                 .collect()
         })
@@ -335,7 +338,7 @@ fn generated_schedules_are_distinct_and_cover_all_adjacent_calls() {
         pairs.contains(&(0, 2)),
         "a post immediately followed by acknowledgement"
     );
-    assert_eq!(pairs.len(), 16);
+    assert_eq!(pairs.len(), 25);
 }
 fn ordered(seed: Seed) -> bool {
     let h = harness(128, true, seed);
@@ -361,6 +364,11 @@ fn ordered(seed: Seed) -> bool {
                 2 => {
                     h.worker.acknowledge(ack(i as u64)).unwrap();
                     expected.push(format!("ack {i}"));
+                }
+                3 => {
+                    let key = i % 2 == 0;
+                    h.worker.set_window_focus(key).unwrap();
+                    expected.push(format!("focus {key}"));
                 }
                 _ => {
                     h.worker.resize(viewport(i)).unwrap();

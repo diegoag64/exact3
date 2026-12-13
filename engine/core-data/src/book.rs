@@ -29,6 +29,7 @@ pub trait Book: Any {
         sample: terminal_surface::Sample,
     ) -> Option<terminal_surface::Sample>;
     fn host_fact_rows(&self) -> &[usize];
+    fn replace_window_focus(&mut self, focused: Option<bool>) -> Option<bool>;
     fn host_facts(&self) -> Option<&host_facts::HostFacts>;
     fn replace_host_facts(&mut self, facts: host_facts::HostFacts)
         -> Option<host_facts::HostFacts>;
@@ -228,6 +229,10 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool> Book
     ) -> Option<terminal_surface::Sample> {
         let surf = self.terminal_surface.as_mut()?;
         (surf.sample != sample).then(|| core::mem::replace(&mut surf.sample, sample))
+    }
+    fn replace_window_focus(&mut self, focused: Option<bool>) -> Option<bool> {
+        let facts = &mut self.host_facts.as_mut()?.facts;
+        core::mem::replace(&mut facts.window_focused, focused)
     }
     fn host_fact_rows(&self) -> &[usize] {
         self.host_facts.as_ref().map_or(&[], |h| &h.rows)

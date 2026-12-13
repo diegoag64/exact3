@@ -33,9 +33,27 @@ impl CoreLayoutDriver {
                 fraction: 0.,
                 percent: AuthoredPercentage::from_basis_points(c.basis_points),
             })),
-            StyleValue::Math(id) => self.resolve_math(id, signed, initial)?,
+            StyleValue::Math(id) => self.resolve_math(id, signed, initial, None)?.0,
             _ => return Err(CoreFault::MalformedStyle),
         })
+    }
+
+    fn padding_lengths(
+        &mut self,
+        values: [StyleValue; 4],
+        limits: &mut [i32; 4],
+    ) -> Result<[LengthValue; 4], CoreFault> {
+        let initial = LengthValue::Px(0.);
+        let mut padding = [initial; 4];
+        for (edge, value) in values.into_iter().enumerate() {
+            if let StyleValue::Math(id) = value {
+                (padding[edge], limits[edge]) =
+                    self.resolve_math(id, false, initial, Some(edge))?;
+            } else {
+                padding[edge] = self.box_length(value, false, initial)?;
+            }
+        }
+        Ok(padding)
     }
 
     pub(crate) fn box_style(
@@ -151,6 +169,7 @@ impl CoreLayoutDriver {
                 aspect_ratio = Some(AspectRatio::new(2.0, 1.0));
             }
         }
+        let mut limits = [0; 4];
         let mut out = BoxStyle {
             display,
             position,
@@ -174,12 +193,7 @@ impl CoreLayoutDriver {
             } else {
                 BoxSizing::ContentBox
             },
-            padding: [
-                self.box_length(style.padding[0], false, LengthValue::Px(0.))?,
-                self.box_length(style.padding[1], false, LengthValue::Px(0.))?,
-                self.box_length(style.padding[2], false, LengthValue::Px(0.))?,
-                self.box_length(style.padding[3], false, LengthValue::Px(0.))?,
-            ],
+            padding: self.padding_lengths(style.padding, &mut limits)?,
             margin: [
                 self.box_length(style.margin[0], true, LengthValue::Px(0.))?,
                 self.box_length(style.margin[1], true, LengthValue::Px(0.))?,
@@ -316,6 +330,11 @@ impl CoreLayoutDriver {
         }
         if kind == LayoutKind::TableCell {
             crate::table::apply_cell_padding(style, self.terminal_tables, &mut out);
+        }
+        if out.is_scroll_container() && self.math.is_some() {
+            if let Some(slot) = self.math_slot {
+                self.record_padding(slot, limits);
+            }
         }
         Ok(out)
     }

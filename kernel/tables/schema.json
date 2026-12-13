@@ -307,6 +307,11 @@
   ],
   "_propKinds": "str | bool | int (i64) | float (f64). `measure: true` marks props whose change invalidates a text leaf's intrinsic size.",
   "props": [
+    {"id": 312, "name": "decoding", "kind": "str", "image_hint": [["sync", "async", "auto"], "inert: native image loaders schedule decoding off the main thread"]},
+    {"id": 313, "name": "safeAreaExtend", "kind": "str"},
+    {"id": 314, "name": "smartQuotes", "kind": "bool"},
+    {"id": 315, "name": "smartDashes", "kind": "bool"},
+    {"id": 316, "name": "textReplacement", "kind": "bool"},
     {"id": 310, "name": "loading", "kind": "str", "image_hint": [["lazy", "eager"], "inert: native hosts have no image network priority yet"]},
     {"id": 311, "name": "fetchpriority", "kind": "str", "image_hint": [["high", "low", "auto"], "inert: native hosts have no image network priority yet"]},
     {

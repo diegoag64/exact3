@@ -92,9 +92,6 @@ extension SessionView {
   func fieldCompletionInputsDrained<T>(_ remaining: T) {}
   @inline(__always)
   func fieldCompletionInputSettled<T>(_ id: T) {}
-  @inline(__always) func textInputListensFocus<T, K>(_ flags: T, _ kind: K) -> Bool {
-    true
-  }
   @inline(__always) func textInputReadsValue<T>(_ flags: T) -> Bool { true }
   @inline(__always) func textInputPermitsPolicyEdit<T>(_ flags: T) -> Bool { true }
   @inline(__always) func textInputIsChangeOnly<T>(_ flags: T) -> Bool { false }
@@ -105,7 +102,7 @@ extension SessionView {
   ) {}
   @inline(__always) func clearTextInputChange<T>(_ id: T) {}
   @inline(__always) func textInputChangeDraftPending<T>(_ id: T) -> Bool { false }
-  @inline(__always) func textInputFocus<T, K>(_ input: T, _ kind: K) {}
+  @inline(__always) func textInputFocus<K>(_ input: TextInputView, _ kind: K) {}
   @inline(__always) func clearTextInputHeldKeys<T>(_ id: T) {}
   @inline(__always) func clearTextInputPrivateCapture<T>(_ id: T) {}
   @inline(__always) func recordTextInputSink<T>(_ target: T) {}
@@ -114,7 +111,7 @@ extension SessionView {
   @inline(__always) func applyTextInputDirection<T>(_ id: T, _ input: TextInputView) {}
 }
 extension SessionView: UITextFieldDelegate {
-  #if CANVAS_FIELD_EVENTS || FIELD_KEYS || (FIELD_CHANGE && CAPTURED_SHOWN)
+  #if CANVAS_FIELD_EVENTS || FIELD_KEYS || ((FIELD_CHANGE || FIELD_POLICY) && CAPTURED_SHOWN)
     func textFieldDidBeginEditing(_ field: UITextField) {
       #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
         beginFieldChange(field)
@@ -122,12 +119,12 @@ extension SessionView: UITextFieldDelegate {
       #if FIELD_KEYS
         (field.window as? KeyWindow)?.editing = field
       #endif
-      #if CANVAS_FIELD_EVENTS
-        fieldFocus(field, .focus)
+      #if CANVAS_FIELD_EVENTS || CAPTURED_SHOWN
+        textInputFocus(field, SceneNativeEvent.focus)
       #endif
     }
   #endif
-  #if CANVAS_FIELD_EVENTS || FIELD_KEYS || FIELD_INPUT || ACCEPTANCE
+  #if CANVAS_FIELD_EVENTS || FIELD_KEYS || FIELD_INPUT || ACCEPTANCE || (FIELD_POLICY && CAPTURED_SHOWN)
     func textFieldDidEndEditing(_ field: UITextField) {
       #if FIELD_KEYS
         let id = UInt32(clamping: field.tag)
@@ -136,30 +133,9 @@ extension SessionView: UITextFieldDelegate {
           window.editing = nil
         }
       #endif
-      #if CANVAS_FIELD_EVENTS
-        fieldFocus(field, .blur)
+      #if CANVAS_FIELD_EVENTS || CAPTURED_SHOWN
+        textInputFocus(field, SceneNativeEvent.blur)
       #endif
-    }
-  #endif
-  #if CANVAS_FIELD_EVENTS
-    private func fieldFocus(_ field: UITextField, _ kind: SceneNativeEvent) {
-      let id = UInt32(clamping: field.tag)
-      guard views[id] === field, let snapshot, let node = snapshot.node(id),
-        !snapshot.inert(id), node.flags & SceneFlag.disabled == 0
-      else { return }
-      #if FIELD_POLICY
-        let listener = kind == .focus ? SceneFlag.fieldFocus : SceneFlag.fieldBlur
-        if node.flags & SceneFlag.fieldPolicy != 0 && node.flags & listener == 0 { return }
-      #endif
-      if let target = snapshot.nativeTarget(id) { nativeInput(target, kind) }
-    }
-    func textInputFocus(_ input: TextInputView, _ kind: SceneNativeEvent) {
-      let id = UInt32(clamping: input.tag)
-      guard views[id] === input, let snapshot, let node = snapshot.node(id),
-        !snapshot.inert(id), node.flags & SceneFlag.disabled == 0,
-        textInputListensFocus(node.flags, kind), let target = snapshot.nativeTarget(id)
-      else { return }
-      nativeInput(target, kind)
     }
   #endif
   func installField(_ field: UITextField) {
@@ -260,12 +236,6 @@ extension SessionView: UITextFieldDelegate {
       return flags & SceneFlag.fieldReadonly == 0
         && flags & (SceneFlag.fieldEditable | SceneFlag.fieldInput | SceneFlag.fieldChange) != 0
     }
-    #if CANVAS_FIELD_EVENTS
-      func textInputListensFocus(_ flags: UInt32, _ kind: SceneNativeEvent) -> Bool {
-        flags & SceneFlag.fieldPolicy == 0
-          || flags & (kind == .focus ? SceneFlag.fieldFocus : SceneFlag.fieldBlur) != 0
-      }
-    #endif
     func textInputReadsValue(_ flags: UInt32) -> Bool {
       flags & SceneFlag.fieldPolicy == 0
         || flags & (SceneFlag.fieldLiteral | SceneFlag.fieldComputed) != 0
@@ -353,7 +323,7 @@ extension SessionView: UITextFieldDelegate {
     #if FIELD_KEYS
       (input.window as? KeyWindow)?.editing = input
     #endif
-    #if CANVAS_FIELD_EVENTS
+    #if CANVAS_FIELD_EVENTS || CAPTURED_SHOWN
       textInputFocus(input, SceneNativeEvent.focus)
     #endif
   }
@@ -364,7 +334,7 @@ extension SessionView: UITextFieldDelegate {
     #if FIELD_KEYS
       if let window = input.window as? KeyWindow, window.editing === input { window.editing = nil }
     #endif
-    #if CANVAS_FIELD_EVENTS
+    #if CANVAS_FIELD_EVENTS || CAPTURED_SHOWN
       textInputFocus(input, SceneNativeEvent.blur)
     #endif
   }
@@ -544,6 +514,7 @@ extension SessionView: UITextFieldDelegate {
       if let input = views[id] as? TextInputView { textInputFace(id, input, node) }
       return
     }
+    applyFieldInsets(field, id)
     var traitsChanged = false
     #if NATIVE_HINTS
       if let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) {

@@ -34,6 +34,14 @@ pub struct ScrollTerms {
     pub keyboard: SafeAreaInsets,
 }
 
+/// Padding moves the rows. Only its matching inset share reduces host clearance.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollClearance {
+    pub padding: SafeAreaInsets,
+    pub credit: SafeAreaInsets,
+}
+
 /// One viewport segment in CSS points (preserving fractional widths such as `455.5`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

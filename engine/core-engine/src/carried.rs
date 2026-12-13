@@ -793,6 +793,31 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 }
 
+#[cfg(any(exact_canvas_images, not(exact_core_no_std)))]
+pub(crate) fn image_edges(
+    row: &exact_core::scene_delta::TextNode,
+) -> Result<u32, exact_core::CoreFault> {
+    use exact_core::scene_delta::columns::Value;
+    let Some(set) = row.properties.carried() else {
+        return Ok(0);
+    };
+    let Some(Value::Str(text)) = set.get(exact_core_plan::vocab::PropId::SafeAreaExtend as u16)
+    else {
+        return Ok(0);
+    };
+    let direction = if row
+        .layout
+        .is_some_and(|l| l.direction == exact_core_plan::Direction::Rtl)
+    {
+        exact_schema::Direction::Rtl
+    } else {
+        exact_schema::Direction::Ltr
+    };
+    Ok(direction
+        .image_edges(&text.try_string()?)
+        .unwrap_or_default())
+}
+
 /// Returns `true` when carried `PropId::Loading` is `"lazy"` (case-insensitive).
 #[cfg_attr(not(any(exact_canvas_images, feature = "ssr")), allow(dead_code))]
 pub(crate) fn image_is_lazy(props: &exact_core::scene_delta::Properties) -> bool {

@@ -167,6 +167,10 @@ fn set(
         style::relative::Unit, ColorValue, RowValue, StyleId as K, StyleProps,
     };
     let id = K::from_bit(u32::from(binding.id))?;
+    if id == K::SafeArea {
+        let policy = exact_kernel_style::safe_area::Ignore::from_plan(value.as_str()?)?;
+        return Some(Declaration::Set(StyleValue::Keyword(policy.bits())));
+    }
     if matches!(id, K::GridColumn | K::GridRow) {
         if matches!(value, Value::Option(None)) || unsets(binding.id, value) {
             return Some(Declaration::Clear);
@@ -191,10 +195,8 @@ fn set(
         }
     }
     if id == K::GridTemplateColumns {
-        let (offset, word) = super::grid_literal(plan, binding)?;
-        if value.as_str()? != word {
-            return None;
-        }
+        let word = value.as_str()?;
+        let offset = super::grid_template_id::<true>(plan, binding, word)?;
         super::grid::tracks(word)?;
         return Some(Declaration::Set(StyleValue::GridColumns(offset)));
     }
@@ -310,7 +312,8 @@ fn set(
             || (box_property.is_some()
                 && lower.contains("-exact-")
                 && !lower.contains("env(-exact-")
-                && !lower.contains("var(--exact-safe-area-inset-"))
+                && !lower.contains("var(--exact-safe-area-inset-")
+                && !lower.contains(exact_kernel_style::style::env::KEYBOARD_BOTTOM))
             || (!fixed_family_token
                 && exact_kernel_style::style::theme::names(text.trim())
                 && exact_kernel_style::style::roles::role(text).is_none())
@@ -350,6 +353,12 @@ fn set(
         };
     }
     if let Some(p) = box_property {
+        // The math evaluator still reads rem at 16 points.
+        if exact_kernel_style::style::env::root_font_readers(&patch).has(id)
+            && super::root_font_command_required(plan)
+        {
+            return None;
+        }
         return box_values::lower(p, id, &patch, value).map(Declaration::Set);
     }
     let typed = match id {

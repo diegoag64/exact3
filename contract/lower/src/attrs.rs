@@ -141,8 +141,6 @@ impl Lowerer<'_> {
             return Ok(());
         }
         crate::var_tokens::carried(&mut self.cx, a)?;
-        // @ref LLP 1021 §5.3, LLP 1133.025 D11 item 4 — stable menu ids,
-        // never localized titles.
         if a.name == "-exact-menu" {
             crate::menus::check_menu_placement(tag, a)?;
         }
@@ -342,7 +340,21 @@ impl Lowerer<'_> {
                     _ => None,
                 };
                 let a = written.as_ref().map_or(a, |m| &m[0]);
-                let code = if syntax == StyleSyntax::IntrinsicHeight {
+                let code = if a.name == "-exact-safe-area-ignore" {
+                    self.check_style(a, rows, &Ty::String, font, scope)?;
+                    let Expr::Str(words, span) = &a.value else {
+                        unreachable!()
+                    };
+                    let value = if words
+                        .split_ascii_whitespace()
+                        .any(|s| matches!(s, "container" | "keyboard"))
+                    {
+                        words.clone()
+                    } else {
+                        format!("container keyboard {words}")
+                    };
+                    self.typed_code(&Expr::Str(value, *span), scope, locals)?.0
+                } else if syntax == StyleSyntax::IntrinsicHeight {
                     let ty = contract_types::infer(&a.value, scope, &self.types.shapes)
                         .unwrap_or(Ty::Unknown);
                     self.check_style(a, rows, &ty, font, scope)?;
@@ -369,7 +381,20 @@ impl Lowerer<'_> {
                 bindings.push(prop_row(prop, code, a.written));
             }
             tags::AttrTarget::Prop(prop) => {
+                use exact_kernel_style::PropId;
                 use values::PropSyntax;
+                if matches!(
+                    prop,
+                    PropId::SmartQuotes | PropId::SmartDashes | PropId::TextReplacement
+                ) && control != Some("field")
+                    && tag != "textarea"
+                {
+                    return err(
+                        "lower-attr-tag",
+                        format!("`{}` belongs on a text input or textarea", a.name),
+                        a.span,
+                    );
+                }
                 let rewritten = match values::prop_syntax(&a.name, prop) {
                     PropSyntax::GlassGroup => Some(values::glass_group(&a.value)?),
                     PropSyntax::IntersectMargin => {
@@ -431,4 +456,42 @@ impl Lowerer<'_> {
         }
         Ok(())
     }
+}
+
+pub(super) fn check_owner_clearance(expanded: &[Attr]) -> Result<(), LowerError> {
+    if let Some(a) = expanded
+        .iter()
+        .find(|a| a.name == "-exact-safe-area-ignore")
+    {
+        let aligned = matches!(&a.value, contract_syntax::Expr::Str(s, _) if exact_kernel_style::safe_area::Ignore::parse(s).is_some_and(|i| i.align_bottom));
+        if (aligned && expanded.iter().any(|b| b.name == "navigationKey"))
+            || expanded
+                .iter()
+                .any(|b| matches!(b.name.as_str(), "navigationBack" | "-exact-safe-area"))
+        {
+            return err(
+                "lower-attr-value",
+                "Use one safe-area property on a route or descendant. Only descendants can align",
+                a.span,
+            );
+        }
+    }
+    // @ref LLP 1123 D4 — the opt-out is a content owner's: a route or a
+    // tab panel, whose host clears its chrome. On any other box it would
+    // turn nothing off.
+    if let Some(a) = expanded.iter().find(|a| a.name == "-exact-safe-area") {
+        let owner = expanded.iter().any(|b| {
+            b.name == "navigationKey"
+                || (b.name == "role"
+                    && matches!(&b.value, contract_syntax::Expr::Str(r, _) if r == "tabpanel"))
+        });
+        if !owner {
+            return err(
+                    "lower-attr-value",
+                    format!("`{}` turns off a content owner's clearance of its chrome, so it goes on a route (a box with `navigationKey`) or a `tabpanel`; elsewhere pad with `var(--exact-safe-area-inset-*)`", a.name),
+                    a.span,
+                );
+        }
+    }
+    Ok(())
 }

@@ -152,6 +152,7 @@ fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
         }
         Node::Env(EnvTerm::Segment(var, x, y)) => push(ops, Op::Segment(*var as u8, *x, *y)),
         Node::Env(EnvTerm::Local(edge)) => push(ops, Op::LocalInset(*edge as u8)),
+        Node::Env(EnvTerm::KeyboardBottom) => push(ops, Op::KeyboardBottom),
         Node::Env(EnvTerm::TitleBar(_)) => None,
         Node::Negate(inner) => {
             let child = lower_node(inner, ops)?;
@@ -226,6 +227,7 @@ fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Op
         | Op::PercentF64(_)
         | Op::ViewportF64(..)
         | Op::EnvInset(_)
+        | Op::KeyboardBottom
         | Op::LocalInset(_)
         | Op::Region(..)
         | Op::RegionPlus(..)
@@ -316,7 +318,10 @@ pub fn lower_dimension(dim: &Dimension, ops: &mut Vec<MathOp>) -> Option<u16> {
             }
         }
         Dimension::Viewport(unit, n) => push(ops, Op::Viewport(lower_viewport_unit(*unit), *n)),
-        Dimension::Compare(comp) => lower_node(comp.node()?, ops),
+        Dimension::Compare(comp) => match comp.node() {
+            Some(node) => lower_node(node, ops),
+            None => lower_node(&comp.owner_expression()?, ops),
+        },
     }
 }
 
@@ -329,6 +334,7 @@ pub(crate) fn reads_env(ops: &[MathOp]) -> bool {
             op,
             MathOp::Env(..)
                 | MathOp::EnvInset(_)
+                | MathOp::KeyboardBottom
                 | MathOp::LocalInset(_)
                 | MathOp::Region(..)
                 | MathOp::RegionPlus(..)
@@ -362,6 +368,7 @@ pub(crate) fn format_op(op: MathOp) -> String {
         Op::Px(v) => format!("Op::Px({})", f64_lit(v)),
         Op::PercentF64(v) => format!("Op::PercentF64({})", f64_lit(v)),
         Op::ViewportF64(a, v) => format!("Op::ViewportF64({}, {})", axis(a), f64_lit(v)),
+        Op::KeyboardBottom => "Op::KeyboardBottom".into(),
         Op::LocalInset(e) => format!("Op::LocalInset({e})"),
         Op::EnvInset(e) => format!("Op::EnvInset({e})"),
         Op::Region(r, e) => format!("Op::Region({r}, {e})"),

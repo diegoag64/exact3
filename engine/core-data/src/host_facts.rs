@@ -89,6 +89,8 @@ pub struct HostFacts {
     pub seed: f64,
     pub delivery: DeliveryFacts,
     pub activities_linked: bool,
+    /// Only a subscribed host supplies this field. A baked page has focus.
+    pub window_focused: Option<bool>,
     pub activities_json: Option<String>,
     pub surfaces: BTreeMap<String, String>,
 }
@@ -105,6 +107,7 @@ impl Default for HostFacts {
             seed: 0.0,
             delivery: DeliveryFacts::default(),
             activities_linked: false,
+            window_focused: None,
             activities_json: None,
             surfaces: BTreeMap::new(),
         }
@@ -167,12 +170,6 @@ pub fn project(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Val
             let name = surface_name(plan, row)?;
             project_surface(plan, row.ty, facts.surfaces.get(name).map(String::as_str))
         }
-        "exactPage" => {
-            if row.args.len != 0 {
-                return None;
-            }
-            project_page(plan, row.ty)
-        }
         _ => None,
     }
 }
@@ -208,24 +205,45 @@ fn project_time(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
     Some(Value::record(fields))
 }
 
-fn project_page(plan: &Plan, ty: TypesId) -> Option<Value> {
-    let record = plan.type_(ty);
-    if record.kind != TypeKind::Record {
+pub fn reads_focus(plan: &Plan, row: &ResourcesRow) -> bool {
+    plan.str(row.source) == exact_plan::page::SOURCE
+        && plan
+            .type_(row.ty)
+            .fields
+            .iter()
+            .any(|i| plan.str(plan.field(i).name) == "hasFocus")
+}
+
+pub fn project_with_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Value> {
+    if plan.str(row.source) != exact_plan::page::SOURCE {
+        return project(plan, row, facts);
+    }
+    project_page(plan, row, facts)
+}
+
+pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Value> {
+    let record = plan.type_(row.ty);
+    if plan.str(row.source) != exact_plan::page::SOURCE
+        || row.args.len != 0
+        || row.each.len != 0
+        || record.kind != TypeKind::Record
+    {
         return None;
+    }
+    let mut page = exact_plan::page::Page::default();
+    if let Some(focused) = facts.window_focused {
+        page.has_focus = focused;
     }
     let fields = record
         .fields
         .iter()
-        .map(|index| {
-            let field = plan.field(index);
-            let value = match plan.str(field.name) {
-                "visibilityState" => Value::str("visible"),
-                "frozen" | "canShare" | "canShareFiles" | "canSharePictures" | "canOpenFiles"
-                | "persisted" | "iframePartition" => Value::Bool(false),
-                "onLine" | "hasFocus" => Value::Bool(true),
-                "navigationType" | "name" => Value::str(""),
-                "restores" => Value::Number(0.0),
-                _ => return None,
+        .map(|i| {
+            let field = plan.field(i);
+            let name = plan.str(field.name);
+            let value = if name == "name" {
+                Value::str("")
+            } else {
+                page.field(name)?
             };
             value.conforms(plan, field.ty).then_some(value)
         })

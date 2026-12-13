@@ -375,6 +375,9 @@ mod rows {
     }
 
     pub(super) fn field(props: &Properties, ty: &str, row: &mut FieldHints) -> Result<(), String> {
+        row.markdown = u32::from(word(props, PropId::Markup)?.as_deref() == Some("markdown"));
+        row.multiple =
+            u32::from(ty == "email" && props.flag(PropId::Multiple as u16) == Some(true));
         let special = matches!(ty, "email" | "url" | "password");
         if !special {
             if let Some(cap) = word(props, PropId::Autocapitalize)? {
@@ -397,6 +400,11 @@ mod rows {
         }
         row.correction_off |=
             u32::from(word(props, PropId::Autocorrect)?.as_deref() == Some("off"));
+        row.spelling_off |= u32::from(word(props, PropId::Spellcheck)?.as_deref() == Some("false"));
+        let off = |prop: PropId| u32::from(props.flag(prop as u16) == Some(false));
+        row.substitutions_off = off(PropId::SmartQuotes)
+            | off(PropId::SmartDashes) << 1
+            | off(PropId::TextReplacement) << 2;
         Ok(())
     }
 

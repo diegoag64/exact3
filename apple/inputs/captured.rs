@@ -759,6 +759,8 @@ macro_rules! host {
                     wake_drop,
                 )
                 .and_then(|(engine, initial)| {
+                    #[cfg(all(exact_host_appkit, exact_native))]
+                    let engine = select_dialog_carrier(engine)?;
                     let url = initial.as_deref().or_else(|| open_default.then_some("/"));
                     Session::prepare_with_url(engine, url)
                 });
@@ -798,6 +800,8 @@ macro_rules! host {
                     wake_drop,
                 )
                 .and_then(|(engine, initial)| {
+                    #[cfg(all(exact_host_appkit, exact_native))]
+                    let engine = select_dialog_carrier(engine)?;
                     let url = initial.as_deref().or_else(|| open_default.then_some("/"));
                     Session::prepare_with_url(engine, url)
                 });

@@ -712,10 +712,14 @@ macro_rules! input_constructors {
 }
 input_constructors!(exact_session_create, false);
 
+#[cfg(all(exact_host_appkit, not(exact_core_no_std)))]
+mod mac_markdown;
 #[cfg(exact_native)]
 mod native;
 mod viewport;
-pub use exact_engine_api::{ContentOwnerId, OwnerSample, ScrollTerms, ViewportSample};
+pub use exact_engine_api::{
+    ContentOwnerId, OwnerSample, ScrollClearance, ScrollTerms, ViewportSample,
+};
 pub use viewport::*;
 
 #[path = "core_product.rs"]
@@ -733,6 +737,24 @@ use canvas as exact_engine_selected;
 
 #[doc(hidden)]
 pub type CoreEngine = core_product::Interim;
+#[cfg(exact_host_appkit)]
+pub use core_product::PAGE_LINKED;
+
+/// # Safety
+/// The caller owns the live AppKit session exclusively for this turn.
+#[cfg(exact_host_appkit)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_mac_window_focus(raw: *mut c_void, focused: bool) -> i32 {
+    let session = &mut *raw.cast::<SessionState<CoreEngine>>();
+    let result =
+        session
+            .engine()
+            .and_then(|loaded| match loaded.engine.set_window_focus(focused) {
+                Verdict::Accepted => Ok(()),
+                v => Err(format!("window focus refused ({v:?})")),
+            });
+    i32::from(session.record(result) && session.run())
+}
 #[cfg(not(target_os = "android"))]
 #[doc(hidden)]
 pub use exact_core_engine::RowPairConfig;
@@ -856,6 +878,11 @@ pub mod captured_session;
 pub mod gestures;
 #[cfg(feature = "ibex-carrier")]
 pub mod ibex_carrier;
+#[cfg(all(
+    not(exact_apple_canvas),
+    any(exact_mac_store, all(target_os = "macos", feature = "ibex-carrier"))
+))]
+pub mod mac_calls;
 #[cfg(all(feature = "tier2-text", exact_core_product, exact_tier2_text))]
 pub mod tier2_text;
 
