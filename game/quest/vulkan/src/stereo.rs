@@ -303,8 +303,10 @@ impl Lifecycle {
         Ok(wait().inspect_err(|_| {
             self.failed = true;
             #[cfg(target_os = "android")]
-            if let Some(activity) = &self.activity {
+            if let Some(activity) = self.activity.take() {
                 activity.quarantine();
+                // The abandoned device can still reference the loader.
+                std::mem::forget(activity);
             }
         })?)
     }
