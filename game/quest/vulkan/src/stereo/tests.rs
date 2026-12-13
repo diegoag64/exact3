@@ -84,10 +84,12 @@ fn loss_of_focus_cancels_both_hands_without_losing_the_head() {
     assert_eq!(visible_input(input, true), input);
     let hidden = visible_input(input, false);
     assert!(hidden.head_tracked);
-    assert!(hidden
-        .hands
-        .iter()
-        .all(|h| !h.active && !h.tracked && h.trigger == 0. && h.buttons == 0));
+    assert!(
+        hidden
+            .hands
+            .iter()
+            .all(|h| !h.active && !h.tracked && h.trigger == 0. && h.buttons == 0)
+    );
 }
 
 #[test]
@@ -161,4 +163,21 @@ fn preparation_requires_commit_and_propagates_late_failures() {
     assert!(prepared(vec![committed()]).is_ok());
     let lost = reply(ReplyBody::DeviceLost { generation: 2 });
     assert!(prepared(vec![committed(), lost]).is_err());
+}
+
+#[test]
+fn implicit_resolve_requires_only_the_requested_openxr_extensions() {
+    let mut options = crate::ProjectionOptions::default();
+    let mut extensions = xr::ExtensionSet::default();
+    let mut available = xr::ExtensionSet::default();
+    foveation::configure(options, &available, &mut extensions).unwrap();
+    assert!(!extensions.meta_vulkan_swapchain_create_info);
+    options.implicit_resolve = true;
+    assert!(foveation::configure(options, &available, &mut extensions).is_err());
+    available.meta_vulkan_swapchain_create_info = true;
+    foveation::configure(options, &available, &mut extensions).unwrap();
+    assert!(extensions.meta_vulkan_swapchain_create_info);
+    assert!(!extensions.fb_foveation);
+    options.fixed_medium = true;
+    assert!(foveation::configure(options, &available, &mut extensions).is_err());
 }
