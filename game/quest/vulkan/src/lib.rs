@@ -51,6 +51,8 @@ pub struct ProjectionOptions {
 }
 
 struct Runtime<'a> {
+    #[cfg(windows)]
+    requires_fences: bool,
     projection: ProjectionOptions,
     mode: StereoMode,
     instance: &'a xr::Instance,
@@ -90,6 +92,13 @@ fn created<T>(kind: &str, result: xr::Result<Result<T, i32>>) -> Result<T, Strin
 // allocators. The application owns the Vulkan objects returned by the runtime.
 #[allow(unsafe_code)]
 unsafe impl VulkanProvider for Runtime<'_> {
+    // VirtualDesktopXR inserts VkPhysicalDeviceTimelineSemaphoreFeatures
+    // into the chain passed through XR_KHR_vulkan_enable2.
+    #[cfg(windows)]
+    fn requires_fences(&self) -> bool {
+        self.requires_fences
+    }
+
     fn stereo_multiview(&self) -> bool {
         self.mode == StereoMode::Multiview
     }
@@ -172,6 +181,8 @@ unsafe impl VulkanProvider for Runtime<'_> {
 /// Keeps every session reference private and drops them before the device.
 /// The queue and all OpenXR calls stay on the owning thread.
 pub struct Headset {
+    #[cfg(windows)]
+    wait_for_runtime: bool,
     validation: bool,
     floor: bool,
     projection: ProjectionOptions,
@@ -245,6 +256,12 @@ impl Headset {
             .graphics_requirements::<xr::Vulkan>(system)
             .map_err(|e| format!("OpenXR Vulkan requirements: {e}"))?;
         let runtime = Runtime {
+            #[cfg(windows)]
+            requires_fences: instance
+                .properties()
+                .map_err(|e| e.to_string())?
+                .runtime_name
+                == "VirtualDesktopXR",
             projection,
             mode,
             instance,
@@ -273,6 +290,8 @@ impl Headset {
             unsafe { instance.create_session::<xr::Vulkan>(system, &binding) }
                 .map_err(|e| format!("OpenXR create Vulkan session: {e}"))?;
         Ok(Self {
+            #[cfg(windows)]
+            wait_for_runtime: runtime.requires_fences,
             validation,
             floor: false,
             projection,

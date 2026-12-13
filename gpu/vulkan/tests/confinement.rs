@@ -93,7 +93,10 @@ fn unsafe_code_stays_in_the_ffi_module() {
     let mut runtime = 0;
     for (path, budget) in RUNTIME {
         let count = source_tree(root, &root.join(path));
-        assert!(within_ceiling(count, budget), "{path}: {count} exceeds {budget}");
+        assert!(
+            within_ceiling(count, budget),
+            "{path}: {count} exceeds {budget}"
+        );
         runtime += count;
     }
     assert!(within_ceiling(total - runtime, BASE - 15));
