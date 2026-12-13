@@ -269,6 +269,8 @@ fn cases() -> Value {
                     " loading=\"lazy\" decoding=\"async\""
                 } else if id == P::Loading {
                     " src=\"/image.svg\" decoding=\"async\""
+                } else if id == P::Decoding {
+                    " src=\"/image.svg\" loading=\"lazy\""
                 } else if id == P::Fetchpriority {
                     if text == "high" {
                         " src=\"/image.svg\" loading=\"eager\" decoding=\"async\""

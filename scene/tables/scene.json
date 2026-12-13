@@ -1997,6 +1997,15 @@
           "0 platform default, otherwise kernel ObjectFit discriminant plus one"
         ],
         [
+          "extend",
+          "u32",
+          [
+            0,
+            15
+          ],
+          "LLP 1263.001 D2. Paint beyond the sharp box at the top, right, bottom and left edges (bits 0 through 3)."
+        ],
+        [
           "tint",
           "u32",
           [
@@ -2076,6 +2085,33 @@
             0,
             1
           ]
+        ],
+        [
+          "multiple",
+          "u32",
+          [
+            0,
+            1
+          ],
+          "LLP 1253.000 D4. A list of addresses in an email field."
+        ],
+        [
+          "markdown",
+          "u32",
+          [
+            0,
+            1
+          ],
+          "LLP 1253.000 D5. Style the source of a Markdown text area."
+        ],
+        [
+          "substitutions_off",
+          "u32",
+          [
+            0,
+            7
+          ],
+          "LLP 1253.000 D3. Disable smart quotes (1), smart dashes (2) or text replacement (4)."
         ],
         [
           "secure",
@@ -3169,6 +3205,60 @@
       ]
     },
     {
+      "name": "FieldInsets",
+      "rows": "field_insets",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        ["node", "u32"],
+        ["top", "f32"],
+        ["right", "f32"],
+        ["bottom", "f32"],
+        ["left", "f32"]
+      ]
+    },
+    {
+      "name": "WebViewSource",
+      "rows": "webview_sources",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "src",
+          "str"
+        ]
+      ]
+    },
+    {
+      "name": "AdvisoryTitle",
+      "rows": "advisory_titles",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "text",
+          "str"
+        ]
+      ]
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -3790,8 +3880,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 37,
-  "admission_version": 38,
+  "native_version": 47,
+  "admission_version": 48,
   "field_traits": {
     "content": [
       [
@@ -4070,6 +4160,11 @@
     "placeholder",
     "autocapitalize",
     "autocomplete",
+    "autocorrect",
+    "spellcheck",
+    "smartQuotes",
+    "smartDashes",
+    "textReplacement",
     "enterKeyHint",
     "inputMode"
   ],
@@ -4333,8 +4428,8 @@
   },
   "vector_version": 107,
   "typography_vector_version": 109,
-  "native_vector_version": 123,
-  "admission_vector_version": 124,
+  "native_vector_version": 133,
+  "admission_vector_version": 134,
   "vector_kinds": [
     {
       "name": "Svg",

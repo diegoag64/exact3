@@ -424,6 +424,13 @@ impl Lowerer<'_> {
         let expanded = back.as_deref().unwrap_or(expanded);
         values::check_glass_group(&t, expanded)?;
         let has = |names: &[&str]| expanded.iter().any(|a| names.contains(&a.name.as_str()));
+        if has(&["keyboardgeometrychange"]) && !(first && tag == "main") {
+            return err(
+                "lower-keyboardgeometrychange-root",
+                "`keyboardgeometrychange` belongs to the root `main`".to_string(),
+                *span,
+            );
+        }
         if tag == "scroll" {
             scroll_bounds::check(
                 expanded,
@@ -632,9 +639,7 @@ impl Lowerer<'_> {
                 ));
                 &[][..]
             }
-            // @ref LLP 1069.001 D1, LLP 1069.002 D1 — HTML's `switch`
-            // and `multiple`.
-            [word] if self.control_word(tag, word, control, &mut bindings)? => &[][..],
+            [word] if self.control_word(tag, word, control, expanded, &mut bindings)? => &[][..],
             all => all,
         };
         if let Some(first) = positional.first() {
@@ -696,7 +701,7 @@ impl Lowerer<'_> {
             if native::leftover(tag, a)
                 || refused.contains(&a.name.as_str())
                 || a.name == "gesture"
-                || dataset::backdrop(&a.name)
+                || dataset::paint_part(&a.name)
                 || dataset::word(&a.name).is_some()
             {
                 continue;
@@ -878,23 +883,7 @@ impl Lowerer<'_> {
                 );
             }
         }
-        // @ref LLP 1123 D4 — the opt-out is a content owner's: a route or a
-        // tab panel, whose host clears its chrome. On any other box it would
-        // turn nothing off.
-        if let Some(a) = expanded.iter().find(|a| a.name == "-exact-safe-area") {
-            let owner = expanded.iter().any(|b| {
-                b.name == "navigationKey"
-                    || (b.name == "role"
-                        && matches!(&b.value, contract_syntax::Expr::Str(r, _) if r == "tabpanel"))
-            });
-            if !owner {
-                return err(
-                    "lower-attr-value",
-                    format!("`{}` turns off a content owner's clearance of its chrome, so it goes on a route (a box with `navigationKey`) or a `tabpanel`; elsewhere pad with `var(--exact-safe-area-inset-*)`", a.name),
-                    a.span,
-                );
-            }
-        }
+        crate::attrs::check_owner_clearance(expanded)?;
         // @ref LLP 1057.003 C6 — a transform drag needs both halves:
         // the page's geometry and the release. A handle with one is
         // never admitted by any host, so it would sit inert, unsaid.

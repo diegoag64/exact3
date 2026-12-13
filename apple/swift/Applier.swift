@@ -102,6 +102,7 @@ final class SessionView: UIView {
     var authoredInert: Bool?
   #endif
   #if FIELD
+    var applyingFieldRevision = false
     var fieldValues: [UInt32: String] = [:], dirtyFields: [UInt32: String?] = [:]
     #if DEVELOPMENT
       var privateFieldCaptures: Set<UInt32> = []
@@ -449,6 +450,9 @@ final class SessionView: UIView {
       else {
         return changed
       }
+      #if FIELD && DEVELOPMENT
+        if size.height != viewport.height { worked("field-viewport-resize", 0) }
+      #endif
       (viewport, self.font) = (size, font)
       if exact_session_resize(session, Float(size.width), Float(size.height), font) {
         take()
@@ -470,6 +474,9 @@ final class SessionView: UIView {
       revisionWork[kind, default: []].append(id)
       if argument("--navigation-walk") != nil {
         operationWork[kind, default: 0] += 1
+        if kind == "field-completion", acknowledgement == nil, let snapshot {
+          operationWork["field-acknowledged-revision"] = Int(clamping: snapshot.header.revision)
+        }
         if kind == "navigation-insert" { operationWork["navigation-insert-\(id)", default: 0] += 1 }
       }
     #endif
@@ -580,6 +587,7 @@ final class SessionView: UIView {
     closeTabBarHost(self)
     closeCustomFontsHook(self)
     closeIbexCarrierHost(self)
+    closeImageLoadHost(self)
     #if FIELD
       for (id, view) in views {
         if let field = view as? UITextField {
@@ -666,3 +674,4 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func pumpIbexCarrier<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func closeIbexCarrierHost<T: UIView>(_: T) {}
 @inline(__always) private func usesOwnerViewport<T: UIView>(_: T) -> Bool { false }
+@inline(__always) private func closeImageLoadHost<T: UIView>(_: T) {}

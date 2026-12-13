@@ -86,6 +86,8 @@ In a monospace terminal grid, bold, italic, underline, strikethrough, and color 
 
 ### D5. Keyboard, focus, commands, and synchronous surface samples
 
+The terminal dispatches key presses and repeats. Kitty keyboard flag replies and key releases leave focus unchanged (`kitty_replies_and_releases_do_not_move_focus`).
+
 - **Slice 1+2 (immediate boot of `apps/notes`):** `host/terminal` owns the active focus responder and sequential `Tab`/`Shift-Tab` traversal over the acknowledged `Snapshot` + active ordered modal scope (matching `LLP 1172.023.000` §4–5 and `LLP 1177.024`), mapping Enter/Space → `Event::Press`, typing → `Event::Text`, Esc → `Event::Back`, arrows/PgUp/PgDn → `Event::Scroll`. Zero new `Event` variants are needed to prove the first full-screen vertical slice!
 - **Slice 3+ (`apps/llp`, `apps/vim`, `apps/harness`):**
   - Add key dispatch (`handlers.event.key`, `handlers.event.cancel`) and `aria-keyshortcuts` matching through `CoreEngine` behind `#[cfg(exact_terminal)]` (or zero-cost `Links` hooks), resolving targets against the acknowledged revision with ancestor bubbling and modal scoping, verified hostlessly.

@@ -45,7 +45,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         exact_game_quest_vulkan::StereoMode::TwoPass
     };
-    let headset = Headset::open_with_mode(&instance, system, Default::default(), false, mode)?;
+    let validation = std::env::var("EXACT_XR_VALIDATE").as_deref() == Ok("1");
+    let headset = Headset::open_with_mode(&instance, system, Default::default(), validation, mode)?;
     println!(
         "Vulkan session opened. Swapchain formats: {:?}",
         headset.formats()?

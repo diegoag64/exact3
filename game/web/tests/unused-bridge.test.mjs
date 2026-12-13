@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'bun:test';
-import { bundleJs, soundGate, pageSeams, protocolOf, stripRingFixture } from '../build.mjs';
+import { bundleScripts, soundGate, pageSeams, protocolOf, stripRingFixture } from '../build.mjs';
 
 // Each name is written only in the bridge's script, so a bundle built without the bridge that holds one
 // kept bridge code. What a page without the bridge pays in bytes is held by the pages' records.
@@ -24,14 +24,37 @@ async function bundles(seed) {
     sources[name] = soundGate(source, false).replace('function encode(value, shape, bytes)', 'function encode(value, shape)');
   }
   sources['./ring/ring.mjs'] = stripRingFixture(sources['./ring/ring.mjs']);
-  for (const kind of ['host', 'worker']) {
-    const { main } = await bundleJs(`./${kind}.mjs`, sources);
+  const scripts = await bundleScripts(sources, {});
+  assert.deepEqual(scripts.map(b => b.main.file), ['host.mjs', 'worker.mjs']);
+  for (const { main } of scripts) {
     const kept = NAMES.filter(name => main.code.includes(name));
-    assert.deepEqual(kept, [], `${kind}: a page with no bridge ships none of its script`);
+    assert.deepEqual(kept, [], `${main.file}: a page with no bridge ships none of its script`);
   }
 }
 test('a page with no bridge ships none of its script', () => bundles());
 test('seeded: a bridge left on in the host is refused', () => assert.rejects(bundles('on'), /ships none of its script/));
+
+const entries = Object.fromEntries(['host', 'embed', 'worker', 'worklet'].map(name =>
+  [`./${name}.mjs`, `export const name = '${name}';`]));
+
+function checkBundles(groups) {
+  assert.deepEqual(groups.map(chunks => chunks.map(c => c.file).sort()),
+    [['embed.mjs', 'host.mjs'], ['worker.mjs'], ['worklet.mjs']], 'unexpected entry grouping');
+}
+async function entryGroups() {
+  return (await bundleScripts(entries, { embed: true, heard: true })).map(b => b.chunks);
+}
+test('the embedded entry shares the host bundle and audio has its own worklet', async () => {
+  checkBundles(await entryGroups());
+});
+test('seeded: a separate embedded entry is refused', async () => {
+  const [host, worker, worklet] = await entryGroups();
+  assert.throws(() => checkBundles([...host.map(c => [c]), worker, worklet]), /unexpected entry grouping/);
+});
+test('seeded: a worklet bundled with the worker is refused', async () => {
+  const [host, worker, worklet] = await entryGroups();
+  assert.throws(() => checkBundles([host, [...worker, ...worklet]]), /unexpected entry grouping/);
+});
 
 async function unusedWasm(seed) {
   const { assertNoPublicationCode } = await import('../build.mjs');

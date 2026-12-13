@@ -19,6 +19,7 @@ pub(super) struct Sites<const SELECT: u32> {
     #[cfg(exact_native)]
     native: Option<&'static exact_core_plan::native_tables::NativeTables>,
     pub roots: Vec<SlotId>,
+    root_font: bool,
     pub stacking: bool,
     /// Development only: stacking inputs written into, or copied by a clone of, a
     /// retained map.
@@ -128,6 +129,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             native: links.native,
             authored,
             roots,
+            root_font: SELECT & exact_core_plan::ROOT_FONT != 0
+                && exact_core_plan::sets_root_font(_uses),
             stacking,
             stacking_written: Default::default(),
             plan: shared.clone(),
@@ -800,6 +803,13 @@ impl<const SELECT: u32> Sites<SELECT> {
             });
             let control = dynamic_type.as_deref().or_else(|| site.control(&self.plan));
             crate::native::field(sides, node, kind, site, control, row, linked)?;
+            if let Some(edges) = extended.map(|e| e.field_insets).filter(|e| *e != [0; 4]) {
+                let [top, right, bottom, left] = edges.map(|v| v as f32 / 64.0);
+                side(
+                    sides,
+                    exact_scene::FieldInsets::new(node, top, right, bottom, left),
+                );
+            }
             if let Some(tables) = linked {
                 if let Some(viewport) = tables.viewport {
                     viewport(&row.properties, node, sides)?;
@@ -1073,12 +1083,33 @@ impl<const SELECT: u32> Sites<SELECT> {
                         .map(|t| crate::border::raster_tint(sides, node, row, t))
                         .transpose()?
                 };
-                if fit != 0 || tint.is_some() {
+                let extend = crate::carried::image_edges(row).map_err(fault)?;
+                if fit != 0 || tint.is_some() || extend != 0 {
                     let said = tint.is_some();
                     let tint = tint.unwrap_or_default();
                     side(
                         sides,
-                        exact_scene::ImageStyle::new(node, fit, said.into(), tint[0], tint[1]),
+                        exact_scene::ImageStyle::new(
+                            node,
+                            fit,
+                            extend,
+                            said.into(),
+                            tint[0],
+                            tint[1],
+                        ),
+                    );
+                }
+            }
+        }
+        #[cfg(exact_native)]
+        if kind == Kind::WebView {
+            use exact_core::scene_delta::columns::Value;
+            if let Some(columns) = row.properties.carried() {
+                if let Some(Value::Str(src)) = columns.get(PropId::Src as u16) {
+                    insert(
+                        sides,
+                        exact_scene::WebViewSource::new(node),
+                        src.try_string().map_err(fault)?,
                     );
                 }
             }
@@ -1137,6 +1168,14 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if let Some(carried) = row.properties.carried() {
+            if let Some(exact_core::scene_delta::columns::Value::Str(help)) =
+                carried.get(PropId::Title as u16)
+            {
+                let help = help.try_string().map_err(fault)?;
+                if !help.is_empty() {
+                    insert(sides, exact_scene::AdvisoryTitle::new(node), help);
+                }
+            }
             let menu_placement = match carried.get(exact_schema::PropId::MenuPlacement as u16) {
                 Some(exact_core::scene_delta::columns::Value::Str(s)) => s.try_string().ok(),
                 _ => None,
@@ -1157,7 +1196,8 @@ impl<const SELECT: u32> Sites<SELECT> {
                     .or_else(|| fields.text.as_deref().filter(|s| !s.is_empty()))
                     .unwrap_or("");
                 let disabled = (item.flags & exact_scene::flag::DISABLED) != 0;
-                let checked = (state.0 & (1 << 1)) != 0;
+                use exact_scene::state::{CHECKED, PRESSED, SELECTED};
+                let checked = state.0 & (CHECKED | PRESSED | SELECTED) != 0;
                 let flags = u32::from(disabled) | (u32::from(checked) << 1);
                 let spec = format!(
                     "{}:{}{}:{}{}:{}",
@@ -1210,7 +1250,18 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         if let Some(text) = fields.typography {
-            if let Some(font) = text.font {
+            // A missing font row asks the host for its default, which an app can override.
+            let size = text.font.or_else(|| {
+                if SELECT & exact_core_plan::ROOT_FONT != 0
+                    && self.root_font
+                    && fields.heading.is_none()
+                {
+                    row.layout.map(|layout| layout.text.size(layout.font_size))
+                } else {
+                    None
+                }
+            });
+            if let Some(font) = size {
                 side(sides, Font::new(node, font));
             }
             if let Some(color) = text.color {

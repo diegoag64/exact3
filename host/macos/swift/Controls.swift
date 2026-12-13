@@ -526,7 +526,7 @@ class SceneBoxView: NSView {
     // CSS `pointer-events: none` skips this view itself while still allowing descendants
     // with `pointer-events: auto` to receive hits (`apps/apple-appearance`).
     if !maskClipped && (!(layer?.masksToBounds ?? false) || bounds.contains(local)) {
-      let kids = subviews
+      let kids = (macGlassContent(self) ?? self).subviews
       if kids.count > 1 && kids.contains(where: { ($0.layer?.zPosition ?? 0) != 0 }) {
         let ordered = kids.enumerated().sorted { a, b in
           let za = a.element.layer?.zPosition ?? 0
@@ -561,6 +561,13 @@ class SceneControlView: SceneBoxView {
     super.init(nodeId: nodeId, frame: frame)
     isPressable = true
     isFocusableNode = true
+    focusRingType = .exterior
+  }
+
+  override var focusRingMaskBounds: NSRect { bounds }
+
+  override func drawFocusRingMask() {
+    NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
   }
 
   required init?(coder: NSCoder) {
@@ -618,6 +625,7 @@ class SceneControlView: SceneBoxView {
     layer.borderWidth = 1
     layer.borderColor =
       (dark ? NSColor(white: 0.42, alpha: 1) : NSColor(white: 0.78, alpha: 1)).cgColor
+    paintMacChoice(self, layer, pressed)
   }
 
   override func mouseDown(with event: NSEvent) {
@@ -643,8 +651,16 @@ class SceneControlView: SceneBoxView {
       super.keyDown(with: event)
       return
     }
-    // Space (49) or Return (36) activates a focused button natively.
-    if event.keyCode == 49 || event.keyCode == 36 {
+    let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+    if event.keyCode == 48 && (modifiers.isEmpty || modifiers == .shift) {
+      if modifiers.contains(.shift) {
+        window?.selectKeyView(preceding: self)
+      } else {
+        window?.selectKeyView(following: self)
+      }
+      return
+    }
+    if modifiers.isEmpty && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
       enclosingSessionView()?.flushPendingFocusOut()
       onPress?()
       return
@@ -661,22 +677,18 @@ class SceneControlView: SceneBoxView {
   }
 }
 
-/// Native macOS progress indicator (`Kind::Progress`: determinate bar when `SceneState.valued` is
-/// set, indeterminate spinning wheel otherwise; `Wave 4a B4`, `Wave 4c B5`).
+/// The box owns one accessible element for both the painted bar and the native spinner.
 final class SceneProgressView: SceneBoxView {
   private let indicator = NSProgressIndicator(frame: .zero)
   private let trackLayer = CALayer()
   private let fillLayerBar = CALayer()
-  private var isDeterminate = false
-  private var progressFraction: Double = 0
+  private var progressFraction: Double?
 
   override init(nodeId: UInt32, frame: NSRect = .zero) {
     super.init(nodeId: nodeId, frame: frame)
-    wantsLayer = true
-    indicator.controlSize = .regular
-    indicator.isDisplayedWhenStopped = true
-    indicator.minValue = 0
-    indicator.maxValue = 1
+    indicator.style = .spinning
+    indicator.isIndeterminate = true
+    indicator.setAccessibilityElement(false)
     addSubview(indicator)
   }
 
@@ -684,31 +696,28 @@ final class SceneProgressView: SceneBoxView {
     preconditionFailure("create SceneProgressView programmatically")
   }
 
-  func configureProgress(determinate: Bool, fraction: Double) {
-    let clamped = max(0, min(1, fraction))
-    isDeterminate = determinate
-    progressFraction = clamped
-    let desiredStyle: NSProgressIndicator.Style = determinate ? .bar : .spinning
-    if indicator.style != desiredStyle {
-      indicator.style = desiredStyle
+  override func isAccessibilityElement() -> Bool { !axHidden }
+  override func accessibilityMinValue() -> Any? { progressFraction == nil ? nil : 0.0 }
+  override func accessibilityMaxValue() -> Any? { progressFraction == nil ? nil : 1.0 }
+
+  func configureProgress(_ fraction: Double?) {
+    let next = fraction.map { max(0, min(1, $0)) }
+    if progressFraction != next {
+      progressFraction = next
+      setAccessibilityValue(next)
     }
-    if indicator.isIndeterminate != !determinate {
-      indicator.isIndeterminate = !determinate
-    }
-    if determinate {
-      indicator.stopAnimation(nil)
-      indicator.isHidden = true
-      indicator.doubleValue = clamped
-    } else {
-      indicator.isHidden = false
+    indicator.isHidden = next != nil
+    if next == nil {
       indicator.startAnimation(nil)
+    } else {
+      indicator.stopAnimation(nil)
     }
     layoutIndicator()
     needsDisplay = true
   }
 
   private func layoutIndicator() {
-    if isDeterminate {
+    if let progressFraction {
       let h = max(4, min(bounds.height, 8))
       let y = floor((bounds.height - h) * 0.5)
       let r = h * 0.5
@@ -736,7 +745,7 @@ final class SceneProgressView: SceneBoxView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
-    if isDeterminate {
+    if progressFraction != nil {
       let dark = macViewIsDark(self)
       if trackLayer.superlayer !== layer {
         layer.addSublayer(trackLayer)
@@ -767,7 +776,7 @@ final class SceneProgressView: SceneBoxView {
     super.resetForRecycle(newId: newId)
     indicator.stopAnimation(nil)
     trackLayer.removeFromSuperlayer()
-    isDeterminate = false
-    progressFraction = 0
+    progressFraction = nil
+    setAccessibilityValue(nil)
   }
 }

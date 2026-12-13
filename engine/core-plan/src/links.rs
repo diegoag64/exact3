@@ -57,6 +57,7 @@ pub struct SourceLinks {
     pub(crate) viewport: Option<exact_core_data::viewport::Project>,
     pub(crate) terminal_surface: Option<exact_core_data::terminal_surface::Project>,
     pub(crate) host_facts: Option<exact_core_data::host_facts::Project>,
+    page: bool,
     pub(crate) accounts: bool,
     pub(crate) members: bool,
     pub(crate) lower: exact_core_data::DataLink,
@@ -87,9 +88,33 @@ impl SourceLinks {
     /// `exactActivities`, `exactSurface`) and activity mutations.
     pub const fn with_host_facts(&self) -> Self {
         Self {
-            host_facts: Some(exact_core_data::host_facts::project),
+            host_facts: Some(if self.page {
+                exact_core_data::host_facts::project_with_page
+            } else {
+                exact_core_data::host_facts::project
+            }),
             ..*self
         }
+    }
+
+    /// Link the page projector independently of time, delivery, activities and surfaces.
+    pub const fn with_page(&self) -> Self {
+        if self.page {
+            return *self;
+        }
+        Self {
+            page: true,
+            host_facts: Some(if self.host_facts.is_some() {
+                exact_core_data::host_facts::project_with_page
+            } else {
+                exact_core_data::host_facts::project_page
+            }),
+            ..*self
+        }
+    }
+
+    pub const fn reads_page(&self) -> bool {
+        self.page
     }
 
     /// Select account partition sources (`exactAccount`, `exactSignIn`, `exactSignOut`)
@@ -122,6 +147,7 @@ pub const READS: &SourceLinks = &SourceLinks {
     viewport: None,
     terminal_surface: None,
     host_facts: None,
+    page: false,
     accounts: false,
     members: false,
     lower: exact_core_data::READS,
@@ -133,6 +159,7 @@ pub const CALL_SENDS: &SourceLinks = &SourceLinks {
     viewport: None,
     terminal_surface: None,
     host_facts: None,
+    page: false,
     accounts: false,
     members: false,
     lower: exact_core_data::SOURCES,
@@ -144,6 +171,7 @@ pub const HTTP_SENDS: &SourceLinks = &SourceLinks {
     viewport: None,
     terminal_surface: None,
     host_facts: None,
+    page: false,
     accounts: false,
     members: false,
     lower: exact_core_data::HTTP_SENDS,
@@ -409,8 +437,12 @@ pub const COMPONENTS: u32 = 1 << 20;
 pub const CONTROLS: u32 = 1 << 21;
 /// Opt-in host command draining (`setScheme`, `focus`, `blur`) so `apps/hello` pays `+0 B` (`LLP 1258.001` D3).
 pub const HOST_COMMANDS: u32 = 1 << 22;
+/// A session that can override the host's root font size.
+pub const ROOT_FONT: u32 = 1 << 30;
 /// Admission flag signalling a literal-colour target (`--cfg exact_no_scene_colours`, `LLP 1252` D2.2).
 pub const LITERAL_COLOURS: u32 = 1 << 23;
+/// A native button inherits a direction and its only caption declares centre alignment.
+pub const CENTERED_CAPTION: u32 = 1 << 28;
 /// The bits of the admission table's rows with no unit, one a row. A product's links hold
 /// the bit of each row its plan declares ([`crate::unread_rows`]), and the dynamic loader's hold
 /// them all; an entry compiled without a row's bit holds nothing of the row.
@@ -422,6 +454,8 @@ pub const UNREAD_ROWS: u32 = support::UNREAD_ROWS;
 pub const GUARD_CALLS: u32 = 1 << 15;
 /// A display slot takes its values from a conditional store in an action.
 pub const DISPLAY_TOGGLE: u32 = 1 << 24;
+/// A display binding matches an optional slot to choose between literal keywords.
+pub const OPTIONAL_DISPLAY: u32 = 1 << 25;
 /// The bit of a plan that sets a navigation key, bar mode or bar scroller, from which a
 /// native host draws a bar. An entry compiled without it never asks what a bar covers.
 pub const NATIVE_BAR: u32 = 1 << 14;
@@ -436,6 +470,7 @@ const _: () = assert!(
     (UNREAD_ROWS
         | GUARD_CALLS
         | DISPLAY_TOGGLE
+        | OPTIONAL_DISPLAY
         | NATIVE_BAR
         | TABS
         | PAINT_ORDER
@@ -446,7 +481,9 @@ const _: () = assert!(
         | DECODE_COMPONENTS
         | COMPONENTS
         | CONTROLS
+        | ROOT_FONT
         | HOST_COMMANDS
+        | CENTERED_CAPTION
         | LITERAL_COLOURS)
         & (CARRIED
             | SCHEDULED
@@ -461,6 +498,7 @@ const _: () = assert!(
         && (UNREAD_ROWS | crate::DELIVERED)
             & (GUARD_CALLS
                 | DISPLAY_TOGGLE
+                | OPTIONAL_DISPLAY
                 | NATIVE_BAR
                 | TABS
                 | PAINT_ORDER
@@ -470,7 +508,10 @@ const _: () = assert!(
                 | TIMERS
                 | DECODE_COMPONENTS
                 | COMPONENTS
+                | ROOT_FONT
                 | CONTROLS
-                | HOST_COMMANDS)
+                | CENTERED_CAPTION
+                | HOST_COMMANDS
+                | LITERAL_COLOURS)
             == 0
 );

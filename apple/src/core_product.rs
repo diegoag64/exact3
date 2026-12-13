@@ -11,6 +11,10 @@ use exact_core_plan::StyleColumn as Column;
 use exact_engine_api::{Metrics, Platform, Viewport};
 use exact_scene::text::{AxisOffer, Measurement, StyledPlatform};
 
+#[cfg(all(not(exact_core_no_std), any(exact_host_appkit, test)))]
+#[path = "mac_text.rs"]
+mod mac_text;
+
 /// The links the tool generated for this product's plan, or dynamic core links
 /// when building the stampable `dev-device` host (LLP 1242 D2.2) or world/non-product builds.
 #[cfg(all(exact_core_product, not(exact_apple_world), not(exact_core_dynamic)))]
@@ -111,7 +115,7 @@ pub(super) fn engine(
     #[allow(unused_mut)]
     let mut engine = Interim::product(plan, id, host, LINKS)?;
     #[cfg(exact_host_appkit)]
-    engine.set_native_button_sizing(true);
+    prepare_appkit(&mut engine);
     #[cfg(all(exact_core_product, not(exact_apple_world)))]
     maybe_enable_row_pairs(&mut engine, &has_plan);
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -136,7 +140,7 @@ pub(super) fn engine_in_app(
     #[allow(unused_mut)]
     let mut engine = Interim::product(app.plan().clone(), id, host, LINKS)?;
     #[cfg(exact_host_appkit)]
-    engine.set_native_button_sizing(true);
+    prepare_appkit(&mut engine);
     #[cfg(not(exact_apple_world))]
     maybe_enable_row_pairs(&mut engine, app.plan());
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -155,13 +159,16 @@ pub(super) fn engine_styled_in_app(
 ) -> Result<Interim, String> {
     let host = HostInputs {
         viewport,
+        #[cfg(exact_host_appkit)]
+        platform: mac_text::for_plan(platform, app.plan()),
+        #[cfg(not(exact_host_appkit))]
         platform,
         column,
     };
     #[allow(unused_mut)]
     let mut engine = Interim::product(app.plan().clone(), id, host, LINKS)?;
     #[cfg(exact_host_appkit)]
-    engine.set_native_button_sizing(true);
+    prepare_appkit(&mut engine);
     #[cfg(not(exact_apple_world))]
     maybe_enable_row_pairs(&mut engine, app.plan());
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -181,6 +188,9 @@ pub(super) fn engine_styled(
     let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
     let host = HostInputs {
         viewport,
+        #[cfg(exact_host_appkit)]
+        platform: mac_text::for_plan(platform, &plan),
+        #[cfg(not(exact_host_appkit))]
         platform,
         column,
     };
@@ -192,10 +202,26 @@ pub(super) fn engine_styled(
     #[allow(unused_mut)]
     let mut engine = Interim::product(plan, id, host, LINKS)?;
     #[cfg(exact_host_appkit)]
-    engine.set_native_button_sizing(true);
+    prepare_appkit(&mut engine);
     #[cfg(all(exact_core_product, not(exact_apple_world)))]
     maybe_enable_row_pairs(&mut engine, &has_plan);
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
     crate::tier2_text::install(&mut engine, &has_plan);
     Ok(engine)
+}
+
+#[cfg(exact_host_appkit)]
+pub const PAGE_LINKED: bool = match LINKS.data {
+    Some(data) => data.reads_page(),
+    None => false,
+};
+
+#[cfg(exact_host_appkit)]
+fn prepare_appkit(engine: &mut Interim) {
+    engine.set_native_button_sizing(true);
+    // A newly constructed window is not key yet. Seed before the first open, including
+    // secondary windows that run their launch actions inside the constructor.
+    if PAGE_LINKED {
+        engine.set_window_focus(false);
+    }
 }

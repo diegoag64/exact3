@@ -939,8 +939,9 @@ impl Loader<'_, '_> {
                 self.sources.packages.push(package);
             }
         }
-        if let Some(to) = self.sources.paths.iter().position(|p| *p == resolved.key) {
-            if self.active.contains(&resolved.key) && self.declaration_shapes(index, to, u) {
+        if self.active.contains(&resolved.key) {
+            let to = self.sources.paths.iter().position(|p| *p == resolved.key);
+            if let Some(to) = to.filter(|&to| self.declaration_shapes(index, to, u)) {
                 self.units[index].targets.push(to);
                 return Ok(());
             }

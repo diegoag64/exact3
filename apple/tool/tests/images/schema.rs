@@ -28,15 +28,18 @@ pub fn cases() -> Vec<Value> {
     let ImageStyle {
         node: _,
         fit: _,
+        extend: _,
         tint: _,
         light: _,
         dark: _,
     } = ImageStyle::default();
     let mut states = vec![tables()];
-    for field in ["kind", "source", "fit", "tint", "light", "dark", "label"] {
+    for field in [
+        "kind", "source", "fit", "extend", "tint", "light", "dark", "label",
+    ] {
         for action in ["set", "change", "remove"] {
             let mut t = tables();
-            let style = ImageStyle::new(1, 2, 1, 0xff0000ff, 0x00ff00ff);
+            let style = ImageStyle::new(1, 2, 0, 1, 0xff0000ff, 0x00ff00ff);
             t.sides.imagery.insert(1, (style, String::new()));
             let change = action == "change";
             let remove = action == "remove";
@@ -76,6 +79,7 @@ pub fn cases() -> Vec<Value> {
                 _ => {
                     let row = &mut t.sides.imagery.get_mut(&1).unwrap().0;
                     match field {
+                        "extend" => row.extend = if change { 10 } else { 1 },
                         "fit" => row.fit = if change { 4 } else { 3 },
                         "tint" => row.tint = if change { 0 } else { 1 },
                         "light" => row.light = if change { 0x0000ffff } else { 0x00ff00ff },

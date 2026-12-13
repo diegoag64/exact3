@@ -3,6 +3,14 @@ use exact_engine_api::{
     ContentOwnerId, EnvViewport, InsetViewport, OwnerSample, SafeAreaInsets, ViewportSample,
 };
 
+/// Layout policy declared by the document's first interactive-widget binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardPolicy {
+    ResizeContent,
+    ResizeVisual,
+    Overlay,
+}
+
 fn to_core_segment(s: exact_engine_api::SegmentRect) -> exact_core::layout_seam::SegmentRect {
     exact_core::layout_seam::SegmentRect {
         x: s.x,
@@ -51,6 +59,7 @@ pub(super) fn to_core_env(sample: &ViewportSample) -> exact_core::layout_seam::L
         regions: to_core_regions(sample.regions),
         fold: to_core_fold(sample.fold),
         keyboard_height: sample.keyboard_height,
+        keyboard_gap: 0.,
     }
 }
 
@@ -109,12 +118,31 @@ where
 {
     /// Supply a mounted route's allocation, or withdraw it to resume projected sizing.
     pub fn update_owner(&mut self, owner: ContentOwnerId, report: Option<OwnerSample>) -> Verdict {
+        self.report_owner(owner, report, None)
+    }
+
+    /// Report physical occupancy in the mounted controller's own coordinates.
+    pub fn update_owner_with_keyboard(
+        &mut self,
+        owner: ContentOwnerId,
+        report: Option<OwnerSample>,
+        keyboard: f32,
+    ) -> Verdict {
+        self.report_owner(owner, report, Some(keyboard))
+    }
+
+    fn report_owner(
+        &mut self,
+        owner: ContentOwnerId,
+        report: Option<OwnerSample>,
+        keyboard: Option<f32>,
+    ) -> Verdict {
         let next = if let Some(sample) = report {
             if sample.cover > 1 {
                 return Verdict::AppRefused;
             }
             let a = sample.safe_area;
-            let Some(block) = exact_core_plan::OwnerBlock::from_points(
+            let Some(mut block) = exact_core_plan::OwnerBlock::from_points(
                 sample.width,
                 sample.height,
                 [a.top, a.right, a.bottom, a.left],
@@ -122,10 +150,21 @@ where
             ) else {
                 return Verdict::AppRefused;
             };
+            if let Some(height) = keyboard {
+                if !height.is_finite() || height < 0. || height > sample.height {
+                    return Verdict::AppRefused;
+                }
+                block.keyboard = Some((f64::from(height) * 64. + 0.5) as i32);
+            }
             Some(block)
         } else {
             None
         };
+        let resize_content = keyboard.is_some()
+            && matches!(
+                self.keyboard_policy(),
+                None | Some(KeyboardPolicy::ResizeContent)
+            );
         self.drain();
         let Some(session) = &mut self.session else {
             return Verdict::Idle;
@@ -148,7 +187,15 @@ where
             return Verdict::AppRefused;
         }
         let epoch = reader.epoch();
-        match session.update_owner(slot, next) {
+        let modal_route = self
+            .view
+            .scene
+            .snapshot()
+            .rows::<exact_scene::Entry>()
+            .values()
+            .find(|(entry, _)| entry.node == owner.node && entry.modal_group != 0)
+            .map(|(entry, _)| entry.route);
+        match session.update_owner(slot, next, modal_route, resize_content) {
             Ok(true) if session.reader().epoch() != epoch => {
                 self.view.status.changed(false);
                 Verdict::Accepted
@@ -158,8 +205,20 @@ where
         }
     }
 
-    /// Query only a scroll port in the published scene, including a revision being applied.
-    pub fn scroll_terms(&self, revision: u64, node: u32) -> Option<exact_engine_api::ScrollTerms> {
+    pub fn keyboard_policy(&self) -> Option<KeyboardPolicy> {
+        let binding = self.plan.bindings.iter().find(|b| {
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_core_plan::vocab::PropId::InteractiveWidget as u16
+        })?;
+        match exact_core_plan::literal_value(&self.plan, &binding)?.as_str()? {
+            "resizes-content" => Some(KeyboardPolicy::ResizeContent),
+            "resizes-visual" => Some(KeyboardPolicy::ResizeVisual),
+            "overlays-content" => Some(KeyboardPolicy::Overlay),
+            _ => None,
+        }
+    }
+
+    fn published_scroll(&self, revision: u64, node: u32) -> Option<exact_core::SlotId> {
         if self.view.status.dirty() || self.view.status.recovering() || revision == 0 {
             return None;
         }
@@ -170,7 +229,56 @@ where
             return None;
         }
         let session = self.session.as_ref()?;
-        let slot = session.shown_target(&self.view.numbers, node, item.node.generation)?;
+        session.shown_target(&self.view.numbers, node, item.node.generation)
+    }
+
+    /// A padding length can pay only for the edge it reads.
+    pub fn scroll_padding(&self, revision: u64, node: u32) -> Option<SafeAreaInsets> {
+        self.scroll_clearance(revision, node)
+            .map(|value| value.credit)
+    }
+
+    /// Read both quantities from the same publication. Equal lengths can
+    /// have different sources without moving a single row.
+    pub fn scroll_clearance(
+        &self,
+        revision: u64,
+        node: u32,
+    ) -> Option<exact_engine_api::ScrollClearance> {
+        let slot = self.published_scroll(revision, node)?;
+        let core = self.session.as_ref()?.core();
+        let style = core.computed_style(slot)?;
+        let (used, limits) = core.layout_driver()?.scroll_padding(slot);
+        let direct = style.window_inset_padding();
+        let safe = self.window.layout_env().safe_area;
+        let credit = |i: usize| {
+            if matches!(style.padding[i], exact_core::style_ir::StyleValue::Math(_)) {
+                used[i].min(limits[i]) as f32 / 64.
+            } else {
+                (direct[i] as f32 / 64.).min(safe[i])
+            }
+        };
+        let [top, right, bottom, left] = used.map(|v| v as f32 / 64.);
+        Some(exact_engine_api::ScrollClearance {
+            padding: SafeAreaInsets {
+                top,
+                right,
+                bottom,
+                left,
+            },
+            credit: SafeAreaInsets {
+                top: credit(0),
+                right: credit(1),
+                bottom: credit(2),
+                left: credit(3),
+            },
+        })
+    }
+
+    /// Query only a scroll port in the published scene, including a revision being applied.
+    pub fn scroll_terms(&self, revision: u64, node: u32) -> Option<exact_engine_api::ScrollTerms> {
+        let slot = self.published_scroll(revision, node)?;
+        let session = self.session.as_ref()?;
         let env = self.window.layout_env();
         let document = exact_core_plan::OwnerBlock::from_points(
             env.viewport[0],
@@ -178,21 +286,22 @@ where
             env.safe_area,
             true,
         )?;
-        let (overlap, reach, gap) = session.port_observation(slot, Some(document))?;
+        let (overlap, reach, gap, local) = session.port_observation(slot, Some(document))?;
         let mut keyboard = SafeAreaInsets::default();
-        if env.keyboard_height > 0.
-            && self
-                .plan
-                .bindings
-                .iter()
-                .find(|b| {
-                    b.kind == exact_plan::BindingKind::Prop
-                        && b.id == exact_core_plan::vocab::PropId::InteractiveWidget as u16
-                })
-                .and_then(|b| exact_core_plan::literal_value(&self.plan, &b))
-                .is_some_and(|v| v.as_str() == Some("resizes-visual"))
-        {
-            keyboard.bottom = (env.keyboard_height - gap as f32 / 64.).max(0.);
+        let height = local.map_or(env.keyboard_height - env.keyboard_gap, |depth| {
+            depth as f32 / 64.
+        });
+        if height > 0. {
+            // A route may retain its frame behind the keyboard. Only the
+            // overlap still reaching the port needs a scrolling allowance.
+            let adjust = match self.keyboard_policy() {
+                Some(KeyboardPolicy::Overlay) => false,
+                Some(KeyboardPolicy::ResizeVisual) => true,
+                _ => local.is_some(),
+            };
+            if adjust {
+                keyboard.bottom = (height - gap as f32 / 64.).max(0.);
+            }
         }
         let points = |edges: [i32; 4]| {
             let [top, right, bottom, left] = edges.map(|v| v as f32 / 64.);
@@ -432,8 +541,18 @@ where
     /// rolling back all copies (`LayoutEnv`, `exactViewport()`, and split geometry) on refusal
     /// (`LLP 1245.000` S1).
     pub fn resize_with_sample(&mut self, sample_in: ViewportSample) -> Verdict {
+        let gap = self
+            .window
+            .env
+            .as_deref()
+            .map_or(0., |b| b.env.keyboard_gap);
+        self.resize_placed(sample_in, gap)
+    }
+
+    /// Commit the host measurement and the clearance already supplied by placement together.
+    pub fn resize_placed(&mut self, sample_in: ViewportSample, gap: f32) -> Verdict {
         self.log.resize_refused = None;
-        if sample_in.validate().is_err() {
+        if !gap.is_finite() || gap < 0. || sample_in.validate().is_err() {
             return Verdict::AppRefused;
         }
         let viewport = sample_in.viewport();
@@ -445,7 +564,8 @@ where
                 return Verdict::AppRefused;
             }
         };
-        let core_env = to_core_env(&sample_in);
+        let mut core_env = to_core_env(&sample_in);
+        core_env.keyboard_gap = gap.min(sample_in.keyboard_height);
         let Some(next_insets) = core_env.safe_area_units() else {
             return Verdict::AppRefused;
         };
@@ -556,6 +676,11 @@ where
             || self.window.env.is_some()
         {
             self.window.env = Some(Box::new(state::BoxedEnv {
+                announced_keyboard: self
+                    .window
+                    .env
+                    .as_ref()
+                    .map_or(0., |v| v.announced_keyboard),
                 env: core_env,
                 font: sample_in.font,
             }));
@@ -565,6 +690,41 @@ where
         } else {
             Verdict::Idle
         }
+    }
+
+    /// LLP 1263.002 D2. Movement changes layout. Only a matching host completion
+    /// may report the committed overlap, including the part cleared by placement.
+    pub fn keyboard_settled(&mut self, height: f32) -> Verdict {
+        if !height.is_finite() || height < 0. {
+            return Verdict::AppRefused;
+        }
+        let Some(env) = self.window.env.as_ref() else {
+            return Verdict::Idle;
+        };
+        if env.env.keyboard_height != height || env.announced_keyboard == height {
+            return Verdict::Idle;
+        }
+        let kind = exact_plan::EventKind::Keyboardgeometrychange;
+        let Some(&root) = self.view.sites.roots.first() else {
+            return Verdict::Idle;
+        };
+        if self
+            .session
+            .as_ref()
+            .and_then(|s| s.handler(root, kind))
+            .is_none()
+        {
+            return Verdict::Idle;
+        }
+        use exact_plan::Value;
+        let payload = Value::record(vec![Value::Number(f64::from(height))]);
+        let result = self.deliver_action(root, kind, Some(payload), &mut Vec::new());
+        if result == Verdict::Accepted {
+            if let Some(env) = self.window.env.as_mut() {
+                env.announced_keyboard = height;
+            }
+        }
+        result
     }
 
     /// Return the current committed [`ViewportSample`] held by this engine (`LLP 1245.000` S1).

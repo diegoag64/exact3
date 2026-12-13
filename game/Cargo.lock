@@ -1791,6 +1791,7 @@ version = "0.1.0"
 dependencies = [
  "exact-game-core",
  "exact-game-data",
+ "exact-game-replay",
 ]
 
 [[package]]

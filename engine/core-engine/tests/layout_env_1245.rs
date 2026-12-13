@@ -863,6 +863,41 @@ component App
 }
 
 #[test]
+fn image_edges_follow_inherited_direction_without_affecting_fit_or_loading() {
+    let plan = compile(
+        r#"
+component App:
+  view:
+    column direction="rtl":
+      image "https://example.com/hero.png" width=100 height=100 object-fit="cover" -exact-safe-area-extend="top start" decoding="sync"
+      image "https://example.com/second.png" width=100 height=100 direction="ltr" -exact-safe-area-extend="start"
+      image "https://example.com/other.png" width=100 height=100
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390.0, 844.0).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let (images, _) = engine.image_and_vector_rows().unwrap();
+    assert_eq!(images.len(), 3);
+    for (row, (fit, edges)) in images.iter().zip([(3, 3), (0, 8), (0, 0)]) {
+        assert_eq!(
+            (row.fit, row.extend, row.lazy),
+            (fit, edges, false),
+            "{row:?}"
+        );
+        #[cfg(exact_canvas_images)]
+        assert_eq!(
+            scene
+                .row::<exact_scene::ImageStyle>(row.node)
+                .map(|(style, _)| style.extend)
+                .unwrap_or_default(),
+            edges
+        );
+    }
+}
+
+#[test]
 fn image_loading_lazy_projects_lazy_flag_while_eager_and_default_clear_it() {
     let src = r#"
 component App:
@@ -1216,3 +1251,148 @@ fn duo_fold_tab_keeps_the_selected_detail_through_close_and_reopen() {
 
 #[path = "layout_env_1245/owners.rs"]
 mod owners;
+
+#[test]
+fn keyboard_geometry_only_on_root_main() {
+    for root in ["column", "main:\n      column", "column:\n      main"] {
+        let src = format!("component App:\n  action ping():\n    let x = 1\n  view:\n    {root} keyboardgeometrychange=ping\n");
+        let error = contract::compile(&src).err().expect("invalid subscription");
+        assert_eq!(error.id, "lower-keyboardgeometrychange-root", "{error}");
+    }
+}
+
+#[test]
+fn keyboard_geometry_follows_committed_overlap_only_at_rest() {
+    let plan = compile(
+        r#"type Viewport = { keyboardHeight: number }
+component App:
+  resource vp = exactViewport() as shape Viewport
+  state seen = "start:"
+  action rested(e: KeyboardGeometryEvent):
+    seen = `${seen}${e.height}/${vp.keyboardHeight};`
+  view:
+    main keyboardgeometrychange=rested:
+      text seen testId="seen"
+"#,
+    );
+    let mut sample = sample_at(402., 874.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(engine.keyboard_settled(0.), Verdict::Idle);
+    for bad in [-1., f32::NAN, f32::INFINITY] {
+        assert_eq!(engine.keyboard_settled(bad), Verdict::AppRefused);
+    }
+    for height in [100., 291.] {
+        sample.keyboard_height = height;
+        engine.resize_placed(sample, height);
+    }
+    assert_eq!(engine.keyboard_settled(100.), Verdict::Idle);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "seen"), "start:");
+    for height in [291., 336.5, 0.] {
+        sample.keyboard_height = height;
+        engine.resize_placed(sample, height);
+        assert_eq!(engine.keyboard_settled(height), Verdict::Accepted);
+        engine.resize_placed(sample, 0.);
+        assert_eq!(engine.keyboard_settled(height), Verdict::Idle);
+        sync_snapshot(&mut engine, &mut scene);
+    }
+    assert_eq!(
+        node_text(&mut engine, &scene, "seen"),
+        "start:291/291;336.5/336.5;0/0;"
+    );
+}
+
+#[test]
+fn keyboard_geometry_can_omit_event_and_cancel_dismissal() {
+    let plan = compile(
+        r#"component App:
+  state count = 0
+  action ping():
+    count = count + 1
+  view:
+    main keyboardgeometrychange=ping:
+      text `${count}` testId="count"
+"#,
+    );
+    let mut sample = sample_at(402., 874.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    sample.keyboard_height = 291.;
+    engine.resize_placed(sample, 0.);
+    assert_eq!(engine.keyboard_settled(291.), Verdict::Accepted);
+    for height in [100., 0., 291.] {
+        sample.keyboard_height = height;
+        engine.resize_placed(sample, 0.);
+    }
+    assert_eq!(engine.keyboard_settled(291.), Verdict::Idle);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "count"), "1");
+}
+
+#[test]
+fn keyed_root_split_uses_the_route_projection_across_fold_changes() {
+    let src = r#"
+routes nav:
+  home "/":
+    item "/item"
+component App:
+  action follow(url: string):
+    nav = push(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationSplit="split" testId="sidebar" position="absolute" inset=0:
+            text "Library"
+        if e.name == "item":
+          column navigationKey=`${e.id}` testId="detail" position="absolute" inset=0:
+            text "Item"
+"#;
+    let plan = compile(src);
+    let bare = src.replace(r#" navigationSplit="split""#, "");
+    let declared = bare.replace(r#"home "/":"#, r#"home "/" split:"#);
+    assert_eq!(plan.encode(), compile(&declared).encode());
+    assert!(compile(&bare).route_splits.is_empty());
+    assert!(compile(&src.replace(r#""split""#, r#""none""#))
+        .route_splits
+        .is_empty());
+    for bad in [
+        src.replace("key=e.id", "key=e.name"),
+        src.replace("`${e.id}` navigationSplit", "`${e.name}` navigationSplit"),
+        src.replace(r#"e.name == "home""#, r#"e.name == "item""#),
+        src.replace(r#" navigationBack="back""#, ""),
+    ] {
+        let error = contract::compile(&bad).unwrap_err();
+        assert_eq!(error.id, "lower-attr-value", "{error}");
+    }
+    let leaf = src.replace("    item \"/item\"", "  item \"/item\"");
+    assert_eq!(contract::compile(&leaf).unwrap_err().id, "route-split-leaf");
+    let wide = sample_at(900., 680.);
+    let mut engine = CoreEngine::new(&plan, 1, host(wide.viewport())).unwrap();
+    engine.open("/item").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let sidebar = node_id(&mut engine, "sidebar");
+    let detail = node_id(&mut engine, "detail");
+    for (sample, widths) in [
+        (wide, [320., 580.]),
+        (sample_at(402., 874.), [402., 402.]),
+        (duo_poses().0, [456., 455.]),
+        (wide, [320., 580.]),
+    ] {
+        assert!(matches!(
+            engine.resize_with_sample(sample),
+            Verdict::Accepted | Verdict::Idle
+        ));
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_id(&mut engine, "sidebar"), sidebar);
+        assert_eq!(node_id(&mut engine, "detail"), detail);
+        assert_eq!(node_frame(&mut engine, &scene, "sidebar").2, widths[0]);
+        assert_eq!(node_frame(&mut engine, &scene, "detail").2, widths[1]);
+    }
+}

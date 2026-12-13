@@ -402,6 +402,18 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
         "P9: apps/notes must not select FoldHost.swift"
     );
 
+    let keyboard = contract::compile("component App:\n  action ping():\n    let x = 1\n  view:\n    main keyboardgeometrychange=ping\n").unwrap();
+    assert!(crate::selection::fold_env(&keyboard));
+    assert!(crate::selection::keyboard_geometry(&keyboard));
+    assert!(!crate::selection::keyboard_geometry(&hello));
+    let mut links = String::new();
+    SwiftHooks {
+        fold_env: true,
+        keyboard_geometry: true,
+        ..SwiftHooks::default()
+    }
+    .emit(&mut links);
+    assert!(links.contains("exact_session_keyboard_settled"));
     let segments = contract::compile(include_str!(
         "../../../../contract/corpus/segments.contract"
     ))
@@ -570,8 +582,14 @@ component App
     )
     .unwrap();
     assert!(!super::owner_policy(&label).enabled);
+    assert!(!super::owner_policy(&label).inset_padding);
     for (attribute, enabled, keeps) in [
         ("", false, false),
+        (
+            "padding-bottom=\"max(12px, var(--exact-keyboard-inset-bottom, 0px))\"",
+            true,
+            false,
+        ),
         ("interactive-widget=\"resizes-content\"", true, false),
         ("interactive-widget=\"resizes-visual\"", true, true),
         ("interactive-widget=\"overlays-content\"", true, true),
@@ -588,11 +606,17 @@ component App
         let mut out = String::new();
         SwiftHooks {
             owner: super::owner_policy(&plan),
+            viewport: true,
             window_host: true,
             scroll: true,
             ..Default::default()
         }
         .emit(&mut out);
+        assert_eq!(
+            out.contains("exact_session_scroll_clearance"),
+            attribute.contains("var("),
+            "{attribute}"
+        );
         assert_eq!(out.contains("scheduleOwnerReport"), enabled, "{attribute}");
         assert_eq!(
             out.contains("exact_session_scroll_terms"),
@@ -600,5 +624,198 @@ component App
             "{attribute}"
         );
         assert_eq!(out.contains("keepsViewportHeight"), keeps, "{attribute}");
+    }
+}
+
+#[test]
+fn keyboard_host_hooks_are_absent_by_default_and_emitted_only_by_use() {
+    let mut plain = String::new();
+    SwiftHooks::default().emit(&mut plain);
+    assert!(
+        !plain.contains("KeyboardHost"),
+        "P9: default Links.swift must not mention KeyboardHost"
+    );
+    assert!(!plain.contains("func prepareKeyboardHost("));
+    assert!(!plain.contains("func recordKeyboardLayout("));
+    assert!(!plain.contains("func observedKeyboardOverlap("));
+
+    for hooks in [
+        SwiftHooks {
+            field: true,
+            ..SwiftHooks::default()
+        },
+        SwiftHooks {
+            fold_env: true,
+            ..SwiftHooks::default()
+        },
+        SwiftHooks {
+            native_views: true,
+            ..SwiftHooks::default()
+        },
+    ] {
+        let mut wired = String::new();
+        hooks.emit(&mut wired);
+        assert!(wired.contains("func prepareKeyboardHost(_ screen: ScreenController)"));
+        assert!(wired.contains(
+            "func recordKeyboardLayout(_ screen: ScreenController, _ base: CGRect, _ minY: CGFloat?)"
+        ));
+        assert!(wired.contains("func observedKeyboardOverlap(_ host: UIView) -> CGRect?"));
+    }
+}
+
+#[test]
+fn image_load_hooks_are_emitted_only_for_images_binding_load_handler() {
+    // P9: apps with images (or iframe load=) that do NOT bind load= on <image> stay at 0 B.
+    let plain_image = contract::compile(
+        "component App\n  view\n    column\n      image \"symbol:star\" aria-label=\"Star\"\n",
+    )
+    .unwrap();
+    assert!(!crate::build::plan_uses_image_load(&plain_image));
+
+    let iframe_load = contract::compile(
+        "component App\n  state ok = false\n  action loaded\n    ok = true\n  view\n    column\n      iframe src=\"/deck\" load=loaded\n      image \"symbol:star\" aria-label=\"Star\"\n",
+    )
+    .unwrap();
+    assert!(!crate::build::plan_uses_image_load(&iframe_load));
+
+    for app in ["hello", "caltrain"] {
+        let plan = contract::compile_path(&crate::root().join(format!("apps/{app}/app.contract")))
+            .unwrap();
+        assert!(
+            !crate::build::plan_uses_image_load(&plan),
+            "P9: apps/{app} must not select ImageLoad.swift"
+        );
+    }
+
+    let image_with_load = contract::compile(
+        "component App\n  state shown = false\n  action onLoaded\n    shown = true\n  view\n    column\n      image \"symbol:star\" load=onLoaded aria-label=\"Star\"\n      text (shown ? \"loaded\" : \"pending\")\n",
+    )
+    .unwrap();
+    assert!(crate::build::plan_uses_image_load(&image_with_load));
+
+    let mut plain_links = String::new();
+    SwiftHooks {
+        images: true,
+        ..SwiftHooks::default()
+    }
+    .emit(&mut plain_links);
+    assert!(!plain_links.contains("ImageLoadHost"));
+    assert!(!plain_links.contains("notifyImageLoadedHook"));
+    assert!(!plain_links.contains("syncImageLoadSourceHook"));
+    assert!(!plain_links.contains("resetImageLoadHook"));
+    assert!(!plain_links.contains("resumeImageLoadHost"));
+    assert!(!plain_links.contains("closeImageLoadHost"));
+
+    let mut wired_links = String::new();
+    SwiftHooks {
+        images: true,
+        image_load: true,
+        ..SwiftHooks::default()
+    }
+    .emit(&mut wired_links);
+    assert!(wired_links.contains("func syncImageLoadSourceHook("));
+    assert!(wired_links.contains("func notifyImageLoadedHook("));
+    assert!(wired_links.contains("func resetImageLoadHook("));
+    assert!(wired_links.contains("func resumeImageLoadHost("));
+    assert!(wired_links.contains("func closeImageLoadHost("));
+    assert!(wired_links.contains("ImageLoadHost.notifyLoaded("));
+}
+
+#[test]
+fn fit_sheet_keeps_owner_and_refreshes_its_measurement_only_on_selected_routes() {
+    let mut hooks = SwiftHooks {
+        window_host: true,
+        modal_sheets: true,
+        route_detents: vec![(2, vec!["large".into()])],
+        ..Default::default()
+    };
+    hooks.owner.enabled = true;
+    let mut output = String::new();
+    hooks.emit(&mut output);
+    assert!(!output.contains("refreshFitDetents"));
+    hooks
+        .route_detents
+        .push((3, vec!["fit-content".into(), "large".into()]));
+    output.clear();
+    hooks.emit(&mut output);
+    assert!(output.contains("refreshFitDetents") && output.contains("invalidateDetents()"));
+    assert!(output.contains("[3] as [UInt32]") && output.contains("Bool { route != 0 }"));
+}
+
+#[test]
+fn box_shadow_transform_hook_is_emitted_only_when_selected() {
+    let mut plain = String::new();
+    SwiftHooks::default().emit(&mut plain);
+    assert!(!plain.contains("syncBoxShadowTransformHook"));
+    assert!(!plain.contains("BoxShadow"));
+
+    let mut wired = String::new();
+    SwiftHooks {
+        box_shadow: true,
+        ..SwiftHooks::default()
+    }
+    .emit(&mut wired);
+    assert!(wired.contains(
+        "@MainActor @inline(__always) func syncBoxShadowTransformHook(_ view: SessionView, _ id: UInt32, _ transform: CATransform3D) { view.syncBoxShadowTransform(id, transform) }"
+    ));
+}
+
+#[test]
+fn only_images_requesting_edges_link_the_native_extension() {
+    for attr in [
+        "",
+        " decoding=\"sync\"",
+        " -exact-safe-area-extend=\"top start end\"",
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    image \"symbol:star\"{attr}\n"
+        ))
+        .unwrap();
+        let mut links = String::new();
+        SwiftHooks {
+            images: true,
+            image_edges: crate::build::images::uses_edges(&plan),
+            ..SwiftHooks::default()
+        }
+        .emit(&mut links);
+        assert_eq!(
+            links.contains("UIBackgroundExtensionView()"),
+            attr.contains("extend")
+        );
+    }
+}
+
+#[test]
+fn route_clearance_selects_keyboard_reports_even_without_an_explicit_widget() {
+    let plan = contract::compile(
+        r#"
+routes nav
+  home "/"
+component App
+  action goBack
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="goBack"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` -exact-safe-area-ignore="keyboard"
+          text "Title"
+"#,
+    )
+    .unwrap();
+    let mut out = String::new();
+    SwiftHooks {
+        owner: super::owner_policy(&plan),
+        viewport: true,
+        window_host: true,
+        ..Default::default()
+    }
+    .emit(&mut out);
+    for hook in [
+        "usesOwnerViewport",
+        "usesOwnerKeyboard",
+        "keepsViewportHeight",
+        "refreshOwnerKeyboards",
+    ] {
+        assert!(out.contains(hook), "{hook}");
     }
 }

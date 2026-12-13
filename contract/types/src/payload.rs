@@ -10,7 +10,7 @@ use contract_syntax::Expr;
 
 /// Every DOM/host event handler attribute recognized across `contract-types`,
 /// `contract-analyze`, and `contract-lower` (`LLP 1223.002` D4, `P15`).
-pub const HANDLERS: [&str; 89] = [
+pub const HANDLERS: [&str; 90] = [
     "press",
     "change",
     "input",
@@ -134,6 +134,7 @@ pub const HANDLERS: [&str; 89] = [
     "userpromptopened",
     "detentrelease",
     "longpress",
+    "keyboardgeometrychange",
     "heightrelease",
     "transformgeometry",
     "transformrelease",

@@ -84,12 +84,10 @@ fn loss_of_focus_cancels_both_hands_without_losing_the_head() {
     assert_eq!(visible_input(input, true), input);
     let hidden = visible_input(input, false);
     assert!(hidden.head_tracked);
-    assert!(
-        hidden
-            .hands
-            .iter()
-            .all(|h| !h.active && !h.tracked && h.trigger == 0. && h.buttons == 0)
-    );
+    assert!(hidden
+        .hands
+        .iter()
+        .all(|h| !h.active && !h.tracked && h.trigger == 0. && h.buttons == 0));
 }
 
 #[test]
@@ -180,4 +178,17 @@ fn implicit_resolve_requires_only_the_requested_openxr_extensions() {
     assert!(!extensions.fb_foveation);
     options.fixed_medium = true;
     assert!(foveation::configure(options, &available, &mut extensions).is_err());
+}
+
+#[test]
+fn seeded_focus_loss_without_a_frame() {
+    let mut events = Vec::new();
+    {
+        let mut focus = Focus::new(|value| events.push(value));
+        for state in [true, true, false, true] {
+            focus.set(state);
+        }
+        // No render callback between events. Returning must revoke focus too.
+    }
+    assert_eq!(events, [false, true, false, true, false]);
 }

@@ -7,12 +7,16 @@ import android.view.WindowManager;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** OpenXR owns the Vulkan swapchains. No Android window surface or EGL context. */
 public final class QuestActivity extends Activity {
     static { System.loadLibrary("game"); }
-    private static final Object SESSION = new Object();
+    private static final ReentrantLock SESSION = new ReentrantLock();
     private volatile boolean destroyed;
+    // Native teardown sets this only if completion of submitted work is unknown.
+    private boolean quarantined;
     private byte[] cacheDir;
 
     private native void run(byte[] shaders);
@@ -21,7 +25,11 @@ public final class QuestActivity extends Activity {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         new Thread(() -> {
-            synchronized (SESSION) {
+            try {
+                if (!SESSION.tryLock(5, TimeUnit.SECONDS)) {
+                    Log.e("exact-xr", "Previous session is still stopping. Restart the app process.");
+                    return;
+                }
                 if (destroyed) return;
                 try (InputStream in = getAssets().open("shaders.vk")) {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -34,9 +42,13 @@ public final class QuestActivity extends Activity {
                     if (!destroyed) run(out.toByteArray());
                 } catch (IOException e) {
                     Log.e("exact-xr", "Cannot read baked Vulkan shaders", e);
-                } finally {
-                    if (!destroyed) runOnUiThread(this::finish);
                 }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                // Never let another renderer enter alongside a quarantined device.
+                if (SESSION.isHeldByCurrentThread() && !quarantined) SESSION.unlock();
+                if (!destroyed) runOnUiThread(this::finish);
             }
         }, "Exact OpenXR Vulkan").start();
     }

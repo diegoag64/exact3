@@ -97,12 +97,16 @@ impl Sites {
             .map(|id| run(&self.arguments[id.0 as usize], p, scope))
             .collect::<Result<Vec<_>, _>>()
             .map_err(EventError::Argument)?;
-        // A navigate handler passes the location only when its action takes one.
+        // Only append optional host records when the action takes another argument.
         let takes = p
             .actions
             .get(handler.action.0 as usize)
             .map_or(0, |a| a.params.len);
-        if kind != EventKind::Navigate || params.len() < takes as usize {
+        if !matches!(
+            kind,
+            EventKind::Navigate | EventKind::Keyboardgeometrychange
+        ) || params.len() < takes as usize
+        {
             params.extend(payload);
         }
         Ok((handler.action, params))

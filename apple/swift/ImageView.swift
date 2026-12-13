@@ -12,6 +12,34 @@ final class SceneImageView: UIImageView {
       return super.point(inside: point, with: event)
     }
   #endif
+  weak var edgeBinding: NSLayoutConstraint?
+  private var backdrop: (UIView, UIImageView)?
+  var imageEdges: UInt32 = 0 {
+    didSet { if imageEdges != oldValue { remountEdges() } }
+  }
+  override var image: UIImage? {
+    get { backdrop?.1.image ?? super.image }
+    set {
+      if let backdrop { backdrop.1.image = newValue } else { super.image = newValue }
+    }
+  }
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if imageEdges != 0 && (window == nil || backdrop == nil) { remountEdges() }
+  }
+  override func didMoveToSuperview() {
+    super.didMoveToSuperview()
+    if imageEdges != 0 { remountEdges() }
+  }
+  private func remountEdges() {
+    let bitmap = image
+    backdrop?.0.removeFromSuperview()
+    backdrop = mountImageEdges(self, imageEdges)
+    if backdrop != nil { super.image = nil }
+    image = bitmap
+    updateMode()
+  }
+
   private weak var loader: ImageLoader?
   private var interest: (URL, UUID)?
   private var assetInterest: (NSString, UUID)?
@@ -22,6 +50,7 @@ final class SceneImageView: UIImageView {
   private var lazyLoading = false
   private var identity = UUID()
   private var source = "", label: String?, kind: UInt32 = 0, fit: UInt32 = 0
+  var loadedKind: UInt32 { kind }
   private var pixels = CGSize.zero, natural = CGSize.zero
   private var loadPriority: ImagePriority = .visible
   var renewed = false
@@ -62,6 +91,7 @@ final class SceneImageView: UIImageView {
   /// previous source, so the entering item asks as a new view asks. The leaving item's request
   /// and natural-size callback are dropped by identity.
   func resetRecycledImage() {
+    imageEdges = 0
     recycledImage = true
     frame = .zero
     cancelImage()
@@ -189,6 +219,7 @@ final class SceneImageView: UIImageView {
     }
   }
   override func layoutSubviews() {
+    if backdrop != nil && edgeBinding?.isActive != true { remountEdges() }
     super.layoutSubviews()
     if kind != 2 { requestIfSized(false, in: bounds.size) }
     updateMode()
@@ -205,7 +236,8 @@ final class SceneImageView: UIImageView {
     default: mode = .scaleToFill
     }
     if contentMode != mode { contentMode = mode }
-    let clip = fit == 3 || fit == 4 || hasCornerClip
+    if let backdrop, backdrop.1.contentMode != mode { backdrop.1.contentMode = mode }
+    let clip = ((fit == 3 || fit == 4) && backdrop == nil) || hasCornerClip
     if clipsToBounds != clip { clipsToBounds = clip }
   }
   private func requestIfSized(_ changed: Bool, in points: CGSize) {
@@ -283,3 +315,6 @@ final class SceneImageView: UIImageView {
     }
   #endif
 }
+
+@MainActor @inline(__always)
+func mountImageEdges<T: UIView>(_: T, _: UInt32) -> (UIView, UIImageView)? { nil }

@@ -804,6 +804,93 @@ pub(super) fn route_component_args_for_var(
     args
 }
 
+/// A keyed root pane can spell the route's split at the point of use (LLP 1263.002 D1).
+/// Resolve it before checking route depth, child presentations and width bounds.
+pub(crate) fn normalize_stack_splits(file: &mut File) {
+    let (Some(routes), Some(root)) = (&mut file.routes, file.components.first_mut()) else {
+        return;
+    };
+    let [Node::Element {
+        tag,
+        attrs,
+        children,
+        ..
+    }] = root.view.as_mut_slice()
+    else {
+        return;
+    };
+    if tag != "main"
+        || !attrs.iter().any(|a| a.name == "navigationBack")
+        || !attrs.iter().any(|a| a.name == "navigationKey")
+    {
+        return;
+    }
+    for node in children {
+        let Node::Each {
+            var,
+            list: Expr::Call(op, args, _),
+            key,
+            body,
+            ..
+        } = node
+        else {
+            continue;
+        };
+        if op != "stack"
+            || !matches!(args.as_slice(), [Expr::Ident(name, _)] if name == &routes.slot)
+            || !visit_id(key, var)
+        {
+            continue;
+        }
+        for arm in body {
+            let Node::When { cond, then, .. } = arm else {
+                continue;
+            };
+            let [Node::Element { attrs, .. }] = then.as_mut_slice() else {
+                continue;
+            };
+            let Some(index) = keyed_split(attrs, var) else {
+                continue;
+            };
+            let Some((name, entry)) = entry_route(cond) else {
+                continue;
+            };
+            if entry != *var {
+                continue;
+            }
+            if let Some(route) = routes
+                .rows
+                .iter_mut()
+                .find(|r| r.name == name && r.parent.is_none())
+            {
+                route.split = true;
+                attrs.remove(index);
+            }
+        }
+    }
+}
+
+fn visit_id(expr: &Expr, entry: &str) -> bool {
+    matches!(expr, Expr::Member(base, field, _) if field == "id"
+        && matches!(base.as_ref(), Expr::Ident(name, _) if name == entry))
+}
+
+fn keyed_split(attrs: &[Attr], entry: &str) -> Option<usize> {
+    let mut splits = attrs
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.name == "navigationSplit");
+    let (index, attr) = splits.next()?;
+    if !matches!(&attr.value, Expr::Str(s, _) if s == "split") || splits.next().is_some() {
+        return None;
+    }
+    let key = attrs.iter().find(|a| a.name == "navigationKey")?;
+    let Expr::Template(parts, _) = &key.value else {
+        return None;
+    };
+    matches!(parts.as_slice(), [TemplatePart::Expr(e)] if visit_id(e, entry)).then_some(index)
+}
+
 /// If `cond` is `<var>.name == "<route>"` (optionally gated by `and not @route_hold`)
 /// for a synthesized outlet entry variable (`@e` or `@e#N`), return `Some((route, var))`.
 pub(super) fn route_arm_match(cond: &Expr) -> Option<(String, String)> {
@@ -818,12 +905,16 @@ pub(super) fn route_arm_match(cond: &Expr) -> Option<(String, String)> {
         }
         other => other,
     };
+    entry_route(inner).filter(|(_, var)| {
+        var == ROUTE_ENTRY_VAR || var.starts_with(&format!("{ROUTE_ENTRY_VAR}#"))
+    })
+}
+
+fn entry_route(inner: &Expr) -> Option<(String, String)> {
     let check = |base: &Expr, field: &str, name: &str| {
         if field == "name" {
             if let Expr::Ident(var, _) = base {
-                if var == ROUTE_ENTRY_VAR || var.starts_with(&format!("{ROUTE_ENTRY_VAR}#")) {
-                    return Some((name.to_owned(), var.clone()));
-                }
+                return Some((name.to_owned(), var.clone()));
             }
         }
         None

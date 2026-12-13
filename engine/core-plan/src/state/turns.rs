@@ -133,10 +133,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &mut self,
         roots: &[SlotId],
         space: Constraints,
-        body: exact_core::style_ir::BodyFont,
+        host: exact_core::style_ir::BodyFont,
         points: [f32; 2],
         change: impl FnOnce(&mut exact_core::Turn<'_>) -> Result<(), exact_core::CoreFault>,
     ) -> Result<(), super::ActionError> {
+        let body = self.state.effective(host)?;
         let edit = move |turn: &mut exact_core::Turn<'_>| {
             change(turn)?;
             turn.set_body_font(roots, body)?;
@@ -201,7 +202,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     }
                 }
             }
-            return result;
+            return self.state.resized(host, result);
         };
         let result = self.settle(
             &Default::default(),
@@ -231,7 +232,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .expect("viewport source")
                 .replace_viewport(previous);
         }
-        result.map(drop)
+        self.state.resized(host, result.map(drop))
     }
 
     /// Atomically apply a complete viewport, `LayoutEnv`, `exactViewport()` sample, and
@@ -242,11 +243,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &mut self,
         roots: &[SlotId],
         space: Constraints,
-        body: exact_core::style_ir::BodyFont,
+        host: exact_core::style_ir::BodyFont,
         viewport_sample: exact_core_data::viewport::Sample,
         env: Option<exact_core::layout_seam::LayoutEnv>,
         split_geom: Option<exact_core_eval::routes::ViewportGeometry>,
     ) -> Result<(), super::ActionError> {
+        let body = self.state.effective(host)?;
         let edit = move |turn: &mut exact_core::Turn<'_>| {
             if let Some(env) = env {
                 turn.set_layout_env(env)?;
@@ -299,7 +301,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     }
                 }
             }
-            return result;
+            return self.state.resized(host, result);
         };
         let result = self.settle(
             &Default::default(),
@@ -329,7 +331,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .expect("viewport source")
                 .replace_viewport_sample(previous);
         }
-        result.map(drop)
+        self.state.resized(host, result.map(drop))
     }
 
     /// Update the synchronous `exactSurface("terminal")` sample without triggering a layout
@@ -428,6 +430,49 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         } else {
             None
         }
+    }
+
+    /// Change only the subscribed page rows. Large surface answers stay in place.
+    pub fn set_window_focus(&mut self, focused: bool) -> Result<bool, super::ActionError> {
+        let Some(data) = self.state.as_mut().and_then(|s| s.data.as_mut()) else {
+            return Ok(false);
+        };
+        if data
+            .host_facts()
+            .and_then(|f| f.window_focused)
+            .unwrap_or(true)
+            == focused
+        {
+            return Ok(false);
+        }
+        let refresh: alloc::collections::BTreeSet<usize> = data
+            .host_fact_rows()
+            .iter()
+            .copied()
+            .filter(|&i| {
+                exact_core_data::host_facts::reads_focus(&self.plan, &self.plan.resources[i])
+            })
+            .collect();
+        if refresh.is_empty() {
+            return Ok(false);
+        }
+        let previous = data.replace_window_focus(Some(focused));
+        let result = self.settle(
+            &Default::default(),
+            |_, _| {
+                Ok(super::ActionIntents {
+                    refresh: refresh.clone(),
+                    ..Default::default()
+                })
+            },
+            |_, _| Ok(()),
+        );
+        if result.is_err() {
+            if let Some(data) = self.state.as_mut().and_then(|s| s.data.as_mut()) {
+                data.replace_window_focus(previous);
+            }
+        }
+        result.map(|_| true)
     }
 
     /// Transactionally replace host-owned facts (`exactTime`, `exactDelivery`,

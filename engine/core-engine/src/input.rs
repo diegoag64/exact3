@@ -1147,7 +1147,7 @@ where
     /// Resolve pending host commands (`focus("id")` against post-projection `id -> node` map)
     /// in exact authored order (`LLP 1258.001` D3).
     #[cfg(not(exact_core_no_std))]
-    pub(super) fn resolve_host_commands(&mut self, numbers: &exact_core::scene_names::NodeNumbers) {
+    pub(super) fn resolve_host_commands(&mut self) {
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return;
         }
@@ -1160,6 +1160,7 @@ where
             .iter()
             .any(|c| matches!(c, PendingHostCommand::FocusId(_)));
         let by_id = if has_focus {
+            let numbers = &self.view.numbers;
             let mut map = alloc::collections::BTreeMap::new();
             if let Some(session) = self.session.as_ref() {
                 let reader = session.reader();
@@ -1225,8 +1226,7 @@ where
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return Vec::new();
         }
-        let numbers = self.view.numbers.clone();
-        self.resolve_host_commands(&numbers);
+        self.resolve_host_commands();
         core::mem::take(&mut self.window.resolved_host_commands)
     }
 

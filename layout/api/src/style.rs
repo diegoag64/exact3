@@ -361,6 +361,15 @@ impl FlexItemKeywords {
     }
 }
 
+/// Clearance outside an item's place in the flex line (LLP 1263.001 D2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlexOutset {
+    /// Physical edges by which the border box reaches beyond that place.
+    pub by: [LayoutUnit; 4],
+    /// Added main-axis length outside the original flexible content.
+    pub fixed: LayoutUnit,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoxStyle {
     pub display: Display,
@@ -390,6 +399,7 @@ pub struct BoxStyle {
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: LengthValue,
+    pub flex_outset: Option<Box<FlexOutset>>,
     pub flex_item_keywords: FlexItemKeywords,
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
@@ -441,6 +451,7 @@ impl Default for BoxStyle {
             flex_grow: 0.,
             flex_shrink: 1.,
             flex_basis: LengthValue::Auto,
+            flex_outset: None,
             flex_item_keywords: FlexItemKeywords::default(),
             justify_content: JustifyContent::Normal,
             align_items: AlignItems::Normal,

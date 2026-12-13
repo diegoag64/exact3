@@ -8,6 +8,13 @@ extension SessionView {
     #endif
   }
   @inline(__always)
+  @discardableResult
+  private func applyFieldCommands<T>(_ session: T, _ ack: ExactSceneAcknowledgement?) -> Bool {
+    false
+  }
+  @inline(__always)
+  private func applyAutofocus<T>(_ ids: T, owner: UnsafeMutableRawPointer) {}
+  @inline(__always)
   func fieldCompletionAcknowledged<T>(_ accepted: T) {}
   @inline(__always)
   func fieldCompletionDidRun<T>(_ session: T, reported: Bool? = nil) {}
@@ -26,6 +33,11 @@ extension SessionView {
   #endif
 
   func take() {
+    #if FIELD
+      // A trait change can synchronously resize the keyboard during apply.
+      // The acknowledgement will take that resize after the field value is current.
+      guard !applyingFieldRevision else { return }
+    #endif
     #if VIEWPORT && DEVELOPMENT
       operationWork["viewport-takes", default: 0] += 1
     #endif
@@ -77,7 +89,10 @@ extension SessionView {
       if error.isEmpty { syncTestIdentifiers(session) }
       #if FIELD
         settleFields(queuedEdits)
-        if error.isEmpty { fieldCompletionInputsDrained(postedRuns) }
+        if error.isEmpty {
+          fieldCompletionInputsDrained(postedRuns)
+          applyFieldCommands(session, nil)
+        }
       #endif
       return
     }
@@ -91,6 +106,9 @@ extension SessionView {
       var revision = Revision(raw)
     #endif
     seedCanvasRevision(&revision)
+    #if !CANVAS
+      let autofocus: [UInt32]
+    #endif
     do {
       try loadVectorsIfNeeded()
       #if CANVAS
@@ -109,7 +127,7 @@ extension SessionView {
         failure = nil
         notifyCanvasPublished()
       #else
-        try apply(revision)
+        autofocus = try apply(revision)
         #if CAPTURED_SHOWN && !ALERTS && !HREFS && !FIELD_KEYS && !HOVER
           if let raw = exact_session_shown_identity(session) {
             snapshot?.authority = ShownAuthority(raw)
@@ -230,6 +248,11 @@ extension SessionView {
       #else
         if !accepted { self.refuse(self.sessionError()) }
       #endif
+      #if !CANVAS
+        if accepted, !self.applyFieldCommands(session, ack) {
+          self.applyAutofocus(autofocus, owner: session)
+        }
+      #endif
       self.acknowledgement = nil
       self.fieldCompletionAcknowledged(accepted)
       #if DIALOG_COMMANDS
@@ -243,6 +266,7 @@ extension SessionView {
           if accepted { self?.flushCanvasImageSizes() }
         #endif
         self?.take()
+        if let self { resumeImageLoadHost(self) }
         #if DEVELOPMENT
           if self?.presentationIsSettled == true { self?.afterPresentation?() }
         #endif
@@ -355,6 +379,7 @@ extension SessionView {
     #endif
     DispatchQueue.main.async { [weak self] in
       guard let self = self, let session = self.session else { return }
+      // A recorded input turn requests a take even when it only changed focus.
       var publish = true
       #if CANVAS_FIELD_EVENTS
         let accepted =
@@ -398,3 +423,5 @@ extension SessionView {
 private func markDeliveryFirstPixel<T: UIView>(_: T) {}
 @inline(__always)
 private func pumpIbexCarrier<T: UIView>(_: T) -> Bool { false }
+@MainActor @inline(__always)
+private func resumeImageLoadHost<T: UIView>(_: T) {}

@@ -301,6 +301,7 @@ final class SessionView: UIView {
 
   deinit { session?.deallocate() }
   func worked(_ kind: String, _ id: UInt32) {}
+  func applyFieldInsets(_ field: UITextField, _ id: UInt32) {}
   func listensToFieldEdits() -> Bool { true }
   func refuse(_ msg: String) {}
   func sessionError() -> String { "err" }
@@ -417,9 +418,32 @@ struct TextAreaProbeMain {
     check(area.text == "Line 1\nLine 2", "textarea must preserve embedded newlines; got \(String(describing: area.text))")
     check(placeholderLabel?.isHidden == true, "placeholder must hide when textarea has text")
 
+    host.textFieldDidBeginEditing(single)
+    host.textFieldDidEndEditing(single)
+    check(g_posted_focus.isEmpty, "unsubscribed field must not post")
+    s.nodes[1]!.flags |= SceneFlag.fieldFocus
+    host.textFieldDidBeginEditing(single)
+    host.textFieldDidEndEditing(single)
+    check(g_posted_focus.count == 1 && g_posted_focus[0].0 == 1 && g_posted_focus[0].1 == .focus,
+      "single-line field must deliver only the subscribed focus event")
+    s.nodes[1]!.flags |= SceneFlag.fieldBlur
+    s.inertIds.insert(1)
+    host.textFieldDidBeginEditing(single)
+    s.inertIds.remove(1)
+    s.nodes[1]!.flags |= SceneFlag.disabled
+    host.textFieldDidBeginEditing(single)
+    s.nodes[1]!.flags &= ~SceneFlag.disabled
+    let stale = UITextField()
+    stale.tag = 1
+    host.textFieldDidEndEditing(stale)
+    check(g_posted_focus.count == 1, "stale, disabled and inert editors must not post")
+    host.textFieldDidEndEditing(single)
+    check(g_posted_focus.count == 2 && g_posted_focus.last?.1 == .blur,
+      "subscribed field must deliver blur once")
+
     // 3. Focus, multiline edit input delivery, and blur events.
     host.textViewDidBeginEditing(area)
-    check(g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .focus, "textarea focus event must post")
+    check(g_posted_focus.count == 3 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .focus, "textarea focus event must post")
     area.text = "Line 1\nLine 2\nLine 3"
     host.textViewDidChange(area)
     check(
@@ -427,7 +451,7 @@ struct TextAreaProbeMain {
       "textarea edit must post full multiline string; got \(g_posted_texts)"
     )
     host.textViewDidEndEditing(area)
-    check(g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .blur, "textarea blur event must post")
+    check(g_posted_focus.count == 4 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .blur, "textarea blur event must post")
 
     // 4. IME composition guard (`markedTextRange != nil`): engine echo/assignment during active
     //    IME composition MUST NOT overwrite the live marked text until composition finishes!
@@ -516,6 +540,9 @@ struct TextAreaProbeMain {
 fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let root = repo_root();
     let field_src = fs::read_to_string(root.join("apple/swift/Field.swift")).unwrap();
+    let events = fs::read_to_string(root.join("apple/swift/FieldEvents.swift")).unwrap();
+    let without_events = field_src;
+    let field_src = format!("{without_events}\n{events}");
     let area_src = fs::read_to_string(root.join("apple/swift/TextArea.swift")).unwrap();
 
     let tmp = tempfile::tempdir().unwrap();
@@ -537,6 +564,20 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "CANVAS_FIELD_EVENTS",
     ];
     compile_swift(&[&field_path, &area_path, &harness_path], &defines, &bin);
+
+    let core_bin = tmp.path().join("s2_textarea_core");
+    let core = &defines[..defines.len() - 1];
+    compile_swift(&[&field_path, &area_path, &harness_path], core, &core_bin);
+
+    // Omitting the selected event source leaves the unobserved editor's no-op in place.
+    let unobserved = tmp.path().join("Unobserved.swift");
+    let unobserved_bin = tmp.path().join("s2_textarea_unobserved");
+    fs::write(&unobserved, without_events).unwrap();
+    compile_swift(
+        &[&unobserved, &area_path, &harness_path],
+        core,
+        &unobserved_bin,
+    );
 
     // W1 negative control 1: bypassing the `input.markedTextRange != nil` IME guard in Field.swift
     // MUST fail the active IME composition test.
@@ -587,6 +628,19 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "S2 TextArea simulator probe failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         res.status
     );
+
+    let core = run_on_sim(&sim, &core_bin);
+    assert!(
+        core.status.success()
+            && String::from_utf8_lossy(&core.stdout).contains("S2_TEXTAREA_SIM_PASSED"),
+        "Core editor callbacks failed: {}",
+        String::from_utf8_lossy(&core.stderr)
+    );
+
+    let missing = run_on_sim(&sim, &unobserved_bin);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr)
+        .contains("single-line field must deliver only the subscribed focus event"));
 
     let res_ime = run_on_sim(&sim, &seed_ime_bin);
     assert!(

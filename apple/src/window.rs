@@ -421,6 +421,32 @@ pub unsafe extern "C" fn exact_session_update_owner(
 }
 
 /// # Safety
+/// The session is live and exclusive. A non-null sample is readable for this call.
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+pub unsafe extern "C" fn exact_session_update_owner_with_keyboard(
+    raw: *mut c_void,
+    owner: exact_engine_api::ContentOwnerId,
+    sample: *const exact_engine_api::OwnerSample,
+    keyboard: f32,
+) -> i32 {
+    let s = &mut *raw.cast::<Session>();
+    #[cfg(not(exact_apple_canvas))]
+    {
+        let result = s.engine().map(|loaded| {
+            loaded
+                .engine
+                .update_owner_with_keyboard(owner, sample.as_ref().copied(), keyboard)
+        });
+        s.record_resize_with_insets(result)
+    }
+    #[cfg(exact_apple_canvas)]
+    {
+        let _ = (s, owner, sample, keyboard);
+        -1
+    }
+}
+
+/// # Safety
 /// `raw` is a live exclusive `Session` pointer; `len` is writable.
 /// Returns the canonical `targetContentIdentifier` borrowed until the next session output,
 /// or null with `*len = 0` when the active route has no entity key.
@@ -1075,6 +1101,34 @@ macro_rules! window_entries {
             #[cfg(exact_apple_canvas)]
             {
                 let _ = (s, owner, sample);
+                -1
+            }
+        }
+
+        /// # Safety
+        /// The session is live and exclusive. A non-null sample is readable for this call.
+        #[export_name = concat!($prefix, "update_owner_with_keyboard")]
+        pub unsafe extern "C" fn exact_session_update_owner_with_keyboard(
+            raw: *mut c_void,
+            owner: $crate::ContentOwnerId,
+            sample: *const $crate::OwnerSample,
+            keyboard: f32,
+        ) -> i32 {
+            let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            #[cfg(not(exact_apple_canvas))]
+            {
+                let result = s.engine().map(|loaded| {
+                    loaded.engine.update_owner_with_keyboard(
+                        owner,
+                        sample.as_ref().copied(),
+                        keyboard,
+                    )
+                });
+                s.record_resize_with_insets(result)
+            }
+            #[cfg(exact_apple_canvas)]
+            {
+                let _ = (s, owner, sample, keyboard);
                 -1
             }
         }

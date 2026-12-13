@@ -475,10 +475,15 @@ pub fn build(request: &Request) -> Outcome {
         .string("sign-identity")
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if (dmg || sign_identity.is_some()) && platform != ReleasePlatform::Macos {
+    if (dmg
+        || request.string("sign-identity").is_some()
+        || request.string("notary-profile").is_some()
+        || request.flag("export-host-pack"))
+        && platform != ReleasePlatform::Macos
+    {
         return Outcome::refused(vec![Diagnostic::new(
             ids::CLI_HOST_UNSUPPORTED,
-            "`--dmg` and `--sign-identity` are only supported for host `macos`",
+            "`--dmg`, `--notary-profile`, `--export-host-pack` and `--sign-identity` require host `macos`",
         )
         .lost("No build was started.")
         .expected("`exact build macos --release [--dmg] [--sign-identity <identity>]`")]);
@@ -592,6 +597,40 @@ fn build_macos(
     dmg: bool,
     sign_identity: Option<&str>,
 ) -> Outcome {
+    let plan_only = request.flag("plan");
+    let unsigned = request.flag("unsigned");
+    let notary_profile = request.string("notary-profile").map(str::trim);
+    let host_pack = request.string("host-pack").map(|dir| request.cwd.join(dir));
+    let export_host_pack = request.flag("export-host-pack");
+    let malformed = |reason: &str| {
+        Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, reason)
+            .lost("No macOS release was published.")
+            .expected("exact build macos --release [--dmg] [--sign-identity <identity> [--notary-profile <profile>]]")])
+    };
+    if (dmg
+        || sign_identity.is_some()
+        || notary_profile.is_some()
+        || host_pack.is_some()
+        || export_host_pack)
+        && !release
+    {
+        return malformed("packaging, signing and prebuilt archives require --release on macOS");
+    }
+    if request.flag("allow-unpinned-host-pack") || (host_pack.is_some() && export_host_pack) {
+        return malformed("choose either --export-host-pack or a matching --host-pack for macOS");
+    }
+    if (sign_identity.is_some() && unsigned)
+        || (request.string("sign-identity").is_some() && matches!(sign_identity, None | Some("-")))
+    {
+        return malformed("specify a signing identity without --unsigned, or omit --sign-identity for ad hoc signing");
+    }
+    if notary_profile.is_some()
+        && (notary_profile == Some("") || sign_identity.is_none() || profile.as_str() != "direct")
+    {
+        return malformed(
+            "notarization requires --profile direct, --sign-identity and a named Keychain profile",
+        );
+    }
     let host_target = current_target();
     let env = detect_host_env();
     let mode = match plan_host_target(host_target, ReleasePlatform::Macos, env) {
@@ -600,24 +639,6 @@ fn build_macos(
             return Outcome::refused(vec![Diagnostic::new(ids::CLI_INTERNAL, e.reason)]);
         }
     };
-    let plan_only = request.flag("plan");
-    let unsigned = request.flag("unsigned");
-    if (dmg || sign_identity.is_some()) && !release {
-        return Outcome::refused(vec![Diagnostic::new(
-            ids::CLI_ARGUMENT_MALFORMED,
-            "`--dmg` and `--sign-identity` require `--release` on macOS",
-        )
-        .lost("No macOS .app bundle was built.")
-        .expected("`exact build macos --release [--dmg] [--sign-identity <identity>]`")]);
-    }
-    if sign_identity.is_some() && unsigned {
-        return Outcome::refused(vec![Diagnostic::new(
-            ids::CLI_ARGUMENT_MALFORMED,
-            "`--sign-identity` cannot be combined with `--unsigned`",
-        )
-        .lost("No macOS .app bundle was built.")
-        .expected("remove `--unsigned` or omit `--sign-identity`")]);
-    }
     let flavor = if release { "release" } else { "development" };
     if plan_only {
         return Outcome::new(
@@ -630,6 +651,8 @@ fn build_macos(
                 "build_mode": mode,
                 "permits_native_code_ota": profile.permits_native_code_ota(),
                 "distributable": false,
+                "notarized": false,
+                "macos_host_pack": null,
                 "privacy_manifest": null,
                 "symbol_archive": null,
                 "dsym_archive": null,
@@ -655,32 +678,28 @@ fn build_macos(
         build_number_override: request.string("build-number").map(str::to_owned),
         signing_identity: sign_identity.map(str::to_owned),
     };
-    let product = match exact_macos::build_app(&request.cwd, &options) {
-        Ok(p) => p,
-        Err(e) => {
-            return Outcome::refused(vec![
-                Diagnostic::new(ids::CLI_INTERNAL, e).lost("No macOS .app bundle was built.")
-            ]);
-        }
+    let artifacts = exact_macos::package::ReleaseOptions {
+        dmg,
+        notary_profile,
+        host_pack: host_pack.as_deref(),
+        export_host_pack,
     };
-    let packaged = if dmg {
-        let dmg_out = out_dir.unwrap_or_else(|| {
-            product
-                .bundle
-                .parent()
-                .map(std::path::Path::to_path_buf)
-                .unwrap_or_else(|| request.cwd.join(".exact/build/macos"))
-        });
-        match exact_macos::package::package_dmg(&product, &dmg_out, sign_identity) {
-            Ok(p) => Some(p),
-            Err(e) => {
+    let (product, packaged) =
+        match exact_macos::build::build_artifacts(&request.cwd, &options, &artifacts) {
+            Ok(p) => p,
+            Err(exact_macos::build::BuildError::Admission(reason)) => {
+                return Outcome::refused(vec![Diagnostic::new(ids::CHECK_FINDING, reason)]);
+            }
+            Err(exact_macos::build::BuildError::Tool(e)) => {
                 return Outcome::refused(vec![
-                    Diagnostic::new(ids::CLI_INTERNAL, e).lost("No macOS .dmg was packaged.")
+                    Diagnostic::new(ids::CLI_INTERNAL, e).lost("The macOS build did not complete.")
                 ]);
             }
-        }
+        };
+    let pack = if export_host_pack {
+        product.bundle.parent().map(|d| d.join("MacHostPack"))
     } else {
-        None
+        host_pack
     };
     let dsym_path = product
         .dsym_archive
@@ -692,8 +711,6 @@ fn build_macos(
         .as_ref()
         .map(|p| p.hardened_runtime)
         .unwrap_or(product.hardened_runtime);
-    // Signed Developer ID bundles/DMGs still require Apple notarization before general
-    // distribution; report `distributable: false` honestly until notarization is wired (`LLP 1258.002` D3).
     let summary = match &dmg_path {
         Some(dmg_file) => format!(
             "build macos ({}, {}): {} + {}",
@@ -718,7 +735,9 @@ fn build_macos(
             "profile": profile.as_str(),
             "build_mode": mode,
             "permits_native_code_ota": profile.permits_native_code_ota(),
-            "distributable": false,
+            "distributable": notary_profile.is_some(),
+            "notarized": notary_profile.is_some(),
+            "macos_host_pack": pack,
             "plan_digest": product.plan_digest,
             "privacy_manifest": null,
             "symbol_archive": null,
@@ -852,7 +871,7 @@ pub fn migrate(request: &Request) -> Outcome {
         );
     }
     let from_exact2 = request.flag("from-exact2");
-    let checklist = vec![
+    let general = [
         "contract: run `contract migrate <file.contract>` to rewrite retired syntax to Contract Slate v1, then `exact fix` for local repairs (`Name(base, k=v)` -> `base with { k: v }`)",
         "data-layer: declare HTTP reads and mutations as Contract `source` blocks (using `{secret:name}` headers), durable local rows as Contract `collection`s, and TypeScript logic as one named export per source in `app.ts` (instead of a single `answer` dispatcher)",
         "persist: declare exact3 persisted slots explicitly (LLP 1209.008 D4)",
@@ -861,6 +880,17 @@ pub fn migrate(request: &Request) -> Outcome {
         "storage.sqlite: link opt-in @exact/migrate-v2 only for migration binaries (0 B in steady-state binaries)",
         "ota: ship store binary embedding trust/ root.1 and retire legacy exact2 update directory after first blessed launch",
     ];
+    let mut checklist: Vec<String> = general.into_iter().map(String::from).collect();
+    if from_exact2 {
+        let project = request.cwd.join(request.target.as_deref().unwrap_or("."));
+        if let Err(error) = migration_sources(&project, &mut checklist) {
+            return Outcome::refused(vec![Diagnostic::new(
+                ids::CHECK_FINDING,
+                format!("Cannot inspect {}: {error}", project.display()),
+            )]);
+        }
+    }
+    let text = checklist.join("\n");
     Outcome::new(
         json!({
             "from_exact2": from_exact2,
@@ -868,8 +898,32 @@ pub fn migrate(request: &Request) -> Outcome {
             "os_support_policy": BETA_OS_SUPPORT_POLICY,
             "checklist": checklist,
         }),
-        format!("migrate checklist: {} items", checklist.len()),
+        text,
     )
+}
+
+fn migration_sources(project: &Path, checklist: &mut Vec<String>) -> std::io::Result<()> {
+    let policy = contract::WorkspacePolicy::new(project, 16 * 1024 * 1024, usize::MAX)?;
+    let (_, files, truncated) = policy.list_contract_files(None, usize::MAX, 128, usize::MAX)?;
+    for file in files {
+        let (_, _, source) = policy.read_relative_file(&file, policy.max_file_bytes())?;
+        match contract_syntax::migrate::migrate(&source) {
+            Ok(after) if after != source => {
+                checklist.push(format!("{file}: ready for `contract migrate`."))
+            }
+            Err(errors) => checklist.extend(errors.into_iter().map(|error| {
+                format!(
+                    "{file}:{}:{}: {}",
+                    error.span.line, error.span.col, error.message
+                )
+            })),
+            Ok(_) => {}
+        }
+    }
+    if truncated {
+        checklist.push("The directory walk reached its depth limit. Run the checklist in the remaining subdirectory.".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

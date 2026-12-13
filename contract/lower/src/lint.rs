@@ -368,6 +368,11 @@ pub(crate) fn unknown_attr(tag: &str, a: &Attr) -> LowerError {
 
 pub(crate) fn attr_refusal(tag: &str, a: &Attr, replacement: Option<&str>) -> LowerError {
     let hint = match replacement {
+        None if a.name.starts_with("--")
+            && matches!(&a.value, Expr::Str(text, _) if crate::var_tokens::reads_owner(text)) =>
+        {
+            ". Contract cannot capture the declaring box's insets. Use env(safe-area-inset-*) for the window or pad a stationary overlay outside the scroller with local insets".into()
+        }
         None if crate::fields::placeholder_hint(&a.name).is_some() => {
             crate::fields::placeholder_hint(&a.name).unwrap_or_default()
         }
@@ -756,7 +761,7 @@ fn lint_components(
                                 continue;
                             }
                             if a.name == "gesture"
-                                || dataset::backdrop(&a.name)
+                                || dataset::paint_part(&a.name)
                                 || dataset::word(&a.name).is_some()
                             {
                                 errors.extend(dataset::refused(a));
@@ -944,10 +949,6 @@ pub(crate) fn css_hint(name: &str) -> Option<String> {
         ),
         "word-break" => Some(
             r#"; `word-break` is not admitted: use `overflow-wrap="break-word"` to wrap only words wider than their line, or `overflow-wrap="anywhere"` for URLs and tokens (unlike CSS `word-break: break-all`, `break-word` preserves ordinary word boundaries)"#
-                .into(),
-        ),
-        "decoding" => Some(
-            "; `decoding` is not authored: hosts decode images off the main thread automatically"
                 .into(),
         ),
         // No `::marker` (CSS Lists 3 §3): every list is `list-style: none`, which is taken

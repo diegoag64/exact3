@@ -16,7 +16,10 @@ final class SessionView: NSView {
   var hoveredNode: UInt32?
   var currentCursor: NSCursor = .arrow
   var scrollReportsStorage: AnyObject?
+  var recipientHistoryStorage: AnyObject?
   var transportStorage: AnyObject?
+  var callsStorage: AnyObject?
+  private(set) var retired = false
   var wakeStorage: AnyObject?
   var imageLoaderStorage: AnyObject?
   var vectorStoreStorage: AnyObject?
@@ -28,6 +31,7 @@ final class SessionView: NSView {
   var popoverHostStorage: AnyObject?
   var dialogHostStorage: AnyObject?
   var dragDropHostStorage: AnyObject?
+  var workspaceStorage: AnyObject?
   var boxShadowHostStorage: AnyObject?
   var installedColourScopes: Set<UInt32> = []
   var lastContextMenuItems:
@@ -38,7 +42,11 @@ final class SessionView: NSView {
   let rootedWindow: Bool
   var keyListenerIds: [UInt32] = []
   var keyListenerSet: Set<UInt32> = []
-  var isWindowKey = true
+  var isWindowKey = false {
+    didSet {
+      if oldValue != isWindowKey { publishWindowFocus(self) }
+    }
+  }
 
   // Runtime work-law counters (`W10`).
   var keyLoopRebuildCount = 0
@@ -50,7 +58,7 @@ final class SessionView: NSView {
   private var localEventMonitor: Any?
 
   private var rootTrackingArea: NSTrackingArea?
-  private var lastViewportSize: CGSize = .zero
+  private var viewport = AppViewport()
   private let planData: Data
   private let startURL: String
 
@@ -81,9 +89,18 @@ final class SessionView: NSView {
     teardownForTermination()
   }
 
+  // A close intent can arrive inside take(). Finish that borrow before freeing the engine.
+  func retireWindow() {
+    retired = true
+    callsStorage = nil
+    DispatchQueue.main.async { [self] in teardownForTermination() }
+  }
+
   func teardownForTermination() {
     cancelAppScrollReports(self)
+    recipientHistoryStorage = nil
     cancelAppClock(self)
+    callsStorage = nil
     closeAppTransport(self)
     stopMacControlServer(self)
     if let mon = localEventMonitor { NSEvent.removeMonitor(mon) }
@@ -91,6 +108,7 @@ final class SessionView: NSView {
     freeTestIdentifierCursor(identifierCursor)
     identifierCursor = nil
     if let s = session {
+      closeMacReaders(self)
       closeMacWorldViews(self)
       exact_session_free(s)
       session = nil
@@ -119,6 +137,10 @@ final class SessionView: NSView {
   }
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    validateAppDrag(self, sender)
+  }
+
+  override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
     validateAppDrag(self, sender)
   }
 
@@ -151,7 +173,7 @@ final class SessionView: NSView {
   }
 
   func bootIfNeeded() {
-    guard session == nil else { return }
+    guard !retired, session == nil else { return }
     if macosUsesOrigin {
       if originStartupStorage == nil {
         startAppOriginSession(self)
@@ -161,7 +183,6 @@ final class SessionView: NSView {
     let w = Float(max(1, bounds.width))
     let h = Float(max(1, bounds.height))
     let font = Float(NSFont.systemFontSize)
-    lastViewportSize = bounds.size
     let raw: UnsafeMutableRawPointer?
     if let appHandle {
       raw = createAppSessionInApp(
@@ -177,14 +198,22 @@ final class SessionView: NSView {
       return
     }
     session = raw
+    guard startMacCalls(self, planData) else { return }
     applyAppFixturesIfRequested(raw)
     if !installAppInputs(raw) {
       presentRefusal(sessionError())
       return
     }
-    // Install live clock BEFORE `openAppSession` so boot-armed `mount` timers anchor to live
-    // host time instead of session clock 0 (avoiding immediate fire & host-second phase lock;
-    // `Wave 6g Bug #2`).
+    viewport.start(self, raw)
+    if viewport.opening {
+      resizeViewport(raw)
+    } else {
+      finishBoot(raw)
+    }
+  }
+
+  func finishBoot(_ raw: UnsafeMutableRawPointer) {
+    // Opening can arm mount timers. Anchor them to the live host clock.
     installAppClock(self, raw)
     attachAppTransport(self, raw)
     if appHandle == nil {
@@ -196,6 +225,7 @@ final class SessionView: NSView {
     } else {
       _ = exact_session_run(raw)
     }
+    if isWindowKey { publishWindowFocus(self) }
     if isPrimaryWindow {
       startMacControlServerIfRequested(self)
     }
@@ -204,7 +234,7 @@ final class SessionView: NSView {
 
   func mountPreparedOriginSession(_ raw: UnsafeMutableRawPointer) {
     session = raw
-    lastViewportSize = bounds.size
+    viewport.start(self, raw)
     installAppClock(self, raw)
     let urlBytes = Array(startURL.utf8)
     let opened = urlBytes.withUnsafeBufferPointer {
@@ -214,23 +244,24 @@ final class SessionView: NSView {
       presentRefusal(sessionError())
       return
     }
+    if isWindowKey { publishWindowFocus(self) }
     startMacControlServerIfRequested(self)
     take()
   }
 
   override func layout() {
     super.layout()
-    if session == nil {
+    guard let session else {
       bootIfNeeded()
       return
     }
-    let size = bounds.size
-    guard size.width > 0, size.height > 0, size != lastViewportSize, let session else { return }
-    lastViewportSize = size
-    let font = Float(NSFont.systemFontSize)
-    if exact_session_resize(session, Float(size.width), Float(size.height), font) {
-      take()
-    }
+    resizeViewport(session)
+  }
+
+  private func resizeViewport(_ session: UnsafeMutableRawPointer) {
+    let result = viewport.resize(self, session)
+    if result < 0 { presentRefusal(sessionError()) }
+    if result > 0 { take() }
   }
 
   override func viewDidChangeEffectiveAppearance() {
@@ -251,17 +282,19 @@ final class SessionView: NSView {
   }
 
   func take() {
-    guard let session else { return }
+    guard !retired, let session else { return }
     // Always re-arm the repeating clock before checking whether this turn produced a visible
     // scene revision (`Wave 3b Bug #2`, matching iOS `ApplierTake.swift`): a tick whose state
     // update produces no visual delta returns `nil` from `exact_session_take`, and returning
     // before `rearmAppClock` permanently kills repeating `every(...)` timers!
+    pumpMacCalls(self)
     rearmAppClock(self)
     // Always drain `postMessage(cmd, "world")`, window intents (`openWindow`/`closeWindow`),
     // and command-only host commands (`setScheme`/`focus`/`blur`) BEFORE checking whether this
     // turn produced a visual scene revision (`Wave 6d B1`, `LLP 1258.001` D2/D3).
     drainMacWorldCommands(self)
     drainAppWindowIntents(self)
+    guard !retired else { return }
     guard let raw = exact_session_take(session) else {
       drainAppHostCommands(self, session)
       let err = sessionError()
@@ -276,15 +309,19 @@ final class SessionView: NSView {
     do {
       try apply(revision)
       _ = acknowledgeAppRevision(self, session, &ack)
+      viewport.applied(self, session, revision)
       acknowledgeAppHostCommands(self, session, &ack)
       drainAppWindowIntents(self)
       rearmAppClock(self)
+      // A measured list can publish a larger window once this revision is acknowledged.
+      flushAppViewports(self)
       // Refresh hover/cursor AFTER `exact_session_acknowledge` so hover events never re-enter
       // `take()` while a revision is still in flight under the one-in-flight rule.
       if let window, window.isKeyWindow {
         updatePointerTarget(windowPoint: window.mouseLocationOutsideOfEventStream)
       }
       if firstFrameTime == nil {
+        if isPrimaryWindow { macDeliveryFirstFrame() }
         firstFrameTime = CFAbsoluteTimeGetCurrent() + kCFAbsoluteTimeIntervalSince1970
         // Let take() unwind before delivering any probe events.
         let delay = max(0, probeArgument("--exact-probe-wait-ms").flatMap(Int.init) ?? 0)
@@ -323,12 +360,10 @@ final class SessionView: NSView {
       case 2:
         focusMacNodeById(arg, notifyEngine: true)
       case 3:
-        if let prevId = activeFocusedMacNodeId() {
-          _ = window?.makeFirstResponder(self)
-          deliverMacNodeFocus(prevId, focused: false)
-        } else {
-          _ = window?.makeFirstResponder(self)
-        }
+        let prevId = activeFocusedMacNodeId()
+        let owner = macInputWindow(self)
+        _ = owner?.makeFirstResponder(owner === window ? self : nil)
+        if let prevId { deliverMacNodeFocus(prevId, focused: false) }
       default:
         break
       }
@@ -337,11 +372,12 @@ final class SessionView: NSView {
 
   /// Resolves the currently focused AppKit responder back to a scene node id, if any.
   func activeFocusedMacNodeId() -> UInt32? {
-    guard let responder = window?.firstResponder as? NSView else { return nil }
+    guard let responder = macInputWindow(self)?.firstResponder as? NSView else { return nil }
     var cur: NSView? = responder
     while let v = cur {
       if let fid = macFieldNodeId(v) { return fid }
       if let cid = macFormControlNodeId(v) { return cid }
+      if let tab = macTabFocusNode(v) { return tab }
       if let box = v as? SceneBoxView { return box.nodeId }
       cur = v.superview
     }
@@ -354,8 +390,14 @@ final class SessionView: NSView {
       !snapshot.inert(nodeId), (node.flags & SceneFlag.disabled) == 0,
       let v = views[nodeId]
     else { return }
-    let responderView = macFocusTargetView(v)
-    let ok = window?.makeFirstResponder(responderView) ?? false
+    let responderView = macTabKeyView(v.superview) ?? macFocusTargetView(v)
+    guard !responderView.isHiddenOrHasHiddenAncestor,
+      let owner = responderView.window, owner === macInputWindow(self)
+    else { return }
+    if owner !== window && owner.initialFirstResponder == nil {
+      owner.initialFirstResponder = responderView
+    }
+    let ok = owner.makeFirstResponder(responderView)
     if notifyEngine && (ok || ProcessInfo.processInfo.arguments.contains("--exact-background")) {
       deliverMacNodeFocus(nodeId, focused: true)
     }
@@ -378,6 +420,7 @@ final class SessionView: NSView {
   }
 
   func presentRefusal(_ message: String) {
+    if isPrimaryWindow, firstFrameTime == nil { macDeliveryRefused() }
     fputs("exact-macos refusal: \(message)\n", stderr)
     // In headless/scripted probe runs, fail loudly and exit non-zero instead of hanging
     // indefinitely when session creation or opening is refused (`Wave 2 B2`).
@@ -775,11 +818,7 @@ final class SessionView: NSView {
         "max_ms": sorted.last ?? 0.0,
         "glyph_views": views.values.filter { isMacGlyphTextView($0) }.count,
         "scroll_views": views.values.filter { isMacScrollView($0) }.count,
-        "field_views": views.values.filter {
-          matchesMacFieldView($0, multiline: false, secure: false)
-            || matchesMacFieldView($0, multiline: false, secure: true)
-            || matchesMacFieldView($0, multiline: true, secure: false)
-        }.count,
+        "field_views": views.values.filter { macFieldNodeId($0) != nil }.count,
         "image_views": views.values.filter { isMacImageView($0) }.count,
         "vector_views": views.values.filter { isMacVectorView($0) }.count,
       ])

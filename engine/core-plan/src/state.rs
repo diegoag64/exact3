@@ -24,6 +24,7 @@ mod list;
 pub use list::WindowFeedback;
 pub(crate) use list::Windows;
 mod mount;
+mod root_font;
 mod selection;
 pub use selection::{direct, needs_session};
 mod terminal_reload;
@@ -140,13 +141,15 @@ impl<const SELECT: u32> MountedState<SELECT> {
         if SELECT & crate::STATEFUL == 0 {
             return None;
         }
-        self.0.as_deref()?.downcast_ref()
+        let state = self.0.as_deref()?;
+        if const { SELECT & crate::ROOT_FONT != 0 } {
+            Some(&state.downcast_ref::<root_font::WithFont>()?.0)
+        } else {
+            state.downcast_ref()
+        }
     }
     fn as_mut(&mut self) -> Option<&mut State> {
-        if SELECT & crate::STATEFUL == 0 {
-            return None;
-        }
-        self.0.as_deref_mut()?.downcast_mut()
+        Some(self.parts_mut()?.0)
     }
 }
 
@@ -486,6 +489,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .ok()
             .map(|h| h.action)
     }
+    /// Return the authored plan node ID mounted at `slot`, whether static or inside a region.
+    pub fn node_site(&self, slot: SlotId) -> Option<exact_plan::NodesId> {
+        self.occurrence(slot)
+            .map(|(id, _)| exact_plan::NodesId(*id))
+            .or_else(|| self.mounted.node(slot))
+            .or_else(|| self.core.declaration(slot).map(exact_plan::NodesId))
+    }
+
     fn occurrence(&self, id: SlotId) -> Option<&(u32, Context<Value>)> {
         let r = self.state.as_ref()?.region.as_ref()?;
         let key = self.core.repeated_row(id)?.fields().first()?;

@@ -42,6 +42,12 @@ export async function quest({
     libs = join(out, "lib/arm64-v8a");
   mkdirSync(libs, { recursive: true });
   const env = { ...process.env };
+  // Only package a layer supplied for this invocation. Never inherit a
+  // previous build's library from the reusable output directory.
+  const validation = vulkan && process.env.EXACT_XR_VALIDATION_LAYER;
+  env.EXACT_XR_VALIDATE = validation ? "1" : "0";
+  const layer = "lib/arm64-v8a/libVkLayer_khronos_validation.so";
+  if (validation) copyFileSync(resolve(validation), join(out, layer));
   const assets = join(out, "assets");
   if (vulkan) {
     const manifest = readFileSync(vulkanManifest);
@@ -178,6 +184,7 @@ export async function quest({
     "classes.dex",
     "lib/arm64-v8a/libgame.so",
     "lib/arm64-v8a/libopenxr_loader.so",
+    ...(validation ? [layer] : []),
   ]);
   call(tool("zipalign"), ["-f", "4", "unsigned.apk", "aligned.apk"]);
   const key = join(homedir(), ".android/debug.keystore");

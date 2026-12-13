@@ -1,7 +1,7 @@
 //! Android loader and activity lifetime for a standalone Vulkan session.
-use super::{Capabilities, Headset, ProjectionOptions, xr};
+use super::{xr, Capabilities, Headset, ProjectionOptions};
 pub use jni_sys as jni;
-use std::ffi::{CString, c_char};
+use std::ffi::{c_char, CString};
 
 #[link(name = "log")]
 extern "C" {
@@ -27,6 +27,7 @@ pub(super) struct Activity {
     env: *mut jni::JNIEnv,
     object: jni::jobject,
     destroyed: jni::jfieldID,
+    quarantined: jni::jfieldID,
     cache: Option<std::path::PathBuf>,
 }
 
@@ -59,6 +60,11 @@ impl Activity {
         } else {
             log(false, &format!("Vulkan cache saved {} bytes", bytes.len()));
         }
+    }
+
+    pub(super) fn quarantine(&self) {
+        // SAFETY: The Java session lock is held and this thread owns the live activity.
+        unsafe { (**self.env).SetBooleanField.unwrap()(self.env, self.object, self.quarantined, 1) }
     }
 
     pub(super) fn stopped(&self) -> bool {
@@ -209,6 +215,11 @@ unsafe fn start(
         if destroyed.is_null() {
             return Err("missing Quest activity lifecycle field".into());
         }
+        let quarantined =
+            api.GetFieldID.unwrap()(env, class, c"quarantined".as_ptr(), c"Z".as_ptr());
+        if quarantined.is_null() {
+            return Err("missing Vulkan activity teardown field".into());
+        }
         // Only the packaged activity supplies this path, from getCacheDir().
         // Older launchers have no field and start without persistence.
         let field = api.GetFieldID.unwrap()(env, class, c"cacheDir".as_ptr(), c"[B".as_ptr());
@@ -241,6 +252,7 @@ unsafe fn start(
             env,
             object,
             destroyed,
+            quarantined,
             cache,
         };
         let mut bytes = Vec::new();
@@ -297,7 +309,7 @@ unsafe fn start(
         &instance,
         system,
         requested,
-        false,
+        option_env!("EXACT_XR_VALIDATE") == Some("1"),
         mode,
         projection,
         Some(owner),

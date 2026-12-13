@@ -112,6 +112,11 @@ pub fn plan_uses_material(p: &Plan) -> bool {
     })
 }
 
+/// UIKit can install field commands independently of app appearance.
+pub fn plan_uses_field_commands(p: &Plan) -> bool {
+    plan_uses_command(p, |name| matches!(name, "focus" | "blur"))
+}
+
 /// Whether `p` invokes any host command (`setScheme`, `focus`, `blur`) that requires the
 /// `HOST_COMMANDS` selection bit (`LLP 1258.001` D3, `P9` `+0 B` on `apps/hello`).
 pub fn plan_uses_host_commands(p: &Plan) -> bool {

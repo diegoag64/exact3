@@ -119,6 +119,7 @@ pub fn compile_attr(name: &str) -> Option<&'static CompileAttr> {
 /// Attributes restricted by tag or collection shape; the `head` fields
 /// are [`tags::HEAD_FIELDS`].
 pub const CONTEXTUAL: &[(&str, &str)] = &[
+    ("keyboardgeometrychange", "the root `main`"),
     ("datetime", "`time`"),
     ("format", "`time`"),
     ("start", "`progress` with `end`"),

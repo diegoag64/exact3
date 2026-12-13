@@ -436,6 +436,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         return Some(target);
     }
     Some(match name {
+        "-exact-safe-area-extend" => AttrTarget::Prop(PropId::SafeAreaExtend),
         "datetime" => AttrTarget::Prop(PropId::Datetime),
         "format" => AttrTarget::Prop(PropId::TimeFormat),
         "start" => AttrTarget::Prop(PropId::Start),
@@ -574,6 +575,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "userpromptopened" => AttrTarget::Handler("userpromptopened"),
         "detentrelease" => AttrTarget::Handler("detentrelease"),
         "longpress" => AttrTarget::Handler("longpress"),
+        "keyboardgeometrychange" => AttrTarget::Handler("keyboardgeometrychange"),
         "heightrelease" => AttrTarget::Handler("heightrelease"),
         "transformgeometry" => AttrTarget::Handler("transformgeometry"),
         "transformrelease" => AttrTarget::Handler("transformrelease"),
@@ -698,6 +700,9 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "autocapitalize" => AttrTarget::Prop(p("autocapitalize")),
         "autocorrect" => AttrTarget::Prop(p("autocorrect")),
         "spellcheck" => AttrTarget::Prop(p("spellcheck")),
+        "-exact-smart-quotes" => AttrTarget::Prop(PropId::SmartQuotes),
+        "-exact-smart-dashes" => AttrTarget::Prop(PropId::SmartDashes),
+        "-exact-text-replacement" => AttrTarget::Prop(PropId::TextReplacement),
         // The viewport meta's `viewport-fit=cover`, read from the first root
         // (LLP 1008 §9): the layout viewport becomes the whole screen and
         // `env(safe-area-inset-*)` lengths carry the insets.
