@@ -1,6 +1,6 @@
 //! Primary stereo projection from independent eyes or a shared array swapchain.
-use super::{Headset, StereoMode, VulkanDevice, controls, vk, xr};
-use super::{Layers, layers::Pool};
+use super::{controls, vk, xr, Headset, StereoMode, VulkanDevice};
+use super::{layers::Pool, Layers};
 use ash::vk::Handle;
 use exact_game_xr::XrInput;
 use exact_gpu_device::{Device, Format, Frame, Reply, ReplyBody, Size, SubmissionId};
@@ -840,7 +840,7 @@ impl StereoFrame {
 }
 
 fn camera(view: xr::View, size: Size, near: f32) -> Result<exact_game_render_core::ViewMath> {
-    use exact_game_core::math::{Pose, Quat, Vec3, tan};
+    use exact_game_core::math::{tan, Pose, Quat, Vec3};
     let p = view.pose.position;
     let q = view.pose.orientation;
     let pose = Pose {
