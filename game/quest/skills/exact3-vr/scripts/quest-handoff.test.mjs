@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { checkHandoff, restoreHandoff } from "./quest-handoff.mjs";
 
-function device(mode, enabled, pause = "") {
+function device(mode, enabled, pause = "", mounted = false) {
   return (...args) => {
     if (args[0] === "dumpsys") return `Virtual proximity state: ${mode}
 ProxDonDetector:
@@ -9,7 +9,7 @@ ProxDonDetector:
 Event log:
   Enabled: true`;
     if (args[0] === "getprop") return pause;
-    if (args[0] === "content") return "Bundle[{disable_guardian=false, set_proximity_close=false, disable_dialogs=false, disable_autosleep=false}]";
+    if (args[0] === "content") return `Bundle[{disable_guardian=false, set_proximity_close=${mounted}, disable_dialogs=false, disable_autosleep=false}]`;
     throw Error("unexpected write");
   };
 }
@@ -20,6 +20,7 @@ test("a forced FAR reads false in the developer bundle but blocks a player", () 
   expect(() => checkHandoff(device("DISABLED", false))).toThrow();
   expect(() => checkHandoff(device("DISABLED", true, "1"))).toThrow();
   expect(checkHandoff(device("DISABLED", true))).toBe("");
+  expect(checkHandoff(device("DISABLED", true, "", true))).toBe("");
 });
 
 test("restore the exact Guardian value and relinquish virtual proximity even after failure", () => {

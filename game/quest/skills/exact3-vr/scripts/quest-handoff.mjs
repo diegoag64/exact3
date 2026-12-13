@@ -15,7 +15,7 @@ export function checkHandoff(shell, expected) {
   if (!["", "0"].includes(pause) || (expected !== undefined && pause !== expected))
     throw Error("Guardian is paused or its original setting has not been restored");
   const rc = shell("content", "call", "--uri", "content://com.oculus.rc", "--method", "GET_PROPERTY");
-  for (const key of ["disable_guardian", "set_proximity_close", "disable_dialogs", "disable_autosleep"]) {
+  for (const key of ["disable_guardian", "disable_dialogs", "disable_autosleep"]) {
     if (!new RegExp("\\b" + key + "=false\\b").test(rc))
       throw Error("Quest developer override still active or unavailable: " + key);
   }
