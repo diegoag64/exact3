@@ -68,6 +68,7 @@ impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
             links.lookup::<SELECT>(),
             &mut Default::default(),
             links,
+            |_, _| {},
         )?;
         crate::require_supported::<SELECT>(&admission)?;
         Ok(Self {

@@ -302,6 +302,7 @@ fn web_check_uses_the_selected_entry_and_unsaved_source() {
         from_disk["findings"].to_string().contains("picker"),
         "{from_disk}"
     );
+    assert_eq!(from_disk["findings"][0]["range"]["file"], "editor.contract");
     let (ok, unsaved) = run(
         &["--stdin", "--stdin-as", "new.contract"],
         "editor.contract",
@@ -318,6 +319,23 @@ fn web_check_uses_the_selected_entry_and_unsaved_source() {
         )
         .0
     );
+    assert_eq!(unsaved["findings"][0]["range"]["file"], "new.contract");
+    let child = dir.join("sections");
+    std::fs::create_dir(&child).unwrap();
+    std::fs::write(
+        child.join("attachment.contract"),
+        refused.replace("App:", "Attachment:"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("composed.contract"), "use Attachment from \"./sections/attachment.contract\"\ncomponent App:\n  view:\n    Attachment()\n").unwrap();
+    let (ok, imported) = run(&["composed.contract"], "app.contract");
+    assert!(!ok, "{imported}");
+    let range = &imported["findings"][0]["range"];
+    assert_eq!(
+        std::path::Path::new(range["file"].as_str().unwrap()),
+        std::path::Path::new("sections/attachment.contract")
+    );
+    assert_eq!(range["line"], 3);
     assert!(!dir.join("new.contract").exists());
     assert_eq!(
         std::fs::read_to_string(dir.join("editor.contract")).unwrap(),

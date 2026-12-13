@@ -15,6 +15,8 @@ import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import exact.android.images.ImageStore
+import java.io.FileDescriptor
+import java.io.PrintWriter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.roundToInt
@@ -59,6 +61,7 @@ class ExactActivity : Activity() {
 
     @Volatile private var sessionHandle: Long = 0L
     @Volatile private var appHandle: Long = 0L
+    @Volatile private var scrollWakeCount: Int = 0
     private var windowSessionId: Long = 0L
     private var isPrimaryWindow: Boolean = true
     private var isRootedWindow: Boolean = false
@@ -196,7 +199,7 @@ class ExactActivity : Activity() {
         )
 
         keptStore = ExactKeptStore(cacheDir)
-        preloadCache = ExactPreloadCache(assets)
+        preloadCache = ExactPreloadCache(assets::open)
 
         // Fire route-independent, guard-safe launch requests from baked `assets/launch.exls`
         // BEFORE `Native.ensureLoaded()` runs `System.loadLibrary` (`LLP 1240.002` D3).
@@ -287,6 +290,7 @@ class ExactActivity : Activity() {
                 sessionHandle = h
                 drainOwner()
             }
+            preloadCache.finishLaunch()
         }
 
         images = ImageStore(this, assets, httpTransport, preloadCache::rewriteOrigin) {
@@ -363,6 +367,17 @@ class ExactActivity : Activity() {
             onGestureCommit = ::dispatchGestureCommitOnOwner,
             onCreateSheetFieldHost = ::createFieldHost,
             onSheetLocalScroll = { syncSceneImages() },
+            onCaptureHostFieldFocus = { if (::fieldHost.isInitialized) fieldHost.focusedField() else null },
+            onCaptureHostAxFocus = { canvasView.focusedAccessibilityTarget() },
+            onRestoreHostFocus = { savedField, savedAx ->
+                if (!activityDestroyed) {
+                    if (::fieldHost.isInitialized) {
+                        fieldHost.restoreDeferredFocus()
+                        if (savedField != null) fieldHost.restoreFocusIfLive(savedField)
+                    }
+                    if (savedAx != 0L) canvasView.restoreAccessibilityTarget(savedAx)
+                }
+            },
         )
         scene.dialogTailHook = { buf -> dialogHost.applyTail(buf) }
         scene.dialogClearHook = { dialogHost.clear() }
@@ -534,6 +549,9 @@ class ExactActivity : Activity() {
                     }
                 }
             },
+            suppressFocusRestore = {
+                targetCanvas == canvasView && ::dialogHost.isInitialized && dialogHost.hasDesiredOpenDialog()
+            },
         )
 
     private fun dispatchPressOnOwner(rev: Long, node: Int, gen: Int) {
@@ -550,6 +568,7 @@ class ExactActivity : Activity() {
         owner.post {
             val h = sessionHandle
             if (h == 0L) return@post
+            scrollWakeCount += 1
             Native.scroll(h, nodeId, offsetY, nowMs())
             val outcome = drainOwner()
             val hadDelta = outcome != DrainOutcome.IDLE
@@ -623,6 +642,12 @@ class ExactActivity : Activity() {
             images.onTrimMemory(level)
         }
         worldHost.onTrimMemory(level)
+    }
+
+    override fun dump(prefix: String, fd: FileDescriptor?, writer: PrintWriter, args: Array<String>?) {
+        super.dump(prefix, fd, writer, args)
+        writer.print(prefix)
+        writer.println("ExactSession: scrollWakes=$scrollWakeCount revision=${scene.revision}")
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
@@ -1104,6 +1129,7 @@ class ExactActivity : Activity() {
         if (::keptStore.isInitialized) keptStore.markDestroyed()
         canvasView.destroyGestures()
         owner.close {
+            if (::preloadCache.isInitialized) preloadCache.finishLaunch()
             if (::httpCoordinator.isInitialized) httpCoordinator.tracker.clear()
             val h = sessionHandle
             sessionHandle = 0L

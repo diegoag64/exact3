@@ -152,7 +152,7 @@ struct FocusScene {
   var flags = 0
   var blocked = false
   func node(_ id: UInt32) -> FocusScene? { id == 7 ? self : nil }
-  func inert(_ id: UInt32) -> Bool { blocked }
+  func fieldInert(_ id: UInt32) -> Bool { blocked }
 }
 @MainActor protocol TextInputView: UIView {
   var textInputHost: SessionView? { get }

@@ -36,6 +36,7 @@ pub struct SourceMap {
     snapshot_input: Option<std::sync::Arc<(std::path::PathBuf, contract_syntax::File)>>,
     graph_base: std::sync::Arc<crate::sources::GraphBase>,
     wrote_notfound: bool,
+    collection: Option<Span>,
 }
 
 /// The declarations and combined data plan for a publication build.
@@ -187,6 +188,10 @@ impl SourceMap {
             sites: sites.into(),
             sources: sources.into(),
             wrote_notfound: contract_syntax::implicit_notfound(&file),
+            collection: file
+                .collections()
+                .first()
+                .map(|declaration| declaration.span),
             graph_base: std::sync::Arc::new(graph_base),
             snapshot_input: has_entries.then(|| std::sync::Arc::new((root.to_path_buf(), file))),
         }
@@ -253,6 +258,16 @@ impl SourceMap {
     /// over the app's files merged.
     pub fn wrote_notfound(&self) -> bool {
         self.wrote_notfound
+    }
+
+    /// The declaration that selected the collection port, in its original source.
+    pub fn collection_source(&self) -> Option<(&std::path::Path, &str, Span)> {
+        let span = self.collection?;
+        Some((
+            self.sources.path(span),
+            self.sources.texts.get(span.source_id as usize)?.as_ref(),
+            span,
+        ))
     }
 
     /// The source files and their bytes as the compiler read them, in load order.
@@ -471,6 +486,16 @@ impl SourceMap {
         Ok(())
     }
 
+    /// The authored command token at an offset in this action's bytecode.
+    pub fn command(
+        &self,
+        action: exact_plan::ActionsId,
+        pc: usize,
+    ) -> Option<(&std::path::Path, Span)> {
+        let span = *self.sites.commands.as_ref()?.get(&(action, pc))?;
+        Some((self.sources.path(span), span))
+    }
+
     /// The assignment identified by action index and relative StoreSlot offset.
     pub fn write(&self, pc: u64) -> Option<(&std::path::Path, (Span, Span))> {
         let (_, span) = self.sites.writes.iter().find(|(at, _)| *at == pc)?;
@@ -484,6 +509,43 @@ impl SourceMap {
     pub fn node(&self, node: usize) -> Option<(&std::path::Path, (Span, Span))> {
         let site = self.sites.nodes.get(node)?;
         Some((self.sources.path(site.span), (site.span, site.end)))
+    }
+
+    /// The authored attribute responsible for a dynamic binding.
+    pub fn binding_source(
+        &self,
+        node: usize,
+        kind: exact_plan::BindingKind,
+        id: u16,
+    ) -> Option<(&std::path::Path, Span)> {
+        let span = match kind {
+            exact_plan::BindingKind::Prop => *self
+                .sites
+                .binding_spans
+                .as_ref()?
+                .props
+                .get(&(node as u32, id))?,
+            exact_plan::BindingKind::Style => {
+                self.written_style(node, exact_kernel_style::StyleId::from_bit(id as u32)?)?
+                    .span
+            }
+        };
+        Some((self.sources.path(span), span))
+    }
+
+    /// The authored handler attribute on this node.
+    pub fn handler_source(
+        &self,
+        node: usize,
+        event: exact_plan::EventKind,
+    ) -> Option<(&std::path::Path, Span)> {
+        let span = *self
+            .sites
+            .binding_spans
+            .as_ref()?
+            .events
+            .get(&(node as u32, event as u32))?;
+        Some((self.sources.path(span), span))
     }
 
     /// The shared definition holding the plan node, when its component was compiled once.

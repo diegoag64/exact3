@@ -10,6 +10,15 @@ use exact_kernel_style::{StyleId, StyleMask};
 use exact_plan::{BindingsId, BindingsRow};
 use std::collections::BTreeMap;
 
+pub(crate) fn live_choice(plan: &Plan, b: &BindingsRow) -> bool {
+    b.kind == exact_plan::BindingKind::Style
+        && matches!(
+            StyleId::from_bit(b.id.into()),
+            Some(StyleId::BoxShadow | StyleId::Animation)
+        )
+        && crate::active::reads_state(plan, b.expr)
+}
+
 pub(crate) fn numeric(b: &BindingsRow) -> Option<StyleId> {
     use StyleId::*;
     let id = StyleId::from_bit(b.id.into())?;
@@ -92,6 +101,7 @@ impl Site<'_> {
         } = parts;
         let site = format!("binding:{}", id.0);
         if crate::mode::pin(b)
+            || b.id == StyleId::RotateAxis as u16
             || StyleId::from_bit(b.id.into())
                 .and_then(crate::projection::styles::part)
                 .is_some()
@@ -208,7 +218,7 @@ impl Site<'_> {
         if plan.facts.motion.enabled()
             && matches!(
                 StyleId::from_bit(b.id.into()),
-                Some(StyleId::Scale | StyleId::Opacity | StyleId::Height)
+                Some(StyleId::Rotate | StyleId::Scale | StyleId::Opacity | StyleId::Height)
             )
             && crate::active::reads_state(plan, b.expr)
         {

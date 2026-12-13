@@ -46,6 +46,9 @@ pub(crate) fn colour_codec(row: StyleId) -> bool {
 /// An attribute that may hold a colour: a colour row, or a shorthand
 /// (`border`, `outline`, `background`) that sets one.
 fn colour_attr(name: &str) -> bool {
+    if crate::part_colors::declaration(name).is_some() {
+        return true;
+    }
     // A state part's row (LLP 1121 D8): `:active` targets resolve directly so
     // `:active scale` maps to `PressScale`; other states read the row itself.
     let target = crate::tags::attr(name).or_else(|| {

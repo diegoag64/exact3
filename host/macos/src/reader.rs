@@ -125,8 +125,8 @@ pub(crate) fn bundle(docs: &[(usize, String)], resources: &Path) -> Result<(), S
     Ok(())
 }
 
-pub(crate) fn emit(enabled: bool, header: &mut String, swift: &mut String) {
-    if !enabled {
+pub(crate) fn emit(selected: &crate::build::SelectedPlan, header: &mut String, swift: &mut String) {
+    if !selected.webview {
         swift.push_str(
             r#"
 @inline(__always) func macReaderView(_ kind: UInt32, _ old: NSView?) -> NSView? { nil }
@@ -139,10 +139,23 @@ pub(crate) fn emit(enabled: bool, header: &mut String, swift: &mut String) {
         );
         return;
     }
-    header.push_str(
-        "uint32_t exact_session_webview_policy(void *, uint64_t, const ExactSceneTarget *);\n\
-         bool exact_session_webview_sizes(void *, uint64_t, const ExactSceneTarget *, uint32_t, float, float);\n"
-    );
+    let (owner, result, post) = if selected.worker_engine {
+        ("exact_worker", "int32_t", "return exact_worker_webview_sizes(current, sessionID, &target, doc, width, height) >= 0")
+    } else {
+        (
+            "exact_session",
+            "bool",
+            r#"if exact_session_webview_sizes(current, sessionID, &target, doc, width, height) {
+        host.take()
+      }
+      return true"#,
+        )
+    };
+    header.push_str(&format!(
+        "uint32_t {owner}_webview_policy(void *, uint64_t, const ExactSceneTarget *);\n\
+         {result} {owner}_webview_sizes(void *, uint64_t, const ExactSceneTarget *, uint32_t, float, float);\n"
+    ));
+    swift.push_str(&format!("let macReaderPolicy = {owner}_webview_policy\n"));
     swift.push_str(r#"
 @MainActor func macReaderView(_ kind: UInt32, _ old: NSView?) -> NSView? {
   guard kind == SceneKind.webview.rawValue else { return nil }
@@ -159,7 +172,7 @@ pub(crate) fn emit(enabled: bool, header: &mut String, swift: &mut String) {
   guard let session = host.session, !host.retired else { reader.detach(); return true }
   let sessionID = snapshot.header.session
   var target = ExactSceneTarget(revision: snapshot.header.revision, node: id, generation: node.generation)
-  let doc = exact_session_webview_policy(session, sessionID, &target)
+  let doc = macReaderPolicy(session, sessionID, &target)
   reader.setAccessibilityIdentifier(testId ?? "")
   reader.setAccessibilityLabel(snapshot.name(id))
   guard doc != 0 else { reader.detach(); return true }
@@ -172,16 +185,18 @@ pub(crate) fn emit(enabled: bool, header: &mut String, swift: &mut String) {
     policy: { [weak host, weak reader] in
       guard let host, !host.retired, let reader, host.views[id] === reader,
         let current = host.session else { return false }
-      return exact_session_webview_policy(current, sessionID, &target) == doc
+      return macReaderPolicy(current, sessionID, &target) == doc
     },
     resized: { [weak host, weak reader] width, height in
       guard let host, !host.retired, let reader, host.views[id] === reader,
-        let current = host.session else { return }
-      if exact_session_webview_sizes(current, sessionID, &target, doc, width, height) {
-        host.take()
-      }
+        let current = host.session else { return true }
+      "#);
+    swift.push_str(post);
+    swift.push_str(
+        r#"
     },
-"#);
+"#,
+    );
     let csp = ARTIFACT_SANDBOX_CSP.replace("script-src 'unsafe-inline'", "script-src 'none'");
     swift.push_str(&format!(
         "    csp: {csp:?}, rules: {IOS_WK_BLOCK_ALL_RULE_LIST_JSON:?})\n  return true\n}}\n"

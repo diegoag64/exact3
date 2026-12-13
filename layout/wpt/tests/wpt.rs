@@ -81,7 +81,7 @@ fn evaluate(
     let result = catch_unwind(AssertUnwindSafe(|| {
         let html = Html::parse_document(source);
         document::encoding(source, &html)?;
-        let doc = Document::parse(&html, path, files)?;
+        let doc = Document::parse(&html, source, path, files)?;
         if !doc.actions.is_empty() {
             let (outcome, reading, a, html_r) =
                 runner::evaluate_scripted(&doc, path, files, font, select)?;

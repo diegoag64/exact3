@@ -19,6 +19,7 @@ import {
   refusalSources,
   refusalCheckSources,
   refusalTable,
+  assertCompilerLinks,
   assertKindCeilings,
   assertNoRefusalSentences,
   deliveryRefusalMarkers,
@@ -126,10 +127,30 @@ test('stubbed capacity and path.win32 containment report their platform-limited 
 });
 
 describe('delivery byte table', () => {
+  test('a sidecar name inside a game label reports the byte match and keeps the refusal', () => {
+    const names = { 0: 'Cast', 1: 'Cast', 2: 'HUD', 3: 'Pose' };
+    const check = (text, held = []) => assertNoNames(Buffer.from(text), names, held);
+    assert.throws(() => check('Cast a power'), /"Cast" at byte 0.*"Cast a power".*game text.*fix:.*label.*data::shown/);
+    assert.throws(() => check('Cast a power\0Pose', ['Cast']), /holds names the sidecar owns: "Pose" at byte 13/);
+    assert.throws(() => check('Pose\0⚡ Cast a power\0private', ['Pose']), error => {
+      assert.match(error.message, /"Cast" at byte 9.*"⚡ Cast a power"/);
+      assert.doesNotMatch(error.message, /private|\0/);
+      return true;
+    });
+    assert.throws(() => check('Cast\0Cast a power'), /"Cast" at byte 0/);
+    assert.throws(() => check('Cast'), /data::shown/);
+    assert.throws(() => check('A'.repeat(80) + 'Cast' + 'Z'.repeat(80)), /near "A{32}CastZ{32}"/);
+    assert.throws(() => assertNoNames(Buffer.from('Élan actif'), { 0: 'Élan' }, []), /"Élan" at byte 0.*"Élan actif"/);
+    check('Cast a power', ['Cast']);
+    check('HUD');
+    assert.throws(() => check('Use a power', ['Cast']), /against the list.*namesHeld/);
+    assert.throws(() => check('Cast Pose', ['Pose', 'Cast']), /against the list.*sorted/);
+  });
+
   test('refuses post capability, shared post code and shader seeds in an effect-free page', () => {
     const bytes = Buffer.alloc(0);
     assertNoPost(['exact_game_render_core::renderer::Renderer::frame', '<alloc::raw_vec::RawVec<exact_game_render_core::frame::ParameterReport> as core::ops::drop::Drop>::drop'], bytes);
-    for (const name of ['exact_game_post::Post', 'exact_game_render_core::post::prepare', 'exact_game_render_core::snippet::ShaderSnippet', 'exact_game_render_core::snippet::unregistered_helper', '<exact_game_render_core::gpu::Gpu>::release_named', '<exact_game_core::Owner>::ordered_ordinal']) {
+    for (const name of ['exact_game_post::Post', 'exact_game_render_core::post::prepare', 'exact_game_render_core::phases::resolved_post_depth', 'exact_game_render_core::snippet::ShaderSnippet', 'exact_game_render_core::snippet::unregistered_helper', '<exact_game_render_core::gpu::Gpu>::release_named', '<exact_game_core::Owner>::ordered_ordinal']) {
       assert.throws(() => assertNoPost([name], bytes), /effect-free wasm links post code/);
     }
     assert.throws(() => assertNoPost([], Buffer.from('struct PostPayload')), /effect-free wasm links post code/);
@@ -163,9 +184,28 @@ describe('delivery byte table', () => {
 
   test('refuses a seeded float-formatting body in a delivery', () => {
     assert.doesNotThrow(() => assertKindCeilings({ 'float formatting': { bytes: 0 } }));
+    const kinds = { 'float formatting': { bytes: 1 } };
+    assertKindCeilings(kinds, { float: 1 }, Buffer.from('min > max, or either was NaN'));
     assert.throws(
-      () => assertKindCeilings({ 'float formatting': { bytes: 1 } }),
-      /float formatting function bodies are 1 bytes; the ceiling is 0/,
+      () => assertKindCeilings(kinds, {}, Buffer.from('score: {:.1}')),
+      error => {
+        assert.match(error.message, /float formatting function bodies are 1 bytes; the ceiling is 0.*fix:.*format!/);
+        assert.doesNotMatch(error.message, /clamp panic/);
+        return true;
+      },
+    );
+  });
+
+  test('stable Wasm identifies the float panic from a clamp with a runtime bound', () => {
+    const { native } = toolchainEnv({ nightly: false }, process.env);
+    const result = Bun.spawnSync(['rustc', '--target', 'wasm32-unknown-unknown', '--crate-type', 'cdylib', '-Copt-level=z', '-Cstrip=debuginfo', '-o', '-', '-'], {
+      env: native,
+      stdin: Buffer.from('#[no_mangle] pub extern "C" fn limit(x: f32, upper: f32) -> f32 { x.clamp(0., upper) }'),
+    });
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+    assert.throws(
+      () => assertCompilerLinks(result.stdout, { game: { name: 'fixture' }, kind: 'stable' }),
+      /float formatting function bodies are [1-9]\d* bytes.*min > max, or either was NaN.*fix:.*clamp.*runtime bounds.*assert!\(min <= max.*README\.md/,
     );
   });
 
@@ -855,6 +895,7 @@ describe('delivery JavaScript bundling and minification', () => {
       'game/web/build-ledger.mjs', 'game/web/development-scan.mjs',
       'game/web/pages.mjs', 'game/web/device-seams.mjs',
       'game/dev/place.mjs',
+      'game/dev/line.mjs',
       'game/web/head.mjs',
       'game/post/tests/linked.mjs',
       'game/web/host.mjs',

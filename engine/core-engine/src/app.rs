@@ -560,6 +560,12 @@ where
         if let Some(prev) = self.window.app.take() {
             prev.unregister_window(self.view.scene.session());
         }
+        // Shared windows bypass the single-session constructor that selects
+        // Back guards. Use the same plan query before opening this window.
+        #[cfg(exact_native)]
+        if exact_core_plan::back_guards_required(&self.plan) {
+            self.view.sites.back_guards = true;
+        }
         self.window.seen_auth_epoch = app.auth_epoch();
         self.window.is_primary = is_primary;
         let target = self.target_content_identifier();

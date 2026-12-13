@@ -44,6 +44,10 @@ css/css-align/abspos/justify-self-vrl-ltr-vrl.html	pass	20	1
 css/css-align/abspos/justify-self-vrl-rtl-htb.html	pass	20	1
 css/css-align/abspos/justify-self-vrl-rtl-vlr.html	pass	20	1
 css/css-align/abspos/justify-self-vrl-rtl-vrl.html	pass	20	1
+css/css-align/abspos/stretch-intrinsic-size-htb-htb.html	pass	12	1
+css/css-align/abspos/stretch-intrinsic-size-htb-vrl.html	pass	12	1
+css/css-align/abspos/stretch-intrinsic-size-vrl-htb.html	pass	12	1
+css/css-align/abspos/stretch-intrinsic-size-vrl-vrl.html	pass	12	1
 css/css-align/blocks/align-content-block-float-001.html	pass	4	1
 css/css-align/blocks/justify-self-htb-ltr-htb.html	pass	16	1
 css/css-align/blocks/justify-self-htb-ltr-vlr.html	pass	16	1
@@ -322,8 +326,11 @@ css/css-grid/grid-definition/flex-content-resolution-columns-001.html	pass	15	1
 css/css-grid/grid-definition/flex-content-resolution-columns-002.html	pass	11	1
 css/css-grid/grid-definition/flex-factor-sum-less-than-1-001.html	pass	4	1
 css/css-grid/grid-definition/grid-auto-explicit-rows-001.html	pass	1	1
+css/css-grid/grid-definition/grid-auto-fill-rows-001.html	pass	35	1
+css/css-grid/grid-definition/grid-auto-fit-rows-001.html	pass	33	1
 css/css-grid/grid-definition/grid-auto-repeat-intrinsic-001.html	pass	8	1
 css/css-grid/grid-definition/grid-auto-repeat-min-max-size-001.html	pass	4	1
+css/css-grid/grid-definition/grid-change-auto-repeat-tracks.html	pass	16	8
 css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-002.html	pass	4	1
 css/css-grid/grid-items/grid-item-border-box-sizing-001.html	pass	8	1
 css/css-grid/grid-items/grid-item-fixed-margin-001.html	pass	4	1
@@ -345,6 +352,8 @@ css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-vertical-lr-001
 css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-vertical-lr-002.html	pass	2	1
 css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-vertical-rl-001.html	pass	4	1
 css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-vertical-rl-002.html	pass	2	1
+css/css-grid/placement/grid-container-change-grid-tracks-recompute-child-positions-001.html	pass	6	6
+css/css-grid/placement/grid-container-change-named-grid-recompute-child-positions-001.html	pass	4	4
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html	pass	2	1
 css/css-sizing/aspect-ratio/replaced-element-042.html	pass	4	1
 css/css-sizing/aspect-ratio/replaced-element-044.html	pass	4	1

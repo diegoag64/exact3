@@ -41,7 +41,12 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     }
     self.planData = planData
     if macosHasMultiWindow && !macosUsesOrigin {
-      self.appHandle = createMacExactApp(planData)
+      guard let handle = createMacExactApp(planData) else {
+        NSLog("Could not create the shared window application")
+        NSApp.terminate(nil)
+        return
+      }
+      self.appHandle = handle
     }
     let info = Bundle.main.infoDictionary ?? [:]
     let title =

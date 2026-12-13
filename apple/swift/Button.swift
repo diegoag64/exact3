@@ -11,6 +11,10 @@ extension SessionView {
   func resetRecycledButton(_ view: UIView) {
     guard let button = view as? SceneButton else { return }
     button.slop = .zero
+    if button.image(for: .normal) != nil {
+      button.setImage(nil, for: .normal)
+      button.setPreferredSymbolConfiguration(nil, forImageIn: .normal)
+    }
     if button.configuration != nil { button.configuration = nil }
     if let label = button.titleLabel {
       clearAttributedForTypography(self, label)
@@ -20,9 +24,22 @@ extension SessionView {
       label.lineBreakMode = .byTruncatingMiddle
     }
   }
-  func buttonFace(_ id: UInt32) {
+  func buttonFace(
+    _ id: UInt32, symbolSource: ((Snapshot, inout [UInt32]) -> (UInt32, UIImage)?)? = nil
+  ) {
     guard let snapshot = snapshot, let button = views[id] as? SceneButton else { return }
-    let ids = snapshot.subtree([id])
+    var ids = snapshot.subtree([id])
+    // Resolve the symbol before the title so the two fonts stay independent.
+    if let symbolSource {
+      if let (node, image) = symbolSource(snapshot, &ids) {
+        button.setImage(image, for: .normal)
+        button.setPreferredSymbolConfiguration(
+          UIImage.SymbolConfiguration(font: platformFont(node)), forImageIn: .normal)
+      } else if button.image(for: .normal) != nil {
+        button.setImage(nil, for: .normal)
+        button.setPreferredSymbolConfiguration(nil, forImageIn: .normal)
+      }
+    }
     if let label = button.titleLabel { clearAttributedForTypography(self, label) }
     button.setTitle(
       ids.map { snapshot.text($0) }.filter { !$0.isEmpty }.joined(separator: " "), for: .normal)

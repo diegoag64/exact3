@@ -32,6 +32,116 @@ fn accept(reads: u64, expected: u64) -> Result<(), String> {
 }
 
 #[test]
+fn command_only_drain_waits_while_a_scene_is_in_flight() {
+    let plan = contract::compile("component App\n  view\n    text \"Inbox\"\n").unwrap();
+    let mut host = CoreEngine::new(
+        &plan,
+        7,
+        test_host(Viewport {
+            width: 320.,
+            height: 640.,
+            font: 16.,
+        }),
+    )
+    .unwrap();
+    host.open("/").unwrap();
+    let h = host.take_revision().unwrap().unwrap().header;
+    // Another turn can finish after main takes a frame but before it acknowledges it.
+    host.window
+        .pending_host_commands
+        .push(state::PendingHostCommand::Blur);
+    assert!(host.take_revision().unwrap().is_none());
+    assert!(host.take_host_commands().is_empty());
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(host.acknowledge(ack), Verdict::Accepted);
+    assert!(host.take_acknowledged_host_commands(ack).is_empty());
+    assert!(host.take_revision().unwrap().is_none());
+    assert_eq!(host.take_host_commands(), [HostCommand::Blur]);
+    assert!(host.take_host_commands().is_empty());
+}
+
+#[test]
+fn a_batch_of_sender_images_uses_one_layout_turn_and_retires_with_its_rows() {
+    let plan = contract::compile(
+        r#"component Inbox
+  state visible = true
+  action hide
+    visible = false
+  view
+    column
+      button press=hide testId="hide"
+        text "Hide"
+      if visible
+        for i in range(24) key=i
+          image "assets/sender.png" width=24 testId=`sender-${i}`
+"#,
+    )
+    .unwrap();
+    let mut host = CoreEngine::new(
+        &plan,
+        7,
+        test_host(Viewport {
+            width: 320.,
+            height: 640.,
+            font: 16.,
+        }),
+    )
+    .unwrap();
+    host.open("/").unwrap();
+    let present = |host: &mut CoreEngine| {
+        let h = host.take_revision().unwrap().unwrap().header;
+        assert_eq!(
+            host.acknowledge(Acknowledgement::new(7, h.revision, h.generation)),
+            Verdict::Accepted
+        );
+        h.revision
+    };
+    let revision = present(&mut host);
+    let sizes: Vec<_> = host
+        .image_and_vector_rows()
+        .unwrap()
+        .0
+        .into_iter()
+        .map(|image| exact_image_api::ImageSize {
+            session: 7,
+            revision,
+            node: image.node,
+            generation: host.node_generation(image.node).unwrap(),
+            source: image.source,
+            width: 40.,
+            height: 20.,
+        })
+        .collect();
+    assert_eq!(sizes.len(), 24);
+    let turns = |host: &CoreEngine| {
+        let (_, stamp) = host.session.as_ref().unwrap().core().clocks();
+        stamp.0
+    };
+    let before = turns(&host);
+    assert_eq!(host.image_sizes(&sizes), Verdict::Accepted);
+    assert_eq!(turns(&host) - before, 1);
+    present(&mut host);
+    for size in &sizes {
+        let node = host.view.scene.snapshot().item(size.node).unwrap().node;
+        assert_eq!((node.width, node.height), (24., 12.));
+    }
+    assert_eq!(host.image_sizes(&sizes), Verdict::Idle);
+    let Answered::Node(Some(node)) = host
+        .sync(Question::Find {
+            test_id: "hide".into(),
+        })
+        .unwrap()
+    else {
+        panic!("missing button")
+    };
+    assert_eq!(host.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(host.run(), Verdict::Accepted);
+    present(&mut host);
+    assert!(host.host.image_intrinsics.is_empty());
+    assert_eq!(host.image_sizes(&sizes), Verdict::Dropped);
+}
+
+#[test]
 fn host_work_bounds_cover_cold_blocked_idle_and_recovery() {
     for rows in [8, 64] {
         let source = format!(

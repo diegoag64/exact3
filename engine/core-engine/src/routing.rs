@@ -7,9 +7,55 @@ use exact_scene::{Entry, Presentation, Rows};
 #[derive(Default)]
 pub(super) struct Entries {
     pub rows: Rows<Entry>,
+    inspector: Option<Inspector>,
     #[cfg(exact_native)]
     pub pushed: alloc::collections::BTreeSet<u64>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Inspector {
+    visit: u64,
+    detail: u64,
+    slot: exact_core::SlotId,
+}
+
+impl Entries {
+    fn attach(&mut self, inspector: Inspector) {
+        // The first three partitions belong to the route's split columns.
+        let row = &mut self.rows.get_mut(&inspector.visit).unwrap().0;
+        row.column = 3;
+        row.modal_group = 0;
+        self.inspector = Some(inspector);
+    }
+
+    fn detach(&mut self, visit: u64) {
+        self.inspector = None;
+        let row = &mut self.rows.get_mut(&visit).unwrap().0;
+        row.column = 0;
+        row.modal_group = u32::try_from(visit.saturating_add(1)).unwrap_or(u32::MAX);
+    }
+}
+
+fn inspected_pair(
+    router: &exact_route::Router,
+    entries: &Entries,
+    plan: &Plan,
+) -> Option<(u64, u64)> {
+    let tab = router.tabs.iter().find(|t| t.name == router.tab)?;
+    let [.., detail, info] = tab.stack.as_slice() else {
+        return None;
+    };
+    let base = entries.rows.get(&detail.id)?.0;
+    let panel = entries.rows.get(&info.id)?.0;
+    (base.modal_group == 0
+        && base.column > 0
+        && plan
+            .route_inspectors
+            .binary_search_by_key(&panel.route, |r| r.route.0 + 1)
+            .is_ok())
+    .then_some((detail.id, info.id))
+}
+
 /// The location table's spelling of a router's top visit, which an action may have written
 /// in another spelling: `None` when the table refuses it. A router write is admitted by
 /// this rule and a committed router's URL is spelled by it.
@@ -254,6 +300,11 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
             }
         }
     }
+    if !plan.route_inspectors.is_empty() {
+        if let Some((_, visit)) = inspected_pair(&router, &entries, plan) {
+            entries.rows.get_mut(&visit).unwrap().0.presentation = Presentation::Inspector as u32;
+        }
+    }
     Some((url, entries))
 }
 
@@ -295,8 +346,18 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u32>
     if ROUTES {
         covered.clear();
     }
-    if let Some(projected) = projection::<DATA, ROUTES, SELECT>(plan, session, geom) {
-        (*url, *entries) = projected;
+    if let Some((next_url, mut next)) = projection::<DATA, ROUTES, SELECT>(plan, session, geom) {
+        if let Some(held) = entries.inspector {
+            let pair = session
+                .route()
+                .and_then(|(routes, value)| routes.router(value))
+                .and_then(|router| inspected_pair(&router, &next, plan));
+            if pair == Some((held.detail, held.visit)) && session.reader().get(held.slot).is_some()
+            {
+                next.attach(held);
+            }
+        }
+        (*url, *entries) = (next_url, next);
     }
 }
 
@@ -393,14 +454,109 @@ where
         verdict
     }
 
+    // A keyed lookup can replace a pane without a router write. Clear the
+    // old placement before publishing the new mount, even on a delta turn.
+    pub(super) fn expire_inspector(&mut self) {
+        let Some(held) = self.view.entries.inspector else {
+            return;
+        };
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.reader().get(held.slot).is_none())
+        {
+            self.view.entries.detach(held.visit);
+            self.view.covered.clear();
+            self.view.status.changed(true);
+        }
+    }
+
+    /// Only the controller hosting the presented visit can settle its placement.
+    pub fn attach_inspector(
+        &mut self,
+        visit: u64,
+        owner: exact_engine_api::ContentOwnerId,
+        attached: bool,
+    ) -> Verdict {
+        self.drain();
+        let Some(session) = &self.session else {
+            return Verdict::Idle;
+        };
+        let Some(slot) = session.shown_target(&self.view.numbers, owner.node, owner.generation)
+        else {
+            return Verdict::Idle;
+        };
+        let Some((detail, top)) = session
+            .route()
+            .and_then(|(routes, value)| routes.router(value))
+            .and_then(|router| inspected_pair(&router, &self.view.entries, &self.plan))
+        else {
+            return Verdict::Idle;
+        };
+        if top != visit
+            || !self
+                .view
+                .scene
+                .snapshot()
+                .rows::<Entry>()
+                .get(&visit)
+                .is_some_and(|(row, _)| row.node == owner.node)
+        {
+            return Verdict::Idle;
+        }
+        let report = Inspector {
+            visit,
+            detail,
+            slot,
+        };
+        let entries = &mut self.view.entries;
+        if attached {
+            if entries.inspector == Some(report) {
+                return Verdict::Idle;
+            }
+            entries.attach(report);
+        } else {
+            if entries.inspector != Some(report) {
+                return Verdict::Idle;
+            }
+            entries.detach(visit);
+        }
+        self.view.covered.clear();
+        self.view.status.changed(true);
+        Verdict::Accepted
+    }
+
     /// Pop the selected stack; a root is unchanged.
+    fn live_inspector(&self) -> Option<Inspector> {
+        self.view.entries.inspector.filter(|i| {
+            self.session
+                .as_ref()
+                .is_some_and(|s| s.reader().get(i.slot).is_some())
+        })
+    }
+
+    #[cfg(all(exact_native, not(exact_core_no_std)))]
+    pub(super) fn inspected_detail(&self, top: u64) -> Option<u64> {
+        self.live_inspector()
+            .filter(|i| i.visit == top)
+            .map(|i| i.detail)
+    }
+
     pub(super) fn back(&mut self, writes: &mut Vec<Write>) -> Verdict {
         #[cfg(test)]
         if self.tests.seed == Seed::InertBack {
             return Verdict::Accepted;
         }
+        let inspector = self.live_inspector();
         self.navigate(
-            |table, _, _, router| exact_route::back(table, router).0,
+            |table, _, _, router| {
+                if let Some(i) =
+                    inspector.filter(|i| exact_route::top(&router).is_some_and(|e| e.id == i.visit))
+                {
+                    return exact_route::dismiss_group(table, router, i.detail).0;
+                }
+                exact_route::back(table, router).0
+            },
             writes,
         )
     }

@@ -804,7 +804,7 @@ pub(super) fn route_component_args_for_var(
     args
 }
 
-/// A keyed root pane can spell the route's split at the point of use (LLP 1263.002 D1).
+/// A keyed pane can request a split or inspector (LLP 1263.002 D1, LLP 1263.001 D1).
 /// Resolve it before checking route depth, child presentations and width bounds.
 pub(crate) fn normalize_stack_splits(file: &mut File) {
     let (Some(routes), Some(root)) = (&mut file.routes, file.components.first_mut()) else {
@@ -846,24 +846,50 @@ pub(crate) fn normalize_stack_splits(file: &mut File) {
             let Node::When { cond, then, .. } = arm else {
                 continue;
             };
-            let [Node::Element { attrs, .. }] = then.as_mut_slice() else {
-                continue;
-            };
-            let Some(index) = keyed_split(attrs, var) else {
-                continue;
-            };
             let Some((name, entry)) = entry_route(cond) else {
                 continue;
             };
             if entry != *var {
                 continue;
             }
-            if let Some(route) = routes
-                .rows
-                .iter_mut()
-                .find(|r| r.name == name && r.parent.is_none())
+            let Some(route) = routes.rows.iter_mut().find(|r| r.name == name) else {
+                continue;
+            };
+            if route.parent.is_none() {
+                if let [Node::Element { attrs, .. }] = then.as_mut_slice() {
+                    if let Some(index) = keyed_split(attrs, var) {
+                        route.split = true;
+                        attrs.remove(index);
+                    }
+                }
+                continue;
+            }
+            // An item lookup can wrap the pane in a keyed loop. It may not
+            // shadow the entry that supplies the pane's navigation key.
+            let pane = match then.as_mut_slice() {
+                [Node::Each {
+                    var: local,
+                    index,
+                    body,
+                    ..
+                }] if local != var && index.as_ref() != Some(var) => body.as_mut_slice(),
+                nodes => nodes,
+            };
+            let [Node::Element { attrs, .. }] = pane else {
+                continue;
+            };
+            let Some(index) = attrs.iter().position(|a| a.name == "navigationInspector") else {
+                continue;
+            };
+            if matches!(route.presentation.as_deref(), None | Some("modal"))
+                && matches!(attrs[index].value, Expr::Bool(true, _))
+                && attrs.iter().any(|a| {
+                    a.name == "navigationPresentation"
+                        && matches!(&a.value, Expr::Str(v, _) if v == "modal")
+                })
+                && keyed_pane(attrs, var)
             {
-                route.split = true;
+                route.presentation = Some("inspector".into());
                 attrs.remove(index);
             }
         }
@@ -884,11 +910,17 @@ fn keyed_split(attrs: &[Attr], entry: &str) -> Option<usize> {
     if !matches!(&attr.value, Expr::Str(s, _) if s == "split") || splits.next().is_some() {
         return None;
     }
-    let key = attrs.iter().find(|a| a.name == "navigationKey")?;
-    let Expr::Template(parts, _) = &key.value else {
-        return None;
-    };
-    matches!(parts.as_slice(), [TemplatePart::Expr(e)] if visit_id(e, entry)).then_some(index)
+    keyed_pane(attrs, entry).then_some(index)
+}
+
+fn keyed_pane(attrs: &[Attr], entry: &str) -> bool {
+    attrs
+        .iter()
+        .find(|a| a.name == "navigationKey")
+        .is_some_and(|a| {
+            matches!(&a.value, Expr::Template(parts, _)
+            if matches!(parts.as_slice(), [TemplatePart::Expr(e)] if visit_id(e, entry)))
+        })
 }
 
 /// If `cond` is `<var>.name == "<route>"` (optionally gated by `and not @route_hold`)

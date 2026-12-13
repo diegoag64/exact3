@@ -369,7 +369,7 @@ mod domain {
         assert!(visit(31).is_none());
     }
 
-    pub(super) fn values<const SELECT: u32>(
+    pub(crate) fn values<const SELECT: u32>(
         p: &Plan,
         b: &BindingsRow,
         allow_identical_arms: bool,
@@ -454,18 +454,20 @@ mod domain {
         }
     }
 
-    fn display_toggle(p: &Plan, slot: SlotsId, code: &[u8]) -> Option<[Value; 2]> {
-        use Opcode::{Eq, Jump, JumpIfFalse, LoadSlot, StoreSlot, Str};
+    // Persisted or host-supplied state can start outside the authored choices.
+    pub(crate) fn external_slot(p: &Plan, slot: SlotsId) -> bool {
         let row = p.slot(slot);
-        // Persisted or host-supplied state can start outside the authored choices.
-        if row.persist
+        row.persist
             || row.late
             || p.surface == "terminal"
             || p.locale == Some(slot)
             || p.format == Some(slot)
-            || p.type_(row.ty).kind != exact_plan::TypeKind::String
             || p.mutations.iter().any(|m| m.slot == slot)
-        {
+    }
+
+    fn display_toggle(p: &Plan, slot: SlotsId, code: &[u8]) -> Option<[Value; 2]> {
+        use Opcode::{Eq, Jump, JumpIfFalse, LoadSlot, StoreSlot, Str};
+        if external_slot(p, slot) || p.type_(p.slot(slot).ty).kind != exact_plan::TypeKind::String {
             return None;
         }
         // Region arms use a separate table of baked style alternatives.
@@ -498,6 +500,7 @@ mod domain {
 }
 
 pub use domain::{display_toggles, optional_displays};
+pub(crate) use domain::{external_slot, values as binding_values};
 
 /// Both literal arms of a slot test in the binding or its settled derive,
 /// with their string offsets. Admission prepares the arms with `guarded_values`.

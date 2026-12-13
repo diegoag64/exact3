@@ -1,4 +1,4 @@
-//! Gesture bridge C header and plan detection helpers for Apple Swift hooks.
+//! Gesture commit selection and C declarations for the Apple bridge.
 
 /// C header declarations for the opt-in hybrid gesture bridge (`exact-apple-session --features gestures`).
 pub const GESTURE_BRIDGE_C_HEADER: &str = "\
@@ -7,6 +7,7 @@ typedef void (*ExactReorderOffsetEmit)(void *, uint64_t, double);\n\
 typedef void (*ExactReorderTargetEmit)(void *, uint64_t, const uint8_t *, size_t);\n\
 typedef bool (*ExactReorderListQuery)(void *, uint32_t, double *);\n\
 typedef void (*ExactReorderHandleEmit)(void *, uint32_t, bool);\n\
+typedef void (*ExactReorderVisit)(const void *, void *, ExactReorderRowEmit);\n\
 void *exact_gesture_session_create(void);\n\
 void exact_gesture_session_free(void *);\n\
 uint32_t exact_gesture_register_dsl(void *, uint64_t, const uint8_t *, size_t);\n\
@@ -20,7 +21,7 @@ size_t exact_gesture_take_commits(void *, void *, ExactGestureCommitEmit);\n\
 bool exact_gesture_observe_style(void *, uint64_t, uint32_t, double, double, double);\n\
 bool exact_gesture_sample_transform(void *, uint64_t, double, double *);\n\
 bool exact_gesture_handoff_bounds(void *, uint64_t, double *, double *);\n\
-bool exact_gesture_reorder_sync_snapshot(void *, void *, double, void *, ExactReorderListQuery, ExactReorderHandleEmit);\n\
+bool exact_gesture_reorder_sync_snapshot(void *, const void *, ExactReorderVisit, double, void *, ExactReorderListQuery, ExactReorderHandleEmit);\n\
 uint32_t exact_gesture_reorder_step_pointer(void *, uint32_t, uint32_t, double, double, double, const uint64_t *, size_t);\n\
 bool exact_gesture_reorder_step_scroll(void *, uint64_t, double, double, double);\n\
 void exact_gesture_reorder_reject_hold(void *, double);\n\
@@ -31,23 +32,21 @@ bool exact_gesture_reorder_sibling_offsets(void *, double, void *, ExactReorderO
 uint32_t exact_gesture_reorder_available_actions(void *, uint64_t, void *, ExactReorderTargetEmit);\n\
 bool exact_gesture_reorder_step_action(void *, uint64_t, uint32_t, uint64_t, double);\n";
 
-/// Returns `true` when `plan` declares a `gesture="..."` DSL (`exact-gesture` dataset key).
-pub(in crate::build) fn plan_uses_gestures(plan: &exact_plan::Plan) -> bool {
-    (0..plan.strings.len()).any(|i| plan.str(exact_plan::StrId(i as u32)) == "exact-gesture")
-}
-
-/// Returns `true` when `plan` declares drag-to-reorder (`reorderdrop`, `reorderFor`, or `reorderGroup`).
-pub(in crate::build) fn plan_uses_reorder(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::{BindingKind, EventKind};
-    use exact_schema::PropId;
-    plan.handlers
-        .iter()
-        .any(|h| h.event == EventKind::Reorderdrop)
-        || plan.bindings.iter().any(|b| {
-            b.kind == BindingKind::Prop
-                && matches!(
-                    PropId::from_wire(b.id),
-                    Some(PropId::ReorderFor | PropId::ReorderGroup)
-                )
-        })
+/// Commit handlers need native input even when no other control uses it (LLP 1215.003 D1, LLP 1215.004).
+pub fn plan_uses_gesture_commits(plan: &exact_plan::Plan) -> bool {
+    use exact_plan::EventKind;
+    plan.handlers.iter().any(|h| {
+        matches!(
+            h.event,
+            EventKind::Swiperight
+                | EventKind::Swipeleft
+                | EventKind::Detentrelease
+                | EventKind::Heightrelease
+                | EventKind::Transformrelease
+                | EventKind::Longpress
+                | EventKind::Dblclick
+                | EventKind::Panrelease
+                | EventKind::Reorderdrop
+        )
+    })
 }

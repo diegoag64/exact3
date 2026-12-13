@@ -561,3 +561,70 @@ fn a_capped_body_size_tracks_the_host_below_a_fixed_size_parent() {
         }
     }
 }
+
+#[test]
+fn a_product_carries_an_answer_for_each_column_and_refuses_what_it_cannot() {
+    let app = |sample: &str| {
+        let source = format!(
+            "component App\n  state wide = false\n  action widen\n    wide = !wide\n  view\n    column width=200\n      {sample}\n"
+        );
+        contract::compile(&source).unwrap()
+    };
+    let links = exact_core_link::emit(&app("view margin-left=\"space.xs\"")).unwrap();
+    let row = exact_kernel_style::StyleId::MarginLeft as u16;
+    for (column, points) in [
+        ("Web", 4),
+        ("Ios", 5),
+        ("Mac", 6),
+        ("Neutral", 4),
+        ("Material", 4),
+        ("Terminal", 0),
+    ] {
+        let arm = format!(
+            "({row}, {column}) if b.written && v.as_str() == Some(\"space.xs\") => Some(Set(Length({}))),",
+            points * 64
+        );
+        assert!(links.contains(&arm), "{arm}\n{links}");
+    }
+    assert_eq!(links.matches("space.xs").count(), 6, "{links}");
+    // The dynamic loader's links for a column answer as that column's arm does.
+    let plan = app("view margin-left=\"radius.md\"");
+    let binding = plan
+        .bindings
+        .iter()
+        .find(|b| b.kind == exact_plan::BindingKind::Style && b.id == row)
+        .unwrap();
+    use exact_core_plan::StyleColumn::*;
+    let mut answers = Vec::new();
+    for column in [Web, Ios, Mac, Neutral, Material, Terminal] {
+        let named = exact_core_link::DYNAMIC.in_column(column);
+        let answer = exact_core_plan::linked_literal(&plan, &binding, named);
+        let own = exact_core_link::dynamic(column);
+        assert_eq!(
+            exact_core_plan::linked_literal(&plan, &binding, own),
+            answer
+        );
+        if !answers.contains(&answer) {
+            answers.push(answer);
+        }
+    }
+    // The web's, the neutral and the Material columns give this length one value; the
+    // iOS, Mac and terminal columns each give their own.
+    assert_eq!(answers.len(), 4, "{answers:?}");
+    assert!(!answers.contains(&None));
+    let radius =
+        app(r##"view width=40 height=40 border-radius="radius.md" background-color="#0000ff""##);
+    let links = exact_core_link::emit(&radius).unwrap();
+    assert_eq!(
+        links
+            .matches(r#"v.as_str() == Some("radius.md") => Some(Paint("#)
+            .count(),
+        4 * 6
+    );
+    let conditional = app(r#"view margin-left=(wide ? "space.xl" : "space.xs")"#);
+    assert!(exact_core_link::emit(&conditional).is_err());
+    let dynamic = exact_core_link::dynamic(exact_core_plan::StyleColumn::Mac);
+    for plan in [radius, conditional] {
+        assert!(dynamic.admit(&plan).unwrap().missing.is_empty());
+    }
+}

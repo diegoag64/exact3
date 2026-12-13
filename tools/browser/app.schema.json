@@ -267,6 +267,14 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "haptics": {
+          "type": "object",
+          "description": "Map a haptic cue such as success or impact-light to an Apple Haptic and Audio Pattern file under haptics/. Paths are relative to the app root.",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "launchLink": {
           "type": "boolean",
           "default": true,
@@ -301,6 +309,49 @@
           }
         }
       },
+      "x-ios-impact": "metadata-only"
+    },
+    "web_shortcuts": {
+      "type": "object",
+      "description": "Dispatch visible buttons' aria-keyshortcuts in the current document or modal. Chords listed in in_editors also act in editable fields. Chords listed in repeat may act on repeated keydown.",
+      "additionalProperties": false,
+      "properties": {
+        "in_editors": {"type":"array","items":{"type":"string","minLength":1},"uniqueItems":true},
+        "repeat": {"type":"array","items":{"type":"string","minLength":1},"uniqueItems":true}
+      },
+      "x-ios-impact": "metadata-only"
+    },
+    "web_settings": {
+      "type": "object",
+      "required": ["version", "slots"],
+      "additionalProperties": false,
+      "properties": {
+        "namespace": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
+        "version": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "slots": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["key"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": { "type": "string", "minLength": 1 },
+                    "path": { "type": "array", "items": { "type": "string" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "description": "Root persisted settings with stable same-origin storage keys. The namespace defaults to app.id.",
       "x-ios-impact": "metadata-only"
     },
     "web_worlds": {
@@ -1422,6 +1473,21 @@
               "description": "UIStatusBarHidden in Info.plist.",
               "x-ios-impact": "stamp-plist"
             },
+            "alternativeNames": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "required": ["name"],
+                "additionalProperties": false,
+                "properties": {
+                  "name": { "$ref": "#/$defs/spokenAppName" },
+                  "pronunciationHint": { "$ref": "#/$defs/spokenAppName" }
+                }
+              },
+              "description": "Alternative names for Siri, in declaration order, with an optional sounds-like hint for each name.",
+              "x-ios-impact": "stamp-plist"
+            },
             "minimumOS": {
               "type": "string",
               "pattern": "^[0-9]+(\\.[0-9]+){0,2}$",
@@ -2010,6 +2076,12 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "spokenAppName": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!\\s*$)[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029\\uFFFE\\uFFFF]+(?![\\s\\S])",
+      "x-hint": "write a nonblank app name or pronunciation hint on one line"
+    },
     "toolchainReceipt": {
       "type": "object",
       "description": "A signed toolchain head's receipt: its sequence, the SHA-256 of its signed message and its signing time, each integer an unsigned 64-bit one. A receipt of the earlier form has no `signed_at`, or a null one.",

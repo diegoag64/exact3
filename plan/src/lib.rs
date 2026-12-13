@@ -459,6 +459,21 @@ impl Plan {
     fn validate_base_semantics(&self) -> Result<(), PlanError> {
         self.validate_unsettled()?;
         self.validate_list_maxima()?;
+        for (i, request) in self.route_inspectors.iter().enumerate() {
+            let slot = request.route.0;
+            if !self
+                .routes
+                .get(slot as usize)
+                .is_some_and(|r| r.parent.is_some() && r.presentation == RoutePresentation::Sheet)
+                || (i > 0 && self.route_inspectors[i - 1].route.0 >= slot)
+            {
+                return Err(PlanError::BadReference {
+                    table: "route_inspectors",
+                    row: i as u32,
+                    field: "route",
+                });
+            }
+        }
         let activity = !self.activity_slots.is_empty();
         if self.snapshot_entry.is_empty() {
             if self.snapshot_refresh.is_some() || activity {
@@ -1335,6 +1350,12 @@ impl Plan {
         let mut each = r.each.iter().map(|a| self.arg(a).expr);
         Some((each.next()?, each.next()?))
     }
+
+    /// A serving-origin grant resolves only in the HTTP(S) document that owns the source.
+    pub const SERVING_ORIGIN: &'static str = "serving";
+
+    /// A host without a serving origin cannot dispatch a root-relative source.
+    pub const MISSING_SERVING_ORIGIN: &'static str = "This source needs a serving HTTP(S) origin. Serve the publication over HTTP(S) or declare an absolute source URL for this host.";
 
     /// The declared row of source `name`, when the runner answers it with
     /// one HTTP request (LLP 1162.001).

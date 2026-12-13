@@ -111,7 +111,11 @@ where
                         return Err(Verdict::AppRefused);
                     }
                 }
-                return self.scroll_window(id, motion, at.clamp(0., maximum), writes);
+                let position = self.scroll_window(id, motion, at.clamp(0., maximum), writes)?;
+                if let Some(current) = position {
+                    self.scroll_action(id, offset, current, false, writes)?;
+                }
+                return Ok(position);
             }
         }
         let core = session.core();
@@ -119,8 +123,11 @@ where
         let extended = core.layout_extended(id);
         let port = layout.scroll_port(extended);
         let style = core.computed_style(id).ok_or(Verdict::AppRefused)?;
-        let horizontal = style.display == exact_core::style_ir::Display::Flex
-            && style.flex_direction == exact_core::style_ir::FlexDirection::Row;
+        // A horizontal scrollport can contain a single row in a block.
+        // Overflow codes 2 and 3 mean scroll and auto respectively.
+        let horizontal = matches!(style.overflow, [2 | 3, 0 | 1 | 4])
+            || (style.display == exact_core::style_ir::Display::Flex
+                && style.flex_direction == exact_core::style_ir::FlexDirection::Row);
         // Layout includes reachable overflow and end padding. Its receipt only
         // carries vertical bounds, and a box without a scrollport has none.
         let maximum = if !horizontal && extended.and_then(|e| e.scroll).is_some() {
@@ -148,13 +155,81 @@ where
             }
             (extent + padding - f64::from(client)).max(0.)
         };
-        let next = apply(self.view.numbers.scroll_offset(id), maximum);
+        drop(style);
+        let previous = self.view.numbers.scroll_offset(id);
+        let next = apply(previous, maximum);
         if !next.is_finite() {
             return Err(Verdict::AppRefused);
         }
         let offset = next.clamp(0.0, maximum);
         self.view.numbers.remember_offset(id, offset);
-        Ok(Some(ScrollPosition { offset, maximum }))
+        let position = ScrollPosition { offset, maximum };
+        self.scroll_action(id, previous, position, horizontal, writes)?;
+        Ok(Some(position))
+    }
+
+    fn scroll_action(
+        &mut self,
+        id: exact_core::SlotId,
+        previous: f64,
+        position: ScrollPosition,
+        horizontal: bool,
+        writes: &mut Vec<Write>,
+    ) -> Result<(), Verdict> {
+        if const { SELECT & exact_core_plan::SCROLL_ACTIONS == 0 } {
+            return Ok(());
+        }
+        if previous == position.offset {
+            return Ok(());
+        }
+        let session = self.session.as_ref().ok_or(Verdict::Ended)?;
+        let kind = exact_plan::EventKind::Scroll;
+        let Some(handler) = session.handler_row(id, kind) else {
+            return Ok(());
+        };
+        let (left, top) = if horizontal {
+            (position.offset, 0.)
+        } else {
+            (0., position.offset)
+        };
+        let (x, y) = (Value::Number(left), Value::Number(top));
+        // Contract accepts the two offsets and an optional trailing ScrollEvent.
+        let arity = self
+            .plan
+            .action(handler.action)
+            .params
+            .len
+            .saturating_sub(handler.args.len);
+        let record = if arity == 3 {
+            let port = session.core().scroll_port(id).ok_or(Verdict::Dropped)?;
+            let (w, h) = (f64::from(port.width), f64::from(port.height));
+            let (key, within) = session
+                .first_visible_row(id, top, h)
+                .unwrap_or((Value::NONE, 0.));
+            Some(Value::record(alloc::vec![
+                Value::Number(left),
+                Value::Number(top),
+                Value::Number(if horizontal { w + position.maximum } else { w }),
+                Value::Number(if horizontal { h } else { h + position.maximum }),
+                Value::Number(w),
+                Value::Number(h),
+                key,
+                Value::Number(within),
+            ]))
+        } else {
+            None
+        };
+        #[cfg(not(exact_core_no_std))]
+        self.sync_geometry_frames();
+        let verdict = match record {
+            Some(record) => self.deliver_action_args(id, kind, &[x, y, record], writes),
+            None => self.deliver_action_args(id, kind, &[x, y], writes),
+        };
+        if verdict == Verdict::Accepted {
+            Ok(())
+        } else {
+            Err(verdict)
+        }
     }
 
     #[inline(never)]

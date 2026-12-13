@@ -400,8 +400,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         id: SlotId,
         size: Option<(f32, f32)>,
     ) -> Result<(), exact_core::CoreVerdict> {
-        self.core.turn(|t| t.set_intrinsic_size(id, size))?;
-        Ok(())
+        self.set_intrinsic_sizes([(id, size)])
+    }
+
+    /// Apply the host's measurements together so layout sees one complete batch.
+    pub fn set_intrinsic_sizes(
+        &mut self,
+        sizes: impl IntoIterator<Item = (SlotId, Option<(f32, f32)>)>,
+    ) -> Result<(), exact_core::CoreVerdict> {
+        self.core.turn(|turn| {
+            for (slot, size) in sizes {
+                turn.set_intrinsic_size(slot, size)?;
+            }
+            Ok(())
+        })
     }
     /// Update adaptive split viewport/hinge geometry and re-apply per-column layout
     /// constraints in a single layout turn (`LLP 1212.003` D1, `P1`). No-op when the plan
@@ -480,14 +492,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
     }
     pub fn handler(&self, target: SlotId, kind: EventKind) -> Option<ActionsId> {
+        self.handler_row(target, kind).map(|h| h.action)
+    }
+
+    pub fn handler_row(&self, target: SlotId, kind: EventKind) -> Option<exact_plan::HandlersRow> {
         let site = self
             .occurrence(target)
             .map(|(id, _)| exact_plan::NodesId(*id))
             .or_else(|| self.core.declaration(target).map(exact_plan::NodesId));
-        self.mounted
-            .handler(&self.plan, target, site, kind)
-            .ok()
-            .map(|h| h.action)
+        self.mounted.handler(&self.plan, target, site, kind).ok()
     }
     /// Return the authored plan node ID mounted at `slot`, whether static or inside a region.
     pub fn node_site(&self, slot: SlotId) -> Option<exact_plan::NodesId> {

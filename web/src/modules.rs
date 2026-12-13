@@ -31,8 +31,8 @@ pub(crate) struct Modules {
     pub(crate) configs: BTreeMap<String, Value>,
     /// Normalized newline-joined grant lines from `app.json` `"grants"`.
     pub(crate) grants: String,
-    /// Plan-declared module operations by source name (`source -> (extension, declared)`).
-    pub(crate) ops: BTreeMap<String, (String, String)>,
+    /// Plan module row for each imported operation, keyed by its local source name.
+    ops: BTreeMap<String, usize>,
     /// Native view tag -> `(extension, view_name)` for both package views and app-owned `modules/web/`.
     pub(crate) views: BTreeMap<String, (String, String)>,
     /// Emitted module host runtime path (`"exact-modules.mjs"` when enabled).
@@ -105,11 +105,9 @@ impl Modules {
         let mut views: BTreeMap<String, (String, String)> = BTreeMap::new();
         let mut needs_auth_callback = false;
 
-        for row in &plan.modules {
+        for (index, row) in plan.modules.iter().enumerate() {
             let source = plan.str(plan.sources[row.source.0 as usize].name);
-            let ext = plan.str(row.extension);
-            let declared = plan.str(row.declared);
-            ops.insert(source.into(), (ext.into(), declared.into()));
+            ops.insert(source.into(), index);
         }
         for row in &plan.views {
             let tag = plan.str(row.tag);
@@ -245,10 +243,37 @@ impl Modules {
         self.ops.contains_key(source)
     }
 
-    pub(crate) fn operation(&self, source: &str) -> Option<(&str, &str)> {
-        self.ops
-            .get(source)
-            .map(|(ext, op)| (ext.as_str(), op.as_str()))
+    pub(crate) fn call(
+        &self,
+        plan: &Plan,
+        name: &str,
+        args: &[String],
+    ) -> Result<Option<String>, String> {
+        let Some(&index) = self.ops.get(name) else {
+            return Ok(None);
+        };
+        let row = &plan.modules[index];
+        let params = plan.sources[row.source.0 as usize].params;
+        if params.len as usize != args.len() {
+            return Err(format!(
+                "module operation {name} needs {} arguments",
+                params.len
+            ));
+        }
+        let values = params
+            .iter()
+            .zip(args)
+            .map(|(id, value)| {
+                let ty = plan.source_params[id.0 as usize].ty;
+                crate::app_data::esm::encode_arg(plan, ty, value, 0)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(format!(
+            "{},{},[{}]",
+            quote(plan.str(row.extension)),
+            quote(plan.str(row.declared)),
+            values.join(",")
+        )))
     }
 }
 
@@ -321,7 +346,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
     };
     format!(
         "let $modHost=null;const $modReady=import({host_url}).then(m=>{{$modHost=m.modules({{}},{{{bound}}},{views},{{}},{{configs:{configs},grants:{grants}}});$modHost(r);return $modHost;}});\
-        function moduleCommand(ext,op,args){{$modReady.then(h=>h?.command(ext,op,args),()=>{{}});}}\
+        function moduleCommand([ext,op,args]){{$modReady.then(h=>h?.command(ext,op,args),()=>{{}});}}\
         function moduleSend(idx,ext,op,args){{const m=mutations[idx];m.pending=true;m.failure=null;$modReady.then(h=>h.call(ext,op,args)).then(v=>{{if(hidden)return;turn(()=>{{m.pending=false;if(v&&typeof v==='object'&&typeof v.error==='string'){{m.failure=['error',v.error,''];}}else{{m.value=v;m.failure=null;}}}});}},e=>{{if(hidden)return;turn(()=>{{m.pending=false;m.failure=['error',String(e?.message??e),''];}});}});}}\
         {view_helpers}\
         addEventListener('pagehide',e=>{{if(!e.persisted)$modHost?.destroy();}});"

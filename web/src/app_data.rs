@@ -143,15 +143,13 @@ pub(crate) fn specialize(
         return Err(ineligible("app.ts must be a file inside the app directory"));
     }
     let bytes = esm::read_module(&path, MODULE).map_err(|reason| ineligible(&reason))?;
-    let try_count_bake = names.len() == 1 && bytes.len() as u64 <= MODULE_BYTES;
+    let try_count_bake =
+        names.len() == 1 && compiled.mutations.is_empty() && bytes.len() as u64 <= MODULE_BYTES;
     if try_count_bake {
         if let Some(mut data) = Count::read(name, &bytes) {
             let plan = Plan::new(compiled);
             let own = |row: &exact_plan::ResourcesRow| plan.str(row.source) == name;
-            if plan.resources.is_empty()
-                || !plan.mutations.is_empty()
-                || !plan.resources.iter().all(own)
-            {
+            if plan.resources.is_empty() || !plan.resources.iter().all(own) {
                 return Err(carrier("this slice needs only the app source's resources"));
             }
             let mut literals = Vec::with_capacity(plan.resources.len());

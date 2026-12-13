@@ -48,6 +48,7 @@ struct Devices {
     scroll: Option<Box<WheelTravel>>,
     focused: bool,
     wants_pointer: bool,
+    wants_wheel: bool,
 
     world: Lifetime,
     /// Where a contact the hub no longer holds is cancelled: the pointer last read
@@ -345,12 +346,14 @@ pub(crate) fn installed<const WHEEL: bool>(bindings: Bindings, sim: &Sim) -> Box
         scroll: None,
         focused: true,
         wants_pointer: false,
+        wants_wheel: false,
 
         pointers: vec![],
         due: true,
         seed: None,
     };
     rules.wants_pointer = rules.hub.bindings().wants_pointer(Player(0));
+    rules.wants_wheel = WHEEL && rules.hub.bindings().wants_wheel(Player(0));
     rules.reset_hub(sim.tick());
     Box::new(rules)
 }
@@ -702,6 +705,7 @@ impl<V: crate::ViewStorage> Session<V> {
                 hub_refused(error)
             })?;
             rules.wants_pointer = rules.hub.bindings().wants_pointer(Player(0));
+            rules.wants_wheel = rules.wheel && rules.hub.bindings().wants_wheel(Player(0));
             if !rules.wants_pointer {
                 rules.withdraw();
             }

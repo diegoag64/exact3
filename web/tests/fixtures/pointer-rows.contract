@@ -10,6 +10,9 @@ component App:
     pointer = e.pointerId
   action move(e: PointerEvent):
     sample = e.pointerType + "/" + e.buttons.toString() + "/" + e.offsetX.toString() + (e.shiftKey ? "/shift" : "")
+  action menu(row: number, e: PointerEvent):
+    sample = row.toString() + "/" + e.pointerType + "/" + e.button.toString()
+    preventDefault()
   action finish(e: PointerEvent):
     ends = ends + (e.pointerId == pointer && e.buttons == 0 ? 1 : 100)
   action remove:
@@ -22,4 +25,4 @@ component App:
       text (starts.toString() + "/" + ends.toString() + "/" + clicks.toString()) testId="counts"
       button "Remove" press=remove
       for item, i in range(rows) key=i:
-        button "Drag" width=100 height=40 pointerdown=start pointermove=move pointerup=finish press=select
+        button "Drag" width=100 height=40 contextmenu=menu(i) pointerdown=start pointermove=move pointerup=finish press=select

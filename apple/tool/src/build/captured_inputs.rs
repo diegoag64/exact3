@@ -165,6 +165,12 @@ impl CapturedInputs {
         );
         emit(
             navigation,
+            "attach_inspector",
+            "int32_t",
+            "void *, uint64_t, ExactContentOwnerId, bool",
+        );
+        emit(
+            navigation,
             "update_owner",
             "int32_t",
             "void *, ExactContentOwnerId, const ExactOwnerSample *",
@@ -706,6 +712,31 @@ pub(super) fn add_event_sources(
     if observe || other_native {
         sources.push(crate::root().join("apple/swift/NativeInput.swift"));
     }
+}
+
+impl super::swift_hooks::SwiftHooks {
+    pub(crate) fn select_header_search(&mut self, search: bool, sources: &mut Vec<PathBuf>) {
+        if self.owner.inspector && self.window_host {
+            sources.push(crate::root().join("apple/swift/Inspector.swift"));
+        }
+        self.header_search =
+            search && self.field && self.window_host && !self.worker_engine && !self.canvas;
+        if self.header_search {
+            sources.push(crate::root().join("apple/swift/HeaderSearch.swift"));
+            if self.owner.search_detail {
+                sources.push(crate::root().join("apple/swift/SearchResults.swift"));
+            }
+        }
+    }
+}
+
+pub(super) fn no_header_search(swift: &mut String) {
+    swift.push_str(
+            "@MainActor @inline(__always) func prepareHeaderSearch(_ host: SessionView, _ scene: Snapshot, _ revision: Revision, _ changed: Bool, _ touched: inout Set<UInt32>, _ gates: inout Set<UInt32>, _ geometry: inout [UInt32]) {}\n\
+             @MainActor @inline(__always) func applySearchGate(_ view: UIView, _ scene: Snapshot, _ node: ExactSceneNode) {}\n\
+             @MainActor @inline(__always) func nativeSearchField(_ view: UIView?) -> Bool { false }\n\
+             @MainActor @inline(__always) func searchFieldOwner(_ field: UITextField) -> SessionView? { nil }\n"
+        );
 }
 
 pub(super) fn add_editor_sources(

@@ -207,7 +207,7 @@ impl CompileSession {
         })
     }
 
-    /// Compile a ported publication for `target` inside this session.
+    /// Compile a ported target with the authored locations used by native preflight.
     pub fn compile_path_ported_for_target(
         &mut self,
         path: &Path,
@@ -217,7 +217,7 @@ impl CompileSession {
             crate::collection::ported_in(
                 cx,
                 path,
-                contract_lower::CaptureSites::from(true),
+                contract_lower::CaptureSites::Admission,
                 Some(target),
             )
         })

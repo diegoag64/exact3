@@ -117,6 +117,16 @@ final class Snapshot {
   }
 
   func tier(_ n: ExactSceneNode) -> SceneTier {
+    // A native caption has a single accessible face. Child views would expose
+    // its title twice or report a competing size for its image.
+    if n.width == 0, n.height == 0, n.kind == SceneKind.text.rawValue || isImageSceneKind(n.kind) {
+      var at = parent(n.node)
+      while let owner = UInt32(exactly: at), let ancestor = node(owner) {
+        if ancestor.kind == SceneKind.button.rawValue { return .nothing }
+        if ancestor.width > 0 || ancestor.height > 0 { break }
+        at = parent(owner)
+      }
+    }
     let base = n.tier { table in
       guard let ptr = exact_snapshot_row(raw, table.rawValue, UInt64(n.node)) else {
         return false
@@ -128,7 +138,9 @@ final class Snapshot {
       return true
     }
     if base != .view && n.kind == SceneKind.box.rawValue {
-      if macTabContainer(self, n.node) || macHasTitle(self, n.node) { return .view }
+      if macTabContainer(self, n.node) || macHasTitle(self, n.node) || appContextTarget(self, n) {
+        return .view
+      }
       if exact_snapshot_row(raw, SceneTable.cliprect.rawValue, UInt64(n.node)) != nil {
         return .view
       }

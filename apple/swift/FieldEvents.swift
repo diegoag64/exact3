@@ -4,7 +4,7 @@ extension SessionView {
   func textInputFocus(_ input: TextInputView, _ kind: SceneNativeEvent) {
     let id = UInt32(clamping: input.tag)
     guard views[id] === input, let snapshot, let node = snapshot.node(id),
-      !snapshot.inert(id), node.flags & SceneFlag.disabled == 0
+      !snapshot.fieldInert(id), node.flags & SceneFlag.disabled == 0
     else { return }
     let listener = kind == .focus ? SceneFlag.fieldFocus : SceneFlag.fieldBlur
     #if CANVAS_FIELD_EVENTS

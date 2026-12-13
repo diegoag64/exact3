@@ -44,13 +44,17 @@ func resolveMacFont(
       font = italic
     }
   }
+  return macNumericFont(font, numeric)
+}
+
+func macNumericFont(_ font: NSFont, _ numeric: UInt32) -> NSFont {
   if numeric == 1 {
     let settings: [[NSFontDescriptor.FeatureKey: Any]] = [
       [.typeIdentifier: kNumberSpacingType, .selectorIdentifier: kMonospacedNumbersSelector]
     ]
     let desc = font.fontDescriptor.addingAttributes([.featureSettings: settings])
-    if let tabular = NSFont(descriptor: desc, size: points) {
-      font = tabular
+    if let tabular = NSFont(descriptor: desc, size: font.pointSize) {
+      return tabular
     }
   }
   return font
@@ -127,7 +131,8 @@ func measureStyledTextMac(
     let run = runBuf[0]
     let font =
       resolveMacCustomFont(
-        nil, run.style.family, CGFloat(run.style.size), run.style.weight, run.style.slant)
+        nil, run.style.family, CGFloat(run.style.size), run.style.weight, run.style.slant,
+        run.style.numeric)
       ?? resolveMacFont(
         size: CGFloat(run.style.size), weight: run.style.weight,
         slant: run.style.slant, numeric: run.style.numeric, family: run.style.family)
@@ -157,7 +162,8 @@ func measureStyledTextMac(
   for (idx, run) in runBuf.enumerated() {
     let font =
       resolveMacCustomFont(
-        nil, run.style.family, CGFloat(run.style.size), run.style.weight, run.style.slant)
+        nil, run.style.family, CGFloat(run.style.size), run.style.weight, run.style.slant,
+        run.style.numeric)
       ?? resolveMacFont(
         size: CGFloat(run.style.size), weight: run.style.weight,
         slant: run.style.slant, numeric: run.style.numeric, family: run.style.family)
@@ -280,7 +286,7 @@ struct MacLabel: Hashable {
 /// CoreText-rendered layer-backed text view. Never reads `Snapshot` FFI inside `draw(_:)`,
 /// preserving responsive-scrolling thread safety (`LLP 1252` D3.4).
 final class SceneTextView: NSView {
-  private var label: MacLabel?
+  private(set) var label: MacLabel?
   private var lightInk: UInt32 = 0
   private var darkInk: UInt32 = 0
   private var hasAuthoredInk: Bool = false

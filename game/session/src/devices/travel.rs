@@ -228,10 +228,24 @@ impl Devices {
 impl<V: crate::ViewStorage> Session<V> {
     /// Admits wheel travel in source units, with the number of lines per unit on each axis.
     pub fn wheel_scaled(&mut self, delta: [f64; 2], factors: [f64; 2]) -> Result<(), Refusal> {
+        self.admit_scaled_wheel(delta, factors, |rules| rules.locked)
+    }
+
+    /// A canvas accepts local wheel travel while its player has a wheel binding.
+    pub fn canvas_wheel(&mut self, delta: [f64; 2], factors: [f64; 2]) -> Result<(), Refusal> {
+        self.admit_scaled_wheel(delta, factors, |rules| rules.focused && rules.wants_wheel)
+    }
+
+    fn admit_scaled_wheel(
+        &mut self,
+        delta: [f64; 2],
+        factors: [f64; 2],
+        owned: impl FnOnce(&Devices) -> bool,
+    ) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
             s.run_resume_before_input()?;
-            if !s.supplied && !s.sim_mut().is_paused() && s.rules()?.locked {
+            if !s.supplied && !s.sim_mut().is_paused() && owned(s.rules()?) {
                 checked(delta)?;
                 if !factors
                     .iter()
@@ -278,12 +292,20 @@ impl<V: crate::ViewStorage> Session<V> {
 
     /// Whether player zero's current bindings request a captured pointer.
     pub fn wants_pointer(&self) -> bool {
-        !self.supplied
-            && self.sim().is_some_and(|sim| !sim.is_paused())
-            && self
-                .devices
-                .as_ref()
-                .and_then(|r| r.downcast_ref::<Devices>())
-                .is_some_and(|r| r.wants_pointer)
+        self.playing_devices()
+            .is_some_and(|rules| rules.wants_pointer)
+    }
+
+    /// Whether a playing page has a wheel binding for its canvas.
+    pub fn wants_canvas_wheel(&self) -> bool {
+        self.playing_devices()
+            .is_some_and(|rules| rules.wants_wheel)
+    }
+
+    fn playing_devices(&self) -> Option<&Devices> {
+        if self.supplied || !self.sim().is_some_and(|sim| !sim.is_paused()) {
+            return None;
+        }
+        self.devices.as_ref()?.downcast_ref()
     }
 }

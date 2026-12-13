@@ -165,6 +165,7 @@ extension SessionView {
       if let item: ExactSceneChromeItem = s.row(id, .chromeitem),
         item.route == routeNode, item.header == chrome.header
       {
+        if s.node(id)?.kind == SceneKind.field.rawValue { continue }
         if (item.flags & 1) != 0 {
           trailingRows.append((id, item))
         } else {
@@ -237,34 +238,42 @@ extension SessionView {
     guard let s = snapshot else { return }
     for modalGroup in modalEntryGroups() {
       guard let nav = modals.navigation[modalGroup.group] else { continue }
-      nav.navigationBar.prefersLargeTitles = modalGroup.entries.contains {
-        chrome($0.node)?.large == 1
-      }
-      for entry in modalGroup.entries {
-        guard let c = controllers[entry.visit] else { continue }
-        let r = chrome(entry.node)
-        c.title = chromeTitle(entry.node)
-        c.navigationItem.largeTitleDisplayMode = r?.large == 1 ? .always : .never
-        let scroll = r.flatMap { $0.scroll != 0 ? views[$0.scroll] as? UIScrollView : nil }
-        c.setContentScrollView(scroll, for: .top)
-        if r?.mode == 2 {
-          let clear = UINavigationBarAppearance()
-          clear.configureWithTransparentBackground()
-          c.navigationItem.scrollEdgeAppearance = clear
-          c.navigationItem.compactScrollEdgeAppearance = clear
-        } else {
-          c.navigationItem.scrollEdgeAppearance = nil
-          c.navigationItem.compactScrollEdgeAppearance = nil
-        }
-        applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
-      }
-      let hidden =
-        modalGroup.entries.last.flatMap { chrome($0.node) }.map { $0.bar == 2 }
-        ?? (modalGroup.entries.count <= 1)
-      nav.setNavigationBarHidden(hidden, animated: false)
-      nav.view.layoutIfNeeded()
+      applyPanelChrome(nav, modalGroup.entries, s)
+    }
+    if let (nav, entry) = inspectorChrome(self) {
+      applyPanelChrome(nav, [entry], s)
     }
     scheduleModalBoundsSyncHook(self)
+  }
+  private func applyPanelChrome(
+    _ nav: UINavigationController, _ entries: [ExactSceneEntry], _ s: Snapshot
+  ) {
+    nav.navigationBar.prefersLargeTitles = entries.contains {
+      chrome($0.node)?.large == 1
+    }
+    for entry in entries {
+      guard let c = controllers[entry.visit] else { continue }
+      let r = chrome(entry.node)
+      c.title = chromeTitle(entry.node)
+      c.navigationItem.largeTitleDisplayMode = r?.large == 1 ? .always : .never
+      let scroll = r.flatMap { $0.scroll != 0 ? views[$0.scroll] as? UIScrollView : nil }
+      c.setContentScrollView(scroll, for: .top)
+      if r?.mode == 2 {
+        let clear = UINavigationBarAppearance()
+        clear.configureWithTransparentBackground()
+        c.navigationItem.scrollEdgeAppearance = clear
+        c.navigationItem.compactScrollEdgeAppearance = clear
+      } else {
+        c.navigationItem.scrollEdgeAppearance = nil
+        c.navigationItem.compactScrollEdgeAppearance = nil
+      }
+      applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
+    }
+    let hidden =
+      entries.last.flatMap { chrome($0.node) }.map { $0.bar == 2 }
+      ?? (entries.count <= 1)
+    nav.setNavigationBarHidden(hidden, animated: false)
+    nav.view.layoutIfNeeded()
   }
   func applyNavigationChrome(changed: Bool, coverage: Set<UInt32>, itemRoutes: Set<UInt32> = []) {
     guard let s = snapshot else { return }
@@ -313,6 +322,11 @@ extension SessionView {
           applyChromeBarItems(c, routeNode: entry.node, chrome: chrome(entry.node), in: s)
         }
       }
+      if let (nav, entry) = inspectorChrome(self), itemRoutes.contains(entry.node),
+        let c = nav.topViewController
+      {
+        applyChromeBarItems(c, routeNode: entry.node, chrome: chrome(entry.node), in: s)
+      }
       for modalGroup in modalEntryGroups() {
         for entry in modalGroup.entries where itemRoutes.contains(entry.node) {
           guard let c = controllers[entry.visit] else { continue }
@@ -338,3 +352,5 @@ extension SessionView {
 private func tabBarContentRectHook<T: UIView>(_: T) -> CGRect? { nil }
 @inline(__always)
 private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
+@inline(__always)
+private func inspectorChrome<T: UIView>(_: T) -> (UINavigationController, ExactSceneEntry)? { nil }

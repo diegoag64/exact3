@@ -6,7 +6,7 @@ import Foundation
 /// - Drives dialogs through real `ExactSceneInvocation` (`show-modal`, `close`, `request-close`,
 ///   `toggle-popover`) AND `ExactSceneDialogPart` action buttons (`apps/apple-alerts`).
 /// - Posts `SceneNativeEvent.activate` (`0`), `close` (`1`), and `request-close` (`2`) with
-///   `exact_session_native_decision` checks so `cancel=preventDefault()` genuinely blocks closing!
+///   a matching cancel decision before dismissal.
 /// - Runs all `beginSheet` / `endSheet` / `NSAlert.beginSheetModal` transitions through a FIFO
 ///   `MacSheetTransitions` queue outside `CATransaction` and sets `isReleasedWhenClosed = false`.
 final class MacSheetTransitions {
@@ -69,6 +69,7 @@ final class MacDialogHost {
   private var openPopovers: Set<UInt32> = []
   private var stack: [UInt32] = []
   private var requestSeq: UInt64 = 0
+  private var pendingClose: [UInt32: UInt64] = [:]
   private(set) var presentedCount = 0
 
   var openDialogIds: Set<UInt32> {
@@ -118,7 +119,6 @@ final class MacDialogHost {
         dismissDialog(nodeId, notifyClose: true)
       }
     }
-    reportPresentedStack()
   }
 
   private func present(_ id: UInt32) {
@@ -132,7 +132,13 @@ final class MacDialogHost {
     stack.removeAll { !open.contains($0) }
     host?.keyViewLoopDirty = true
     guard let session = host?.session else { return }
-    publishAppDialogStack(session, stack)
+    pendingClose = pendingClose.filter { open.contains($0.key) }
+    if !publishAppDialogStack(session, stack) {
+      // Retry with the current stack if input filled the worker queue.
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(1)) { [weak self] in
+        self?.reportPresentedStack()
+      }
+    }
   }
 
   /// Sync dialog visibility when revisions retire a dialog node.
@@ -408,8 +414,6 @@ final class MacDialogHost {
     notifyDialogClosed(dialogId)
   }
 
-  /// Dispatch `request-close` (`wire = 2`) with a monotonic request id, then query
-  /// `exact_session_native_decision` to honor `cancel=preventDefault()` (`apps/apple-alerts`).
   func requestCloseDialog(_ dialogId: UInt32) {
     guard let host, let session = host.session, let snapshot = host.snapshot,
       let node = snapshot.node(dialogId)
@@ -424,11 +428,19 @@ final class MacDialogHost {
       revision: snapshot.header.revision, node: dialogId, generation: node.generation)
     // Native event wire: request-close = 2.
     if postAppNativeEventWithRequest(session, target, 2, reqId, "", snapshot) {
+      pendingClose[dialogId] = reqId
       host.take()
-      let allowed = queryAppNativeDecisionAllowed(session, reqId, dialogId)
-      if allowed {
-        dismissDialog(dialogId, notifyClose: true)
+      if let allowed = queryAppNativeDecisionAllowed(session, reqId, dialogId) {
+        resolveClose(dialogId, request: reqId, generation: node.generation, allowed: allowed)
       }
+    }
+  }
+
+  func resolveClose(_ id: UInt32, request: UInt64, generation: UInt32, allowed: Bool) {
+    guard pendingClose[id] == request else { return }
+    pendingClose.removeValue(forKey: id)
+    if allowed, host?.snapshot?.node(id)?.generation == generation, openDialogIds.contains(id) {
+      dismissDialog(id, notifyClose: true)
     }
   }
 
@@ -505,7 +517,7 @@ final class MacDialogHost {
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: dialogId, generation: node.generation)
     // Native event wire: close = 1.
-    if postAppNativeEvent(session, target, 1, "", snapshot) {
+    if postAppNativeEvent(session, target, 1, "", snapshot), !macCoreOffMain {
       host.take()
     }
   }

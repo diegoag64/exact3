@@ -268,8 +268,15 @@ pub trait LayoutDriver: core::any::Any {
             Ok(())
         }
     }
-    /// Associate local inset readers with the closest reported allocation.
-    fn set_owner(&mut self, _id: SlotId, _owner: Option<OwnerBlock>) {}
+    /// The physical allocation supplies insets. The pane's fixed content axes
+    /// after clearance supply container lengths, including before a host report.
+    fn set_owner(
+        &mut self,
+        _id: SlotId,
+        _owner: Option<OwnerBlock>,
+        _container: Option<(i32, Option<i32>)>,
+    ) {
+    }
     /// Cover (`covered == true`, solver `display: none`) or uncover a box in layout without
     /// changing its authored `ComputedStyle`.
     fn set_covered(&mut self, _id: SlotId, _covered: bool) -> Result<(), CoreFault> {

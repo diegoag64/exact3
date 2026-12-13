@@ -13,11 +13,49 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
   const finiteDialog = readFileSync('web/tests/fixtures/dialog-finite-id.contract', 'utf8');
   // The finite target binds its observed presses before the first focus action.
   const finiteDialogDigests = {
-    release: '8a54ff3591a128bff00eb7ff43669e68199a4e5cc3d9d7361159ffcf22cb0df7',
-    development: '402e9c225eb8961cc999e6a6d1af05cd37c404ba5532267b2d35107964bdd9fa',
+    release: '18610ff4d484c6b7962faa63bcd5b4eada0c51cb1a96f8b571330056726d1417',
+    development: '3f166c2c2a637b0024d79b9efc47e5173e2b8f6f8424177fe81a7f7a24af9856',
   };
 
   for (const mode of modes) {
+    test(`${mode} a native dialog close reaches its owning action after dismissal or a successful save`, async () => {
+      const source = readFileSync('web/tests/fixtures/dialog-closure.contract','utf8');
+      await page(mode, source, async p => {
+        const click = id => press(p, byTestId(id));
+        const wait = (name, condition) => fixtureReady(p, name, condition);
+        const observed = n => wait('close ' + n, `document.querySelector('[data-testid="notifications"]').textContent === "${n}"`);
+        const escape = async () => {
+          for (const type of ['keyDown','keyUp']) await p.send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+        };
+        await click('open');
+        await click('guard');
+        await escape();
+        expect(await p.evaluate("first.open && document.querySelector('[data-testid=notifications]').textContent === '0'")).toBe(true);
+        await escape(); await observed(1);
+        expect(await p.evaluate('document.activeElement.dataset.testid')).toBe('open');
+        await click('open'); await click('done'); await observed(2);
+        await click('open');
+        for (const type of ['mousePressed','mouseReleased']) await p.send('Input.dispatchMouseEvent',{type,x:2,y:2,button:'left',clickCount:1});
+        await observed(3);
+        await click('open');
+        await p.evaluate(`globalThis.fetch = (url, opts) => new Promise(resolve => {
+          globalThis.pendingSave = [String(url),opts.method,JSON.parse(opts.body)];
+          globalThis.replyToSave = ok => resolve(Response.json({ok},{status:ok?200:503}));
+        }); const field = first.querySelector('input'); field.value='edited'; field.dispatchEvent(new Event('input',{bubbles:true}));`);
+        await click('save'); await wait('pending save','!!globalThis.replyToSave');
+        expect(await p.evaluate('pendingSave')).toEqual(['https://draft.example/save','POST',{value:'edited'}]);
+        expect(await p.evaluate('first.open')).toBe(true);
+        await p.evaluate('replyToSave(false); globalThis.replyToSave=null');
+        await wait('failed save',"document.querySelector('[data-testid=status]').textContent==='retry'");
+        expect(await p.evaluate("first.open && first.querySelector('input').value==='edited'")).toBe(true);
+        await click('save'); await wait('retry','!!globalThis.replyToSave');
+        await p.evaluate('replyToSave(true)'); await observed(4);
+        expect(await p.evaluate('first.open')).toBe(false);
+        await click('open'); await click('next'); await observed(5);
+        expect(await p.evaluate("!first.open && second.matches(':modal') && document.querySelector('[data-testid=selection]').textContent === 'second'")).toBe(true);
+      });
+    }, 60000);
+
     test(`${mode} an unconditional dialog can use a finite id expression`, async () => {
       const {status, result} = await publish(mode, finiteDialog, publisher, {inspect:true});
       expect(status, 'the unconditional finite-id dialog must publish').toBe(0);

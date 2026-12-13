@@ -142,6 +142,17 @@ fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
         Node::Value(v, Unit::Px) => push(ops, Op::Px(*v)),
         Node::Value(v, Unit::Percent) => push(ops, Op::PercentF64(*v)),
         Node::Value(v, Unit::Number) => push(ops, Op::Number(*v)),
+        Node::Value(v, Unit::Container(u)) => {
+            use exact_core_layout::math::ViewportAxis as A;
+            use exact_kernel_style::style::calc::ContainerUnit as C;
+            let axis = match u {
+                C::Cqw | C::Cqi => A::Width,
+                C::Cqh | C::Cqb => A::Height,
+                C::Cqmin => A::Min,
+                C::Cqmax => A::Max,
+            };
+            push(ops, Op::Container(axis, *v))
+        }
         Node::Value(v, Unit::Viewport(u)) => {
             push(ops, Op::ViewportF64(lower_viewport_unit(*u), *v))
         }
@@ -226,6 +237,7 @@ fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Op
         | Op::Px(_)
         | Op::PercentF64(_)
         | Op::ViewportF64(..)
+        | Op::Container(..)
         | Op::EnvInset(_)
         | Op::KeyboardBottom
         | Op::LocalInset(_)
@@ -367,6 +379,7 @@ pub(crate) fn format_op(op: MathOp) -> String {
         Op::Rem(v) => format!("Op::Rem({})", f64_lit(v)),
         Op::Px(v) => format!("Op::Px({})", f64_lit(v)),
         Op::PercentF64(v) => format!("Op::PercentF64({})", f64_lit(v)),
+        Op::Container(a, v) => format!("Op::Container({}, {})", axis(a), f64_lit(v)),
         Op::ViewportF64(a, v) => format!("Op::ViewportF64({}, {})", axis(a), f64_lit(v)),
         Op::KeyboardBottom => "Op::KeyboardBottom".into(),
         Op::LocalInset(e) => format!("Op::LocalInset({e})"),

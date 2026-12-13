@@ -25,6 +25,7 @@ pub type MathResolver =
 pub struct MathEnv<'a> {
     document: &'a LayoutEnv,
     local: [i32; 5],
+    container: [Option<i32>; 2],
     read: Option<&'a Cell<InsetReads>>,
 }
 
@@ -33,6 +34,7 @@ impl<'a> From<&'a LayoutEnv> for MathEnv<'a> {
         Self {
             document,
             local: [0; 5],
+            container: [None; 2],
             read: None,
         }
     }
@@ -51,9 +53,22 @@ impl core::ops::Deref for MathEnv<'_> {
 struct InsetReads {
     window: u8,
     local_edges: u8,
+    container: bool,
 }
 
 impl MathEnv<'_> {
+    fn container_length(&self, axis: ViewportAxis, n: f64) -> f64 {
+        if let Some(read) = self.read {
+            let mut sources = read.get();
+            sources.container = true;
+            read.set(sources);
+        }
+        let size = core::array::from_fn(|i| {
+            self.container[i].map_or(self.viewport[i], |v| v as f32 / 64.)
+        });
+        f64::from(vp_basis(axis, size)) * n / 100.
+    }
+
     fn window_edge(&self, edge: u8) -> Option<f64> {
         let value = *self.safe_area.get(usize::from(edge))?;
         if let Some(read) = self.read {
@@ -109,6 +124,7 @@ pub enum MathOp {
     Px(f64),
     PercentF64(f64),
     ViewportF64(ViewportAxis, f64),
+    Container(ViewportAxis, f64),
     EnvInset(u8),
     LocalInset(u8),
     KeyboardBottom,
@@ -208,6 +224,7 @@ fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
         MathOp::Viewport(axis, n) => {
             Some(f64::from(vp_basis(axis, env.viewport)) * f64::from(n) / 100.0)
         }
+        MathOp::Container(axis, n) => Some(env.container_length(axis, n)),
         MathOp::ViewportF64(axis, n) => Some(f64::from(vp_basis(axis, env.viewport)) * n / 100.0),
         MathOp::Env(edge, plus) => Some(env.window_edge(edge)? + f64::from(plus)),
         MathOp::LocalInset(edge) => env.edge_depth(edge),
@@ -293,6 +310,7 @@ fn eval_calc(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<CalcValue> {
         MathOp::Viewport(axis, n) => Some(linear_px(
             f64::from(vp_basis(axis, env.viewport)) * f64::from(n) / 100.0,
         )),
+        MathOp::Container(axis, n) => Some(linear_px(env.container_length(axis, n))),
         MathOp::ViewportF64(axis, n) => Some(linear_px(
             f64::from(vp_basis(axis, env.viewport)) * n / 100.0,
         )),
@@ -574,7 +592,11 @@ impl CoreLayoutDriver {
             }
             local[4] = (local[4] - by[2]).max(0);
         }
+        let container = slot
+            .and_then(|s| self.observations.as_ref()?.queries.get(&s).copied())
+            .unwrap_or_default();
         let input = MathEnv {
+            container,
             document: &env,
             local,
             read: Some(&read),
@@ -583,6 +605,10 @@ impl CoreLayoutDriver {
             self.job.intern_calc_value(val)
         });
         let sources = read.get();
+        if sources.container {
+            let slot = slot.ok_or(CoreFault::InvalidPlan)?;
+            self.observe_query(slot);
+        }
         if sources.local_edges != 0 {
             let slot = slot.ok_or(CoreFault::InvalidPlan)?;
             self.observe_reader(slot);

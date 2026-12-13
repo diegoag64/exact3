@@ -105,6 +105,68 @@ fn seeded_style_alternative_is_checked_before_publication() {
 }
 
 #[test]
+fn root_font_command_publishes_only_for_the_document_it_owns() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::copy(root().join("apps/hello/app.json"), app.join("app.json")).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        r#"component App:
+  state count = 0
+  state divisor = 0
+  state invalid = "0%"
+  action relative:
+    setRootFontSize("135%")
+  action fixed:
+    setRootFontSize(21)
+  action reset:
+    setRootFontSize("medium")
+  action invalidSize:
+    setRootFontSize(invalid)
+  action refused:
+    setRootFontSize(30)
+    count = 1 / divisor
+  view:
+    column:
+      text count.toString() width="2rem" testId="sample"
+      button "Relative" press=relative
+      button "Fixed" press=fixed
+      button "Reset" press=reset
+      button "Invalid" press=invalidSize
+      button "Refuse" press=refused
+"#,
+    )
+    .unwrap();
+    let output = std::env::var_os("EXACT_ROOT_FONT_SITE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp.path().join("sites"));
+    for development in [false, true] {
+        let out = output.join(if development { "dev" } else { "release" });
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: app.clone(),
+            out,
+            development,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    }
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app,
+        out: temp.path().join("guest"),
+        development: false,
+        fragment: Some("guest".into()),
+    });
+    assert!(
+        result.findings.iter().any(|f| f
+            .message
+            .contains("setRootFontSize on a live standalone document")),
+        "{:?}",
+        result.findings
+    );
+}
+
+#[test]
 fn root_document_head_cases() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::copy(

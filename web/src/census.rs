@@ -96,6 +96,8 @@ impl PublicationWork {
     }
 }
 
+type CommandSite = (exact_plan::ActionsId, usize);
+
 #[derive(Default)]
 pub(crate) struct Census {
     /// Optional session-owned compiler context (for overlays & Layer 1 incremental cache, `LLP 1243.003`).
@@ -104,6 +106,7 @@ pub(crate) struct Census {
     pub(crate) agent_manifest: bool,
     pub(crate) drawings: crate::drawing::Drawings,
     pub(crate) worlds: crate::world::Worlds,
+    pub(crate) shortcuts: Option<crate::shortcuts::Policy>,
     pub(crate) modules: crate::modules::Modules,
     pub(crate) motion: crate::motion::Motion,
     pub(crate) media: crate::media::Media,
@@ -149,11 +152,12 @@ pub(crate) struct Census {
     pub(crate) visit_excluded: crate::visit_writes::Excluded,
     pub emitted_live: bool,
     pub live_style: bool,
-    pub refusals: BTreeMap<(String, String), exact_diag::Diagnostic>,
+    pub refusals: BTreeMap<(String, String, Option<CommandSite>), exact_diag::Diagnostic>,
     pub native: bool,
     pub fragment_mode: Option<String>,
     pub title: String,
     pub app_id: Option<String>,
+    pub(crate) settings: Option<crate::web_persist::Settings>,
     /// The manifest's `auth.web`, with its issuer, for a page with web sign-in (`auth.rs`).
     pub(crate) web_auth: Option<contract::WebAuth>,
     pub webpage_origin: Option<String>,
@@ -232,9 +236,11 @@ impl Census {
         }
     }
     pub fn refuse(&mut self, site: impl Into<String>, message: impl Into<String>) {
-        let (site, message) = (site.into(), message.into());
+        self.refuse_at(site.into(), message.into(), None);
+    }
+    fn refuse_at(&mut self, site: String, message: String, command: Option<CommandSite>) {
         self.refusals
-            .entry((site.clone(), message.clone()))
+            .entry((site.clone(), message.clone(), command))
             .or_insert_with(|| {
                 refusal(
                     STATIC,
@@ -258,7 +264,7 @@ impl Census {
             },
         );
         self.refusals
-            .entry((owner, diagnostic.message.clone()))
+            .entry((owner, diagnostic.message.clone(), None))
             .or_insert(diagnostic);
     }
     pub fn take<T>(
@@ -282,6 +288,27 @@ impl Census {
         scope: &crate::expr::Scope,
         site: &str,
     ) -> String {
+        self.check_expression(plan, code, scope, site, None)
+    }
+
+    pub(crate) fn action_expression(
+        &mut self,
+        plan: &Plan,
+        action: exact_plan::ActionsId,
+        scope: &crate::expr::Scope,
+        site: &str,
+    ) -> String {
+        self.check_expression(plan, plan.action(action).body, scope, site, Some(action))
+    }
+
+    fn check_expression(
+        &mut self,
+        plan: &Plan,
+        code: exact_plan::Code,
+        scope: &crate::expr::Scope,
+        site: &str,
+        action: Option<exact_plan::ActionsId>,
+    ) -> String {
         let (value, errors) = crate::expr::collect_with_sites(plan, code, scope);
         #[cfg(test)]
         let errors = if self.first_expression_refusal {
@@ -290,11 +317,7 @@ impl Census {
             errors
         };
         for error in errors {
-            if let Some((call, handler)) = error.dialog.zip(site.strip_prefix("handler:")) {
-                self.refuse(format!("dialog:{handler}:{call}"), error.message);
-            } else {
-                self.refuse(site, error.message);
-            }
+            self.refuse_at(site.into(), error.message, action.zip(error.command_pc));
         }
         value
     }
@@ -307,20 +330,17 @@ impl Census {
     ) -> Vec<exact_diag::Diagnostic> {
         self.refusals
             .iter()
-            .map(|((site, _), d)| {
+            .map(|((site, _, command), d)| {
                 let mut d = d.clone();
                 let (kind, id) = site.split_once(':').unwrap_or((site, ""));
-                let (id, call) = id
-                    .split_once(':')
-                    .map_or((id, None), |(id, call)| (id, call.parse::<usize>().ok()));
-                let id = id.parse::<usize>().ok();
+                let id = id.split(':').next().and_then(|id| id.parse::<usize>().ok());
                 let node = id.and_then(|id| match kind {
                     "node" => Some(id),
                     "binding" => plan
                         .nodes
                         .iter()
                         .position(|n| n.bindings.iter().any(|b| b.0 as usize == id)),
-                    "handler" | "dialog" => plan
+                    "handler" => plan
                         .nodes
                         .iter()
                         .position(|n| n.handlers.iter().any(|h| h.0 as usize == id)),
@@ -357,16 +377,7 @@ impl Census {
                 }
                 d.range = d
                     .range
-                    .or_else(|| {
-                        let call = call?;
-                        let handler = plan.handler(exact_plan::HandlersId(id? as u32));
-                        crate::provenance::dialog_call(
-                            map,
-                            plan.str(plan.action(handler.action).name),
-                            call,
-                            app,
-                        )
-                    })
+                    .or_else(|| command.and_then(|(action, pc)| crate::provenance::command(map, action, pc, app)))
                     .or_else(|| node.and_then(|n| crate::provenance::range(map, n, app).ok()))
                     .or_else(|| {
                         id.and_then(|i| match kind {

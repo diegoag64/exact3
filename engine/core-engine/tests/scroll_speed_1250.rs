@@ -314,3 +314,105 @@ fn derived_row_estimate_sets_the_extent_of_unmeasured_rows() {
         }
     }
 }
+
+#[test]
+fn scroll_actions_follow_movement_and_keep_bound_arguments() {
+    let src = VIRTUAL_LIST
+        .replace("  view", r#"  state calls = 0
+  state position = ""
+  action moved(label: string, x: number, y: number, e: ScrollEvent)
+    calls = calls + 1
+    position = `${label}:${x}:${y}:${e.scrollTop}:${e.scrollHeight}:${e.clientHeight}:${e.firstVisibleKey ?? "-"}:${e.firstVisibleOffset}`
+  view"#)
+        .replace("list id=", r#"list scroll=moved("row") id="#);
+    let (mut engine, node) = boot(&src);
+    assert!(engine.scroll_quiet_interval(node).is_none());
+    for (offset, expected) in [
+        (0., None),
+        (83., Some("row:0:83:83:3200:200:r2:3")),
+        (83., None),
+        (120., Some("row:0:120:120:3200:200:r3:0")),
+        (5010., Some("row:0:3000:3000:3200:200:r75:0")),
+        (5011., None),
+    ] {
+        scroll_and_take(&mut engine, node, ScrollMotion::Offset(offset));
+        let turn = engine.turns(0).pop().unwrap();
+        match expected {
+            Some(value) => assert!(
+                turn.writes.iter().any(|w| w.value.contains(value)),
+                "{offset} {:?}",
+                turn.writes
+            ),
+            None => assert!(turn.writes.is_empty(), "{offset} {:?}", turn.writes),
+        }
+    }
+}
+
+#[test]
+fn scroll_actions_report_plain_horizontal_pages_and_vertical_offsets() {
+    let src = r#"component App
+  state position = ""
+  action moved(x: number, y: number, e: ScrollEvent)
+    position = `${x}:${y}:${e.scrollLeft}:${e.scrollWidth}:${e.clientWidth}:${e.firstVisibleKey ?? "-"}:${e.firstVisibleOffset}`
+  view
+    column width="100%" height="100%"
+      scroll width=240 height=100 overflow-x="auto" overflow-y="hidden" testId="list" scroll=moved
+        row width=720 height=40 flex-shrink=0
+          text "Pages"
+"#;
+    let (mut engine, node) = boot(src);
+    for (motion, expected) in [
+        (ScrollMotion::Offset(240.), "240:0:240:720:240:-:0"),
+        (ScrollMotion::End, "480:0:480:720:240:-:0"),
+    ] {
+        scroll_and_take(&mut engine, node, motion);
+        let turn = engine.turns(0).pop().unwrap();
+        assert!(
+            turn.writes.iter().any(|w| w.value.contains(expected)),
+            "{:?}",
+            turn.writes
+        );
+    }
+    let src = r#"component App
+  state position = ""
+  action moved(x: number, y: number)
+    position = `${x}:${y}`
+  view
+    column width="100%" height="100%"
+      scroll width=240 height=100 testId="list" scroll=moved
+        column width=120 height=400 flex-shrink=0
+          text "Body"
+"#;
+    let (mut engine, node) = boot(src);
+    scroll_and_take(&mut engine, node, ScrollMotion::By(63.));
+    let turn = engine.turns(0).pop().unwrap();
+    assert!(
+        turn.writes.iter().any(|w| w.value.contains("0:63")),
+        "{:?}",
+        turn.writes
+    );
+}
+
+#[test]
+fn scroll_actions_use_logical_numeric_keys_when_recycling_rows() {
+    let src = VIRTUAL_LIST
+        .replace(
+            "  view",
+            r#"  state position = ""
+  action moved(x: number, y: number, e: ScrollEvent)
+    position = `${e.firstVisibleKey ?? "-"}:${e.firstVisibleOffset}`
+  view"#,
+        )
+        .replace("list id=", "list scroll=moved id=")
+        .replace("key=`r${i}`", "key=i + 100");
+    let (mut engine, node) = boot(&src);
+    for (offset, expected) in [(2485., "162:5"), (0., "100:0")] {
+        scroll_and_take(&mut engine, node, ScrollMotion::Offset(offset));
+        let turn = engine.turns(0).pop().unwrap();
+        assert!(
+            turn.writes.iter().any(|w| w.value.contains(expected)),
+            "{:?}",
+            turn.writes
+        );
+    }
+}

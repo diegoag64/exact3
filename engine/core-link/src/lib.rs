@@ -91,6 +91,7 @@ pub const DYNAMIC: Links = Links {
     property_mask: exact_core_plan::PROPERTY_WORDS
         | exact_core_plan::LISTS
         | exact_core_plan::WINDOWS
+        | exact_core_plan::SCROLL_ACTIONS
         | exact_core_plan::DELIVERED
         | exact_core_plan::UNREAD_ROWS
         | STYLE_CHOICES
@@ -98,6 +99,7 @@ pub const DYNAMIC: Links = Links {
         | exact_core_plan::TABS
         | exact_core_plan::PAINT_ORDER
         | exact_core_plan::VIEWPORT_MINIMA
+        | exact_core_plan::HIDDEN_TEXT
         | exact_core_plan::TIMERS
         | exact_core_plan::CENTERED_CAPTION
         | exact_core_plan::IMAGES
@@ -898,6 +900,12 @@ fn emit_for(
     if windows {
         property_mask |= exact_core_plan::WINDOWS;
     }
+    if p.handlers
+        .iter()
+        .any(|h| h.event == exact_plan::EventKind::Scroll)
+    {
+        property_mask |= exact_core_plan::SCROLL_ACTIONS;
+    }
     if uses_images {
         property_mask |= exact_core_plan::IMAGES;
     }
@@ -914,6 +922,9 @@ fn emit_for(
         .contains_key(exact_core_plan::POSITIONED_VIEWPORT_GEOMETRY)
     {
         property_mask |= exact_core_plan::VIEWPORT_MINIMA;
+    }
+    if exact_core_plan::visibility::selected(&admission.used) {
+        property_mask |= exact_core_plan::HIDDEN_TEXT;
     }
     if !p.timers.is_empty() {
         property_mask |= exact_core_plan::TIMERS;
@@ -1143,7 +1154,7 @@ fn style_entries(
             Some(expr)
         };
         let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
-        if exact_core_plan::unread_style(id) {
+        if exact_core_plan::unread_style(id) || exact_core_plan::visibility::declaration(&b) {
             continue;
         }
         styled = true;

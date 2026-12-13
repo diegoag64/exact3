@@ -449,10 +449,11 @@ impl Turn<'_> {
         &mut self,
         id: SlotId,
         owner: Option<super::OwnerBlock>,
+        container: Option<(i32, Option<i32>)>,
     ) -> Result<(), CoreFault> {
         self.stage(|s| {
             if let Some(driver) = s.layout_links.driver.as_mut() {
-                driver.set_owner(id, owner);
+                driver.set_owner(id, owner, container);
             }
             s.layout.needs_flush = true;
             Ok(())

@@ -24,6 +24,7 @@ pub fn types(
     source: &str,
     output: &ToolOutput<'_>,
     roots: Option<&crate::snapshot::PackageRoots>,
+    work: &crate::snapshot::CheckerWork,
 ) -> Result<ToolDigest, BuildError> {
     let stem = req.entry_file.strip_suffix(".ts").unwrap_or(req.entry_file);
     let mut harness = format!(
@@ -45,20 +46,36 @@ pub fn types(
         },
         "files": [req.entry_file, "app.contract.d.ts", "__exact_check.ts"]
     });
+    let small = work.small(req.contract_dts.len(), harness.len());
     fs::write(stage.join("__exact_check.ts"), harness)?;
     fs::write(stage.join("__exact_tsconfig.json"), config.to_string())?;
-    let out = output(
-        Command::new(checker)
-            .args([
-                "--noEmit",
-                "--pretty",
-                "false",
-                "--listFiles",
-                "-p",
-                "__exact_tsconfig.json",
-            ])
-            .current_dir(stage),
-    )?;
+    let mut command = Command::new(checker);
+    command
+        .args([
+            "--noEmit",
+            "--pretty",
+            "false",
+            "--listFiles",
+            "-p",
+            "__exact_tsconfig.json",
+        ])
+        .current_dir(stage);
+    // Small checks mostly parse the same standard library. Keep the native
+    // compiler from scheduling a machine's worth of workers and repeatedly
+    // collecting that live graph before the one-shot process exits.
+    if small {
+        if std::env::var_os("GOMAXPROCS").is_none()
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() > 4)
+        {
+            command.env("GOMAXPROCS", "4");
+        }
+        if std::env::var_os("GOGC").is_none() && std::env::var_os("GOMEMLIMIT").is_none() {
+            // Allow the roughly 40 MiB library parse to finish before collecting.
+            // Keep a soft limit for small inputs that instantiate large types.
+            command.env("GOGC", "1000").env("GOMEMLIMIT", "128MiB");
+        }
+    }
+    let out = output(&mut command)?;
     let raw = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
         return Err(diagnostic(

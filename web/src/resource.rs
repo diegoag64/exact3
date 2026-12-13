@@ -54,6 +54,7 @@ fn independent_turns(plan: &Plan) -> bool {
         || crate::drawing::Drawings::any_surface(plan)
         || crate::active::events::hover(plan)
         || crate::admission::clock::enabled(plan)
+        || crate::admission::clock::action_clock(plan)
         || !plan.mutations.is_empty()
         || !plan.list_maxima.is_empty()
             && crate::active::writable(plan)
@@ -83,12 +84,10 @@ pub(crate) fn transactional(plan: &Plan) -> bool {
 pub(crate) fn shadow_binding(b: &exact_plan::BindingsRow) -> bool {
     b.kind == BindingKind::Style && b.id == exact_kernel_style::StyleId::BoxShadow as u16
 }
-pub(crate) fn live_shadow_binding(plan: &Plan, b: &exact_plan::BindingsRow) -> bool {
-    shadow_binding(b) && crate::active::reads_state(plan, b.expr)
-}
 pub(crate) fn has_live_style(plan: &Plan) -> bool {
-    plan.view_bindings()
-        .any(|b| live_shadow_binding(plan, &b) || crate::bindings::live_length(plan, &b))
+    plan.view_bindings().any(|b| {
+        crate::bindings::styles::live_choice(plan, &b) || crate::bindings::live_length(plan, &b)
+    })
 }
 fn transactional_fact(plan: &Plan) -> bool {
     crate::height_drag::releases(plan)
@@ -472,7 +471,7 @@ fn nested(
                         for why in errors {
                             census.refuse(&site, why);
                         }
-                        if !census.refusals.keys().any(|(owner, _)| owner == &site) {
+                        if !census.refusals.keys().any(|(owner, _, _)| owner == &site) {
                             attrs.push(format!("...{}", keep(census, value)?));
                         }
                         return Ok(());
@@ -485,7 +484,7 @@ fn nested(
                         _ if inert_prop => String::new(),
                         _ => read(census),
                     };
-                    if census.refusals.keys().any(|(owner, _)| owner == &site) {
+                    if census.refusals.keys().any(|(owner, _, _)| owner == &site) {
                         return Ok(());
                     }
                     if let Some(field) = head {
@@ -548,7 +547,7 @@ fn nested(
                 Ok(())
             })();
             census.take(&site, emitted, ());
-            if census.refusals.keys().any(|(owner, _)| owner == &site) {
+            if census.refusals.keys().any(|(owner, _, _)| owner == &site) {
                 continue;
             }
             let key = format!("binding {}", id.0);

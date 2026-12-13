@@ -317,7 +317,7 @@ impl vte::Perform for State {
         self.ss3 = false;
         if self.pasting {
             match byte {
-                b'\r' | b'\n' => self.push_paste('\n'),
+                b'\r' | b'\n' => self.push_paste(byte as char),
                 b'\t' => self.push_paste('\t'),
                 _ => {}
             }

@@ -17,6 +17,8 @@ pub enum CaptureSites {
     Mapped,
     /// Keep mapped sites and omitted style rows.
     WithOmissions,
+    /// Keep mapped sites, omitted styles and the source of host admission refusals.
+    Admission,
     /// Keep mapped sites without omissions or component caller spans.
     Verification,
     /// Keep mapped sites and omissions and capture attribute arms for their reader.
@@ -43,6 +45,12 @@ impl From<bool> for CaptureSites {
             Self::None
         }
     }
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct BindingSpans {
+    pub props: std::collections::BTreeMap<(u32, u16), Span>,
+    pub events: std::collections::BTreeMap<(u32, u32), Span>,
 }
 
 /// Where every row the map describes came from, in plan order.
@@ -86,6 +94,10 @@ pub struct Sites {
     pub actions: Vec<Declared>,
     pub(crate) timers: Vec<Span>,
     pub(crate) sequences: Vec<Span>,
+    /// Authored property and event tokens used by host diagnostics.
+    pub binding_spans: Option<BindingSpans>,
+    /// Authored command tokens keyed by action and instruction offset.
+    pub commands: Option<std::collections::BTreeMap<(exact_plan::ActionsId, usize), Span>>,
     /// Authored writes keyed by action index (high 32 bits) and instruction offset.
     pub writes: Vec<(u64, Span)>,
 }
@@ -220,6 +232,35 @@ impl Origin {
 }
 
 impl Sites {
+    pub(crate) fn record_bindings(
+        &mut self,
+        node: exact_plan::NodesId,
+        plan: &exact_plan::Plan,
+        attrs: &[contract_syntax::Attr],
+        bindings: &[BindingsRow],
+        origins: &[Origin],
+    ) {
+        let Some(spans) = &mut self.binding_spans else {
+            return;
+        };
+        for (binding, origin) in bindings.iter().zip(origins) {
+            if binding.kind == BindingKind::Prop
+                && !exact_plan::bytecode::is_literal(plan, plan.code(binding.expr))
+            {
+                if let Some(written) = origin.written() {
+                    spans.props.insert((node.0, binding.id), written.span);
+                }
+            }
+        }
+        if !plan.node(node).handlers.is_empty() {
+            for attr in attrs.iter().filter(|attr| attr.written) {
+                if let Some(event) = exact_plan::EventKind::from_name(&attr.name) {
+                    spans.events.insert((node.0, event as u32), attr.span);
+                }
+            }
+        }
+    }
+
     /// Whether this compile captures development caller locations.
     pub fn captures_callers(&self) -> bool {
         self.capture_uses
@@ -280,12 +321,23 @@ impl Sites {
             capture_omissions: matches!(
                 capture,
                 CaptureSites::WithOmissions
+                    | CaptureSites::Admission
                     | CaptureSites::Selection
                     | CaptureSites::Publication { omissions: true }
             ),
             capture_uses: capture != CaptureSites::Verification,
             surface_signatures: matches!(capture, CaptureSites::Publication { .. })
                 .then(Default::default),
+            binding_spans: matches!(
+                capture,
+                CaptureSites::Admission | CaptureSites::Publication { .. }
+            )
+            .then(Default::default),
+            commands: matches!(
+                capture,
+                CaptureSites::Admission | CaptureSites::Publication { .. }
+            )
+            .then(Default::default),
             selections: Vec::new(),
             selection_program: None,
             attribute_arms: Vec::new(),

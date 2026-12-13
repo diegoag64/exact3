@@ -30,6 +30,9 @@ final class SessionView: NSView {
   var menuHostStorage: AnyObject?
   var popoverHostStorage: AnyObject?
   var dialogHostStorage: AnyObject?
+  let routeRoots = AppRouteRoots()
+  var windowUpdates = AppWindowUpdates()
+  var externalLinks = AppExternalLinks()
   var dragDropHostStorage: AnyObject?
   var workspaceStorage: AnyObject?
   var boxShadowHostStorage: AnyObject?
@@ -108,6 +111,7 @@ final class SessionView: NSView {
     freeTestIdentifierCursor(identifierCursor)
     identifierCursor = nil
     if let s = session {
+      closeMacVideos(self)
       closeMacReaders(self)
       closeMacWorldViews(self)
       exact_session_free(s)
@@ -216,7 +220,7 @@ final class SessionView: NSView {
     // Opening can arm mount timers. Anchor them to the live host clock.
     installAppClock(self, raw)
     attachAppTransport(self, raw)
-    if appHandle == nil {
+    if appHandle == nil || macCoreOffMain {
       let opened = openAppSession(self, raw, startURL)
       if !opened {
         presentRefusal(sessionError())
@@ -287,7 +291,9 @@ final class SessionView: NSView {
     // scene revision (`Wave 3b Bug #2`, matching iOS `ApplierTake.swift`): a tick whose state
     // update produces no visual delta returns `nil` from `exact_session_take`, and returning
     // before `rearmAppClock` permanently kills repeating `every(...)` timers!
+    guard windowUpdates.drain(self, session) else { return }
     pumpMacCalls(self)
+    defer { if macCoreOffMain { pumpAppTransport(self) } }
     rearmAppClock(self)
     // Always drain `postMessage(cmd, "world")`, window intents (`openWindow`/`closeWindow`),
     // and command-only host commands (`setScheme`/`focus`/`blur`) BEFORE checking whether this
@@ -312,8 +318,10 @@ final class SessionView: NSView {
       viewport.applied(self, session, revision)
       acknowledgeAppHostCommands(self, session, &ack)
       drainAppWindowIntents(self)
+      guard !retired else { return }
       rearmAppClock(self)
       // A measured list can publish a larger window once this revision is acknowledged.
+      flushMacButtonSizes(self)
       flushAppViewports(self)
       // Refresh hover/cursor AFTER `exact_session_acknowledge` so hover events never re-enter
       // `take()` while a revision is still in flight under the one-in-flight rule.

@@ -817,7 +817,8 @@ fn matching(text: &str, open: usize) -> Option<usize> {
 
 /// Split at `sep` outside parentheses, pieces trimmed; whitespace splits
 /// drop empty pieces.
-fn split_top(text: &str, sep: char) -> Vec<&str> {
+/// CSS components separated outside parenthesized functions.
+pub fn split_top(text: &str, sep: char) -> Vec<&str> {
     let (mut out, mut depth, mut start) = (Vec::new(), 0i32, 0);
     for (i, c) in text.char_indices() {
         match c {

@@ -103,8 +103,9 @@ fn select_collection(
         &compiled.plan,
         app.join("app.ibc").is_file(),
     )
-    .map_err(|why| refusal(source, declaration_range(source, &compiled.map), why))?;
-    let (plan, mut origin) = Origin::select(source, target, compiled, declaration_range)?;
+    .map_err(|why| refusal(source, collection_declaration_range(&compiled.map), why))?;
+    let (plan, mut origin) =
+        Origin::select(source, target, compiled, collection_declaration_range)?;
     origin.account = account;
     if qualify || origin.account.is_some() {
         Ok((plan, origin))
@@ -126,11 +127,11 @@ impl Origin {
         source: &Path,
         target: Target<'_>,
         compiled: CompiledCollection,
-        locate: impl FnOnce(&Path, &SourceMap) -> Option<Range>,
+        locate: impl FnOnce(&SourceMap) -> Option<Range>,
     ) -> Result<((Plan, SourceMap), Self)> {
         let declaration = compiled.plan.declaration();
         let name = &declaration.name;
-        let range = locate(source, &compiled.map);
+        let range = locate(&compiled.map);
         match declaration.authority {
             SERVED => {
                 return Err(refusal(
@@ -181,42 +182,11 @@ impl Origin {
     }
 }
 
-/// The envelope names the declaration but carries no source coordinates. Reuse the
-/// compiler's unported diagnostic over the same source texts for its declaration range.
-pub(super) fn declaration_range(source: &Path, map: &SourceMap) -> Option<Range> {
-    let texts: Vec<(std::path::PathBuf, String)> = map
-        .compiled_sources()
-        .map(|(path, text)| (path.to_owned(), text.to_owned()))
-        .collect();
-    let mut session = contract::CompileSession::new();
-    session.set_contract_overlays(texts);
-    let diagnostic = session
-        .compile_path_mapped(source)
-        .err()
-        .filter(|error| error.id == "lower-collection-port")?;
-    let file = diagnostic.file?;
-    let text = map
-        .compiled_sources()
-        .find_map(|(path, text)| (path == &*file).then_some(text))?;
-    let span = diagnostic.span;
-    let line = text
-        .split_inclusive('\n')
-        .take(span.line.checked_sub(1)? as usize)
-        .map(str::len)
-        .sum::<usize>();
-    let start = line + span.col.checked_sub(1)? as usize;
-    let end = line + span.end_col.checked_sub(1)? as usize;
-    if end < start || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-        return None;
-    }
-    // Apple plan admission reports the compiler's UTF-8 byte column.
-    Some(Range {
-        file: file.display().to_string(),
-        start,
-        end,
-        line: span.line as usize,
-        column: span.col as usize,
-    })
+/// The range of the collection declaration in the source bytes used for this build.
+pub fn collection_declaration_range(map: &SourceMap) -> Option<Range> {
+    let (file, text, span) = map.collection_source()?;
+    let (start, end) = contract::edits::span_byte_range(text, span)?;
+    Some(Range::in_text(file.to_string_lossy(), text, start, end))
 }
 
 fn refusal(source: &Path, range: Option<Range>, message: String) -> Failure {

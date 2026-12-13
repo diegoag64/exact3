@@ -47,14 +47,10 @@ pub fn compile_app_or_origin(app_dir: &Path) -> Result<(Plan, Vec<u8>, Option<Ve
             Ok((plan, bytes, None))
         }
         contract::PortCompiled::Collection(coll) => {
-            let envelope = exact_plan::collection::CollectionPlan::encode(
-                coll.plan.plan(),
-                std::slice::from_ref(coll.plan.declaration()),
-            )
-            .map_err(|e| format!("encode origin envelope: {e}"))?;
+            crate::admit::admit_collection(&coll)?;
             let plan = coll.plan.into_plan();
             let bytes = plan.encode();
-            Ok((plan, bytes, Some(envelope)))
+            Ok((plan, bytes, Some(coll.envelope)))
         }
     }
 }
@@ -105,6 +101,24 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+// Clang records module paths in its cache. An alias of the same directory
+// can otherwise import a module twice when rebuilding the bridging header.
+fn compiler_work_dir(output: &Path) -> Result<PathBuf, String> {
+    let work = output.join("work");
+    fs::create_dir_all(&work).map_err(|e| format!("create {}: {e}", work.display()))?;
+    let path = work
+        .canonicalize()
+        .map_err(|e| format!("resolve {}: {e}", work.display()))?;
+    if path.to_str().is_none() {
+        return Err("choose a build directory with a UTF-8 path".into());
+    }
+    Ok(path)
+}
+
+#[cfg(all(test, unix))]
+#[path = "build_tests.rs"]
+mod tests;
 
 /// Build an atomic native macOS `.app` bundle for the Contract app at `app_dir`.
 pub fn build_app(app_dir: &Path, options: &MacosBuildOptions) -> Result<MacosProduct, String> {
@@ -235,12 +249,11 @@ fn build_compiled(
         .clone()
         .unwrap_or_else(|| app_dir.join(".exact/build/macos"));
     // Keep build caches outside the disposable generation.
-    let work_dir = out_dir.join("work");
+    let work_dir = compiler_work_dir(&out_dir)?;
     if let Some(id) = generation {
         out_dir = out_dir.join(format!("app-gen-{id}"));
         fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
     }
-    fs::create_dir_all(&work_dir).map_err(|e| format!("create {}: {e}", work_dir.display()))?;
 
     let lock = fs::File::create(work_dir.join(".mac-build.lock")).map_err(|e| e.to_string())?;
     lock.try_lock().map_err(|e| {
@@ -1036,8 +1049,7 @@ pub fn build_or_stamp_dev_host_generation(
 
     // Compile the cached dynamic-core host template once per cache key.
     if !cache_fresh {
-        let work_dir = cache_dir.join("work");
-        fs::create_dir_all(&work_dir).map_err(|e| e.to_string())?;
+        let work_dir = compiler_work_dir(cache_dir)?;
         let archive = build_target_dynamic_core_archive(
             &work_dir,
             macos_target_triple(),

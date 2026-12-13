@@ -131,30 +131,41 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
 /// across all live windows.
 final class MacWindowRegistry: NSObject, NSWindowDelegate {
   private var windows: [UInt64: ExactWindow] = [:]
-  private var sessionWindows: [UInt64: ExactWindow] = [:]
-  private var targetWindows: [String: ExactWindow] = [:]
+  // A link can request reuse even when the route has no window policy.
+  private var requests: [UInt64: (target: String?, url: String, epoch: UInt64)] = [:]
   private var nextId: UInt64 = 1
   var appHandle: UnsafeMutableRawPointer?
 
-  func register(_ window: ExactWindow, sessionId: UInt64 = 0, targetId: String? = nil) -> UInt64 {
+  func register(_ window: ExactWindow, sessionId: UInt64 = 0) -> UInt64 {
     let id = sessionId != 0 ? sessionId : nextId
     nextId = max(nextId, id + 1)
     window.isReleasedWhenClosed = false
     window.delegate = self
     windows[id] = window
-    if sessionId != 0 {
-      sessionWindows[sessionId] = window
-    }
-    if let targetId, !targetId.isEmpty {
-      targetWindows[targetId] = window
-    }
     return id
   }
 
   func findWindow(sessionId: UInt64, targetId: String?) -> ExactWindow? {
-    if sessionId != 0, let w = sessionWindows[sessionId] { return w }
-    if let targetId, !targetId.isEmpty, let w = targetWindows[targetId] { return w }
+    if let window = windows[sessionId] { return window }
+    guard let targetId else { return nil }
+    for (id, request) in requests where request.target == targetId {
+      guard let win = windows[id], let host = win.sessionView else { continue }
+      if host.snapshot == nil { return win }
+      if let session = host.session, stringBytes({ exact_session_url(session, $0) }) == request.url
+      {
+        return win
+      }
+    }
     return nil
+  }
+
+  func checkOpening(_ host: SessionView, epoch: UInt64) -> Bool {
+    guard host.firstFrameTime == nil, let request = requests[host.sessionId] else { return true }
+    if request.epoch != epoch {
+      host.window?.close()
+      return false
+    }
+    return true
   }
 
   func applyAppSchemeToAllWindows(_ scheme: UInt8) {
@@ -171,7 +182,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
 
   func openAuxiliaryWindow(
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
-    reuse: Bool = false
+    reuse: Bool, epoch: UInt64
   ) -> ExactWindow {
     if reuse, let targetId, !targetId.isEmpty {
       let existingSid = findAppWindowByTarget(appHandle, targetId)
@@ -190,7 +201,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
       contentRect: rect,
       styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered,
-      defer: false)
+      defer: ProcessInfo.processInfo.arguments.contains("--exact-background"))
     win.title = title
     win.isRestorable = false
     win.isReleasedWhenClosed = false
@@ -207,10 +218,13 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     win.contentView = view
     win.sessionView = view
     win.initialFirstResponder = view
-    _ = register(win, sessionId: sessionId, targetId: targetId)
+    _ = register(win, sessionId: sessionId)
+    requests[sessionId] = (targetId, url, epoch)
     MainActor.assumeIsolated { installMacWorkspace(win, view) }
     view.bootIfNeeded()
-    if !ProcessInfo.processInfo.arguments.contains("--exact-background") {
+    if windows[sessionId] != nil
+      && !ProcessInfo.processInfo.arguments.contains("--exact-background")
+    {
       win.makeKeyAndOrderFront(nil)
     }
     return win
@@ -231,10 +245,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     // Re-resolve key safely without retaining a stale array index (`Exact2 Trap 27`).
     if let pair = windows.first(where: { $0.value === win }) {
       windows.removeValue(forKey: pair.key)
-      sessionWindows.removeValue(forKey: pair.key)
-    }
-    for (k, v) in targetWindows where v === win {
-      targetWindows.removeValue(forKey: k)
+      requests.removeValue(forKey: pair.key)
     }
   }
 

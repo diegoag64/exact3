@@ -1084,6 +1084,9 @@ where
             }
             return Ok(None);
         }
+        if ROUTES {
+            self.expire_inspector();
+        }
         #[cfg(exact_native)]
         return self.walk_native(true);
         #[cfg(not(exact_native))]

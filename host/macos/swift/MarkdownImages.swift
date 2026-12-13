@@ -198,7 +198,8 @@ final class MacMarkdownArea: SceneTextAreaView {
 
   override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
     guard formatting != nil, selectedRanges.count == 1 else { return super.writablePasteboardTypes }
-    return imageSelection?.png == nil ? [.string, .html] : [.png, .string, .html]
+    let types: [NSPasteboard.PasteboardType] = [MacMarkdownPaste.markdown, .string, .html]
+    return imageSelection?.png == nil ? types : [.png] + types
   }
 
   override func writeSelection(to board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
@@ -208,7 +209,9 @@ final class MacMarkdownArea: SceneTextAreaView {
     {
       return board.setString(macMarkdownHTML(selection), forType: .html)
     }
-    if type == .string, formatting != nil, let storage = textStorage, selectedRanges.count == 1 {
+    if type == .string || type == MacMarkdownPaste.markdown, formatting != nil,
+      let storage = textStorage, selectedRanges.count == 1
+    {
       var unused = NSRange()
       let text = storage.attributedSubstring(from: selectedRange())
       return board.setString(expanded(text, selection: &unused), forType: type)
@@ -218,7 +221,8 @@ final class MacMarkdownArea: SceneTextAreaView {
 
   override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
     let types = super.readablePasteboardTypes
-    return formatting == nil ? types : [.string, .png, .tiff] + types
+    return formatting == nil
+      ? types : [MacMarkdownPaste.markdown, .html, .rtf, .string, .png, .tiff] + types
   }
 
   override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
@@ -229,9 +233,13 @@ final class MacMarkdownArea: SceneTextAreaView {
       insertText(NSAttributedString(attachment: image), replacementRange: selectedRange())
       return true
     }
-    if formatting != nil, type == .string, let source = board.string(forType: .string) {
-      guard isEditable, !hasMarkedText() else { return false }
+    if formatting != nil, [MacMarkdownPaste.markdown, .html, .rtf, .string].contains(type) {
+      guard isEditable, !hasMarkedText(), !writingValue,
+        let source = MacMarkdownPaste.read(board, type: type)
+      else { return false }
+      breakUndoCoalescing()
       insertText(source, replacementRange: selectedRange())
+      breakUndoCoalescing()
       return true
     }
     return super.readSelection(from: board, type: type)

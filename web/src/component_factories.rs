@@ -187,7 +187,7 @@ fn emit_action_prop_arg(
         } else {
             let mut action_scope = scope.clone();
             action_scope.ordered = true;
-            census.expression(plan, target.body, &action_scope, &site)
+            census.action_expression(plan, ua.target, &action_scope, &site)
         };
     let mut inner = call_body;
     for (ci, val) in curried_vals.into_iter().enumerate().rev() {

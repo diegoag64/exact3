@@ -59,8 +59,9 @@ class GestureController(
     private enum class HandoffMode { NONE, UNDECIDED, SHEET, SCROLL }
 
     private var handle: Long = 0L
-    private val registeredSpecs = HashMap<Int, String>(8)
-    private val gestureIds = HashMap<Int, Int>(8)
+    private data class Registration(val generation: Int, val spec: String)
+
+    private val registrations = HashMap<Int, Registration>(8)
     private val transforms = HashMap<Int, TransformState>(8)
     private val handoffBounds = HashMap<Int, FloatArray>(4)
     private val tmp6 = DoubleArray(6)
@@ -132,7 +133,7 @@ class GestureController(
             drainCommits()
             var anyActive = stepReorderAutoScroll(nowS, dt)
             if (sampleReorderNow(nowS)) anyActive = true
-            for (nodeId in registeredSpecs.keys) {
+            for (nodeId in registrations.keys) {
                 val active = Native.gestureSampleTransform(handle, nodeId.toLong(), nowS, tmp6)
                 val tr = transforms.getOrPut(nodeId) { TransformState() }
                 tr.tx = tmp6[0].toFloat()
@@ -157,7 +158,7 @@ class GestureController(
 
     fun isReorderAutoScrolling(): Boolean = autoScrollListId != 0
 
-    fun hasGestures(): Boolean = registeredSpecs.isNotEmpty() || hasReorderLists() || reorderActive || liftedActive
+    fun hasGestures(): Boolean = registrations.isNotEmpty() || hasReorderLists() || reorderActive || liftedActive
 
     fun transformFor(nodeId: Int): TransformState? {
         val base = transforms[nodeId]
@@ -184,35 +185,42 @@ class GestureController(
 
     fun syncFromScene() {
         val wantHandle = scene.gestureNodeIds.isNotEmpty() || scene.reorderLists.isNotEmpty()
-        if (!wantHandle && registeredSpecs.isEmpty() && !reorderActive && !liftedActive && reorderSiblingOffsets.isEmpty()) return
+        if (!wantHandle && registrations.isEmpty() && !reorderActive && !liftedActive && reorderSiblingOffsets.isEmpty()) return
         if (handle == 0L && wantHandle) {
             handle = Native.gestureCreate(touchSlopDp.toDouble())
         }
         val h = handle
         if (h == 0L) return
 
-        val it = registeredSpecs.entries.iterator()
+        var lostTouchTarget = false
+        val it = registrations.entries.iterator()
         while (it.hasNext()) {
-            val (id, oldSpec) = it.next()
-            val curSpec = if (scene.gestureNodeIds.contains(id)) scene.nodes[id]?.gestureSpec ?: "" else ""
-            if (curSpec.isEmpty() || curSpec != oldSpec) {
+            val (id, registered) = it.next()
+            val node = scene.nodes[id]
+            if (id !in scene.gestureNodeIds || node == null ||
+                node.generation != registered.generation || node.gestureSpec != registered.spec) {
                 Native.gestureDetachNode(h, id.toLong())
                 it.remove()
-                gestureIds.remove(id)
                 transforms.remove(id)
+                composedTransforms.remove(id)
                 handoffBounds.remove(id)
+                if (id.toLong() in activeHitChain) lostTouchTarget = true
             }
+        }
+        if (lostTouchTarget) {
+            val now = nowSeconds()
+            for (pid in activePointerIds) stepPointer(pid, PHASE_CANCEL, 0f, 0f, now, EMPTY_LONGS)
+            resetTouchState()
         }
 
         for (id in scene.gestureNodeIds) {
             val node = scene.nodes[id] ?: continue
             val spec = node.gestureSpec
             if (spec.isEmpty()) continue
-            if (registeredSpecs[id] != spec) {
+            if (id !in registrations) {
                 val gid = Native.gestureRegisterDsl(h, id.toLong(), spec)
                 if (gid > 0) {
-                    registeredSpecs[id] = spec
-                    gestureIds[id] = gid
+                    registrations[id] = Registration(node.generation, spec)
                     transforms.getOrPut(id) { TransformState() }
                     if (Native.gestureHandoffBounds(h, id.toLong(), tmp2)) {
                         handoffBounds[id] = floatArrayOf(tmp2[0].toFloat(), tmp2[1].toFloat())
@@ -220,7 +228,7 @@ class GestureController(
                 }
             }
             val smask = node.gestureStyleMask
-            if (smask != 0 && registeredSpecs.containsKey(id)) {
+            if (smask != 0 && registrations.containsKey(id)) {
                 val nowS = nowSeconds()
                 var wake = false
                 if ((smask and (1 shl 0)) != 0) {
@@ -244,7 +252,7 @@ class GestureController(
 
         syncReorderToNative(h)
 
-        if (registeredSpecs.isEmpty() && !reorderActive && !liftedActive && reorderSiblingOffsets.isEmpty()) {
+        if (registrations.isEmpty() && !reorderActive && !liftedActive && reorderSiblingOffsets.isEmpty()) {
             stopAnimation()
         }
     }
@@ -508,7 +516,7 @@ class GestureController(
         hitScrollId: Int,
     ): TouchDecision {
         val h = handle
-        if (h == 0L || (!hasReorderLists() && !reorderActive && registeredSpecs.isEmpty())) {
+        if (h == 0L || (!hasReorderLists() && !reorderActive && registrations.isEmpty())) {
             return TouchDecision.PASS_THROUGH
         }
 
@@ -518,7 +526,7 @@ class GestureController(
             if (reorderDecision != null) return reorderDecision
         }
 
-        if (registeredSpecs.isEmpty()) return TouchDecision.PASS_THROUGH
+        if (registrations.isEmpty()) return TouchDecision.PASS_THROUGH
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -905,7 +913,7 @@ class GestureController(
         val h = handle
         if (h == 0L) return
         if (sampleReorderNow(nowS)) ensureAnimating()
-        for (nodeId in registeredSpecs.keys) {
+        for (nodeId in registrations.keys) {
             Native.gestureSampleTransform(h, nodeId.toLong(), nowS, tmp6)
             val tr = transforms.getOrPut(nodeId) { TransformState() }
             tr.tx = tmp6[0].toFloat()
@@ -954,7 +962,7 @@ class GestureController(
     }
 
     private fun ensureAnimating() {
-        if (!animating && handle != 0L && (registeredSpecs.isNotEmpty() || reorderActive || liftedActive || hasReorderLists())) {
+        if (!animating && handle != 0L && (registrations.isNotEmpty() || reorderActive || liftedActive || hasReorderLists())) {
             animating = true
             Choreographer.getInstance().postFrameCallback(frameCallback)
         }
@@ -999,8 +1007,7 @@ class GestureController(
         reorderSiblingOffsets.clear()
         composedTransforms.clear()
         initialScrollReported.clear()
-        registeredSpecs.clear()
-        gestureIds.clear()
+        registrations.clear()
         transforms.clear()
         handoffBounds.clear()
     }

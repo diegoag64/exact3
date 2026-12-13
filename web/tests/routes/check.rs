@@ -497,7 +497,6 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/tabs.rs",
         "web/tests/routes/tab_stops.rs",
         "web/tests/routes/tab-stops.mjs",
-        "web/tests/routes/tab-focus-awaited.json",
         "web/tests/routes/same-address-focus.mjs",
         "web/tests/routes/scroll-ownership.mjs",
         "web/tests/routes/scroll-ownership/blur-two-tabs.contract",

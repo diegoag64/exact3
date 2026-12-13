@@ -355,13 +355,9 @@ fn seeded_placement_against_the_last_due_tick_is_refused() {
     assert_eq!(tick_of_a_sample(Seed::PlaceFromLastTick), 1);
 }
 
-/// A key pressed and a contact put down, both run on a tick, then a save
-/// before either comes up: the restored world's first tick finds the key
-/// up and the contact cancelled. And on the live world, an interruption
-/// releases the key before the next tick. Answers whether the key was held
-/// after the restore, the cancels it saw, and whether it was held after
-/// the interruption.
-fn holds_after_suspension(seed: Seed) -> (bool, u32, bool) {
+/// The restored and the live world both release held input on their first
+/// resumed tick, even when the host has no new samples to deliver.
+fn holds_after_suspension(seed: Seed) -> [(bool, u32); 2] {
     let mut w = world(seed);
     frame(&mut w, T0);
     w.admit(key("jump", true, T0 + MS)).unwrap();
@@ -376,26 +372,23 @@ fn holds_after_suspension(seed: Seed) -> (bool, u32, bool) {
     let mut live = world(seed);
     frame(&mut live, T0);
     live.admit(key("jump", true, T0 + MS)).unwrap();
+    live.admit(down(T0 + 2 * MS)).unwrap();
     frame(&mut live, T0 + 17 * MS);
     live.state(Event::Interrupt, WallTime(5)).unwrap();
     live.state(Event::Restore, WallTime(6)).unwrap();
-    live.admit(Input::Post {
-        at: HostTime(T0 + 40 * MS),
-        text: "inc",
-    })
-    .unwrap();
-    frame(&mut live, T0 + 50 * MS);
-    (after.jump_held, after.cancels, tally(&live.sim).jump_held)
+    let resumed = frame(&mut live, T0 + 50 * MS);
+    assert_eq!(resumed.next, Next::Rest);
+    [after, tally(&live.sim)].map(|t| (t.jump_held, t.cancels))
 }
 
 #[test]
 fn a_held_key_and_contact_do_not_survive_a_suspension() {
-    assert_eq!(holds_after_suspension(Seed::None), (false, 1, false));
+    assert_eq!(holds_after_suspension(Seed::None), [(false, 1); 2]);
 }
 
 #[test]
 fn seeded_holds_kept_through_a_save_and_an_interruption_are_refused() {
-    assert_eq!(holds_after_suspension(Seed::KeepHeld), (true, 0, true));
+    assert_eq!(holds_after_suspension(Seed::KeepHeld), [(true, 0); 2]);
 }
 
 /// A save another identity wrote is set aside beside a fresh world, whose

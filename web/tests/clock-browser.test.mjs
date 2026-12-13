@@ -2,8 +2,8 @@ import {test,expect} from 'bun:test';
 import {mkdtempSync,readFileSync,rmSync,mkdirSync,writeFileSync,copyFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
-import {cdpBrowser} from '../../tools/browser/launch.mjs';
-import {fixtureReady} from './support/browser.mjs';
+import {cdpBrowser,suiteBrowser} from '../../tools/browser/launch.mjs';
+import {fixtureReady,webPublisher} from './support/browser.mjs';
 const root=resolve(import.meta.dir,'../..');
 
 async function command(args){const p=Bun.spawn(args,{cwd:root,stdout:'pipe',stderr:'inherit'}),out=await new Response(p.stdout).text();expect(await p.exited,out).toBe(0);return out;}
@@ -211,3 +211,93 @@ test('a frame task fires once per visible frame and releases its callback when r
     rmSync(dir, { recursive: true, force: true });
   }
 }, 180000);
+
+async function withClockPage(fixture, options, check) {
+  const app = mkdtempSync(resolve(tmpdir(), 'exact-wall-clock-'));
+  let browser, server, site;
+  try {
+    copyFileSync(resolve(root, 'apps/hello/app.json'), resolve(app, 'app.json'));
+    copyFileSync(resolve(root, 'web/tests/fixtures', fixture), resolve(app, 'app.contract'));
+    server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch(request) {
+      const path = new URL(request.url).pathname;
+      return new Response(Bun.file(resolve(site, path === '/' ? 'index.html' : path.slice(1))));
+    }});
+    browser = await suiteBrowser();
+    for (const development of [false, true]) {
+      site = resolve(app, development ? 'development' : 'release');
+      await command([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site,
+        ...(development ? ['--dev'] : [])]);
+      const context = await browser.newContext(options);
+      try {
+        await check(await context.newPage(), server.url.href, site);
+      } finally { await context.close(); }
+    }
+  } finally {
+    await browser?.close();
+    server?.stop(true);
+    rmSync(app, {recursive: true, force: true});
+  }
+}
+
+test('the document samples wall time and viewport on the same session clock', async () => {
+  await withClockPage('wall-clock.contract', {
+    locale: 'fr-CA', timezoneId: 'America/New_York', colorScheme: 'dark', viewport: {width: 700, height: 500},
+  }, async (page, url) => {
+    const start = Date.UTC(2026, 2, 8, 6, 59);
+    await page.clock.install({time: new Date(start)});
+    await page.clock.pauseAt(new Date(start + 2000));
+    await page.goto(url);
+    const value = async id => Number(await page.getByTestId(id).textContent());
+    await page.waitForFunction(() => document.querySelector('[data-testid="width"]')?.textContent === '700');
+    expect(await page.getByTestId('scheme').textContent()).toBe('dark');
+    await page.emulateMedia({colorScheme: 'light'});
+    await page.clock.runFor(32);
+    expect(await page.getByTestId('scheme').textContent()).toBe('light');
+    const epoch = await value('epoch');
+    expect(epoch).toBe(start + 2000);
+    expect(await value('also')).toBe(epoch);
+    expect(await value('offset')).toBe(-300);
+    expect(await page.getByTestId('locale').textContent()).toBe('fr-CA');
+    expect(await page.getByTestId('format').textContent()).toBe(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().locale));
+    expect(await page.getByTestId('zone').textContent()).toBe('America/New_York');
+    expect(await page.getByTestId('resolved').textContent()).toBe('');
+    const seed = await value('seed');
+    expect(seed >>> 0).toBe(seed);
+    const click = name => page.getByRole('button', {name, exact:true}).dispatchEvent('click');
+    await page.clock.fastForward(61000);
+    expect(await value('offset')).toBe(-240);
+    await click('Refresh');
+    await click('Sample');
+    expect(await value('elapsed')).toBe(61032);
+    expect(await value('epoch')).toBe(epoch);
+    expect(await value('offset')).toBe(-240);
+    expect(await value('seed')).toBe(seed);
+    await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide')));
+    await page.clock.setSystemTime(new Date(Date.UTC(2026, 11, 1)));
+    await page.emulateMedia({colorScheme: 'dark'});
+    await page.evaluate(() => dispatchEvent(new Event('focus')));
+    await page.clock.fastForward(120000);
+    expect(await value('epoch')).toBe(epoch);
+    expect(await value('offset')).toBe(-240);
+    expect(await page.getByTestId('scheme').textContent()).toBe('light');
+  });
+}, 30000);
+
+test('an ordinary action without timers samples elapsed time once per turn', async () => {
+  await withClockPage('action-clock.contract', {}, async (page, url, site) => {
+    await page.addInitScript(() => { globalThis.exactClock = {now: () => 100}; });
+    await page.goto(url);
+    const sample = page.getByRole('button', {name: 'Sample'});
+    await page.waitForFunction(() => !!document.querySelector('button')?.onclick);
+    await page.evaluate(() => {
+      let tick = 150;
+      globalThis.exactClock.now = () => tick++;
+    });
+    for (const elapsed of [50, 51]) {
+      await sample.dispatchEvent('click');
+      expect(await page.getByTestId('first').textContent()).toBe(String(elapsed));
+      expect(await page.getByTestId('second').textContent()).toBe(String(elapsed));
+    }
+    expect(readFileSync(resolve(site, 'index.html'), 'utf8')).not.toContain('function wallFacts');
+  });
+}, 30000);

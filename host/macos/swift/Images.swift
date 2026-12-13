@@ -756,9 +756,12 @@ final class SceneImageView: NSView {
       self.kind = kind
       self.incarnation &+= 1
       let expectedInc = self.incarnation
-      if source.isEmpty {
+      if changed {
         currentImage = nil
+        natural = .zero
         imageLayer.contents = nil
+      }
+      if source.isEmpty {
         onNatural?(nil)
         return
       }

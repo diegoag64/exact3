@@ -37,6 +37,21 @@ fn reads(plan: &Plan, body: exact_plan::Code) -> bool {
         .any(|op| op.op == Opcode::Call && op.args[0] == Stdlib::PerformanceNow as u64)
 }
 
+pub(crate) fn action_clock(plan: &Plan) -> bool {
+    *plan.facts.action_clock.get_or_init(|| {
+        if !exact_plan::bytecode::instructions(&plan.code)
+            .flatten()
+            .any(|op| op.op == Opcode::Call && op.args[0] == Stdlib::PerformanceNow as u64)
+        {
+            return false;
+        }
+        plan.view_handlers()
+            .map(|h| h.action)
+            .chain(plan.mutations.iter().filter_map(|m| m.then))
+            .any(|id| reads(plan, plan.action(id).body))
+    })
+}
+
 pub(crate) fn cold_origin(plan: &Plan, timers: &[usize]) -> String {
     let reads = |timer: &exact_plan::TimersRow| reads(plan, plan.action(timer.action).body);
     if plan.timers.iter().any(reads) && !timers.iter().any(|&i| reads(&plan.timers[i])) {
@@ -61,6 +76,7 @@ pub(crate) fn wire(
     delivery: bool,
     handoff: bool,
 ) -> Result<String, String> {
+    let runtime = elapsed_runtime(plan, runtime)?;
     if !enabled(plan) {
         return Ok(runtime
             .replace("/*clock.sample*/", "")
@@ -173,6 +189,29 @@ pub(crate) fn wire(
         "const T=[{}];{helper}{origin}{bridge}{runtime}",
         rows.join(",")
     ))
+}
+
+fn elapsed_runtime(plan: &Plan, mut runtime: String) -> Result<String, String> {
+    let action = action_clock(plan);
+    const ENTRY: &str = "/*clock.entry*/";
+    if action {
+        runtime = crate::active::events::replace_once(&runtime, ENTRY, "$turnElapsed=undefined;")?;
+        runtime.push_str(
+            "let $turnElapsed;function actionElapsed(){return $turnElapsed??=sessionElapsed();}\n",
+        );
+    } else {
+        runtime = runtime.replace(ENTRY, "");
+        if !crate::wall_time::reads(plan).contains("epochAtZero") {
+            return Ok(runtime);
+        }
+    }
+    let clock = if plan.facts.development {
+        "globalThis.exactClock?.now()??(globalThis.exactSessionCold?0:performance.now())"
+    } else {
+        "globalThis.exactClock?.now()??performance.now()"
+    };
+    runtime.push_str(&format!("function sessionElapsed(){{const now={clock};return document.prerendering?0:now-(r._exactClockOrigin??=now);}}if(document.prerendering)document.addEventListener('prerenderingchange',sessionElapsed,{{once:true}});else sessionElapsed();\n"));
+    Ok(runtime)
 }
 
 pub(crate) fn retire(frames: bool) -> &'static str {

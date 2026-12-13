@@ -2,8 +2,7 @@
 //!
 //! Executes WPT documents with `support/style-change.js` or straight-line
 //! `.style.<prop> = "..."` mutations by re-resolving CSS declarations and
-//! committing genuine incremental `LayoutJob` transactions (`begin_txn` ->
-//! `txn_set_style` -> `commit_txn` -> `start`/`step`).
+//! revalidating and committing the changed styles on the original job.
 
 use crate::{
     ahem::Font,
@@ -70,18 +69,17 @@ pub fn evaluate_scripted(
     }
 
     let resolve_target = |t: &ElementRef| -> Result<usize, String> {
-        match t {
-            ElementRef::Body => doc
-                .elements
-                .iter()
-                .position(|el| el.name == "body")
-                .ok_or_else(|| "script".to_owned()),
-            ElementRef::Id(id) => doc
-                .elements
-                .iter()
-                .position(|el| el.attrs.get("id").map(String::as_str) == Some(id.as_str()))
-                .ok_or_else(|| "script".to_owned()),
-        }
+        doc.elements
+            .iter()
+            .position(|el| match t {
+                ElementRef::Body => el.name == "body",
+                ElementRef::Id(id) => el.attrs.get("id") == Some(id),
+                ElementRef::FirstClass(class) => el
+                    .attrs
+                    .get("class")
+                    .is_some_and(|names| names.split(crate::css::space).any(|name| name == class)),
+            })
+            .ok_or_else(|| "script".to_owned())
     };
 
     let mut dirty = false;
@@ -212,9 +210,6 @@ pub fn evaluate_scripted(
         while !laid.job.commit_txn(&mut Budget::new(4096)) {}
         match reval_res {
             Ok(_) => {
-                // `txn_revalidate_roots` may have resolved a patched isolated boundary without
-                // changing the root fragment; when we need the fresh root + any patched descendants,
-                // start/step gives us the up-to-date root if accepted_root exists or use accepted_root.
                 laid.root = laid.job.accepted_root().unwrap_or(laid.root);
                 Ok(Ok(()))
             }

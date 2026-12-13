@@ -436,6 +436,10 @@ where
             }
         }
         #[cfg(not(exact_core_no_std))]
+        if let Some(revision) = next {
+            self.retire_image_sizes(revision);
+        }
+        #[cfg(not(exact_core_no_std))]
         if const { SELECT & exact_core_plan::HOST_COMMANDS != 0 } {
             self.resolve_host_commands();
             if let Some(rev) = next {

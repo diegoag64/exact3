@@ -1140,6 +1140,7 @@ pub(super) fn stamp_with_session<'a>(
     if previous.is_some() {
         resident::Resident::check(session, app)?;
     }
+    let haptics = haptics::Patterns::for_plan(app, &manifest.json, &plan)?;
     let (surfaces, vector_data) = resident::admit(&plan, &map, app, data_app)?;
     let output = output()?;
     let drawers = surfaces.drawers;
@@ -1233,17 +1234,20 @@ pub(super) fn stamp_with_session<'a>(
         fs::remove_dir_all(&bundle).map_err(|e| e.to_string())?;
     }
     resident::copy(&prepared.host.join("Hello.app"), &bundle)?;
+    haptics.stage(&bundle)?;
     fs::copy(prepared.host.join("link.map"), out.join("link.map")).map_err(|e| e.to_string())?;
     let identifier = format!("org.exact.skeleton.{}.development.{session}", manifest.id);
     let app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app, &plan);
-    let plist = publication::plist_with_fonts(
+    let opts = publication::plist_options(
         &identifier,
         &manifest.name,
         true,
         false,
         publication::supports_multiple_scenes(&plan),
         app_fonts,
-    );
+    )
+    .with_app_names(&manifest);
+    let plist = exact_apple_stamp::plist::render_info_plist(&opts);
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;
     let stacks_file = bundle.join("font-stacks.json");

@@ -99,6 +99,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         if stacking {
             return Err("paint order needs the kernel's stacking rules, which a product built without the standard library does not link; build the product with the standard library".into());
         }
+        let visibility = SELECT & links.property_mask & exact_core_plan::HIDDEN_TEXT != 0
+            && exact_core_plan::visibility::selected(_uses);
         let mut authored = Vec::new();
         let mut roots = Vec::new();
         for id in exact_core_plan::mount_order(plan, links.regions) {
@@ -106,7 +108,14 @@ impl<const SELECT: u32> Sites<SELECT> {
             if s.root {
                 roots.push(SlotId::initial(authored.len() as u32));
             }
-            authored.push(Self::kind(plan, s, None).map_err(fault)?);
+            // Text queries read the mounted kind independently of scene publication.
+            let site =
+                if visibility && exact_core_plan::visibility::hidden_label(plan, &plan.node(id)) {
+                    (Kind::Box, s)
+                } else {
+                    Self::kind(plan, s, None).map_err(fault)?
+                };
+            authored.push(site);
         }
         #[cfg(exact_native)]
         let chrome = [
@@ -229,6 +238,37 @@ impl<const SELECT: u32> Sites<SELECT> {
         self.site(core, host.row.id)
             .is_some_and(|(_, site)| site.press)
     }
+    #[cfg(any(exact_canvas_images, not(exact_core_no_std)))]
+    pub(super) fn button_caption(&self, core: &exact_core::CoreSession, row: &TextNode) -> bool {
+        row.layout
+            .and_then(|l| l.parent)
+            .and_then(|p| self.site(core, p))
+            .is_some_and(|(k, _)| k == Kind::Button)
+    }
+
+    #[cfg(any(exact_canvas_images, not(exact_core_no_std)))]
+    pub(super) fn image_paint(
+        &self,
+        core: &exact_core::CoreSession,
+        row: &TextNode,
+        kind: u32,
+        ink: Option<[u32; 2]>,
+        tint: Option<exact_core_plan::paint::Tint>,
+    ) -> (bool, Option<exact_core_plan::paint::Tint>) {
+        use exact_core_plan::paint::Tint;
+        if kind != 2 {
+            return (false, tint);
+        }
+        let caption = self.button_caption(core, row);
+        // Only a native button face accepts a symbol tint. With no tint,
+        // leave the template image to the control, including its pressed state.
+        if caption && tint != Some(Tint::Current) {
+            (true, tint)
+        } else {
+            (caption, ink.map(Tint::Pair))
+        }
+    }
+
     pub(super) fn site(&self, core: &exact_core::CoreSession, id: SlotId) -> Option<(Kind, Site)> {
         self.authored.get(id.slot as usize).copied().or_else(|| {
             let declared = exact_plan::NodesId(core.declaration(id)?);
@@ -782,6 +822,29 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         let frame = core.host_frame(row);
         let [x, y, width, height] = frame;
+        let generation = if const { SELECT & exact_core_plan::WINDOWS != 0 } {
+            core.list_generation(row.id).unwrap_or(host.generation)
+        } else {
+            host.generation
+        };
+        if const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 }
+            && kind == Kind::Box
+            && site.node_type == NodeType::Text as u8
+        {
+            return Ok(Item {
+                node: Node::new(
+                    node,
+                    generation,
+                    kind as u32,
+                    exact_scene::flag::AUTHOREDINERT,
+                    x,
+                    y,
+                    width,
+                    height,
+                ),
+                children: host.children,
+            });
+        }
         let extended = core.reader_extended(row.id);
         let paint = if SELECT & exact_core_plan::MOUNTED_STYLE != 0 {
             core.paint(site.declaration, row, [width, height])
@@ -1031,20 +1094,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let p = layout.scroll_port(extended);
             side(sides, ClipRect::new(node, p.left, p.top, p.width, p.height));
         }
-        let item = Node::new(
-            node,
-            if const { SELECT & exact_core_plan::WINDOWS != 0 } {
-                core.list_generation(row.id).unwrap_or(host.generation)
-            } else {
-                host.generation
-            },
-            kind as u32,
-            flags,
-            x,
-            y,
-            width,
-            height,
-        );
+        let item = Node::new(node, generation, kind as u32, flags, x, y, width, height);
         let mut fields = row
             .display_fields(
                 kind == Kind::Text,
@@ -1068,21 +1118,43 @@ impl<const SELECT: u32> Sites<SELECT> {
                 exact_schema::apple_symbol_name
             };
             if let Some(image) = row.image(resolve).map_err(fault)? {
+                // A native caption has no independent image box. Its glyph
+                // still has its own point size and weight beside the title.
+                let (caption, tint) = self.image_paint(
+                    core,
+                    row,
+                    image.kind,
+                    image.tint,
+                    paint.as_ref().and_then(|p| p.tint),
+                );
+                if caption {
+                    if let Some(layout) = row.layout {
+                        if layout.text.font() {
+                            side(sides, Font::new(node, layout.text.size(layout.font_size)));
+                        }
+                        let weight = layout.text.scene_weight(false);
+                        if weight != 0 {
+                            side(
+                                sides,
+                                TextStyle {
+                                    node,
+                                    weight: weight.into(),
+                                    own_weight: layout.text.own_weight().into(),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                }
                 insert(
                     sides,
                     exact_scene::ImageSource::new(node, image.kind),
                     image.source,
                 );
                 let fit = paint.as_ref().map_or(0, |p| p.object_fit);
-                let tint = if image.kind == 2 {
-                    image.tint
-                } else {
-                    paint
-                        .as_ref()
-                        .and_then(|p| p.tint)
-                        .map(|t| crate::border::raster_tint(sides, node, row, t))
-                        .transpose()?
-                };
+                let tint = tint
+                    .map(|t| crate::border::image_tint(sides, node, row, t))
+                    .transpose()?;
                 let extend = crate::carried::image_edges(row).map_err(fault)?;
                 if fit != 0 || tint.is_some() || extend != 0 {
                     let said = tint.is_some();

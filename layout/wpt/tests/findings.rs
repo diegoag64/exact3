@@ -12,6 +12,192 @@ const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
 const READY: &str = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
 
 #[test]
+fn grid_template_changes_recompute_names_and_clear_areas() {
+    let page = r#"<style>
+        .board {display:grid;position:relative;grid-auto-flow:row dense;
+                grid-auto-columns:5px;grid-auto-rows:10px}
+        #anchor {grid-column:mark}
+        </style>
+        <script>
+        function place(columns, areas, point) {
+            var grid = document.getElementsByClassName('board')[0];
+            grid.style.gridTemplateColumns = columns;
+            grid.style.gridTemplateAreas = areas;
+            var probe = document.getElementById('probe');
+            probe.setAttribute('data-offset-x', point.left);
+            probe.setAttribute('data-offset-y', point.top);
+            checkLayout('.board', false);
+        }
+        function run() {
+            place('[mark] 20px', '"a ."', {'left':'20', 'top':'0'});
+            place('[mark] 20px', '', {'left':'0', 'top':'10'});
+            place('30px [mark] 10px', '', {'left':'0', 'top':'0'});
+            done();
+        }
+        </script>
+        <script>setup({explicit_done:true});</script>
+        <body onload="document.fonts.ready.then(() => { run(); })">
+        <div class="other board"><div id="anchor"></div><div id="probe"></div></div>"#;
+    let run = fixture(page, "", crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.expectations), (3, 6));
+    let stale = fixture(
+        &page.replace("'top':'10'", "'top':'0'"),
+        "",
+        crate::seeds::HARNESS,
+    );
+    assert!(matches!(stale.outcome, Outcome::Differs(d)
+        if d.attribute == "data-offset-y" && d.got == "10"));
+    for (from, to) in [
+        ("point.top", "other.top"),
+        ("point.top", "point.top + 10"),
+        ("columns, areas", "columns, columns"),
+        ("'left':'20'", "'left':'10', left:'20'"),
+        ("'left':'20'", "left:probe.offsetLeft"),
+        ("'top':'10'", "unused:'10'"),
+        ("function place", "functionplace"),
+        ("var grid", "var document"),
+        ("var probe", "if (false) return; var probe"),
+        ("'board')[0]", "'board')[1]"),
+        ("'probe'", "'missing'"),
+        ("checkLayout('.board'", "checkLayout('[data-offset-y]'"),
+        ("() =>", "()\n=>"),
+        ("done();", "done(); run();"),
+        ("done();", ""),
+    ] {
+        refuse(&page.replace(from, to), "", "script");
+    }
+    refuse(
+        &page.replace("</style>", "[data-offset-x]{height:5px}</style>"),
+        "",
+        "script",
+    );
+    refuse(
+        &page.replace("display:grid", "display:grid;grid-template-areas:'x y'"),
+        "",
+        "value grid-template-areas",
+    );
+    refuse(
+        &page.replace(
+            "display:grid",
+            "display:grid;grid-template-columns:5px!important",
+        ),
+        "",
+        "script priority",
+    );
+    refuse(
+        &page.replace("30px [mark]", "calc(10px + 5%) [mark]"),
+        "",
+        "script dynamic calc",
+    );
+    let call = "place('[mark] 20px', '', {'left':'0', 'top':'10'});";
+    refuse(&page.replace(call, &call.repeat(50)), "", "script");
+}
+
+#[test]
+fn grid_template_line_moves_inside_an_unchanged_grid_box() {
+    let page = r#"<div style="position:relative;padding-top:4px">
+        <div id="board" style="display:grid;grid-template-columns:30px">
+            <div id="tile" style="grid-row:mark;height:100%"></div>
+        </div></div>"#;
+    let script = r#"<script>
+        board.style.gridTemplateRows = '10px [mark] 20px';
+        tile.setAttribute('data-expected-height', '20');
+        tile.setAttribute('data-offset-y', '14');
+        checkLayout('#board', false);
+        board.style.gridTemplateRows = '10px 20px [mark]';
+        tile.setAttribute('data-expected-height', '0');
+        tile.setAttribute('data-offset-y', '34');
+        checkLayout('#board', false);
+        board.style.gridTemplateRows = '20px [mark] 10px';
+        tile.setAttribute('data-expected-height', '10');
+        tile.setAttribute('data-offset-y', '24');
+        checkLayout('#board', false);
+        board.style.gridTemplateRows = '20px [mark] 40px';
+        tile.setAttribute('data-expected-height', '40');
+        checkLayout('#board');
+    </script>"#;
+    admit(page, script);
+    let stale = fixture(
+        page,
+        &script.replace("10px 20px [mark]", "10px [mark] 20px"),
+        crate::seeds::HARNESS,
+    );
+    assert!(matches!(stale.outcome, Outcome::Differs(d)
+        if d.attribute == "data-expected-height" && d.got == "20"));
+}
+
+#[test]
+fn grid_template_auto_repeat_rechecks_each_item_after_collapsing_tracks() {
+    let page = r#"<div id="board" style="display:grid;position:relative;width:60px">
+        <div id="a"></div><div id="b"></div></div>"#;
+    let script = r#"<script>
+        function tracks(id, columns) {
+            const board = document.getElementById(id);
+            board.style.gridTemplateColumns = columns;
+        }
+        function move(id, column) {
+            let child = document.getElementById(id);
+            child.style.gridColumn = column;
+        }
+        function observe(...items) {
+            for (let item of items) {
+                let box = document.getElementById(item.name);
+                box.setAttribute('data-offset-x', item.x);
+            }
+            checkLayout('#board', false);
+        }
+        move('b', '3');
+        tracks('board', 'repeat(auto-fill, 20px)');
+        observe({name:'a', x:'0'}, {name:'b', x:'40'});
+        tracks('board', 'repeat(auto-fit, 20px)');
+        observe({name:'a', x:'0'}, {name:'b', x:'20'});
+        done();
+        </script>"#;
+    let run = fixture(page, script, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.expectations), (2, 4));
+    let stale = fixture(
+        page,
+        &script.replace("auto-fit", "auto-fill"),
+        crate::seeds::HARNESS,
+    );
+    assert!(matches!(stale.outcome, Outcome::Differs(d)
+        if d.attribute == "data-offset-x" && d.got == "40"));
+    for (from, to) in [
+        ("name:'b'", "name:other.name"),
+        ("name:'b'", "other:'b'"),
+        ("of items", "of others"),
+        ("of items", "of items.slice(1)"),
+        ("item of items", "items of items"),
+        ("let box", "if (!item.x) continue; let box"),
+        ("let box", "let item"),
+        ("item.x);", "item.x); box.style.width = item.x;"),
+        ("gridColumn =", "opacity ="),
+        ("function tracks", "function done"),
+        ("move('b', '3');", "move('b');"),
+        ("'repeat(auto-fit, 20px)'", "getTracks()"),
+        ("checkLayout('#board', false)", "checkLayout('#board')"),
+        ("done();", "done(); done();"),
+        ("done();", "move('a', '1'); done();"),
+    ] {
+        refuse(page, &script.replace(from, to), "script");
+    }
+    refuse(
+        &format!(r#"{page}<div id="other"></div>"#),
+        &script.replace("#board", "#board, #other"),
+        "unchecked target",
+    );
+    let strict = script.replace("<script>", "<script>'use strict';");
+    refuse(page, &strict.replace("tracks(", "static("), "script");
+    // The other eight actions include both checks, one per record list.
+    let row = "{name:'a', x:'0'}, ";
+    let repeat = |count| script.replacen(row, &row.repeat(count), 1);
+    admit(page, &repeat(248));
+    refuse(page, &repeat(249), "script");
+}
+
+#[test]
 fn grid_auto_margins_follow_direct_and_inherited_font_size() {
     let page = format!(
         r#"{AHEM}<div id="grid" style="display:grid;position:relative;width:120px;height:80px;font:10px/1 Ahem">
@@ -234,6 +420,83 @@ fn seeded_arrow_parameters_end_on_their_line() {
     assert_eq!((refused, admitted), (12, 12));
 }
 
+fn check_positioned_items(writing: &str, items: &str) {
+    for display in ["block", "flex", "grid"] {
+        let page = format!(
+            r#"<div id="t" style="display:{display};position:relative;writing-mode:{writing};width:60px;height:60px">{items}</div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn positioned_stretch_uses_the_containing_blocks_axes() {
+    for (container, justify, align) in [("horizontal-tb", 40, 50), ("vertical-rl", 50, 40)] {
+        for child in ["horizontal-tb", "vertical-rl"] {
+            for (alignment, width, height) in [
+                ("justify-self:stretch", justify, justify),
+                ("align-self:stretch", align, align),
+                ("justify-self:stretch;align-self:start", justify, justify),
+                ("justify-self:start;align-self:stretch", align, align),
+                ("justify-self:stretch;align-self:stretch", 40, 50),
+            ] {
+                let items = format!(
+                    r#"<div style="position:absolute;writing-mode:{child};inset:5px 10px;aspect-ratio:1/1;{alignment}"
+                        data-expected-width="{width}" data-expected-height="{height}"></div>
+                    <canvas width="10" height="10" style="position:absolute;writing-mode:{child};inset:5px 10px;{alignment}"
+                        data-expected-width="{width}" data-expected-height="{height}"></canvas>"#
+                );
+                check_positioned_items(container, &items);
+            }
+        }
+    }
+}
+
+#[test]
+fn positioned_stretch_respects_auto_insets_and_size_limits() {
+    for (rule, width, height) in [
+        ("right:auto", 10, 10),
+        ("width:25px", 25, 25),
+        ("max-width:25px", 25, 25),
+        ("min-width:55px", 55, 55),
+        ("margin:2px 3px;padding:4px", 34, 34),
+        ("width:20px;align-self:stretch", 20, 50),
+        ("min-width:min-content", 40, 40),
+        ("max-width:max-content", 10, 10),
+        ("max-height:max-content;align-self:stretch", 40, 40),
+    ] {
+        let item = format!(
+            r#"<canvas width="10" height="10" style="position:absolute;inset:5px 10px;justify-self:stretch;{rule}"
+                data-expected-width="{width}" data-expected-height="{height}"></canvas>"#
+        );
+        check_positioned_items("horizontal-tb", &item);
+    }
+}
+
+#[test]
+fn positioned_canvas_suppresses_generated_children() {
+    let page = r#"<style>.item::before {content:'';display:block;width:25px;height:30px}</style>
+        <div id="t" style="position:relative">
+          <canvas class="item" style="position:absolute" width="10" height="10" data-expected-height="10"></canvas>
+          <div class="item" style="position:absolute" data-expected-height="30"></div>
+        </div>"#;
+    admit(page, CHECK);
+}
+
+#[test]
+fn redundant_body_start_must_leave_the_parsed_document_unchanged() {
+    let page =
+        r#"<body onload="checkLayout('#t')"><body><div id="t" data-expected-height="0"></div>"#;
+    admit(page, "");
+    for tag in [
+        r#"<body style="margin:0">"#,
+        "<body></span>",
+        "<body><body>",
+    ] {
+        refuse(&page.replace("<body>", tag), "", "HTML parse error");
+    }
+}
+
 #[test]
 fn seeded_aspect_ratio_requires_a_ratio_after_auto() {
     let tokens = ["auto", "1", "2/1", "2 / 1", "0", "1/0", "-1", "x"];
@@ -264,6 +527,140 @@ fn seeded_aspect_ratio_requires_a_ratio_after_auto() {
         "value aspect-ratio",
     );
     assert!(accepted >= 7, "{accepted} of {} accepted", values.len());
+}
+
+#[test]
+fn repeated_line_names_share_edges_and_count_collapsed_tracks() {
+    let columns = r#"<div id="t" style="position:relative;display:grid;width:125px;
+        grid-template-columns:repeat(2, 10px [tick]) repeat(auto-fill, [tick] 20px [tick]) [tail] 5px">
+        <div style="grid-column:tick 3 / span 2 tick" data-offset-x="40" data-expected-width="40"></div>
+        <div style="grid-column:-2 tick / tail" data-offset-x="100" data-expected-width="20"></div>
+    </div>"#;
+    admit(columns, CHECK);
+
+    let rows = r#"<div id="t" style="position:relative;display:grid;height:115px;row-gap:5px;
+        grid-template-rows:[start] repeat(auto-fit, [start] 30px [end]) [tail] 10px">
+        <div style="grid-row:start 3 / end 3" data-offset-y="0" data-expected-height="30"></div>
+        <div style="grid-row:tail" data-offset-y="35" data-expected-height="10"></div>
+    </div>"#;
+    admit(rows, CHECK);
+    let fill = rows.replace("auto-fit", "auto-fill");
+    let run = fixture(&fill, CHECK, crate::seeds::HARNESS);
+    assert!(
+        matches!(&run.outcome, Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "70"),
+        "{:?}",
+        run.outcome
+    );
+    admit(
+        &fill
+            .replace(r#"y="0""#, r#"y="70""#)
+            .replace(r#"y="35""#, r#"y="105""#),
+        CHECK,
+    );
+}
+
+#[test]
+fn repeated_line_names_keep_case_and_require_a_known_count() {
+    let page = r#"<div id="t" style="display:grid;position:relative;width:80px;
+        grid-template-columns:REPEAT(auto-fill,[Tick] 10PX [tick] 10px)">
+        <div style="grid-column:tick 2 / SPAN 1 Tick" data-offset-x="30" data-expected-width="10"></div>
+    </div>"#;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    let reading = run.html.unwrap();
+    assert!(reading.contains("repeat(auto-fill, [Tick] 10px [tick] 10px)"));
+    assert!(reading.contains("grid-column-end:span 1 Tick;"));
+
+    let bounded = r#"<div id="t" style="display:grid;row-gap:20px;max-height:90px;min-height:130px;
+        grid-template-rows:[Top] repeat(auto-fill,30px [Row]) [End]">
+        <div style="grid-row:Top / End" data-expected-height="130"></div>
+    </div>"#;
+    admit(bounded, CHECK);
+    admit(
+        &bounded
+            .replace("min-height:130px;", "")
+            .replace("130", "80"),
+        CHECK,
+    );
+
+    for size in [
+        "auto",
+        "50%",
+        "80px;min-width:20%",
+        "80px;aspect-ratio:1",
+        "80px;padding:5%",
+        "80px;position:absolute",
+    ] {
+        refuse(&page.replace("80px", size), CHECK, "grid repeat constraint");
+    }
+    for parent in ["flex", "grid"] {
+        refuse(
+            &format!(r#"<div style="display:{parent}">{page}</div>"#),
+            CHECK,
+            "grid repeat constraint",
+        );
+    }
+    for list in [
+        "repeat(auto-fill, [x] 1fr)",
+        "repeat(2, [x] repeat(2, 5px))",
+        "repeat(4096, 1px [x]) 1px",
+    ] {
+        refuse(
+            &page.replace("REPEAT(auto-fill,[Tick] 10PX [tick] 10px)", list),
+            CHECK,
+            "value grid-template-columns",
+        );
+    }
+}
+
+#[test]
+fn floated_grid_checks_use_local_offsets_after_a_paragraph() {
+    let page = r#"<p>Track positions</p>
+        <div id="t" style="float:left;display:grid;position:relative;width:40px;height:90px;
+            grid-template-rows:repeat(auto-fill, 30px)" data-expected-height="90">
+          <div style="grid-row:3" data-offset-y="60" data-expected-height="30"></div>
+        </div>"#;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!(run.reading.expectations, 3);
+    assert!(run.html.unwrap().contains("Track positions"));
+    let wrong = fixture(
+        &page.replace("grid-row:3", "grid-row:2"),
+        CHECK,
+        crate::seeds::HARNESS,
+    );
+    assert!(
+        matches!(wrong.outcome, Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "30")
+    );
+
+    for bad in [
+        page.replace("position:relative", "position:static"),
+        page.replace("grid-row:3", "grid-row:3;position:absolute"),
+        page.replace("float:left", "float:none"),
+        page.replace("width:40px", "width:auto"),
+        page.replace("<p>", r#"<p style="margin:0">"#),
+        page.replace("</p>", "</p><div></div>"),
+        format!("<style>body{{margin:0}}</style>{page}"),
+        format!("<style>html{{width:200px}}</style>{page}"),
+        format!("<style>#t::before{{content:'';display:block;width:1px;height:1px}}</style>{page}"),
+        page.replace(r#"id="t""#, r#"id="t" data-offset-y="0""#),
+        page.replace("data-offset-y", "data-total-y"),
+        page.replace("data-offset-y", "data-expected-client-height"),
+        page.replace("data-offset-y", "data-expected-scroll-height"),
+        page.replace("data-offset-y", "data-expected-margin-top"),
+    ] {
+        refuse(&bad, CHECK, "font");
+    }
+    refuse(
+        &page.replace("<p>", r#"<p data-expected-height="0">"#),
+        "<script>checkLayout('body')</script>",
+        "font",
+    );
+    refuse(
+        page,
+        "<script>document.getElementById('t').style.width='40px';checkLayout('#t');</script>",
+        "font",
+    );
 }
 
 #[test]

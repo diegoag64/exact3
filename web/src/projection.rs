@@ -65,6 +65,7 @@ pub(crate) struct Page {
     pub split_style: String,
     pub grouped_style: String,
     pub part_style: String,
+    pub animation_style: String,
     pub paired_paint: bool,
     pub destructive_ink: bool,
     pub head: exact_plan_kernel_helpers::head::Head,
@@ -105,7 +106,7 @@ pub(crate) fn record_region_link(links: &mut Vec<String>, href: &str) {
 struct Context<'a> {
     row_markup: Option<&'a crate::markup::row::Bake>,
     plan: &'a crate::plan::Plan<'a>,
-    map: &'a contract::SourceMap,
+    ranges: provenance::NodeRanges<'a>,
     app: &'a Path,
     routes: &'a [(String, String)],
     census: &'a mut crate::census::Census,
@@ -292,6 +293,7 @@ pub(crate) fn project_plan<'p>(
     plan.facts.development = census.development;
     plan.facts.drawings = census.drawings.clone();
     plan.facts.worlds = census.worlds.clone();
+    plan.facts.shortcuts.clone_from(&census.shortcuts);
     plan.facts.modules = census.modules.clone();
     plan.facts.motion = census.motion.clone();
     plan.facts.media = census.media.clone();
@@ -315,10 +317,10 @@ pub(crate) fn project_plan<'p>(
         })
         .collect();
     if style_candidate {
-        plan.facts.live_shadow = runner
+        plan.facts.live_style_choice = runner
             .roots()
             .iter()
-            .any(|root| mounted_live_shadow(runner.view_node(*root).unwrap(), runner, &plan));
+            .any(|root| mounted_live_style_choice(runner.view_node(*root).unwrap(), runner, &plan));
         plan.facts.live_length = crate::bindings::reachable_length(&plan);
     }
     census.live_style |= plan.facts.local_style_turn();
@@ -362,14 +364,13 @@ pub(crate) fn project_plan<'p>(
         && crate::routes::joined(plan);
     let split = crate::routes::split::active(plan, census);
     if split {
-        page.split_style = crate::routes::split::style_for(plan, census.embed.is_some());
         page.covered = true;
     }
     let row_markup = census.row_markup.clone();
     let mut context = Context {
         row_markup: row_markup.as_deref(),
         plan,
-        map,
+        ranges: provenance::NodeRanges::new(map),
         app,
         routes,
         census,
@@ -517,10 +518,27 @@ pub(crate) fn project_plan<'p>(
         page.html.push_str("</script>");
         page.has_inline_script = true;
     }
+    if plan.view_nodes().any(|(site, _)| {
+        props::literal(plan, site, PropId::AccessibilityRole).as_deref() == Some("tooltip")
+            && props::literal(plan, site, PropId::Popover).as_deref() == Some("manual")
+    }) {
+        plan.facts.part_rules.borrow_mut().insert("[role=tooltip][popover=manual]:popover-open{position:fixed;inset:auto;margin:0;pointer-events:none;max-width:100vw;max-height:100vh;box-sizing:border-box}".into());
+        page.html.push_str("<script>");
+        page.html.push_str(include_str!("tooltip.js"));
+        page.html.push_str("</script>");
+        page.has_inline_script = true;
+    }
+    if let Some(policy) = &plan.facts.shortcuts {
+        crate::shortcuts::publish(policy, &mut page);
+    }
     page.html.push_str(&page.activation);
-    page.control_needs = crate::control::needs(plan, context.map, context.app);
+    page.control_needs = crate::control::needs(plan, map, context.app);
+    page.animation_style = crate::keyframes::stylesheet(plan);
     page.part_style = plan.facts.part_rules.borrow().iter().cloned().collect();
     context.census.local_insets |= plan.facts.local_insets.get();
+    if split {
+        page.split_style = crate::routes::split::style_for(plan, context.census.embed.is_some());
+    }
     Ok(page)
 }
 
@@ -603,7 +621,7 @@ fn viewport_inputs(plan: &crate::plan::Plan, codes: &mut Vec<exact_plan::Code>) 
     }
 }
 
-fn mounted_live_shadow(
+fn mounted_live_style_choice(
     node: SsrNode<'_>,
     runner: &DevStyleSnapshot,
     plan: &crate::plan::Plan,
@@ -618,10 +636,10 @@ fn mounted_live_shadow(
         plan.node(site)
             .bindings
             .iter()
-            .any(|id| crate::resource::live_shadow_binding(plan, &plan.binding(id)))
+            .any(|id| crate::bindings::styles::live_choice(plan, &plan.binding(id)))
     }) || node
         .child_nodes()
-        .any(|child| mounted_live_shadow(child, runner, plan))
+        .any(|child| mounted_live_style_choice(child, runner, plan))
 }
 
 fn emit(
@@ -685,7 +703,7 @@ fn emit_checked(
     let Context {
         row_markup,
         plan,
-        map,
+        ranges,
         app,
         routes,
         census,
@@ -747,7 +765,7 @@ fn emit_checked(
             .push_str(&format!("<div data-k=\"n{}\"></div>", site.0));
         return Ok(());
     }
-    let range = provenance::range(map, site.0 as usize, app).map_err(unsupported)?;
+    let range = ranges.range(site.0 as usize, app).map_err(unsupported)?;
     let needs = |e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone());
     if node.node_type == NodeType::Head {
         for (id, _) in node.props.iter() {

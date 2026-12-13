@@ -97,7 +97,7 @@ export async function engine({
   say = () => {},
   controller = null,
   inertAncestor = defaultInertAncestor,
-  wasmUrl = 'motion.wasm',
+  wasmUrl = new URL('motion.wasm', import.meta.url),
 } = {}) {
   const bytes = globalThis.__files ? globalThis.__files('motion.wasm') : await fetchMotionWasm(wasmUrl);
   const made = await WebAssembly.instantiate(bytes, {});
@@ -461,32 +461,73 @@ export async function engine({
   };
 }
 
-/** Attach a document's `data-exact-gesture` nodes and `data-reorderfor` handles under `root`. */
+/** Keep gesture programs attached to their mounted DOM elements. */
 export async function mountMotion(root, options = {}) {
-  const views = new Map();
-  const ids = new WeakMap();
-  let nextId = 1;
-  const idOf = (el) => {
-    if (!el) return null;
-    let id = ids.get(el);
-    if (!id) { id = nextId++; ids.set(el, id); views.set(id, el); }
-    return id;
-  };
-  const mo = await engine({ views, viewId: idOf, ...options });
-  const sync = () => {
-    if (!root?.querySelectorAll) return;
-    for (const el of root.querySelectorAll('[data-exact-gesture]')) {
-      const dsl = el.getAttribute('data-exact-gesture');
-      if (dsl) {
-        const id = idOf(el);
-        const h = parseFloat(el.style?.height);
-        if (Number.isFinite(h)) mo.height(id, [h, el.style?.transition || null]);
-        mo.observe(id, [el.style?.translate || '0px 0px', parseFloat(el.style?.scale) || 1, parseFloat(el.style?.rotate) || 0, parseFloat(el.style?.opacity) || 1, el.style?.transition || null, null]);
-        mo.gesture(el, dsl);
+  const selector = '[data-exact-gesture]';
+  const views = new Map(), records = new Map();
+  const mo = await engine({views, viewId: el => records.get(el)?.id, ...options});
+  let nextId = 1, closed = false;
+  function retire(el) {
+    const record = records.get(el);
+    if (!record) return;
+    el.$gestureDetach?.();
+    mo.gone(record.id);
+    records.delete(el);
+    views.delete(record.id);
+  }
+  function update(el) {
+    const dsl = el.getAttribute('data-exact-gesture'), key = el.getAttribute('data-k');
+    let record = records.get(el);
+    if (record && (dsl !== record.dsl || key !== record.key)) {
+      retire(el);
+      record = undefined;
+    }
+    if (!dsl) return;
+    if (!record) {
+      record = {id:nextId++, dsl, key};
+      records.set(el, record);
+      views.set(record.id, el);
+    }
+    const h = parseFloat(el.style?.height);
+    if (Number.isFinite(h)) mo.height(record.id, [h, el.style?.transition || null]);
+    mo.observe(record.id, [el.style?.translate || '0px 0px', parseFloat(el.style?.scale) || 1, parseFloat(el.style?.rotate) || 0, parseFloat(el.style?.opacity) || 1, el.style?.transition || null, null]);
+    mo.gesture(el, dsl);
+  }
+  function sync() {
+    if (closed || !root?.querySelectorAll) return;
+    const current = new Set(root.querySelectorAll(selector));
+    for (const el of records.keys()) if (!current.has(el)) retire(el);
+    for (const el of current) update(el);
+    mo.flush();
+  }
+  function collect(node, query, into) {
+    if (node.nodeType !== 1) return;
+    if (query === '*' || node.matches(query)) into.add(node);
+    for (const el of node.querySelectorAll(query)) into.add(el);
+  }
+  function changed(mutations) {
+    if (closed) return;
+    const removed = new Set(), touched = new Set();
+    for (const mutation of mutations) {
+      if (mutation.type === 'attributes') {
+        if (records.has(mutation.target) || mutation.target.matches(selector)) touched.add(mutation.target);
+      } else {
+        for (const node of mutation.removedNodes) collect(node, '*', removed);
+        for (const node of mutation.addedNodes) collect(node, selector, touched);
       }
     }
-    mo.flush();
-  };
+    for (const el of removed) if (records.has(el) && !root.contains(el)) retire(el);
+    for (const el of touched) if (root.contains(el)) update(el);
+    if (touched.size) mo.flush();
+  }
+  const observer = typeof MutationObserver === 'function' && root?.nodeType ? new MutationObserver(changed) : null;
+  observer?.observe(root, {subtree:true, childList:true, attributes:true, attributeFilter:['data-exact-gesture','data-k']});
   sync();
-  return { engine: mo, sync, close: () => mo.close() };
+  return {engine:mo, sync, close() {
+    if (closed) return;
+    closed = true;
+    observer?.disconnect();
+    for (const el of records.keys()) retire(el);
+    mo.close();
+  }};
 }

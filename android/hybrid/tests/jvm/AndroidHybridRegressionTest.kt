@@ -45,7 +45,10 @@ object AndroidHybridRegressionTest {
         testFontStackGenericBeforeBundledDoesNotInvert()
         testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake()
         testWorldHostDistinguishesUnattachedFromClosed()
-        println("AndroidHybridRegressionTest: all 6 suites passed")
+        testFocusScopeAndCoverDetection()
+        testQuietScrollWakeSuppression()
+        testBidiUtf16SelectionPreservation()
+        println("AndroidHybridRegressionTest: all 10 suites passed")
     }
 
     private fun emptyScene(): ByteBuffer {
@@ -147,15 +150,21 @@ object AndroidHybridRegressionTest {
 
     private fun testReparentedGesture() {
         val scene = SceneState()
-        for (parent in 1..2) {
+        fun publish(parent: Int, generation: Int, declareGesture: Boolean = false): Boolean {
+            val version = scene.gesturesVersion
             val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
             buf.putLong(1).putInt(1).put(0.toByte()).put(ByteArray(12)) // incremental, no root or ID lists
             buf.putInt(1).putInt(3).put(MASK_GEOM.toByte())
-            buf.putInt(1).putShort(0).putInt(0).putInt(parent).put(ByteArray(17))
-            if (parent == 1) buf.putInt(1).putInt(3).putInt(1).put(65.toByte())
+            buf.putInt(generation).putShort(0).putInt(0).putInt(parent).put(ByteArray(17))
+            if (declareGesture) buf.putInt(1).putInt(3).putInt(1).put(65.toByte())
             scene.applyDelta(buf.array().copyOf(buf.position()))
             check(scene.gestureAncestors == setOf(parent))
+            return scene.gesturesVersion != version
         }
+        check(publish(1, 1, declareGesture = true))
+        check(!publish(2, 1))
+        check(publish(2, 2))
+        check(!publish(2, 2))
     }
 
     private fun testFontStackGenericBeforeBundledDoesNotInvert() {
@@ -289,5 +298,95 @@ object AndroidHybridRegressionTest {
             host.postMessage("world", "late-ping"),
             "destroyed ExactWorldHost returns POST_CLOSED",
         )
+    }
+
+    private fun testBidiUtf16SelectionPreservation() {
+        val bidi = "مرحبا Exact 42 שלום"
+        // Mid-string selection across RTL/LTR boundary stays preserved across engine updates.
+        requireEquals(
+            6 to 11,
+            ExactFieldHost.resolvePreservedSelection(bidi, 6, 11, "مرحبا Exact 99 שלום"),
+            "mid-string BiDi range selection preserved",
+        )
+        // Caret parked at end of old text follows the end of newly pushed engine text.
+        requireEquals(
+            12 to 12,
+            ExactFieldHost.resolvePreservedSelection("hello", 5, 5, "server-reset"),
+            "end-of-field caret tracks new end",
+        )
+        // Clamping into the middle of a UTF-16 surrogate pair snaps safely to the leading boundary.
+        val withEmoji = "مرحبا \uD83D\uDE80 abc"
+        requireEquals(
+            6,
+            ExactFieldHost.clampSelectionUtf16(withEmoji, 7),
+            "surrogate pair split avoided",
+        )
+        requireEquals(
+            8,
+            ExactFieldHost.clampSelectionUtf16(withEmoji, 8),
+            "post-surrogate code point boundary preserved",
+        )
+    }
+
+    private fun testQuietScrollWakeSuppression() {
+        val negInf = Float.NEGATIVE_INFINITY
+        val posInf = Float.POSITIVE_INFINITY
+        requireEquals(true, ExactCanvasView.isUnboundedQuiet(negInf, posInf), "unbounded quiet interval recognized")
+        requireEquals(false, ExactCanvasView.isUnboundedQuiet(negInf, 400f), "finite upper bound is bounded")
+        requireEquals(false, ExactCanvasView.isUnboundedQuiet(posInf, negInf), "empty interval is not quiet")
+
+        // Unbounded quiet scroller must never wake during drag or on settle.
+        requireEquals(false, ExactCanvasView.shouldWakeForScroll(120f, negInf, posInf, force = false), "unbounded quiet skips drag wake")
+        requireEquals(false, ExactCanvasView.shouldWakeForScroll(120f, negInf, posInf, force = true), "unbounded quiet skips settle wake")
+
+        // Finite virtualized quiet window suppresses mid-drag wakes inside [lo, hi], wakes outside or on settle.
+        requireEquals(false, ExactCanvasView.shouldWakeForScroll(180f, 50f, 350f, force = false), "inside finite quiet skips drag wake")
+        requireEquals(true, ExactCanvasView.shouldWakeForScroll(380f, 50f, 350f, force = false), "crossing upper bound wakes immediately")
+        requireEquals(true, ExactCanvasView.shouldWakeForScroll(20f, 50f, 350f, force = false), "crossing lower bound wakes immediately")
+        requireEquals(true, ExactCanvasView.shouldWakeForScroll(180f, 50f, 350f, force = true), "settle on finite virtualized window reports once")
+
+        // Unknown/empty interval (+Inf, -Inf) wakes normally.
+        requireEquals(true, ExactCanvasView.shouldWakeForScroll(10f, posInf, negInf, force = false), "unknown interval wakes")
+    }
+
+    private fun testFocusScopeAndCoverDetection() {
+        val scene = SceneState()
+        val root = SceneNode(1)
+        val homeEntry = SceneNode(2).apply {
+            parentId = 1
+            flags = FLAG_COVERED
+            inert = true
+        }
+        val homeField = SceneNode(3).apply { parentId = 2 }
+        val unroutedField = SceneNode(4).apply { parentId = 1 }
+        scene.nodes[1] = root
+        scene.nodes[2] = homeEntry
+        scene.nodes[3] = homeField
+        scene.nodes[4] = unroutedField
+        val entry = SceneEntry(
+            visit = 42L,
+            nodeId = 2,
+            outlet = 1,
+            colX = 0f,
+            colW = 0f,
+            order = 0,
+            modalGroup = 0,
+            column = 0,
+            presentation = 0,
+            selected = true,
+            backGuarded = false,
+            isPlaceholder = false,
+        )
+        scene.entries.add(entry)
+        scene.entryByNode[2] = entry
+
+        requireEquals(42L, scene.enclosingEntryVisit(3), "routed field resolves enclosing visit")
+        requireEquals(0L, scene.enclosingEntryVisit(4), "unrouted field resolves root scope 0")
+        requireEquals(true, scene.hasEntryVisit(42L), "present visit reported live")
+        requireEquals(false, scene.hasEntryVisit(99L), "popped visit reported absent")
+        requireEquals(true, scene.isHiddenByCoverOrInert(3), "descendant of covered route is hidden")
+        requireEquals(false, scene.isHiddenByCoverOrInert(4), "uncovered unrouted field is visible")
+        unroutedField.inert = true
+        requireEquals(true, scene.isHiddenByCoverOrInert(4), "inert unrouted field is hidden")
     }
 }

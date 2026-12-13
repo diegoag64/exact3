@@ -16,6 +16,12 @@ pub struct MacosAdmissionRefusal {
     pub guidance: Option<String>,
 }
 
+/// The AppKit product starts a collection with an installation-scoped directory.
+pub fn admit_collection(compiled: &contract::CompiledCollection) -> Result<(), String> {
+    exact_origin_start::check_installation_directory(&compiled.plan, &compiled.directory)
+        .map_err(|failure| failure.message())
+}
+
 /// Checks whether `plan` at `app_dir` is admitted for native macOS without invoking Cargo or Swift.
 pub fn admit_plan(
     plan: &Plan,

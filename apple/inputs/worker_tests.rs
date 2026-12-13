@@ -75,26 +75,89 @@ unsafe fn attach_wake(session: *mut c_void) -> Arc<WakeFlag> {
     flag
 }
 
-unsafe fn wait_revision(session: *mut c_void, wake: &WakeFlag) -> Box<Revision> {
+unsafe fn take_unsettled(session: *mut c_void, wake: &WakeFlag) -> Box<Revision> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let prev = *wake.count.lock().unwrap();
         let raw = exact_worker_take(session);
         if !raw.is_null() {
-            let rev = Box::from_raw(raw.cast::<Revision>());
-            let ack = Acknowledgement {
-                session: rev.header.session,
-                revision: rev.header.revision,
-                generation: rev.header.generation,
-            };
-            assert!(exact_worker_acknowledge(session, &ack));
-            return rev;
+            return Box::from_raw(raw.cast::<Revision>());
         }
         assert!(
             Instant::now() < deadline,
             "timed out waiting for worker revision"
         );
         wake.wait_for_increment(prev, Duration::from_millis(50));
+    }
+}
+
+fn receipt(rev: &Revision) -> Acknowledgement {
+    let h = &rev.header;
+    Acknowledgement::new(h.session, h.revision, h.generation)
+}
+
+unsafe fn wait_revision(session: *mut c_void, wake: &WakeFlag) -> Box<Revision> {
+    let rev = take_unsettled(session, wake);
+    assert!(exact_worker_acknowledge(session, &receipt(&rev)));
+    rev
+}
+
+#[test]
+fn refusing_a_whole_frame_waits_for_new_input_and_recovers() {
+    let bytes = contract::compile("component App:\n  view:\n    text \"Hello\" width=\"100%\"\n")
+        .unwrap()
+        .encode();
+    unsafe {
+        let s = exact_worker_create_inputs(
+            bytes.as_ptr(),
+            bytes.len(),
+            10,
+            390.,
+            700.,
+            16.,
+            Some(measure_fixed),
+            ptr::null_mut(),
+        );
+        let wake = attach_wake(s);
+        let rev = take_unsettled(s, &wake);
+        assert_ne!(rev.header.whole, 0);
+        assert!(exact_worker_refuse(s, &receipt(&rev)));
+        // Wait for the refusal and its publication without relying on a timer.
+        let barrier = || {
+            (&*s.cast::<WorkerSession>())
+                .worker
+                .as_ref()
+                .unwrap()
+                .turns(0)
+                .unwrap();
+        };
+        barrier();
+        barrier();
+        assert!(
+            exact_worker_take(s).is_null(),
+            "reissued a rejected whole frame"
+        );
+        let resize = |width| {
+            (&*s.cast::<WorkerSession>())
+                .worker
+                .as_ref()
+                .unwrap()
+                .resize(Viewport {
+                    width,
+                    height: 700.,
+                    font: 16.,
+                })
+                .unwrap();
+        };
+        resize(410.);
+        let repaired = wait_revision(s, &wake);
+        assert_ne!(repaired.header.whole, 0);
+        resize(440.);
+        let delta = take_unsettled(s, &wake);
+        assert_eq!(delta.header.whole, 0);
+        assert!(exact_worker_refuse(s, &receipt(&delta)));
+        assert_ne!(wait_revision(s, &wake).header.whole, 0);
+        exact_worker_free(s);
     }
 }
 
@@ -109,6 +172,91 @@ fn revision_texts(rev: &Revision) -> Vec<String> {
                 .to_owned()
         })
         .collect()
+}
+
+#[test]
+fn worker_wakes_for_committed_haptics_without_a_revision() {
+    check_haptic_wake(false);
+}
+
+#[test]
+fn worker_wakes_once_for_a_revision_with_haptics() {
+    check_haptic_wake(true);
+}
+
+fn check_haptic_wake(redraw: bool) {
+    extern "C" fn record(context: *mut c_void, code: u8) {
+        unsafe { (*context.cast::<Vec<u8>>()).push(code) }
+    }
+    let change = if redraw { "    count = count + 1" } else { "" };
+    let plan = contract::compile(&format!(
+        r#"component App:
+  state count = 0
+  action confirm:
+    haptic("selection")
+    haptic("success")
+{change}
+  view:
+    column:
+      button "Tap" press=confirm
+      text count
+"#
+    ))
+    .unwrap()
+    .encode();
+    unsafe {
+        let session = exact_worker_create_inputs(
+            plan.as_ptr(),
+            plan.len(),
+            104,
+            390.0,
+            700.0,
+            17.0,
+            Some(measure_fixed),
+            ptr::null_mut(),
+        );
+        let wake = attach_wake(session);
+        let first = wait_revision(session, &wake);
+        let button = first
+            .nodes
+            .iter()
+            .find(|n| n.flags & exact_scene::flag::PRESSABLE != 0)
+            .unwrap();
+        let target = Target::new(first.header.revision, button.node, button.generation);
+        // Fence the initial acknowledgement and each press before counting callbacks.
+        let fence = || {
+            let session = &*session.cast::<WorkerSession>();
+            session.worker.as_ref().unwrap().turns(0).unwrap();
+        };
+        fence();
+        let seen = *wake.count.lock().unwrap();
+        let mut cues = Vec::<u8>::new();
+        let context = ptr::from_mut(&mut cues).cast();
+        let mut queued = false;
+        assert!(exact_worker_press(
+            session,
+            &target,
+            ptr::null(),
+            &mut queued
+        ));
+        assert!(queued);
+        assert!(wake.wait_for_increment(seen, Duration::from_secs(5)) > seen);
+        fence();
+        assert_eq!(*wake.count.lock().unwrap(), seen + 1);
+        let revision = exact_worker_take(session);
+        assert_eq!(!revision.is_null(), redraw);
+        if redraw {
+            drop(Box::from_raw(revision.cast::<Revision>()));
+        }
+        exact_worker_take_haptics(session, context, Some(record));
+        exact_worker_take_haptics(session, context, Some(record));
+        let kinds: Vec<_> = cues
+            .into_iter()
+            .map(|i| exact_plan::HAPTIC_KINDS[i as usize])
+            .collect();
+        assert_eq!(kinds, ["selection", "success"]);
+        exact_worker_free(session);
+    }
 }
 
 #[test]
@@ -293,6 +441,35 @@ component App:
         }
         assert_eq!(poll.started.len(), 1, "worker must emit HTTP fetch work");
         let req = poll.started.pop().unwrap();
+        // Both publications can reach the main loop before it polls the carrier.
+        let mut cancelled = (&*req.cast::<Work<WorkerCapability>>()).clone();
+        cancelled.capability.ticket += 1;
+        let ticket = cancelled.capability.ticket;
+        let state = &mut *session.cast::<WorkerSession>();
+        let mut answered = cancelled.capability.clone();
+        answered.ticket = ticket + 2;
+        state.pending_replies.push_back((
+            answered,
+            Reply::Response {
+                status: 200,
+                headers: vec![],
+                body: vec![],
+            },
+        ));
+        state.work_queue.push_back(cancelled);
+        state.receive_requests(vec![], vec![ticket, ticket + 1, ticket + 2]);
+        assert!(state.pending_replies.is_empty());
+        exact_worker_carrier_poll(
+            session,
+            (&mut poll as *mut PollState).cast(),
+            on_start,
+            on_abort,
+        );
+        assert!(
+            poll.started.is_empty(),
+            "cancelled work must never reach the wire"
+        );
+        assert_eq!(poll.aborted, [ticket + 1]);
         let mut url_len = 0;
         let url_ptr = exact_worker_carrier_url(req, &mut url_len);
         let url = std::str::from_utf8(slice::from_raw_parts(url_ptr, url_len)).unwrap();
@@ -355,6 +532,17 @@ component App:
         );
         exact_worker_free(session2);
     }
+}
+
+#[test]
+fn refused_worker_signal_leaves_no_payload_for_the_next_turn() {
+    let mut pending = VecDeque::from([1]);
+    assert_eq!(
+        admit_signal(&mut pending, 2, || Err(Verdict::QueueFull)),
+        Err(Verdict::QueueFull)
+    );
+    assert!(admit_signal(&mut pending, 3, || Ok(7)).is_ok());
+    assert_eq!(pending, [1, 3]);
 }
 
 #[test]
@@ -454,7 +642,7 @@ fn worker_timer_wake_survives_epoch_alignment_and_concurrent_events() {
         );
 
         // Queue a tap BEFORE firing the wake so an unrelated event runs ahead of the wake;
-        // pending_wakes must not be stolen by the tap event.
+        // pending_signals must not be stolen by the tap event.
         let tap_target = Target {
             revision: rev1.header.revision,
             node: tap_btn.node,
@@ -495,6 +683,74 @@ fn worker_timer_wake_survives_epoch_alignment_and_concurrent_events() {
 
         crate::captured::exact_shown_identity_release(id_ptr);
         exact_worker_free(session);
+    }
+}
+
+#[test]
+fn mac_fonts_release_on_rejection_and_after_worker_measurement() {
+    use std::sync::mpsc::{channel, Sender};
+    use std::thread::{current, ThreadId};
+
+    type Events = Sender<(&'static str, ThreadId)>;
+    unsafe extern "C" fn release(ctx: *mut c_void) {
+        let sender = Box::from_raw(ctx.cast::<Events>());
+        let _ = sender.send(("drop", current().id()));
+    }
+    unsafe extern "C" fn measure(
+        ctx: *mut c_void,
+        _: *const exact_scene::MeasureRun,
+        _: usize,
+        _: *const exact_scene::MeasureParagraph,
+        _: *const u8,
+        _: usize,
+        _: f32,
+        out: *mut Metrics,
+    ) {
+        let _ = (*ctx.cast::<Events>()).send(("measure", current().id()));
+        *out = Metrics {
+            width: 80.,
+            height: 20.,
+            baseline: 16.,
+        };
+    }
+    let bytes = contract::compile("component App:\n  view:\n    text \"Hello\"\n")
+        .unwrap()
+        .encode();
+    for plan in [&[][..], &bytes[..]] {
+        let (tx, rx) = channel::<(&'static str, ThreadId)>();
+        let session = unsafe {
+            exact_worker_create_mac_fonts(
+                plan.as_ptr(),
+                plan.len(),
+                1,
+                320.,
+                480.,
+                13.,
+                Box::into_raw(Box::new(tx)).cast(),
+                release,
+                measure,
+                ptr::null_mut(),
+            )
+        };
+        let (first, owner) = rx.recv_timeout(Duration::from_secs(4)).unwrap();
+        unsafe { exact_worker_free(session) };
+        if plan.is_empty() {
+            assert_eq!((first, owner), ("drop", current().id()));
+        } else {
+            assert_eq!(first, "measure");
+            assert_ne!(owner, current().id());
+            loop {
+                let (event, thread) = rx.recv_timeout(Duration::from_secs(4)).unwrap();
+                assert_eq!(thread, owner);
+                if event == "drop" {
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 }
 

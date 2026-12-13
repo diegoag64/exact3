@@ -1,0 +1,21 @@
+component App:
+  state rows: string[3] = ["One", "Two"]
+  action show:
+    showModal("library")
+  action reorder:
+    rows = ["Two", "One"]
+  action remove:
+    rows = ["Two", "Three"]
+  view:
+    column:
+      button "Open" press=show
+      dialog id="library":
+        button "Order" press=reorder
+        button "Remove" press=remove
+        column height=100 overflow-y="scroll" testId="scroll":
+          for name in rows key=name:
+            column:
+              button aria-describedby="hint" width=240 height=40:
+                text name
+              text name id="hint" role="tooltip" popover="manual"
+          text "End" height=80

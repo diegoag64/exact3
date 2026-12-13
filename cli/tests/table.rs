@@ -483,7 +483,7 @@ fn mac_host_packs_require_one_pinned_release_operation() {
 }
 
 #[test]
-fn ios_collection_preflight_selects_the_standalone_product() {
+fn apple_collection_preflight_selects_the_standalone_product() {
     let source = include_bytes!("../../apps/notebook-auth/app.contract").as_slice();
     let manifest = include_bytes!("../../apps/notebook-auth/app.json").as_slice();
     let unsigned = include_bytes!("../../apps/notebook/app.json").as_slice();
@@ -511,6 +511,107 @@ fn ios_collection_preflight_selects_the_standalone_product() {
     }
     let (supported, _) = run("exact check ios", &account);
     assert_eq!(supported.verdict, Verdict::Pass, "{supported:?}");
+
+    let (supported, local_scratch) = run("exact check macos", &local_app);
+    assert_eq!(supported.verdict, Verdict::Pass, "{supported:?}");
+    let (_, _, envelope) = exact_macos::build::compile_app_or_origin(&local_scratch.0).unwrap();
+    let compiled =
+        contract::compile_path_collection_mapped(&local_scratch.0.join("app.contract")).unwrap();
+    assert_eq!(envelope.as_ref(), Some(&compiled.envelope));
+
+    let (refused, account_scratch) = run("exact check macos", &account);
+    assert_eq!(refused.verdict, Verdict::Findings, "{refused:?}");
+    let finding = refused
+        .findings
+        .iter()
+        .find(|f| f.message.contains("requires an account-capable directory"))
+        .unwrap();
+    let range = finding.range.as_ref().unwrap();
+    assert_eq!(range.file, "app.contract");
+    assert!(source[range.start..].starts_with(b"collection notes"));
+    let build = exact_macos::build::compile_app_or_origin(&account_scratch.0).unwrap_err();
+    assert_eq!(build, finding.message);
+}
+
+#[test]
+fn native_computed_style_refusals_skip_admitted_bindings() {
+    let src = br##"component App:
+  state active = false
+  state custom = "visible"
+  state colour = "#223344"
+  view:
+    column:
+      view background-color=(active ? colour : "#112233")
+      view overflow-x=(active ? "hidden" : custom)
+      view overflow-y=(active ? "hidden" : custom)
+"##;
+    for host in ["ios", "macos", "android"] {
+        let (out, _) = run(
+            &format!("exact check {host} app.contract"),
+            &[("app.contract", src)],
+        );
+        let d = out
+            .findings
+            .iter()
+            .find(|d| d.actual.as_deref() == Some("style-binding.computed"))
+            .unwrap();
+        let names: Vec<_> = d
+            .range
+            .iter()
+            .chain(d.related.iter().map(|r| &r.range))
+            .map(|r| std::str::from_utf8(&src[r.start..r.end]).unwrap())
+            .collect();
+        assert_eq!(names, ["overflow-x", "overflow-y"], "{host}");
+    }
+}
+
+#[test]
+fn native_command_refusals_locate_every_authored_call_once() {
+    let entry = r#"use CopyButton from "./copy.contract"
+component App:
+  action local:
+    copyText("one")
+    copyText("two")
+  action run:
+    local()
+  view:
+    column:
+      button "Copy" press=run
+      CopyButton()
+      CopyButton()
+"#;
+    let child = r#"component CopyButton:
+  action copy:
+    copyText("child")
+  view:
+    button "Copy" press=copy
+"#;
+    let files = [
+        ("app.contract", entry.as_bytes()),
+        ("copy.contract", child.as_bytes()),
+    ];
+    let expected: Vec<_> = [("app.contract", entry), ("copy.contract", child)]
+        .into_iter()
+        .flat_map(|(file, src)| {
+            src.match_indices("copyText")
+                .map(move |(at, name)| (file, at, at + name.len()))
+        })
+        .collect();
+    for host in ["ios", "macos", "android"] {
+        let (out, _scratch) = run(&format!("exact check {host} app.contract"), &files);
+        let d = out
+            .findings
+            .iter()
+            .find(|d| d.actual.as_deref() == Some("command.copyText"))
+            .unwrap_or_else(|| panic!("{host}: {:?}", out.findings));
+        let ranges: Vec<_> = d
+            .range
+            .iter()
+            .chain(d.related.iter().map(|r| &r.range))
+            .map(|r| (r.file.as_str(), r.start, r.end))
+            .collect();
+        assert_eq!(ranges, expected, "{host}");
+    }
 }
 
 #[test]
@@ -529,10 +630,21 @@ fn ios_geometry_refusal_shows_the_release_only_gesture() {
         let app = [("app.contract", src.as_bytes())];
         run("exact check ios app.contract", &app).0
     };
-    let handle = check("\n        column transformDragFor=\"photo\" transformrelease=receive transformgeometry=geometry");
+    let handle_src = "\n        column transformDragFor=\"photo\" transformrelease=receive transformgeometry=geometry";
+    let handle = check(handle_src);
     assert_eq!(handle.verdict, Verdict::Findings);
     let gesture = r#"gesture="photo-transform()""#;
     assert!(handle.findings[0].message.contains(gesture));
+    let finding = handle
+        .findings
+        .iter()
+        .find(|d| d.actual.as_deref() == Some("handlers.event.transformgeometry"))
+        .unwrap();
+    let location = finding.range.as_ref().unwrap();
+    assert_eq!(
+        &format!("{photo}{handle_src}")[location.start..location.end],
+        "transformgeometry"
+    );
     let release = check(&format!(" {gesture} transformrelease=receive"));
     assert_eq!(release.verdict, Verdict::Pass);
 }

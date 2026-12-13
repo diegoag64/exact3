@@ -413,6 +413,7 @@ impl Template {
         const CONTAINERS: &[K] = &[
             K::Container,
             K::Scroll,
+            K::Button,
             K::ButtonBox,
             K::Link,
             K::Table,

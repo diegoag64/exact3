@@ -29,6 +29,49 @@ fn bundled_reader_admission_and_selected_hooks_agree() {
 }
 
 #[test]
+fn a_reader_beside_a_virtualized_list_uses_only_worker_handles() {
+    let plan = contract::compile(
+        r#"component App:
+  state rows = range(80)
+  view:
+    column width="100%":
+      list virtualized=true width="100%" height=160:
+        for i in rows key=`row-${i}`:
+          row width="100%" height=32:
+            text `Message ${i}`
+      iframe "data:text/html,Hello" sandbox="" width="100%"
+"#,
+    )
+    .unwrap();
+    let mut config = MacosAppConfig::defaults_for("Reader");
+    let selected = select_for_plan(&plan, &config, true);
+    assert!(selected.webview && selected.worker_engine);
+    let recipe = |cfg: &MacosAppConfig| {
+        exact_macos::build::preview_recipe_args(&plan, cfg, true)
+            .unwrap()
+            .1
+    };
+    assert!(recipe(&config)
+        .iter()
+        .any(|arg| arg.contains("exact_mac_reader")));
+    let (header, swift) = emit_links(&selected);
+    for source in [header, swift] {
+        assert!(source.contains("exact_worker_webview_policy"));
+        assert!(source.contains("exact_worker_webview_sizes"));
+        assert!(!source.contains("exact_session_webview_"));
+    }
+    config.worker_engine = false;
+    assert!(!recipe(&config)
+        .iter()
+        .any(|arg| arg.contains("exact_mac_reader")));
+    let direct = select_for_plan(&plan, &config, true);
+    let (header, swift) = emit_links(&direct);
+    assert!(header.contains("exact_session_webview_policy"));
+    assert!(swift.contains("exact_session_webview_sizes"));
+    assert!(!swift.contains("exact_worker_"));
+}
+
+#[test]
 fn seeded_unsupported_frames_are_refused_before_build() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("message.html"), "<p>Hello</p>").unwrap();

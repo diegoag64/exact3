@@ -62,7 +62,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
 
 ## Admission
 
-- **Documents.** Standards-mode HTML with no parse errors. ASCII is admitted without an
+- **Documents.** Standards-mode HTML must parse without errors. A single
+  redundant `<body>` start tag is allowed if removing it yields an error-free
+  parse with the identical node tree and document mode. The converter uses
+  the original tree and the browser receives the original source.
+  ASCII is admitted without an
   encoding declaration. Non-ASCII bytes require UTF-8 with a BOM or a UTF-8
   `meta charset` in the head within the first 1,024 bytes. Other declarations and
   response headers are refused. The DOM is depth-checked before conversion.
@@ -78,8 +82,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   relative sizes and margins. Preformatted blocks preserve whitespace and have
   1 em block margins. The default family on `pre` and `code` is monospace.
   The browser profile uses 16 px proportional and 13 px fixed defaults.
-  Monospace text and line-box metrics are refused. Lists with markers and
-  replaced elements are outside admission.
+  Monospace text and line-box metrics are refused. Lists with markers
+  are outside admission. Replaced elements with verified dimensions or
+  ratios use measured leaves. A matching `::before` rule stays in the browser
+  reading and generates no layout child on a replaced element.
   [HTML §15.3.3–15.3.7](https://html.spec.whatwg.org/multipage/rendering.html#flow-content)
 - **Attributes.** `id class style title data-*`, `dir=ltr|rtl`, and empty or English
   `lang` are admitted globally. `dir` supplies direction and bidi isolation.
@@ -115,6 +121,15 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Only the named logical box properties map to physical properties. The root
   must have zero margin and retain normal placement in the initial containing
   block. [CSS Values 4 §10](https://www.w3.org/TR/css-values-4/#calc-notation)
+- **Named grid lines.** Track lists retain line names and `repeat()` in the
+  browser reading. For placement, the grid solver numbers lines before
+  `auto-fit` collapses empty tracks. Adjacent copies share an edge and each
+  case-sensitive name counts once on that edge. A named automatic repeat
+  requires a size known before child placement, either a pixel size or an
+  automatic block size with a pixel limit. The grid must have a block,
+  flow-root or inline-block parent. Positioned grids outside the flow, aspect
+  ratios and unresolved box constraints are refused.
+  [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
 - **Scripts.** The pinned `testharness.js`, `testharnessreport.js`, and
   `check-layout-th.js` must load in that order before a check. A literal checker
   sequence can run at the end of the body, from the body's load event, or inside a
@@ -126,6 +141,18 @@ refuse lost matches by name, and the ordinary replay names new matches.
   arrow. Exactly the last call completes the harness. Linked scripts, imports and handlers
   discovered outside these forms can enter the census and receive a refusal.
   [HTML §13.2.7](https://html.spec.whatwg.org/multipage/parsing.html#the-end)
+- **Grid template changes.** A load handler or a script after the grids may
+  call helpers with literal templates, sizes, item placements and records of
+  expected sizes and offsets. A helper may set expectations for each record
+  in its argument list and then call `checkLayout` once. Targets are IDs or
+  the first element of a class. Every check reads the published positions
+  after incremental layout, including named lines and collapsed `auto-fit`
+  tracks. Clearing an area assignment requires an absent original declaration.
+  Both browser documents run the original script. Refuse attribute selectors,
+  computed arguments, writes that replace an important declaration or change
+  the calculation table, and sequences over 256 expanded actions.
+  [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition) ·
+  [CSSOM §6.6](https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty)
 - **Fonts.** Only the pinned regular Ahem face supplies glyphs or line metrics.
   Text and line-box struts require the Ahem sheet and a checker called after
   `document.fonts.ready`. Once ready, `ch` uses the pinned face’s zero advance
@@ -155,6 +182,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Both browser documents retain the spaces and must fit the viewport.
   [CSS 2 §9.4.2](https://www.w3.org/TR/CSS22/visuren.html#inline-formatting) ·
   [CSS 2 §10.3.9–10](https://www.w3.org/TR/CSS22/visudet.html#inlineblock-width)
+- **Offsets inside floated grids.** An unstyled paragraph of plain text can
+  move following floats without changing their local geometry. The solver
+  can leave the paragraph text unmeasured when every following box is a
+  relatively positioned grid float with a fixed inline size. The checker
+  may observe border-box sizes on a grid or its direct children and child
+  offsets relative to that grid. The root, body and any empty blocks before
+  the paragraph must be unstyled. All use the default writing mode. Generated
+  boxes, absolute or fixed positioning and scripted mutations exclude this case.
+  Both browser documents keep the paragraph and must fit the viewport.
+  [CSS 2 §9.5](https://www.w3.org/TR/CSS22/visuren.html#floats) ·
+  [CSSOM View §7](https://www.w3.org/TR/cssom-view-1/#extensions-to-the-htmlelement-interface)
 - **Forced breaks.** Unstyled `br` between nonempty Ahem text runs emits the
   text engine's forced-break item. The parent is a left-to-right block or
   inline-block with normal white space and only alternating text and breaks

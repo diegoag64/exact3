@@ -267,6 +267,7 @@ test('every SVG paint and geometry probe changes pixels across accepted values',
 });
 
 import './shadow-browser.test.mjs';
+import './keyframes-browser.test.mjs';
 
 test('SVG pattern tiles stay aligned through pan, zoom and resize', async () => {
   const fixture = Bun.spawn(['cargo', 'test', '--locked', '-q', '-p', 'exact-static-web',

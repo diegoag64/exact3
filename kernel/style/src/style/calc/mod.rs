@@ -34,6 +34,56 @@ pub const MAX_VALUES: usize = 32;
 /// See [`MAX_VALUES`].
 pub const MAX_DEPTH: usize = 32;
 
+/// CSS query container lengths. Pane content uses horizontal writing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ContainerUnit {
+    /// Width.
+    Cqw,
+    /// Height.
+    Cqh,
+    /// Inline size.
+    Cqi,
+    /// Block size.
+    Cqb,
+    /// Smaller axis.
+    Cqmin,
+    /// Larger axis.
+    Cqmax,
+}
+
+impl ContainerUnit {
+    const ALL: [Self; 6] = [
+        Self::Cqw,
+        Self::Cqh,
+        Self::Cqi,
+        Self::Cqb,
+        Self::Cqmin,
+        Self::Cqmax,
+    ];
+
+    fn name(self) -> &'static str {
+        ["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"][self as usize]
+    }
+
+    /// Read a CSS dimension token’s unit, including ASCII case variants.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|u| name.eq_ignore_ascii_case(u.name()))
+    }
+
+    fn basis(self, env: &Env) -> f32 {
+        let (w, h) = (env.viewport_width, env.viewport_height);
+        match self {
+            Self::Cqw | Self::Cqi => w,
+            Self::Cqh | Self::Cqb => h,
+            Self::Cqmin => w.min(h),
+            Self::Cqmax => w.max(h),
+        }
+    }
+}
+
 /// A numeric value's unit: a number, a percentage, a length in px (the
 /// canonical unit every absolute length converts to when parsed), in a
 /// viewport unit, which resolves only with the viewport, or in `rem`, which
@@ -48,6 +98,8 @@ pub enum Unit {
     Px,
     /// A viewport unit.
     Viewport(ViewportUnit),
+    /// A length relative to the nearest fixed pane on each axis.
+    Container(ContainerUnit),
     /// `rem`: the root font size.
     Rem,
 }
@@ -60,6 +112,7 @@ impl Unit {
             Unit::Percent => "%",
             Unit::Px => "px",
             Unit::Viewport(unit) => unit.name(),
+            Unit::Container(unit) => unit.name(),
             Unit::Rem => "rem",
         }
     }
@@ -193,6 +246,7 @@ impl Node {
                 Unit::Number | Unit::Px => *v,
                 Unit::Percent => basis? * v / 100.0,
                 Unit::Viewport(u) => f64::from(u.basis(env)) * v / 100.0,
+                Unit::Container(u) => f64::from(u.basis(env)) * v / 100.0,
                 Unit::Rem => f64::from(env.root_font_size) * v,
             },
             Node::Env(term) => term.value(env)?,
@@ -546,8 +600,15 @@ impl Comparison {
     }
 
     pub(crate) fn is_length_percentage(&self) -> bool {
-        self.tree(|t| !t.any(&|n| matches!(n, Node::Env(_) | Node::Value(_, Unit::Viewport(_)))))
-            .unwrap_or(false)
+        self.tree(|t| {
+            !t.any(&|n| {
+                matches!(
+                    n,
+                    Node::Env(_) | Node::Value(_, Unit::Viewport(_) | Unit::Container(_))
+                )
+            })
+        })
+        .unwrap_or(false)
     }
 
     /// Whether it reads a local inset (`var(--exact-safe-area-inset-*)`,

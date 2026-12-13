@@ -38,6 +38,12 @@ pub(crate) fn entries(plan: &Plan, id: RegionsId, tabs_only: bool) -> Option<()>
 }
 
 pub(super) fn entry_tabs(plan: &Plan, id: RegionsId) -> Option<Option<RegionsId>> {
+    Some(entry_frame(plan, id)?.map(|(tabs, _)| tabs))
+}
+
+// A direct stack has no tab. For a tab stack, keep the same lexical depth
+// its subject uses, including any intervening loops or conditionals.
+pub(super) fn entry_frame(plan: &Plan, id: RegionsId) -> Option<Option<(RegionsId, u64)>> {
     let stack = plan.region(id);
     if stack.kind != RegionKind::Each || !item_key(plan, stack.key) {
         return None;
@@ -49,7 +55,7 @@ pub(super) fn entry_tabs(plan: &Plan, id: RegionsId) -> Option<Option<RegionsId>
         projection(plan, stack.subject, Opcode::Field, 1).filter(|i| i.op == Opcode::LoadItem)?;
     let scope = Scope::at_arm(plan, stack.arm?);
     let tabs_id = scope.frame_region(tab.args[0])?;
-    router_tabs(plan, tabs_id).then_some(Some(tabs_id))
+    router_tabs(plan, tabs_id).then_some(Some((tabs_id, tab.args[0])))
 }
 
 pub(crate) fn private_paths(plan: &Plan) -> bool {

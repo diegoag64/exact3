@@ -49,6 +49,10 @@ MainActor.assumeIsolated {
   view.imageEdges = 0
   precondition(bg.superview == nil && bitmap.superlayer === view.layer && bitmap.contents != nil)
   precondition(view.layer!.masksToBounds)
+  view.configure(
+    source: "assets/next.png", kind: 1, fit: 3, tint: nil, label: "Next", loader: loader,
+    onNatural: nil)
+  precondition(bitmap.contents == nil, "previous image survived a source change")
   view.imageEdges = 2
   view.resetForRecycle(newId: 2)
   precondition(view.subviews.isEmpty && bitmap.contents == nil && view.imageEdges == 0)

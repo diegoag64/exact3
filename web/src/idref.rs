@@ -409,8 +409,9 @@ pub(crate) fn command_target(
     source: Option<usize>,
     name: &str,
     tag: &str,
+    command: &str,
 ) -> Result<DialogTarget, String> {
-    let subject = format!("browser Command showModal target {name:?}");
+    let subject = format!("browser Command {command} target {name:?}");
     let matches_tag = |site| {
         let node = plan.node(NodesId(site as u32));
         crate::projection::nodes::plan_element(plan, &node).is_ok_and(|(element, _)| element == tag)
