@@ -330,7 +330,7 @@ fallback reasons.
 Install Bun, the Rust `aarch64-linux-android` target, Android SDK platform
 34 or newer, build tools, NDK and a JDK. Set `ANDROID_HOME`,
 `ANDROID_NDK_HOME` and `JAVA_HOME`. Use the standard Android debug
-keystore at `~/.android/debug.keystore`. The first build downloads the
+keystore in the Android user directory. The first build downloads the
 pinned Khronos loader from Maven Central and verifies its SHA-256.
 
 Run a Bun script from the game's Cargo workspace with a checked-in

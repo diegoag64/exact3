@@ -363,9 +363,28 @@ impl VulkanDevice {
         Ok(())
     }
 
+    /// Finish work a runtime submitted on the shared queue before the first
+    /// application image. Use only between runtime calls with exclusive queue
+    /// access. A timeout ends this generation. Never use for frame pacing.
+    pub fn wait_runtime_queue(&mut self) -> Result<(), String> {
+        self.surface_live()?;
+        if !self.cx.instance.external {
+            return Err("a runtime-owned queue is required".into());
+        }
+        let until = std::time::Instant::now() + crate::present::BOUND;
+        self.cx.idle_until(until).map_err(|error| {
+            let reason = format!("wait for runtime queue: {error:?}");
+            self.mark_lost(reason.clone());
+            reason
+        })
+    }
+
     /// Wait for outstanding submissions and release their attachment views
     /// before the owner destroys the images. Do this at teardown, once.
     pub fn drain_images(&mut self) -> Result<(), String> {
+        if self.cx.idle_wait.borrow().is_some() {
+            return Err("runtime queue wait still pending".into());
+        }
         while !self.flight.is_empty() {
             let pending = self.flight.len();
             self.wait_oldest()?;
