@@ -609,6 +609,7 @@ impl Active {
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 continue;
             }
+            self.pool.reclaim(|| Ok(device.drain_images()?))?;
             let state = waiter.wait()?;
             let time = state.predicted_display_time;
             stream.begin()?;

@@ -96,9 +96,37 @@ pub(crate) struct Pool {
     previous: usize,
     copies: u64,
     frames: u64,
+    recycle: bool,
+}
+
+// Repeated poses share one image. Refuse an impossible batch before
+// allocating anything so that it cannot force a drain on every frame.
+fn fits(pages: &[Page]) -> bool {
+    let mut keys = [None; MAX_IMAGES];
+    let mut used = 0;
+    for page in pages {
+        let key = Some(content(page));
+        if !keys[..used].contains(&key) {
+            if used == MAX_IMAGES {
+                return false;
+            }
+            keys[used] = key;
+            used += 1;
+        }
+    }
+    true
 }
 
 impl Pool {
+    pub(crate) fn reclaim(&mut self, drain: impl FnOnce() -> Result<()>) -> Result<()> {
+        if self.recycle {
+            drain()?;
+            self.images.clear();
+            self.recycle = false;
+        }
+        Ok(())
+    }
+
     pub(crate) fn new(limit: u32) -> Self {
         Self {
             limit: limit.saturating_sub(1) as usize,
@@ -118,6 +146,7 @@ impl Pool {
             || pages.is_empty()
             || pages.len() > self.limit
             || !pages.iter().all(valid)
+            || !fits(pages)
         {
             return Ok(false);
         }
@@ -134,6 +163,13 @@ impl Pool {
                 i
             } else {
                 if self.images.len() == MAX_IMAGES {
+                    // Fallback for this frame. After end_frame, drain once
+                    // before dropping images referenced by previous submissions.
+                    self.recycle = true;
+                    log(
+                        false,
+                        "Vulkan quad size pool full, recycling after submission",
+                    );
                     self.active.clear();
                     return Ok(false);
                 }
@@ -277,6 +313,8 @@ impl Layers<'_> {
     /// for underlays. On false keep the textured surfaces in the scene.
     /// Sources are live single-sample RGBA8 sRGB COPY_SRC textures. Each
     /// crop must lie within its texture. Change revision when pixels change.
+    /// Texture indices are permanently retired on destruction within a
+    /// device generation. Supply a fresh handle for a replacement texture.
     pub fn prepare(&mut self, pages: &[PageLayer<Handle<Texture>>]) -> bool {
         match self.pool.prepare(self.session, pages) {
             Ok(active) => active,
@@ -304,6 +342,25 @@ mod tests {
             under: true,
             opaque: true,
         }
+    }
+
+    #[test]
+    fn seeded_overflow_and_failed_drain() {
+        let mut pages = vec![page(); MAX_IMAGES + 1];
+        assert!(fits(&pages));
+        for (n, page) in pages.iter_mut().enumerate() {
+            page.revision = n as u64;
+        }
+        assert!(!fits(&pages));
+        assert!(fits(&pages[..MAX_IMAGES]));
+        let mut pool = Pool {
+            recycle: true,
+            ..Default::default()
+        };
+        assert!(pool.reclaim(|| Err("lost".into())).is_err());
+        assert!(pool.recycle);
+        pool.reclaim(|| Ok(())).unwrap();
+        pool.reclaim(|| panic!("unexpected second drain")).unwrap();
     }
 
     #[test]
