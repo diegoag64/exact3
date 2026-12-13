@@ -13,6 +13,18 @@ use std::rc::Rc;
 /// ownership with the default allocator. Retain no pointers into the calls.
 /// Returned objects must remain valid independently of the provider.
 pub unsafe trait VulkanProvider {
+    /// Extra dependencies of instance extensions injected by the runtime.
+    fn instance_extensions(&self) -> &[&std::ffi::CStr] {
+        &[]
+    }
+
+    /// Use fences if the runtime supplies its own timeline feature structure.
+    /// This avoids duplicate device-create entries without assuming the
+    /// runtime enables timeline semaphores for application use.
+    fn requires_fences(&self) -> bool {
+        false
+    }
+
     /// Use a dedicated two-view device for every scene pass.
     fn stereo_multiview(&self) -> bool {
         false
@@ -127,7 +139,8 @@ impl VulkanDevice {
         if !adapters.contains(&physical) {
             return Err("runtime selected an adapter outside this Vulkan instance".into());
         }
-        let mut adapter = Adapter::probe::<Plain>(&instance, physical, true)?;
+        let timeline = !provider.requires_fences();
+        let mut adapter = Adapter::probe::<Plain>(&instance, physical, timeline)?;
         if provider.stereo_multiview() {
             adapter.enable_stereo(&instance)?;
         }
@@ -155,10 +168,18 @@ impl VulkanDevice {
             queue_family_index: family,
             queue_index: 0,
         };
-        let mut device = Self::from_context(cx, requested, validation, true)?;
+        let mut device = Self::from_context(cx, requested, validation, timeline)?;
         device.record_cache(opened, refused);
         Ok((device, binding))
     }
+}
+
+pub(super) fn checked_version(provider: &dyn VulkanProvider, ceiling: u32) -> Result<u32, String> {
+    let selected = provider.api_version(ceiling)?;
+    if !(vk::API_VERSION_1_1..=ceiling).contains(&selected) {
+        return Err("runtime Vulkan version outside the supported range".into());
+    }
+    Ok(selected)
 }
 
 #[cfg(test)]

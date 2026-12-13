@@ -654,3 +654,22 @@ fn density_map_covers_both_edges() {
         texel
     ));
 }
+
+#[test]
+fn seeded_borrowed_image_mutations_fail_before_submission() {
+    use ash::vk::Handle as _;
+    // Synthetic handle only crosses the pure validation boundary.
+    let image = vk::Image::from_raw(1);
+    let format = vk::Format::R8G8B8A8_SRGB;
+    let size = Size {
+        width: 32,
+        height: 24,
+    };
+    assert!(check_target(image, format, size, 2, 3).is_ok());
+    assert!(check_target(image, format, size, 1, 0).is_ok());
+    assert!(check_target(vk::Image::null(), format, size, 2, 3).is_err());
+    assert!(check_target(image, vk::Format::R8G8B8A8_UNORM, size, 2, 3).is_err());
+    assert!(check_target(image, format, size, 1, 3).is_err());
+    assert!(check_target(image, format, Size { width: 0, ..size }, 2, 3).is_err());
+    assert!(check_target(image, format, Size { height: 0, ..size }, 2, 3).is_err());
+}

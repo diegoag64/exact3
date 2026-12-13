@@ -84,7 +84,7 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
 // Engine and tool packages: their examples and binaries are pages of their own checks.
 export const engine = ['quest', 'quest/vulkan', 'xr', '../android/shell', '../apple/world', 'fixtures/chronobounce', 'fixtures/plant-life-contract-web', 'fixtures/storm', '2d', '3d', 'android', 'android/surface', 'android/surface-ffi', 'asset', 'asset-bake', 'audio', 'audio/web', 'bake', 'bench', 'camera',
   'clips', 'clips/indexed', 'collide', 'collide/rigid', 'core', 'data', 'derive', 'durable', 'foliage', 'foresight', 'fx', 'host', 'hosted', 'id-pass', 'input', 'kinematic', 'math',
-  'mesh', 'mesh-gen', 'mount', 'music', 'native/pictures', 'physics/2d', 'physics/3d', 'physics/core', 'physics/heightfields', 'physics/hulls', 'physics/sources', 'player', 'playtest', 'post', 'render-core', 'replay',
+  'mesh', 'mesh-gen', 'mount', 'music', 'native/pictures', 'physics/2d', 'physics/3d', 'physics/core', 'physics/heightfields', 'physics/hulls', 'physics/sources', 'player', 'playtest', 'post', 'quest', 'quest/vulkan', 'xr', 'render-core', 'replay',
   'save-check', 'scenario', 'scene', 'scene-text', 'session', 'sky', 'sound', 'spatial',
   'steer', 'store', 'terrain', 'tiles', 'tools/gpu-census', 'web/pictures', 'web/sound', 'web/store'];
 
@@ -94,7 +94,7 @@ export function classify(metadata, root) {
   const found = [];
   const games = new Set(Object.keys(places).concat(notGames).map(p => p.split(' ')[0]));
   for (const p of metadata.packages) {
-    const dir = relative(join(root, 'game'), dirname(p.manifest_path));
+    const dir = relative(join(root, 'game'), dirname(p.manifest_path)).replaceAll('\\', '/');
     if (engine.includes(dir)) continue;
     if (!games.has(dir)) throw Error(`classify game/${dir} in the shader census's places`);
     for (const t of p.targets) {
