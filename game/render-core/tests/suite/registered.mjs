@@ -3,10 +3,12 @@ assertBunVersion();
 // The pinned test harness reports each test's source, including tests in nested modules.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, join, relative as nativeRelative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 
+// Compare source names with Rust module paths and the manifest on every host.
+const relative = (base, path) => nativeRelative(base, path).split(sep).join('/');
 const packageDir = process.cwd();
 const tests = join(packageDir, 'tests');
 const manifest = Bun.TOML.parse(readFileSync('Cargo.toml', 'utf8'));
