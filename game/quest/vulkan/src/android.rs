@@ -1,7 +1,7 @@
 //! Android loader and activity lifetime for a standalone Vulkan session.
-use super::{xr, Capabilities, Headset};
+use super::{Capabilities, Headset, ProjectionOptions, xr};
 pub use jni_sys as jni;
-use std::ffi::{c_char, CString};
+use std::ffi::{CString, c_char};
 
 #[link(name = "log")]
 extern "C" {
@@ -27,9 +27,40 @@ pub(super) struct Activity {
     env: *mut jni::JNIEnv,
     object: jni::jobject,
     destroyed: jni::jfieldID,
+    cache: Option<std::path::PathBuf>,
 }
 
 impl Activity {
+    pub(super) fn load_cache(&self) -> Option<Vec<u8>> {
+        let file = std::fs::File::open(self.cache.as_ref()?).ok()?;
+        exact_gpu_vulkan::read_saved_pipeline_cache(&file)
+            .map_err(|e| log(false, &e))
+            .ok()
+    }
+
+    pub(super) fn save_cache(&self, gpu: &exact_gpu_vulkan::VulkanDevice) {
+        let Some(path) = &self.cache else { return };
+        let report = gpu.pipeline_cache();
+        log(false, &format!("Vulkan pipeline cache {report:?}"));
+        if report.created == 0 || report.warm() {
+            return;
+        }
+        let bytes = match gpu.save_pipeline_cache() {
+            Ok(bytes) => bytes,
+            Err(error) => return log(false, &error),
+        };
+        // QuestActivity serializes render sessions. A killed process can
+        // leave a temporary file but never a partially replaced cache.
+        let pending = path.with_extension("tmp");
+        if let Err(error) =
+            std::fs::write(&pending, &bytes).and_then(|_| std::fs::rename(&pending, path))
+        {
+            log(false, &format!("Vulkan cache write skipped: {error}"));
+        } else {
+            log(false, &format!("Vulkan cache saved {} bytes", bytes.len()));
+        }
+    }
+
     pub(super) fn stopped(&self) -> bool {
         // SAFETY: The render thread owns both the JNI environment and activity.
         unsafe { (**self.env).GetBooleanField.unwrap()(self.env, self.object, self.destroyed) != 0 }
@@ -84,7 +115,17 @@ pub unsafe fn run_with_mode(
     app: impl FnOnce(Headset, &[u8]) -> Result<()>,
 ) -> Result<()> {
     // SAFETY: Same JNI references and synchronous render thread.
-    unsafe { start(env, activity, shaders, requested, mode, false, app) }
+    unsafe {
+        start(
+            env,
+            activity,
+            shaders,
+            requested,
+            mode,
+            ProjectionOptions::default(),
+            app,
+        )
+    }
 }
 
 /// Request a fixed medium profile for a direct multiview scene.
@@ -107,7 +148,37 @@ pub unsafe fn run_foveated(
             shaders,
             requested,
             super::StereoMode::Multiview,
-            true,
+            ProjectionOptions {
+                fixed_medium: true,
+                ..Default::default()
+            },
+            app,
+        )
+    }
+}
+
+/// Open a direct stereo session with explicit projection requirements.
+/// Call [Headset::run_direct] or [Headset::run_direct_with_layers].
+///
+/// # Safety
+/// The calling thread and JNI lifetime requirements of [run] apply.
+pub unsafe fn run_with_projection(
+    env: *mut jni::JNIEnv,
+    activity: jni::jobject,
+    shaders: jni::jbyteArray,
+    requested: Capabilities,
+    projection: ProjectionOptions,
+    app: impl FnOnce(Headset, &[u8]) -> Result<()>,
+) -> Result<()> {
+    // SAFETY: Same JNI references and synchronous render thread.
+    unsafe {
+        start(
+            env,
+            activity,
+            shaders,
+            requested,
+            super::StereoMode::Multiview,
+            projection,
             app,
         )
     }
@@ -119,7 +190,7 @@ unsafe fn start(
     shaders: jni::jbyteArray,
     requested: Capabilities,
     mode: super::StereoMode,
-    foveated: bool,
+    projection: ProjectionOptions,
     app: impl FnOnce(Headset, &[u8]) -> Result<()>,
 ) -> Result<()> {
     // SAFETY: The VM provides these references to this native call. Only
@@ -138,6 +209,30 @@ unsafe fn start(
         if destroyed.is_null() {
             return Err("missing Quest activity lifecycle field".into());
         }
+        // Only the packaged activity supplies this path, from getCacheDir().
+        // Older launchers have no field and start without persistence.
+        let field = api.GetFieldID.unwrap()(env, class, c"cacheDir".as_ptr(), c"[B".as_ptr());
+        let cache = if field.is_null() {
+            api.ExceptionClear.unwrap()(env);
+            None
+        } else {
+            let path = api.GetObjectField.unwrap()(env, activity, field);
+            if path.is_null() {
+                None
+            } else {
+                let len = api.GetArrayLength.unwrap()(env, path);
+                let mut bytes = vec![0u8; len as usize];
+                api.GetByteArrayRegion.unwrap()(env, path, 0, len, bytes.as_mut_ptr().cast());
+                if api.ExceptionCheck.unwrap()(env) != 0 {
+                    return Err("reading private cache directory failed".into());
+                }
+                String::from_utf8(bytes)
+                    .ok()
+                    .map(std::path::PathBuf::from)
+                    .filter(|dir| dir.is_absolute())
+                    .map(|dir| dir.join("exact-pipelines.vk"))
+            }
+        };
         let object = api.NewGlobalRef.unwrap()(env, activity);
         if object.is_null() {
             return Err("cannot retain Quest activity".into());
@@ -146,6 +241,7 @@ unsafe fn start(
             env,
             object,
             destroyed,
+            cache,
         };
         let mut bytes = Vec::new();
         if !shaders.is_null() {
@@ -176,9 +272,7 @@ unsafe fn start(
     extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;
     extensions.khr_vulkan_enable2 = true;
     extensions.meta_touch_controller_plus = available.meta_touch_controller_plus;
-    if foveated {
-        super::stereo::foveation::enable(&available, &mut extensions)?;
-    }
+    super::stereo::foveation::configure(projection, &available, &mut extensions)?;
     let instance = entry.create_instance(
         &xr::ApplicationInfo {
             application_name: "Exact Game",
@@ -199,9 +293,16 @@ unsafe fn start(
             instance.properties()?.runtime_name
         ),
     );
-    let mut headset = Headset::configured(&instance, system, requested, false, mode, foveated)?;
+    let headset = Headset::configured(
+        &instance,
+        system,
+        requested,
+        false,
+        mode,
+        projection,
+        Some(owner),
+    )?;
     drop(instance);
     drop(entry);
-    headset.activity = Some(owner);
     app(headset, &manifest)
 }

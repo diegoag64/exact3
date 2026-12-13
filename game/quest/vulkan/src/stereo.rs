@@ -1,9 +1,9 @@
 //! Primary stereo projection from independent eyes or a shared array swapchain.
-use super::{controls, vk, xr, Headset, StereoMode, VulkanDevice};
-use super::{layers::Pool, Layers};
+use super::{Headset, StereoMode, VulkanDevice, controls, vk, xr};
+use super::{Layers, layers::Pool};
 use ash::vk::Handle;
 use exact_game_xr::XrInput;
-use exact_gpu_device::{Device, Format, Frame, Reply, Size, SubmissionId};
+use exact_gpu_device::{Device, Format, Frame, Reply, ReplyBody, Size, SubmissionId};
 
 #[allow(unsafe_code)]
 pub(super) mod foveation;
@@ -75,6 +75,21 @@ fn scene_format(format: vk::Format) -> Result<Format> {
     }
 }
 
+fn prepared(replies: Vec<Reply>) -> Result<()> {
+    let mut committed = false;
+    for reply in replies {
+        match reply.body {
+            ReplyBody::Committed => committed = true,
+            ReplyBody::PipelineReady { .. } => {}
+            other => return Err(format!("Vulkan preparation failed: {other:?}").into()),
+        }
+    }
+    if !committed {
+        return Err("Vulkan preparation did not commit".into());
+    }
+    Ok(())
+}
+
 impl Eye {
     fn new(
         host: &Headset,
@@ -89,12 +104,12 @@ impl Eye {
         } else {
             1
         };
-        if host.foveated {
+        if host.projection != super::ProjectionOptions::default() {
             if !direct || layers != 2 {
-                return Err("fixed foveation requires direct multiview rendering".into());
+                return Err("projection options require direct multiview rendering".into());
             }
             let size = Size { width, height };
-            let (chain, images) = foveation::create(&host.session, format, size)?;
+            let (chain, images) = foveation::create(&host.session, format, size, host.projection)?;
             return Ok(Self {
                 direct,
                 layers,
@@ -271,6 +286,22 @@ impl Headset {
         self.start(false, false, |pair, _, _, _| render(pair))
     }
 
+    /// Upload persistent assets and build pipelines before the first frame.
+    /// Use the direct color format, without declaring a swapchain attachment.
+    /// This waits for the queue and consumes setup replies before the session
+    /// loop. Only resource creation and upload commands belong in this batch.
+    pub fn prepare_direct(&mut self, build: impl FnOnce(Format) -> Frame) -> Result<()> {
+        let frame = build(scene_format(color(&self.formats()?)?)?);
+        self.device.submit(SubmissionId(u64::MAX), &frame);
+        self.device.drain_images()?;
+        prepared(self.device.poll())?;
+        #[cfg(target_os = "android")]
+        if let Some(activity) = &self.activity {
+            activity.save_cache(&self.device);
+        }
+        Ok(())
+    }
+
     /// Draw into the acquired swapchain image. Use the supplied color format
     /// for both the pipeline and a fresh, attachment-only texture declaration.
     /// Clear one color pass. Store directly, or resolve a multisample
@@ -369,7 +400,7 @@ impl Headset {
             )
         };
         super::log(false, &format!("reference {reference:?}"));
-        let foveated = self.foveated;
+        let foveated = self.projection.fixed_medium;
         let mut guard = Guard(Some(Active {
             pool,
             eyes,
@@ -468,7 +499,7 @@ impl Active {
                         display_hz = super::refresh::valid(e.to_display_refresh_rate());
                     }
                     xr::Event::InstanceLossPending(_) => {
-                        return Err("OpenXR instance loss pending".into())
+                        return Err("OpenXR instance loss pending".into());
                     }
                     xr::Event::SessionStateChanged(e) if e.session() == session.as_raw() => {
                         focused = e.state() == xr::SessionState::FOCUSED;
@@ -491,7 +522,7 @@ impl Active {
                             }
                             xr::SessionState::EXITING => return Ok(()),
                             xr::SessionState::LOSS_PENDING => {
-                                return Err("OpenXR session loss pending".into())
+                                return Err("OpenXR session loss pending".into());
                             }
                             _ => {}
                         }
@@ -685,7 +716,7 @@ impl StereoFrame {
 }
 
 fn camera(view: xr::View, size: Size, near: f32) -> Result<exact_game_render_core::ViewMath> {
-    use exact_game_core::math::{tan, Pose, Quat, Vec3};
+    use exact_game_core::math::{Pose, Quat, Vec3, tan};
     let p = view.pose.position;
     let q = view.pose.orientation;
     let pose = Pose {

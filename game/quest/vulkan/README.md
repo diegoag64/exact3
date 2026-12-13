@@ -337,3 +337,22 @@ The demo queues one head and controller sample into an Exact simulation per
 pair and steps it at 120 Hz. Both eyes share the resulting scene geometry.
 The final per-eye cameras use the predicted OpenXR poses and fields of view
 directly. This example exercises the Windows Vulkan host. For the Android development APK use the standalone commands above.
+
+### Prepare persistent resources
+
+After registering the manifest, a direct renderer can call
+`Headset::prepare_direct` with a closure that builds a resource-only
+`Frame` for the supplied color format. Upload geometry and textures and
+create pipelines here. Keep size-dependent targets and swapchain bindings
+in the drawing callback. Preparation waits for completion before XR frame
+pacing starts. Its replies stay separate from the first stereo submission.
+
+### Android pipeline cache
+
+The packaged Vulkan activity supplies the app-private cache directory.
+After direct preparation the host saves the driver's bounded envelope
+before pacing starts. A later process can reuse it on the same adapter
+and driver. The OS may evict this file. Cache misses, damaged envelopes
+and write failures leave the cold path available. The log distinguishes
+loading an envelope from driver-reported pipeline hits. Only a complete
+set of reported hits on a loaded cache qualifies as warm.

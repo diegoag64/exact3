@@ -13,6 +13,7 @@ public final class QuestActivity extends Activity {
     static { System.loadLibrary("game"); }
     private static final Object SESSION = new Object();
     private volatile boolean destroyed;
+    private byte[] cacheDir;
 
     private native void run(byte[] shaders);
 
@@ -26,6 +27,10 @@ public final class QuestActivity extends Activity {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
                     byte[] buffer = new byte[16384];
                     for (int n; (n = in.read(buffer)) != -1; ) out.write(buffer, 0, n);
+                    java.io.File dir = getCacheDir();
+                    if (dir != null) {
+                        cacheDir = dir.getAbsolutePath().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    }
                     if (!destroyed) run(out.toByteArray());
                 } catch (IOException e) {
                     Log.e("exact-xr", "Cannot read baked Vulkan shaders", e);
