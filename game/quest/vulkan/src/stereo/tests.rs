@@ -192,3 +192,25 @@ fn seeded_focus_loss_without_a_frame() {
     }
     assert_eq!(events, [false, true, false, true, false]);
 }
+
+#[test]
+fn uncertain_completion_blocks_reuse_but_reported_errors_do_not() {
+    let mut lifecycle = Lifecycle {
+        failed: false,
+        #[cfg(target_os = "android")]
+        activity: None,
+    };
+    let diagnostics = lifecycle
+        .complete(|| Ok(vec!["ERROR: invalid resource".into()]))
+        .unwrap();
+    assert!(check_messages(diagnostics).is_err());
+    assert!(lifecycle.ensure_live().is_ok());
+    let failure = lifecycle
+        .complete::<()>(|| Err("queue stalled".into()))
+        .unwrap_err();
+    assert_eq!(failure.to_string(), "queue stalled");
+    assert!(lifecycle.ensure_live().is_err());
+    assert!(lifecycle
+        .complete::<()>(|| panic!("retried failed drain"))
+        .is_err());
+}

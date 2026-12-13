@@ -243,17 +243,45 @@ struct Active {
     host: Headset,
 }
 
+// Last in Headset so the retained Android activity outlives the loader.
+// Never retry an uncertain completion, even from Guard::drop.
+pub(super) struct Lifecycle {
+    pub(super) failed: bool,
+    #[cfg(target_os = "android")]
+    pub(super) activity: Option<super::android::Activity>,
+}
+
+impl Lifecycle {
+    fn ensure_live(&self) -> Result<()> {
+        if self.failed {
+            return Err("Vulkan session quarantined until process exit".into());
+        }
+        Ok(())
+    }
+
+    fn complete<T>(&mut self, wait: impl FnOnce() -> std::result::Result<T, String>) -> Result<T> {
+        self.ensure_live()?;
+        Ok(wait().inspect_err(|_| {
+            self.failed = true;
+            #[cfg(target_os = "android")]
+            if let Some(activity) = &self.activity {
+                activity.quarantine();
+            }
+        })?)
+    }
+}
+
 // Drain on ordinary return, callback error and unwinding. If completion is
 // unknowable, quarantine the entire generation rather than freeing live images.
 struct Guard(Option<Active>);
 impl Guard {
     fn finish(&mut self) -> Result<()> {
         if let Some(mut active) = self.0.take() {
-            if let Err(e) = active.host.device.drain_images() {
-                #[cfg(target_os = "android")]
-                if let Some(activity) = &active.host.activity {
-                    activity.quarantine();
-                }
+            if let Err(e) = active
+                .host
+                .lifecycle
+                .complete(|| active.host.device.drain_images())
+            {
                 std::mem::forget(active);
                 return Err(format!("Vulkan teardown failed ({e}). The session remains allocated until process exit.").into());
             }
@@ -272,10 +300,11 @@ impl Guard {
                     waiter,
                     stream,
                     device,
+                    mut lifecycle,
                     ..
                 } = host;
                 drop((session, waiter, stream));
-                check_messages(device.close_with_validation_messages()?)?;
+                check_messages(lifecycle.complete(|| device.close_with_validation_messages())?)?;
             }
         }
         Ok(())
@@ -337,12 +366,13 @@ impl Headset {
     /// This waits for the queue and consumes setup replies before the session
     /// loop. Only resource creation and upload commands belong in this batch.
     pub fn prepare_direct(&mut self, build: impl FnOnce(Format) -> Frame) -> Result<()> {
+        self.lifecycle.ensure_live()?;
         let frame = build(scene_format(color(&self.formats()?)?)?);
         self.device.submit(SubmissionId(u64::MAX), &frame);
-        self.device.drain_images()?;
+        self.lifecycle.complete(|| self.device.drain_images())?;
         prepared(self.device.poll())?;
         #[cfg(target_os = "android")]
-        if let Some(activity) = &self.activity {
+        if let Some(activity) = &self.lifecycle.activity {
             activity.save_cache(&self.device);
         }
         Ok(())
@@ -422,6 +452,7 @@ impl Headset {
             &mut Layers<'_>,
         ) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
+        self.lifecycle.ensure_live()?;
         let instance = self.session.instance();
         if !instance
             .enumerate_environment_blend_modes(self.system, STEREO)?
@@ -570,8 +601,7 @@ impl Active {
             device,
             preferred_hz,
             presentation_pass,
-            #[cfg(target_os = "android")]
-            activity,
+            lifecycle,
             ..
         } = &mut self.host;
         let instance = session.instance();
@@ -641,7 +671,7 @@ impl Active {
             // A destroyed Activity can no longer supply renderable views.
             // Observe it here even before READY or during a system menu.
             #[cfg(target_os = "android")]
-            if !exiting && activity.as_ref().is_some_and(|a| a.stopped()) {
+            if !exiting && lifecycle.activity.as_ref().is_some_and(|a| a.stopped()) {
                 if !running {
                     return Ok(());
                 }
@@ -664,7 +694,8 @@ impl Active {
             if validation {
                 check_messages(device.take_validation_messages())?;
             }
-            self.pool.reclaim(|| Ok(device.drain_images()?))?;
+            self.pool
+                .reclaim(|| lifecycle.complete(|| device.drain_images()))?;
             let state = waiter.wait()?;
             let time = state.predicted_display_time;
             // VirtualDesktopXR reuses its own queue buffers at xrBeginFrame
