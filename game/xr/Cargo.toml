@@ -8,3 +8,6 @@ publish = false
 [dependencies]
 exact-game-core.workspace = true
 exact-game-data.workspace = true
+
+[dev-dependencies]
+exact-game-replay.workspace = true

@@ -2,7 +2,19 @@
 use std::{fs, path::Path};
 
 // Base Vulkan FFI (96) + LLP 1226.002 present drawer (13) + LLP 1232.001 timestamps/transients/adapter (11) + LLP 1232.002 compute FFI (5).
-const CEILING: usize = 125;
+const BASE: usize = 125;
+// LLP 1187.003. Includes the original loader (11) and adapter (4).
+// Bound the runtime hooks and their driver fixtures separately so the
+// executor cannot spend a test allowance in production or vice versa.
+const RUNTIME: [(&str, usize); 6] = [
+    ("src/ffi.rs", 12),
+    ("src/ffi/adapter.rs", 7),
+    ("src/ffi/provider.rs", 3),
+    ("src/ffi/borrowed.rs", 1),
+    ("src/ffi/provider/tests.rs", 5),
+    ("src/ffi/borrowed/tests.rs", 4),
+];
+const CEILING: usize = BASE + 8 + 9;
 
 fn blocks(path: &Path, source: &str) -> Result<usize, String> {
     let ffi = path == Path::new("src/ffi.rs") || path.starts_with("src/ffi");
@@ -78,6 +90,16 @@ fn unsafe_code_stays_in_the_ffi_module() {
         within_ceiling(total, CEILING),
         "{total} unsafe blocks exceed the recorded ceiling of {CEILING}"
     );
+    let mut runtime = 0;
+    for (path, budget) in RUNTIME {
+        let count = source_tree(root, &root.join(path));
+        assert!(
+            within_ceiling(count, budget),
+            "{path}: {count} exceeds {budget}"
+        );
+        runtime += count;
+    }
+    assert!(within_ceiling(total - runtime, BASE - 15));
     let fragment = ["unsafe", "{ run() }"].join(" ");
     let documented = format!("// SAFETY: The owner is live.\n{fragment}");
     assert!(
