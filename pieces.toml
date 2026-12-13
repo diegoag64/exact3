@@ -1390,6 +1390,7 @@ grow = [
     [35, "LLP 1187.003 fork: check Vulkan closure on early returns and normal session exit"],
     [23, "LLP 1187.003 fork: distinguish short pose gaps from interrupted controller actions"],
     [78, "LLP 1187.003 D23: share private recordings and report Vulkan host timing across focus epochs."],
+    [54, "LLP 1187.003 D23: verify physical headset control after unattended tests."],
     [141, "Copy a seeded Drift map into a UIKit preview through the example’s C header."],
     [271, "Drive one Drift simulation per UIKit scene and draw independent maps in the native picker."],
     [479, "Show live sprite-sheet replacement, cached layers and window resize on the direct Metal executor."],
