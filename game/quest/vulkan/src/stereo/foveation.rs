@@ -1,5 +1,5 @@
 //! Optional image flags and density maps for the runtime-owned projection.
-use super::{Image, Result, Size, vk, xr};
+use super::{vk, xr, Image, Result, Size};
 use crate::ProjectionOptions;
 use ash::vk::Handle;
 use std::ptr;

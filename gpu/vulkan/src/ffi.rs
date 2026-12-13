@@ -144,11 +144,7 @@ impl Instance {
         }
         let mut api = api.min(vk::make_api_version(0, 1, 3, 4095));
         if let Some(provider) = provider {
-            let selected = provider.api_version(api)?;
-            if !(vk::API_VERSION_1_1..=api).contains(&selected) {
-                return Err("runtime Vulkan version outside the supported range".into());
-            }
-            api = selected;
+            api = provider::checked_version(provider, api)?;
         }
         #[cfg(test)]
         let api = crate::profile_tests::api(api);
@@ -175,6 +171,14 @@ impl Instance {
                     khr::get_surface_capabilities2::NAME.as_ptr(),
                 ]);
             }
+        }
+        if let Some(provider) = provider {
+            extensions.extend(
+                provider
+                    .instance_extensions()
+                    .iter()
+                    .map(|name| name.as_ptr()),
+            );
         }
         if validation {
             extensions.push(ext::debug_utils::NAME.as_ptr());
