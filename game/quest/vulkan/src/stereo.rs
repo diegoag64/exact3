@@ -1,6 +1,6 @@
 //! Primary stereo projection from independent eyes or a shared array swapchain.
-use super::{Headset, StereoMode, VulkanDevice, controls, vk, xr};
-use super::{Layers, layers::Pool};
+use super::{controls, vk, xr, Headset, StereoMode, VulkanDevice};
+use super::{layers::Pool, Layers};
 use ash::vk::Handle;
 use exact_game_xr::XrInput;
 use exact_gpu_device::{Device, Format, Frame, Reply, ReplyBody, Size, SubmissionId};
@@ -250,6 +250,10 @@ impl Guard {
     fn finish(&mut self) -> Result<()> {
         if let Some(mut active) = self.0.take() {
             if let Err(e) = active.host.device.drain_images() {
+                #[cfg(target_os = "android")]
+                if let Some(activity) = &active.host.activity {
+                    activity.quarantine();
+                }
                 std::mem::forget(active);
                 return Err(format!("Vulkan teardown failed ({e}). The session remains allocated until process exit.").into());
             }
@@ -283,7 +287,7 @@ impl Headset {
         self,
         mut render: impl FnMut(StereoFrame) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
-        self.start(false, false, |pair, _, _, _| render(pair))
+        self.start(false, false, |_| {}, |pair, _, _, _| render(pair))
     }
 
     /// Upload persistent assets and build pipelines before the first frame.
@@ -324,9 +328,12 @@ impl Headset {
             return Err("direct rendering has no presentation draw to time".into());
         }
         let mut render = render;
-        self.start(true, false, |pair, format, vibrate, _| {
-            render(pair, format, vibrate)
-        })
+        self.start(
+            true,
+            false,
+            |_| {},
+            |pair, format, vibrate, _| render(pair, format, vibrate),
+        )
     }
 
     /// Direct multiview with optional mono quads. The compositor receives
@@ -340,16 +347,32 @@ impl Headset {
             &mut Layers<'_>,
         ) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
+        self.run_direct_with_focus(|_| {}, render)
+    }
+
+    /// Notify the application even if a transition occurs between rendered
+    /// frames. Starts unfocused and revokes focus on return or unwind.
+    pub fn run_direct_with_focus(
+        self,
+        focus: impl FnMut(bool),
+        render: impl FnMut(
+            StereoFrame,
+            Format,
+            &mut dyn FnMut(&str),
+            &mut Layers<'_>,
+        ) -> Result<Option<StereoDraw>>,
+    ) -> Result<()> {
         if self.mode != StereoMode::Multiview || self.presentation_pass.is_some() {
             return Err("layers require direct multiview".into());
         }
-        self.start(true, true, render)
+        self.start(true, true, focus, render)
     }
 
     fn start(
         self,
         direct: bool,
         layers: bool,
+        focus: impl FnMut(bool),
         mut render: impl FnMut(
             StereoFrame,
             Format,
@@ -407,13 +430,14 @@ impl Headset {
             space,
             host: self,
         }));
-        let result = guard
-            .0
-            .as_mut()
-            .unwrap()
-            .run(reference, &mut |pair, vibrate, layers| {
-                render(pair, color_format, vibrate, layers)
-            });
+        let result =
+            guard
+                .0
+                .as_mut()
+                .unwrap()
+                .run(reference, focus, &mut |pair, vibrate, layers| {
+                    render(pair, color_format, vibrate, layers)
+                });
         guard.finish()?;
         if foveated && result.is_ok() {
             super::log(false, "Vulkan fixed foveation medium complete");
@@ -438,6 +462,35 @@ fn finish_frame<T>(
     }
 }
 
+// OpenXR can report loss and regain before it offers another renderable frame.
+struct Focus<F: FnMut(bool)> {
+    current: bool,
+    notify: F,
+}
+
+impl<F: FnMut(bool)> Focus<F> {
+    fn new(mut notify: F) -> Self {
+        notify(false);
+        Self {
+            current: false,
+            notify,
+        }
+    }
+
+    fn set(&mut self, value: bool) {
+        if self.current != value {
+            self.current = value;
+            (self.notify)(value);
+        }
+    }
+}
+
+impl<F: FnMut(bool)> Drop for Focus<F> {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
 fn visible_input(mut input: XrInput, focused: bool) -> XrInput {
     if !focused {
         input.hands = Default::default();
@@ -449,6 +502,7 @@ impl Active {
     fn run(
         &mut self,
         reference: xr::ReferenceSpaceType,
+        notify: impl FnMut(bool),
         render: &mut impl FnMut(
             StereoFrame,
             &mut dyn FnMut(&str),
@@ -476,11 +530,13 @@ impl Active {
             .map(|_| "/interaction_profiles/meta/touch_controller_plus");
         let (mut actions, haptic) = controls::Controls::new(instance, session, plus)?;
         let mut recenters = Vec::new();
-        let mut focused = false;
+        let mut focus = Focus::new(notify);
         let mut events = xr::EventDataBuffer::new();
         let mut running = false;
         let mut display_hz = None;
         let mut exiting = false;
+        #[cfg(target_os = "android")]
+        let mut exit_requested = None;
         let mut serial = 0;
         let mut first = true;
         loop {
@@ -502,7 +558,7 @@ impl Active {
                         return Err("OpenXR instance loss pending".into());
                     }
                     xr::Event::SessionStateChanged(e) if e.session() == session.as_raw() => {
-                        focused = e.state() == xr::SessionState::FOCUSED;
+                        focus.set(!exiting && e.state() == xr::SessionState::FOCUSED);
                         match e.state() {
                             xr::SessionState::READY => {
                                 session.begin(STEREO)?;
@@ -537,9 +593,18 @@ impl Active {
                 if !running {
                     return Ok(());
                 }
+                focus.set(false);
                 session.request_exit()?;
+                exit_requested = Some(std::time::Instant::now());
                 exiting = true;
             }
+            #[cfg(target_os = "android")]
+            if exit_requested
+                .is_some_and(|start| start.elapsed() >= std::time::Duration::from_secs(3))
+            {
+                return Err("OpenXR did not stop after the activity was destroyed".into());
+            }
+            let focused = focus.current;
             if !running {
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 continue;
@@ -716,7 +781,7 @@ impl StereoFrame {
 }
 
 fn camera(view: xr::View, size: Size, near: f32) -> Result<exact_game_render_core::ViewMath> {
-    use exact_game_core::math::{Pose, Quat, Vec3, tan};
+    use exact_game_core::math::{tan, Pose, Quat, Vec3};
     let p = view.pose.position;
     let q = view.pose.orientation;
     let pose = Pose {
