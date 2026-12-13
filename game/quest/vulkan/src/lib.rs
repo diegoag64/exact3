@@ -191,10 +191,9 @@ pub struct Headset {
     session: xr::Session<xr::Vulkan>,
     waiter: xr::FrameWaiter,
     stream: xr::FrameStream<xr::Vulkan>,
-    device: VulkanDevice,
     preferred_hz: Option<f32>,
     presentation_pass: Option<u32>,
-    lifecycle: stereo::Lifecycle,
+    gpu: stereo::Gpu,
 }
 
 impl Headset {
@@ -276,6 +275,14 @@ impl Headset {
         let (device, b) = unsafe {
             VulkanDevice::with_provider_cache(requested, validation, &runtime, saved.as_deref())?
         };
+        let gpu = stereo::Gpu {
+            device: Some(device),
+            lifecycle: stereo::Lifecycle {
+                #[cfg(target_os = "android")]
+                activity,
+                failed: false,
+            },
+        };
         let binding = xr::vulkan::SessionCreateInfo {
             instance: b.instance.as_raw() as _,
             physical_device: b.physical_device.as_raw() as _,
@@ -299,14 +306,9 @@ impl Headset {
             system,
             waiter,
             stream,
-            device,
             preferred_hz: None,
             presentation_pass: None,
-            lifecycle: stereo::Lifecycle {
-                #[cfg(target_os = "android")]
-                activity,
-                failed: false,
-            },
+            gpu,
         })
     }
 
@@ -318,12 +320,12 @@ impl Headset {
 
     /// Opt into a shared light camera for depth-only passes before preparation.
     pub fn share_depth_passes(&mut self) -> Result<(), String> {
-        self.device.share_depth_passes()
+        self.gpu.device().share_depth_passes()
     }
 
     /// Register Exact's validated baked shader bundle before the frame loop.
     pub fn register_manifest(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.device.register_manifest(bytes)
+        self.gpu.device().register_manifest(bytes)
     }
 
     /// Runtime order, before intersecting with the renderer's format support.
