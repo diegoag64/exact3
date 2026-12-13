@@ -194,8 +194,7 @@ pub struct Headset {
     device: VulkanDevice,
     preferred_hz: Option<f32>,
     presentation_pass: Option<u32>,
-    #[cfg(target_os = "android")]
-    activity: Option<android::Activity>,
+    lifecycle: stereo::Lifecycle,
 }
 
 impl Headset {
@@ -303,8 +302,11 @@ impl Headset {
             device,
             preferred_hz: None,
             presentation_pass: None,
-            #[cfg(target_os = "android")]
-            activity,
+            lifecycle: stereo::Lifecycle {
+                #[cfg(target_os = "android")]
+                activity,
+                failed: false,
+            },
         })
     }
 
