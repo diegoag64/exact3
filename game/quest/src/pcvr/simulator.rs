@@ -35,10 +35,11 @@ impl<G: Game> Desktop<G> {
     fn update(&mut self, time: i64, mut input: XrInput, focused: bool, epoch: u64) -> Result<()> {
         self.focus
             .sync(focused, epoch, |active| self.game.focused(active))?;
+        if !focused {
+            input.hands = Default::default();
+        }
         for (i, hand) in input.hands.iter_mut().enumerate() {
-            self.focus
-                .buttons
-                .filter(i, hand, if focused { u32::MAX } else { 0 });
+            self.focus.buttons.filter(i, hand, u32::MAX);
         }
         self.game.update(&self.gl, time, input, &mut |request| {
             if crate::pulse::Pulse::parse(request).is_some() {

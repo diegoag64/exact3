@@ -5,12 +5,18 @@ use exact_game_xr::{XrButton, XrController, XrInput, XrPose};
 use openxr as xr;
 // Synthetic releases during tracking or focus loss cannot rearm a press.
 // Require an observed up sample per button, independently for each hand.
-#[derive(Default)]
 pub(crate) struct Buttons([u32; 2]);
+
+impl Default for Buttons {
+    fn default() -> Self {
+        // A session can enter FOCUSED before its first action sample.
+        Self([u32::MAX; 2])
+    }
+}
 
 impl Buttons {
     pub(crate) fn interrupt(&mut self) {
-        self.0.fill(u32::MAX);
+        *self = Self::default();
     }
 
     pub(crate) fn filter(&mut self, i: usize, hand: &mut XrController, observed: u32) {
@@ -20,6 +26,30 @@ impl Buttons {
             0
         };
         self.0[i] = (self.0[i] & hand.buttons) | !valid;
+        self.mask(i, hand);
+    }
+
+    fn gap(
+        &mut self,
+        i: usize,
+        hand: &mut XrController,
+        was: XrController,
+        last: &mut Option<i64>,
+        now: i64,
+        observed: u32,
+    ) {
+        missing_pose(hand, was, last, now);
+        // During grace the clamped bits are neither real ups nor evidence
+        // that an idle button disappeared. Preserve the previous latches.
+        if last.is_some() {
+            self.0[i] |= !observed;
+        } else {
+            self.0[i] = u32::MAX;
+        }
+        self.mask(i, hand);
+    }
+
+    fn mask(&self, i: usize, hand: &mut XrController) {
         hand.buttons &= !self.0[i];
         if self.0[i] & XrButton::Trigger.bit() != 0 {
             hand.trigger = 0.;
@@ -452,18 +482,14 @@ impl Controls {
                     slot.grip = grip;
                     self.buttons.filter(i, slot, observed);
                 }
-                _ => {
-                    missing_pose(
-                        slot,
-                        self.tracked.hands[i],
-                        &mut self.last_valid[i],
-                        time.as_nanos(),
-                    );
-                    // A short gap retains only previously accepted holds.
-                    // Missing buttons cannot rearm until a real pose returns.
-                    let held = slot.buttons;
-                    self.buttons.filter(i, slot, held);
-                }
+                _ => self.buttons.gap(
+                    i,
+                    slot,
+                    self.tracked.hands[i],
+                    &mut self.last_valid[i],
+                    time.as_nanos(),
+                    observed,
+                ),
             }
             if self.active[i] != slot.active {
                 self.active[i] = slot.active;

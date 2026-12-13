@@ -1255,6 +1255,7 @@ grow = [
     [28, "LLP 1187.003 fork: latch uncertain Vulkan completion throughout the session"],
     [60, "LLP 1187.003 fork: require observed releases after controller or focus loss"],
     [35, "LLP 1187.003 fork: check Vulkan closure on early returns and normal session exit"],
+    [23, "LLP 1187.003 fork: distinguish short pose gaps from interrupted controller actions"],
 ]
 
 [[piece]]
