@@ -562,6 +562,8 @@ impl Active {
         let validation = self.host.validation;
         let locations = mode.locations();
         let Headset {
+            #[cfg(windows)]
+            wait_for_runtime,
             session,
             waiter,
             stream,
@@ -665,6 +667,13 @@ impl Active {
             self.pool.reclaim(|| Ok(device.drain_images()?))?;
             let state = waiter.wait()?;
             let time = state.predicted_display_time;
+            // VirtualDesktopXR reuses its own queue buffers at xrBeginFrame
+            // while startup frames can still be empty. Once we have submitted
+            // an image, leave queue overlap to the normal frame protocol.
+            #[cfg(windows)]
+            if *wait_for_runtime && serial == 0 {
+                device.wait_runtime_queue()?;
+            }
             stream.begin()?;
             let rendered = (|| -> Result<Option<[xr::View; 2]>> {
                 if !state.should_render || exiting {

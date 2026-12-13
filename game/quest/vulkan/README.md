@@ -367,6 +367,12 @@ set of reported hits on a loaded cache qualifies as warm.
 For desktop set `EXACT_XR_VALIDATE=1` before running the tracking probe.
 For Quest set `EXACT_XR_VALIDATION_LAYER` to an absolute path to the arm64
 Khronos validation shared library before building a Vulkan development APK.
+On Windows, if no system validation layer is installed, set `VK_LAYER_PATH`
+for the probe process to the directory containing the x64 Khronos layer
+manifest and its matching DLL. Check `vulkaninfo --summary` for the layer.
+VirtualDesktopXR supplies its own timeline feature. The host selects fence
+completion and waits for runtime queue work only until first submission.
+
 Run the direct multiview probe. Check the device log for `Vulkan live validation
 enabled`, focused stereo submissions and `Vulkan live validation complete`
 after a normal exit. Inspect warnings separately. Errors fail the run. A

@@ -9,11 +9,16 @@ struct Runtime {
     reject: bool,
     invalid: bool,
     implicit: bool,
+    fences: bool,
 }
 
 // SAFETY: Uses the backend loader, unmodified creation chains and default
 // allocator. The saved handles are only used during the initial open.
 unsafe impl VulkanProvider for Runtime {
+    fn requires_fences(&self) -> bool {
+        self.fences
+    }
+
     fn implicit_resolve(&self) -> bool {
         self.implicit
     }
@@ -195,4 +200,18 @@ pub(in crate::ffi) fn implicit_device(requested: Capabilities) -> VulkanDevice {
     VulkanDevice::with_provider(requested, false, &runtime)
         .unwrap()
         .0
+}
+
+#[test]
+#[ignore = "requires a Vulkan driver"]
+fn provider_reserving_timeline_features_gets_fence_completion() {
+    let runtime = Runtime {
+        fences: true,
+        ..Default::default()
+    };
+    let (mut gpu, _) = open(&runtime).unwrap();
+    assert_eq!(gpu.cx.profile.completion, crate::profile::Path::Legacy);
+    assert!(!gpu.timeline);
+    gpu.wait_runtime_queue().unwrap();
+    gpu.drain_images().unwrap();
 }
