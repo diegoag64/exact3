@@ -9,14 +9,19 @@ Use `Headset::run_direct_with_layers` with multiview. After updating the
 scene, call `layers.prepare(&pages)` once. Each `exact_game_xr::PageLayer`
 supplies a tracking-space panel and a top-down crop of a live single-sample
 RGBA8 sRGB texture with `COPY_SRC`. Increment the revision after changing
-the crop's pixels. The copy shares the direct submission, including when
+the crop's pixels. Allocate a fresh index for a replacement texture, even
+if it has the same dimensions. Device commands retire a destroyed index for
+the entire generation. The copy shares the direct submission, including when
 the projection uses foveation or MSAA.
 
 If accepted, omit overlay meshes and replace underlay meshes with
 depth-writing transparent black. Keep foreground objects and pointers
 in the projection. If declined, render all panels as textured geometry.
 The runtime needs space for the projection and every requested quad.
-A session retains up to eight swapchains. Logs give the submitted quad
+A session retains up to eight quad swapchains. When the next crop size
+cannot fit, render scene panels for one frame. The host drains submissions
+and releases the old pool before retrying. More than eight distinct images
+in one batch always use scene panels. Logs give the submitted quad
 count and cumulative copies on changes and periodically during use.
 
 ## Standalone Quest 3
@@ -367,3 +372,19 @@ enabled`, focused stereo submissions and `Vulkan live validation complete`
 after a normal exit. Inspect warnings separately. Errors fail the run. A
 forced stop cannot certify teardown. Unset the variable and rebuild before
 taking timings. The layer is never packaged by default.
+
+## Focus and loss
+
+Use `run_direct_with_focus` for audio, clocks and interaction cancellation.
+The focus callback starts with false. It receives changes before the next
+render callback, even while the compositor skips rendering. Unfocused
+input has no active controllers. A focused session can still lose tracking
+of either hand. Require a new press before beginning a new grab.
+
+On Android a destroyed activity requests exit. The render loop observes a
+three-second deadline between runtime calls after requesting exit. It
+cannot interrupt a blocked OpenXR or driver call. A replacement activity
+waits off the UI thread for the previous renderer. Loss of the session,
+instance or device ends the run. Reopen the whole session and device,
+including action bindings, swapchains and GPU resources. After a failed
+drain the process must restart before another session can enter.
