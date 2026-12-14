@@ -13,9 +13,12 @@ import { createHash } from "node:crypto";
 
 export async function quest({
   id, title, library, performanceLog = false, run = false,
-  vulkanManifest, examplePackage, cargoFeatures = [], defaultFeatures = true,
+  vulkanManifest, examplePackage, cargoFeatures = [], defaultFeatures = true, scripted = false,
 }) {
   const vulkan = vulkanManifest !== undefined;
+  if (scripted && (run || !vulkan || examplePackage !== "exact-game-quest-vulkan" ||
+      !/^dev\.exact\.vulkan\.script\.(upstream|direct)$/.test(id)))
+    throw Error("Scripted motion requires an isolated Vulkan tracking probe");
   if (!/^[a-z][a-z0-9_.]+$/i.test(id) || !/^[a-z0-9_]+$/.test(library))
     throw Error("Invalid Android package or library");
   const win = process.platform === "win32";
@@ -39,7 +42,7 @@ export async function quest({
   const out = resolve(vulkan ? "target/quest-vulkan" : "target/quest"),
     libs = join(out, "lib/arm64-v8a");
   mkdirSync(libs, { recursive: true });
-  const env = { ...process.env };
+  const env = { ...process.env, EXACT_VK_SCRIPTED: scripted ? "1" : "0" };
   // Only package a layer supplied for this invocation. Never inherit a
   // previous build's library from the reusable output directory.
   const validation = vulkan && process.env.EXACT_XR_VALIDATION_LAYER;
@@ -134,6 +137,8 @@ export async function quest({
     join(out, "AndroidManifest.xml"),
     readFileSync(join(import.meta.dir, "AndroidManifest.xml"), "utf8")
       .replace("GAME_ID", id)
+      .replace('android.hardware.vr.headtracking" android:required="true"', feature =>
+        scripted ? feature.replace('"true"', '"false"') : feature)
       .replace('android:glEsVersion="0x00030000"', (gles) => vulkan
         ? 'android:name="android.hardware.vulkan.version" android:version="0x00401000"'
         : gles)
@@ -202,6 +207,13 @@ export async function quest({
     "game.apk",
     "aligned.apk",
   ]);
+  if (scripted) {
+    const info = Bun.spawnSync([tool("aapt"), "dump", "badging", join(out, "game.apk")]);
+    const text = info.stdout.toString();
+    if (info.exitCode !== 0 || !text.includes("package: name='" + id + "'") ||
+        !text.includes("uses-feature-not-required: name='android.hardware.vr.headtracking'"))
+      throw Error("Check the signed probe package and optional head tracking");
+  }
   console.log(join(out, "game.apk"));
   if (run) {
     const adb = join(sdk, "platform-tools", win ? "adb.exe" : "adb");

@@ -25,7 +25,52 @@ pub struct Room {
     origin: Option<(u32, XrPose)>,
     vertices: Vec<u8>,
 }
+pub const PAIRS: usize = 1440;
+
+pub fn scripted(n: usize) -> (XrInput, i64) {
+    let phase = (n % 360) as f32;
+    let x = (90. - (phase - 180.).abs()) / 900.;
+    let mut input = XrInput {
+        head_tracked: true,
+        ..Default::default()
+    };
+    input.head.position.x = x;
+    for (i, hand) in input.hands.iter_mut().enumerate() {
+        let side = if i == 0 { -1. } else { 1. };
+        hand.active = true;
+        hand.tracked = true;
+        hand.grip.position = Vec3::new(0.22 * side, -0.18 + side * x, -0.5);
+        hand.aim = hand.grip;
+        hand.trigger = if (n / 90) % 4 == i + 1 { 1. } else { 0. };
+    }
+    let time = n as i64 * 1_000_000_000 / 90;
+    (input, time)
+}
+
 impl Room {
+    pub fn checkpoint(&self, focused: usize) -> Result<Option<u64>, String> {
+        const EXPECTED: [u64; 8] = [
+            9_523_543_016_970_345_142,
+            12_756_126_733_031_370_924,
+            7_308_076_552_142_410_313,
+            15_993_812_880_272_675_621,
+            17_080_216_689_774_507_272,
+            12_908_183_345_643_529_455,
+            3_281_720_408_793_649_040,
+            16_660_338_146_909_040_553,
+        ];
+        if focused == 0 || !focused.is_multiple_of(180) {
+            return Ok(None);
+        }
+        let hash = self.sim.hash();
+        if EXPECTED.get(focused / 180 - 1) != Some(&hash) {
+            return Err(format!(
+                "unexpected simulation hash at pair {focused}: {hash}"
+            ));
+        }
+        Ok(Some(hash))
+    }
+
     pub fn new() -> Result<Self, String> {
         Ok(Self {
             sim: Sim::new::<Tracking>((), 0, Identity::default())
@@ -200,39 +245,20 @@ mod tests {
     // synthetic clock. One unfocused projection preceded the focused pairs.
     #[test]
     fn scripted_room_matches_live_checkpoints() {
-        let expected = [
-            9_523_543_016_970_345_142,
-            12_756_126_733_031_370_924,
-            7_308_076_552_142_410_313,
-            15_993_812_880_272_675_621,
-            17_080_216_689_774_507_272,
-            12_908_183_345_643_529_455,
-            3_281_720_408_793_649_040,
-            16_660_338_146_909_040_553,
-        ];
         let mut room = Room::new().unwrap();
-        for n in std::iter::once(0).chain(0..1440usize) {
-            let phase = (n % 360) as f32;
-            let x = (90. - (phase - 180.).abs()) / 900.;
-            let mut input = XrInput {
-                head_tracked: true,
-                ..Default::default()
-            };
-            input.head.position.x = x;
-            for (i, hand) in input.hands.iter_mut().enumerate() {
-                let side = if i == 0 { -1. } else { 1. };
-                hand.active = true;
-                hand.tracked = true;
-                hand.grip.position = Vec3::new(0.22 * side, -0.18 + side * x, -0.5);
-                hand.aim = hand.grip;
-                hand.trigger = if (n / 90) % 4 == i + 1 { 1. } else { 0. };
-            }
-            let time = n as i64 * 1_000_000_000 / 90;
+        let mut checks = 0;
+        for n in std::iter::once(0).chain(0..PAIRS) {
+            let (input, time) = scripted(n);
             assert!(!room.update(input, time).unwrap().is_empty());
-            if (n + 1).is_multiple_of(180) {
-                assert_eq!(room.sim.hash(), expected[n / 180], "pair {}", n + 1);
-            }
+            checks += usize::from(room.checkpoint(n + 1).unwrap().is_some());
         }
+        assert_eq!(checks, 8);
+    }
+
+    #[test]
+    fn wrong_input_refuses_the_first_checkpoint() {
+        let room = Room::new().unwrap();
+        assert!(room.checkpoint(180).is_err());
     }
 
     #[test]
