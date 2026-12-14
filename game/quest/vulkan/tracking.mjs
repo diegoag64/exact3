@@ -15,8 +15,15 @@ const direct = process.argv.includes("--direct");
 const msaa4 = process.argv.includes("--msaa4");
 if (msaa4 && mode !== "--offscreen" && !direct)
   throw Error("Use --msaa4 with --offscreen or --direct.");
-const samples = msaa4 ? ["--msaa4"] : [];
 const foveated = process.argv.includes("--foveated");
+// The upstream executor exposes only these two independent host operations.
+const upstream = process.argv.includes("--upstream");
+if (upstream && (profile || multiview || direct || foveated || msaa4))
+  throw Error("--upstream supports separate eyes without profiling, direct rendering or MSAA.");
+const features = upstream
+  ? ["exact-gpu-vulkan/runtime-creation", "exact-gpu-vulkan/borrowed-presentation"]
+  : [];
+const samples = msaa4 ? ["--msaa4"] : [];
 if (foveated && !(android && direct && multiview))
   throw Error("Fixed foveation needs --quest --multiview --direct.");
 if (direct && mode === "--offscreen") throw Error("Direct rendering needs a live swapchain. Use --quest or --tracking.");
@@ -30,7 +37,11 @@ const examples = join(target, "debug", "examples");
 mkdirSync(examples, { recursive: true });
 const bundle = join(examples, "tracking.vk");
 const executable = join(examples, "vk_session.exe");
-const cargo = ["--locked", "-j4", "--target-dir", target, "-p", "exact-game-quest-vulkan", "--example"];
+const cargo = [
+  "--locked", "-j4", "--target-dir", target, "-p", "exact-game-quest-vulkan",
+  ...(upstream ? ["--no-default-features", "--features", features.join(",")] : []),
+  "--example",
+];
 
 function run(cmd, env = {}) {
   const result = Bun.spawnSync(cmd, {
@@ -41,6 +52,7 @@ function run(cmd, env = {}) {
 }
 
 function questVariant() {
+  if (upstream) return ["upstream", "Upstream"];
   if (msaa4) return ["msaa4", "MSAA 4x"];
   if (foveated) return ["foveated", "Foveated"];
   if (direct) return ["direct", "Direct"];
@@ -78,6 +90,8 @@ if (android) {
     library: "vk_quest",
     examplePackage: "exact-game-quest-vulkan",
     vulkanManifest: bundle,
+    defaultFeatures: !upstream,
+    cargoFeatures: features,
     run: launch,
   });
   if (launch) await verifyTracking(id, { profile, multiview, direct, foveated, msaa4 });

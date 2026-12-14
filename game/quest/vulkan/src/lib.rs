@@ -57,11 +57,24 @@ pub struct ProjectionOptions {
 struct Runtime<'a> {
     #[cfg(windows)]
     requires_fences: bool,
+    #[cfg(feature = "optimized")]
     projection: ProjectionOptions,
+    #[cfg(feature = "optimized")]
     mode: StereoMode,
     instance: &'a xr::Instance,
     system: xr::SystemId,
     requirements: xr::vulkan::Requirements,
+}
+
+fn check_projection(mode: StereoMode, options: ProjectionOptions) -> Result<(), String> {
+    if !cfg!(feature = "optimized")
+        && (mode != StereoMode::TwoPass || options != ProjectionOptions::default())
+    {
+        return Err(
+            "the upstream Vulkan host requires separate eyes and ordinary sRGB images".into(),
+        );
+    }
+    Ok(())
 }
 
 fn negotiate(ceiling: u32, requirements: xr::vulkan::Requirements) -> Result<u32, String> {
@@ -103,6 +116,7 @@ unsafe impl VulkanProvider for Runtime<'_> {
         self.requires_fences
     }
 
+    #[cfg(feature = "optimized")]
     fn stereo_multiview(&self) -> bool {
         self.mode == StereoMode::Multiview
     }
@@ -117,10 +131,12 @@ unsafe impl VulkanProvider for Runtime<'_> {
         ]
     }
 
+    #[cfg(feature = "optimized")]
     fn fragment_density_map(&self) -> bool {
         self.projection.fixed_medium
     }
 
+    #[cfg(feature = "optimized")]
     fn implicit_resolve(&self) -> bool {
         self.projection.implicit_resolve
     }
@@ -185,7 +201,7 @@ unsafe impl VulkanProvider for Runtime<'_> {
 /// Keeps every session reference private and drops them before the device.
 /// The queue and all OpenXR calls stay on the owning thread.
 pub struct Headset {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "optimized"))]
     wait_for_runtime: bool,
     validation: bool,
     floor: bool,
@@ -254,6 +270,7 @@ impl Headset {
         if instance.exts().khr_vulkan_enable2.is_none() {
             return Err("enable XR_KHR_vulkan_enable2 before opening the headset".into());
         }
+        check_projection(mode, projection)?;
         let requirements = instance
             .graphics_requirements::<xr::Vulkan>(system)
             .map_err(|e| format!("OpenXR Vulkan requirements: {e}"))?;
@@ -264,21 +281,26 @@ impl Headset {
                 .map_err(|e| e.to_string())?
                 .runtime_name
                 == "VirtualDesktopXR",
+            #[cfg(feature = "optimized")]
             projection,
+            #[cfg(feature = "optimized")]
             mode,
             instance,
             system,
             requirements,
         };
-        #[cfg(target_os = "android")]
+        #[cfg(all(target_os = "android", feature = "optimized"))]
         let saved = activity.as_ref().and_then(android::Activity::load_cache);
-        #[cfg(not(target_os = "android"))]
+        #[cfg(all(not(target_os = "android"), feature = "optimized"))]
         let saved: Option<Vec<u8>> = None;
         // SAFETY: The packaged Android activity selects its private cache
         // directory. Only this app's saved envelopes are read there.
+        #[cfg(feature = "optimized")]
         let (device, b) = unsafe {
             VulkanDevice::with_provider_cache(requested, validation, &runtime, saved.as_deref())?
         };
+        #[cfg(not(feature = "optimized"))]
+        let (device, b) = VulkanDevice::with_provider(requested, validation, &runtime)?;
         let gpu = stereo::Gpu {
             device: Some(device),
             lifecycle: stereo::Lifecycle {
@@ -300,7 +322,7 @@ impl Headset {
             unsafe { instance.create_session::<xr::Vulkan>(system, &binding) }
                 .map_err(|e| format!("OpenXR create Vulkan session: {e}"))?;
         Ok(Self {
-            #[cfg(windows)]
+            #[cfg(all(windows, feature = "optimized"))]
             wait_for_runtime: runtime.requires_fences,
             validation,
             floor: false,
@@ -318,11 +340,13 @@ impl Headset {
 
     /// Request a PassTime reply for the final draw in each eye submission.
     /// Open with TIMESTAMP_QUERIES and reserve this id across both eye frames.
+    #[cfg(feature = "optimized")]
     pub fn time_presentations(&mut self, pass: u32) {
         self.presentation_pass = Some(pass);
     }
 
     /// Opt into a shared light camera for depth-only passes before preparation.
+    #[cfg(feature = "optimized")]
     pub fn share_depth_passes(&mut self) -> Result<(), String> {
         self.gpu.device().share_depth_passes()
     }

@@ -1,6 +1,33 @@
 use super::*;
 use exact_game_core::math::{Quat, Vec3};
 
+#[cfg(not(feature = "optimized"))]
+#[test]
+fn upstream_only_accepts_ordinary_separate_eyes() {
+    use crate::{check_projection, ProjectionOptions};
+    let ordinary = ProjectionOptions::default();
+    assert!(check_projection(StereoMode::TwoPass, ordinary).is_ok());
+    assert!(check_projection(StereoMode::Multiview, ordinary).is_err());
+    assert!(check_projection(
+        StereoMode::TwoPass,
+        ProjectionOptions {
+            fixed_medium: true,
+            ..ordinary
+        }
+    )
+    .is_err());
+    assert!(check_projection(
+        StereoMode::TwoPass,
+        ProjectionOptions {
+            implicit_resolve: true,
+            ..ordinary
+        }
+    )
+    .is_err());
+    assert!(check_output(false).is_ok());
+    assert!(check_output(true).is_err());
+}
+
 fn view() -> xr::View {
     xr::View {
         pose: xr::Posef::IDENTITY,

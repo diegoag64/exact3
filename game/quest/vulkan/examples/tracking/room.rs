@@ -196,6 +196,45 @@ mod tests {
         assert_eq!(room.update(input, 31_000_000).unwrap(), empty);
     }
 
+    // The separate-eye probes on Quest and Windows used this input with a
+    // synthetic clock. One unfocused projection preceded the focused pairs.
+    #[test]
+    fn scripted_room_matches_live_checkpoints() {
+        let expected = [
+            9_523_543_016_970_345_142,
+            12_756_126_733_031_370_924,
+            7_308_076_552_142_410_313,
+            15_993_812_880_272_675_621,
+            17_080_216_689_774_507_272,
+            12_908_183_345_643_529_455,
+            3_281_720_408_793_649_040,
+            16_660_338_146_909_040_553,
+        ];
+        let mut room = Room::new().unwrap();
+        for n in std::iter::once(0).chain(0..1440usize) {
+            let phase = (n % 360) as f32;
+            let x = (90. - (phase - 180.).abs()) / 900.;
+            let mut input = XrInput {
+                head_tracked: true,
+                ..Default::default()
+            };
+            input.head.position.x = x;
+            for (i, hand) in input.hands.iter_mut().enumerate() {
+                let side = if i == 0 { -1. } else { 1. };
+                hand.active = true;
+                hand.tracked = true;
+                hand.grip.position = Vec3::new(0.22 * side, -0.18 + side * x, -0.5);
+                hand.aim = hand.grip;
+                hand.trigger = if (n / 90) % 4 == i + 1 { 1. } else { 0. };
+            }
+            let time = n as i64 * 1_000_000_000 / 90;
+            assert!(!room.update(input, time).unwrap().is_empty());
+            if (n + 1).is_multiple_of(180) {
+                assert_eq!(room.sim.hash(), expected[n / 180], "pair {}", n + 1);
+            }
+        }
+    }
+
     #[test]
     fn room_stays_in_place_until_recenter() {
         let mut room = Room::new().unwrap();
