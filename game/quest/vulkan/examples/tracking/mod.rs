@@ -62,6 +62,11 @@ pub fn run_with_manifest(
     }
     let key = shader_key(bytes)?;
     headset.register_manifest(bytes)?;
+    let scripted = option_env!("EXACT_VK_SCRIPTED") == Some("1");
+    #[cfg(windows)]
+    if scripted && !std::env::args().any(|arg| arg == "--unworn") {
+        return Err("scripted probe requires an unworn headset".into());
+    }
     let mut room = room::Room::new()?;
     let mut shown = 0;
     let mut focused = 0;
@@ -71,9 +76,26 @@ pub fn run_with_manifest(
     let mut first = None;
     let mut elapsed = false;
     let mode = headset.stereo_mode();
-    let mut render = |pair: StereoFrame, output: draw::Output| -> Result<Option<StereoDraw>> {
-        let time = pair.time.as_nanos();
-        if first.is_none() && pair.focused && pair.input.head_tracked {
+    let mut render = |mut pair: StereoFrame, output: draw::Output| -> Result<Option<StereoDraw>> {
+        let time = if scripted {
+            if focused as usize == room::PAIRS {
+                elapsed = true;
+                return Ok(None);
+            }
+            if shown >= focused + 450 {
+                return Err("scripted session lost focus".into());
+            }
+            let (input, time) = room::scripted(focused as usize);
+            pair.input = input;
+            for (view, offset) in pair.views.iter_mut().zip([-0.032, 0.032]) {
+                view.pose = openxr::Posef::IDENTITY;
+                view.pose.position.x = input.head.position.x + offset;
+            }
+            time
+        } else {
+            pair.time.as_nanos()
+        };
+        if !scripted && first.is_none() && pair.focused && pair.input.head_tracked {
             first = Some(time);
             exact_game_quest_vulkan::log(false, "Tracking check started (20 seconds)");
         }
@@ -100,6 +122,11 @@ pub fn run_with_manifest(
                 StereoDraw::TwoPass(draw::frames(key, cameras, vertices, shown == 0, output))
             }
         };
+        if scripted && pair.focused {
+            if let Some(hash) = room.checkpoint(focused as usize)? {
+                exact_game_quest_vulkan::log(false, &format!("XR_CHECK n={focused} hash={hash}"));
+            }
+        }
         shown += 1;
         Ok(Some(frames))
     };
@@ -111,6 +138,16 @@ pub fn run_with_manifest(
         exact_game_quest_vulkan::log(false, "Tracking output direct");
     } else {
         headset.run_views(|pair| render(pair, draw::Output::Shared))?;
+    }
+    if scripted {
+        if !elapsed {
+            return Err("scripted session ended before all checkpoints".into());
+        }
+        exact_game_quest_vulkan::log(
+            false,
+            &format!("XR_SCRIPTED complete pairs={shown} focused={focused} mode={mode:?}"),
+        );
+        return Ok(());
     }
     exact_game_quest_vulkan::log(
         false,

@@ -53,6 +53,39 @@ in this configuration. A match between offscreen images checks the scene
 and camera transforms. Only a live run exercises acquired images. Keep
 the optimized game on its pinned engine in a separate checkout.
 
+## Scripted live qualification
+
+Only run these probes with a stationary, unworn Quest 3. Keep the headset
+off until the physical detector check passes. The script moves the camera
+and both hands. It uses real OpenXR sessions, swapchains and submission.
+Keep worn tracking tests separate.
+
+Set `ANDROID_HOME` and `ANDROID_SERIAL` for the USB-connected headset. Follow
+the validation setup below. For standalone tests set `EXACT_XR_VALIDATION_LAYER`
+and start in Quest Home. For Windows, connect Virtual Desktop and leave it
+in the foreground, with USB still connected. Use `--tracking` in place of
+`--quest` for that runtime.
+
+```powershell
+bun game/quest/vulkan/tracking.mjs --quest --upstream --scripted --unworn
+bun game/quest/vulkan/tracking.mjs --quest --multiview --direct --scripted --unworn
+```
+
+Omit `--unworn` to build only. Never start a scripted APK by hand. The local
+driver checks the foreground app, validates the isolated APK, records the
+original Guardian setting and restores physical proximity on exit. It
+removes the test package and writes logs and a JSON report under
+`game/target/qualification`. A pass requires 1,440 focused pairs, all eight
+simulation hashes, the requested output mode and validation through shutdown.
+Simulation time advances at 90 Hz independently of the display rate.
+
+After interruption, reconnect the same device. Use the saved arguments in
+`game/target/qualification/restore.txt` with
+`bun game/quest/skills/exact3-vr/scripts/quest-handoff.mjs`. Run the same
+helper with `SERIAL check` before clearing the recovery file. Remove any
+leftover `dev.exact.vulkan.script.upstream` or `dev.exact.vulkan.script.direct`
+test package. See the [handoff procedure](../skills/exact3-vr/references/performance.md#unworn-quest-3-runs).
+
 ## Compositor panels
 
 Use `Headset::run_direct_with_layers` with multiview. After updating the

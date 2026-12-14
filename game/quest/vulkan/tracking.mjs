@@ -20,6 +20,14 @@ const foveated = process.argv.includes("--foveated");
 const upstream = process.argv.includes("--upstream");
 if (upstream && (profile || multiview || direct || foveated || msaa4))
   throw Error("--upstream supports separate eyes without profiling, direct rendering or MSAA.");
+const scripted = process.argv.includes("--scripted");
+const unworn = process.argv.includes("--unworn");
+if (unworn && !scripted) throw Error("--unworn requires --scripted");
+if (unworn && android && !process.env.EXACT_XR_VALIDATION_LAYER)
+  throw Error("Set EXACT_XR_VALIDATION_LAYER to the Android validation library");
+if (scripted && (process.argv.includes("--run") || mode === "--offscreen" ||
+    profile || msaa4 || foveated || !(upstream || (direct && multiview))))
+  throw Error("Build a scripted separate-eye or direct multiview probe without --run");
 const samples = msaa4 ? ["--msaa4"] : [];
 if (foveated && !(android && direct && multiview))
   throw Error("Fixed foveation needs --quest --multiview --direct.");
@@ -61,6 +69,7 @@ function questVariant() {
 function desktop(options) {
   run(["cargo", "run", ...cargo, "vk_bake", "--", bundle, ...options]);
   run(["cargo", "build", ...cargo, "vk_session"], {
+    EXACT_VK_SCRIPTED: scripted ? "1" : "0",
     EXACT_VULKAN_MANIFEST_SHA256: createHash("sha256").update(readFileSync(bundle)).digest("hex"),
   });
 }
@@ -79,11 +88,12 @@ if (android) {
   process.env.EXACT_VK_FOVEATED = foveated ? "1" : "0";
   process.env.EXACT_VK_MSAA4 = msaa4 ? "1" : "0";
   const [variant, label] = questVariant();
-  const id = "dev.exact.vulkan." + variant;
+  const id = "dev.exact.vulkan." + (scripted ? "script." : "") + variant;
   const launch = process.argv.includes("--run");
   await quest({
     id,
-    title: "Exact Vulkan " + label,
+    title: (scripted ? "Unworn test " : "Exact Vulkan ") + label,
+    scripted,
     library: "vk_quest",
     examplePackage: "exact-game-quest-vulkan",
     vulkanManifest: bundle,
@@ -94,7 +104,7 @@ if (android) {
 } else {
   desktop(views);
   if (mode === "--tracking") await stagePcVr(executable);
-  run([executable, mode, ...views, ...samples, ...(direct ? ["--direct"] : [])]);
+  if (!scripted) run([executable, mode, ...views, ...samples, ...(direct ? ["--direct"] : [])]);
   if (mode === "--offscreen" && multiview) {
     for (const name of ["tracking-0", "tracking-1", "moved-0", "moved-1"]) {
       const image = prefix => readFileSync(join(examples, (msaa4 ? "msaa4-" : "") + prefix + name + ".png"));
@@ -104,4 +114,9 @@ if (android) {
     }
     console.log("Both poses match both two-pass reference eyes byte for byte.");
   }
+}
+
+if (unworn) {
+  const { qualify } = await import("./qualify.mjs");
+  qualify({ android, direct, target, executable, apk: join(target, "quest-vulkan", "game.apk") });
 }
