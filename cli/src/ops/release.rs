@@ -508,6 +508,18 @@ pub fn build(request: &Request) -> Outcome {
     let env = detect_host_env();
     let mode = match plan_host_target(current_target(), platform, env) {
         Ok(m) => m,
+        Err(e) if e.code == ids::SETUP_MISSING_ANDROID_SDK.name => {
+            return Outcome::refused(vec![Diagnostic::new(
+                ids::SETUP_MISSING_ANDROID_SDK,
+                e.reason,
+            )
+            .lost("No Android build was started.")
+            .fix(Fix::command(
+                "Set ANDROID_HOME to the Android SDK directory, then check setup",
+                Applicability::None,
+                ["exact", "setup", "--check"],
+            ))]);
+        }
         Err(e) => {
             return Outcome::refused(vec![Diagnostic::new(ids::CLI_INTERNAL, e.reason)]);
         }

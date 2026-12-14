@@ -1,0 +1,28 @@
+{
+  "id": "setup.missing-android-sdk",
+  "class": "environment",
+  "severity": "error",
+  "message": "Android builds require ANDROID_HOME / Android SDK on this host",
+  "range": null,
+  "lost": "No Android build was started.",
+  "expected": null,
+  "actual": null,
+  "related": [],
+  "host_fact": null,
+  "fixes": [
+    {
+      "title": "Set ANDROID_HOME to the Android SDK directory, then check setup",
+      "applicability": "none",
+      "action": {
+        "kind": "command",
+        "argv": [
+          "exact",
+          "setup",
+          "--check"
+        ]
+      }
+    }
+  ],
+  "doc": "diag/REFERENCE.md#setup.missing-android-sdk",
+  "consequences": []
+}

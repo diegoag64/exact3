@@ -2218,6 +2218,7 @@ progress = "events"
 cancellation = "per-file"
 refusals = [
   "build.release-requires-catalogue-link",
+  "setup.missing-android-sdk",
   "build.signing-unavailable",
   "build.stamp-refused",
   "check.finding",

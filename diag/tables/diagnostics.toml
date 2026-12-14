@@ -33,7 +33,8 @@
 # 54: check.finding, check.warning, fmt.unformatted (LLP 1223.003 D2).
 # 57: `exact build ios` adds release-requires-catalogue-link, signing-unavailable, and stamp-refused (LLP 1242 D3).
 # 58: `exact feedback audit` adds feedback.audit-incomplete (Authoring Diaries v2, snapback6 LLP 5000.033 Phase 2).
-ids = 58
+# 59: A missing Android SDK is a host prerequisite (LLP 1209.002 D1).
+ids = 59
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -725,6 +726,17 @@ Prebuilt iOS development hosts (`ios-dev-host`, `ios-sim-host`) serve
 development-flavor builds only (`LLP 1242` §1, D3). Every `--release` build
 across all five E7 distribution profiles uses per-app dead-stripped catalogue
 linking on macOS with Xcode or a configured remote iOS host.
+"""
+
+[[diagnostic]]
+id = "setup.missing-android-sdk"
+layer = "cli"
+class = "environment"
+severity = "error"
+title = "The Android SDK is missing"
+rule = """
+Android builds require a local Android SDK. Set ANDROID_HOME to its directory
+and run `exact setup --check` to confirm that Android is ready.
 """
 
 [[diagnostic]]
