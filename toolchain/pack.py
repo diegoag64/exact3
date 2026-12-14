@@ -262,6 +262,15 @@ def load_external_parts(external_dir, origin, core_dir):
             (manifest_dir / f"{name}.json").write_bytes(content.encode("utf-8"))
     return parts, pins
 
+def host_env(target, env):
+    if target != WINDOWS_X64:
+        return env
+    # Cargo gives encoded flags precedence over RUSTFLAGS. Keep the caller's flags
+    # and link the runtime only for the native programs shipped in the pack.
+    key, separator = ("CARGO_ENCODED_RUSTFLAGS", "\x1f") if "CARGO_ENCODED_RUSTFLAGS" in env else ("RUSTFLAGS", " ")
+    flags = env.get(key, "")
+    return {**env, key: (flags + separator if flags else "") + "-Ctarget-feature=+crt-static"}
+
 def build_web_bake(managed_rust, target, bootstrap, build, env):
     if managed_rust is None:
         return None
@@ -276,7 +285,7 @@ def build_web_bake(managed_rust, target, bootstrap, build, env):
         raise SystemExit("toolchain.web-bake-incomplete: stage Cargo, the host rust-lld and the wasm32-unknown-unknown standard library with the managed compiler")
     command(str(bootstrap), "verify-payload", "managed-rust", target, str(compiler.parent))
     subprocess.run([*build, "--target", target, "-p", "exact-web-bake", "--bin", "exact-web-bake"],
-                   cwd=ROOT, env=env, check=True)
+                   cwd=ROOT, env=host_env(target, env), check=True)
     wasm_dir = ROOT / BUILD_DIRECTORY / WASM_TARGET
     compiler_env = dict(env, RUSTC=str(compiler / "bin" / ("rustc" + suffix)))
     output = subprocess.check_output(["cargo", "build", "--locked", "--target-dir", str(ROOT / BUILD_DIRECTORY),
@@ -308,9 +317,9 @@ def pack(origin, hourly=False, external_parts=None, version=None, managed_rust=N
     env.pop("CROSS_COMPILE", None)
     env.setdefault("CARGO_BUILD_JOBS", "48")
     subprocess.run([*build, "--target", core_target,
-                    "-p", "exact-cli", "--bin", executable.stem], cwd=ROOT, env=env, check=True)
+                    "-p", "exact-cli", "--bin", executable.stem], cwd=ROOT, env=host_env(core_target, env), check=True)
     subprocess.run([*build, "--target", bootstrap_target, *bootstrap_flags,
-                    "-p", "exact-toolchain", "--bin", bootstrap.stem], cwd=ROOT, env=env, check=True)
+                    "-p", "exact-toolchain", "--bin", bootstrap.stem], cwd=ROOT, env=host_env(bootstrap_target, env), check=True)
     subprocess.run(["cargo", "rustc", *build[2:], "--target", WASM_TARGET, "-p", "exact-web-motion",
                     "--lib", "--crate-type", "cdylib"], cwd=ROOT, env=env, check=True)
     motion_module = ROOT / BUILD_DIRECTORY / WASM_TARGET / BUILD_PROFILE / "exact_web_motion.wasm"

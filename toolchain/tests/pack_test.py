@@ -62,6 +62,13 @@ class PackHost(unittest.TestCase):
         module.write_bytes(b"\0asm\1\0\0\0")
         return module
 
+    def test_windows_host_flags_leave_wasm_inputs_alone(self):
+        env = {"RUSTFLAGS": "-Cdebuginfo=0"}
+        host = pack.host_env(pack.WINDOWS_X64, env)
+        self.assertEqual(host["RUSTFLAGS"], "-Cdebuginfo=0 -Ctarget-feature=+crt-static")
+        self.assertEqual(env, {"RUSTFLAGS": "-Cdebuginfo=0"})
+        self.assertEqual(pack.host_env(pack.WINDOWS_X64, {})["RUSTFLAGS"], "-Ctarget-feature=+crt-static")
+
     def test_builds_ignore_inherited_cross_targets(self):
         mac = "aarch64-apple-darwin"
         windows = "x86_64-pc-windows-msvc"
@@ -107,7 +114,8 @@ class PackHost(unittest.TestCase):
                     if argv[:3] == ["/usr/bin/codesign", "--verify", "--strict"]:
                         events.append(("codesign", argv[3]))
                     return subprocess.CompletedProcess(argv, 0, "", "")
-                with patch.dict(os.environ, {"CARGO_BUILD_TARGET": "x", "CROSS_COMPILE": "prefix-"}), \
+                with patch.dict(os.environ, {"CARGO_BUILD_TARGET": "x", "CROSS_COMPILE": "prefix-",
+                                            "CARGO_ENCODED_RUSTFLAGS": "-Cdebuginfo=0"}), \
                         patch.object(pack.platform, "system", return_value=system), \
                         patch.object(pack.platform, "machine", return_value=machine), \
                         patch.object(pack, "ROOT", root), patch.object(pack, "clean"), \
@@ -128,7 +136,12 @@ class PackHost(unittest.TestCase):
                 self.assertEqual((wasm[1], wasm[wasm.index("--target") + 1], wasm[wasm.index("-p") + 1]),
                                  ("rustc", pack.WASM_TARGET, "exact-web-motion"))
                 self.assertNotIn("CARGO_BUILD_TARGET", cargo_calls[2].kwargs["env"])
+                flags = "-Cdebuginfo=0"
+                self.assertEqual(cargo_calls[2].kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"], flags)
+                if system == "Windows":
+                    flags += "\x1f-Ctarget-feature=+crt-static"
                 for built, target, binary in zip(cargo_calls, (core, bootstrap), ("exact", "exact-bootstrap")):
+                    self.assertEqual(built.kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"], flags)
                     words = built.args[0]
                     for flag, value in (("--target", target), ("--bin", binary), ("--profile", "release"),
                                         ("--target-dir", str(root / "target"))):
@@ -716,10 +729,14 @@ class ExternalParts(unittest.TestCase):
                     self.assertEqual(pins["managed-rust"], {"sha256": part["hash"], "archive_bytes": part["archive_bytes"]})
 
     def test_wasm_sysroot_selects_host_evaluator_and_only_target_libraries(self):
+        for target, suffix in (("aarch64-apple-darwin", ""), (pack.WINDOWS_X64, ".exe")):
+            with self.subTest(target=target):
+                self.check_web_bake(target, suffix)
+
+    def check_web_bake(self, target, suffix):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
             compiler = root / "managed"
-            target = "aarch64-apple-darwin"
             run = lambda: pack.build_web_bake(compiler, target, root / "bootstrap", ["cargo", "build"], {})
             self.assertIsNone(run())
             std = compiler / "rust/lib/rustlib" / pack.WASM_TARGET / "lib"
@@ -728,7 +745,7 @@ class ExternalParts(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "toolchain.web-bake-incomplete"):
                 run()
             for relative in ("bin/cargo", f"lib/rustlib/{target}/bin/rust-lld"):
-                binary = compiler / "rust" / relative
+                binary = compiler / "rust" / (relative + suffix)
                 binary.parent.mkdir(parents=True)
                 binary.touch(mode=0o755)
             directory = root / "target" / pack.WASM_TARGET / "web"
@@ -737,12 +754,15 @@ class ExternalParts(unittest.TestCase):
             files = [str(p) for p in (plan, dep, root / "target/web/libserde.rlib", plan.with_suffix(".rmeta"))]
             msg = json.dumps({"reason": "compiler-artifact", "filenames": files})
             with patch.object(pack, "ROOT", root), patch.object(pack, "command") as verify, \
-                    patch.object(pack.subprocess, "run"), patch.object(pack.subprocess, "check_output", return_value=msg) as build:
+                    patch.object(pack.subprocess, "run") as native, patch.object(pack.subprocess, "check_output", return_value=msg) as build:
                 helper, libraries = run()
                 verify.assert_called_once_with(str(root / "bootstrap"), "verify-payload", "managed-rust", target, str(compiler))
                 self.assertEqual(libraries, [plan, dep])
-                self.assertEqual(helper, root / "target" / target / "release/exact-web-bake")
-                self.assertEqual(build.call_args.kwargs["env"]["RUSTC"], str(compiler / "rust/bin/rustc"))
+                self.assertEqual(helper, root / "target" / target / ("release/exact-web-bake" + suffix))
+                expected = {"RUSTFLAGS": "-Ctarget-feature=+crt-static"} if suffix else {}
+                self.assertEqual(native.call_args.kwargs["env"], expected)
+                self.assertNotIn("RUSTFLAGS", build.call_args.kwargs["env"])
+                self.assertEqual(build.call_args.kwargs["env"]["RUSTC"], str(compiler / ("rust/bin/rustc" + suffix)))
                 build.return_value = json.dumps({"reason": "build-finished"})
                 with self.assertRaisesRegex(SystemExit, "Cargo did not report"):
                     run()
