@@ -237,8 +237,15 @@ struct RenderedChild {
     panels: Option<Rc<crate::tabs::Facts>>,
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum MountKey<'a> {
+    Row(&'a str),
+    Space(usize),
+}
+
 pub(crate) struct Realized {
-    children: Vec<(Child, String, Option<RenderedChild>)>,
+    // A match names a mount in the window that stays installed until commit.
+    children: Vec<(Child, Option<usize>, Option<RenderedChild>)>,
     live: Instances<Value>,
     bytes: usize,
     #[cfg(debug_assertions)]
@@ -247,12 +254,11 @@ pub(crate) struct Realized {
 
 impl Realized {
     pub(crate) fn panel_facts<'a>(&'a self, old: &'a List) -> Vec<&'a crate::tabs::Facts> {
-        let kept: BTreeMap<_, _> = old.mounted.iter().map(|m| (old.key(m.child), m)).collect();
         self.children
             .iter()
-            .filter_map(|(_, key, fresh)| match fresh {
+            .filter_map(|(_, prior, fresh)| match fresh {
                 Some(row) => row.panels.as_deref(),
-                None => kept.get(key)?.panels.as_deref(),
+                None => old.mounted[(*prior)?].panels.as_deref(),
             })
             .collect()
     }
@@ -509,8 +515,9 @@ impl exact_core_regions::template::Sole for WindowReads {
 impl List {
     fn prime(&mut self, turn: &Turn<'_>, parent: SlotId) {
         self.placed(turn, parent);
+        let mut walk = generations::Walk::default();
         for m in &self.mounted {
-            for id in generations::subtree(turn, m.slot.unwrap()) {
+            for id in walk.subtree(turn, m.slot.unwrap()) {
                 self.mounts.live.insert(id, 1);
             }
         }
@@ -1146,10 +1153,16 @@ impl List {
             m.slot = Some(slot);
         }
     }
-    fn key(&self, child: Child) -> String {
+    fn mount_key(&self, child: Child) -> MountKey<'_> {
         match child {
-            Child::Space(i, _) => format!("gap/{i}"),
-            Child::Row(i) => format!("row/{}", self.row(i).identity),
+            Child::Space(i, _) => MountKey::Space(i),
+            Child::Row(i) => MountKey::Row(&self.row(i).identity),
+        }
+    }
+    fn key(&self, child: Child) -> String {
+        match self.mount_key(child) {
+            MountKey::Space(i) => format!("gap/{i}"),
+            MountKey::Row(key) => format!("row/{key}"),
         }
     }
     fn charge_row(&self, total: usize, row: usize, limit: usize) -> Result<usize, Trap> {
@@ -1219,7 +1232,12 @@ impl List {
         enclosing_changed: bool,
         limit: usize,
     ) -> Result<Realized, Trap> {
-        let kept: BTreeMap<_, _> = old.mounted.iter().map(|m| (old.key(m.child), m)).collect();
+        let kept: BTreeMap<_, _> = old
+            .mounted
+            .iter()
+            .enumerate()
+            .map(|(index, m)| (old.mount_key(m.child), index))
+            .collect();
         let mut live = Instances::default();
         let mut bytes = 0;
         let replaced_order = !Rc::ptr_eq(&self.items, &old.items);
@@ -1227,8 +1245,8 @@ impl List {
         let mut item_comparisons = 0;
         let mut children = Vec::new();
         for child in self.children()? {
-            let key = self.key(child);
-            let held = kept.get(&key).copied();
+            let prior = kept.get(&self.mount_key(child)).copied();
+            let held = prior.map(|at| &old.mounted[at]);
             let update = match (held.map(|m| m.child), child) {
                 (Some(Child::Row(a)), Child::Row(b)) => {
                     let incoming = if replaced_order {
@@ -1267,7 +1285,7 @@ impl List {
                 .as_ref()
                 .map_or_else(|| held.unwrap().bytes, |r| r.bytes);
             bytes = self.charge_row(bytes, row, limit)?;
-            children.push((child, key, rendered));
+            children.push((child, prior, rendered));
         }
         Ok(Realized {
             children,
@@ -1300,52 +1318,45 @@ impl List {
         turn.table_work()
             .count(|count| count.window_item_comparisons += item_comparisons);
         self.bytes = bytes;
-        let mut order = old
-            .mounted
-            .iter()
-            .map(|m| old.key(m.child))
-            .collect::<Vec<_>>();
-        let mut kept = order
-            .iter()
-            .cloned()
-            .zip(&old.mounted)
-            .collect::<BTreeMap<_, _>>();
-        let desired: BTreeSet<_> = children.iter().map(|(_, key, _)| key.as_str()).collect();
+        let mut retained = vec![false; old.mounted.len()];
+        for (_, prior, _) in &children {
+            if let Some(at) = prior {
+                retained[*at] = true;
+            }
+        }
+        let mut order = Vec::with_capacity(children.len());
         let mut removed = vec![];
         let mut dropped = vec![];
         let mut edits = vec![];
-        let mut retired = Vec::new();
+        let mut walk = generations::Walk::default();
         let mut updated = Vec::new();
-        order.retain(|key| {
-            if desired.contains(key.as_str()) {
-                return true;
-            }
-            let m = kept.remove(key).unwrap();
+        for (at, m) in old.mounted.iter().enumerate() {
             let id = m.slot.unwrap();
+            if retained[at] {
+                order.push(id);
+                continue;
+            }
             edits.push(Placed::Delete(id));
-            let nodes = generations::subtree(turn, id);
-            dropped.extend_from_slice(&nodes);
-            retired.push(nodes);
+            dropped.extend(walk.subtree(turn, id));
             if let Child::Row(i) = m.child {
                 let key = &old.row(i).identity;
                 removed.push(address(&self.site.path, key));
             }
-            false
-        });
+        }
         self.mounted.clear();
         self.body_reads.clear();
-        for (i, (child, key, fresh)) in children.into_iter().enumerate() {
-            let held = kept.get(&key).copied();
+        // Newly inserted rows affect the edit destination, but never the order of survivors.
+        let mut rank = 0;
+        for (i, (child, prior, fresh)) in children.into_iter().enumerate() {
+            let held = prior.map(|at| &old.mounted[at]);
             let slot = held.and_then(|m| m.slot);
             if let Some(id) = slot {
-                if order.get(i) != Some(&key) {
-                    let from = order.iter().position(|v| v == &key).unwrap();
-                    order.remove(from);
-                    order.insert(i, key.clone());
+                if order[rank] != id {
+                    let offset = order[rank..].iter().position(|v| *v == id).unwrap();
+                    order[rank..=rank + offset].rotate_right(1);
                     edits.push(Placed::Move { id, to: i as u32 });
                 }
-            } else {
-                order.insert(i, key);
+                rank += 1;
             }
             let (reads, bytes, panels) = if let Some(RenderedChild {
                 node,
@@ -1356,7 +1367,7 @@ impl List {
             {
                 if let (Some(id), Child::Row(i)) = (slot, child) {
                     removed.push(address(&self.site.path, &self.row(i).identity));
-                    updated.push((id, generations::subtree(turn, id)));
+                    updated.push((id, walk.subtree(turn, id).collect::<Vec<_>>()));
                     self.remeasure = true;
                 }
                 #[cfg(test)]
@@ -1408,19 +1419,15 @@ impl List {
         )?;
         self.placed(turn, parent);
         for (root, before) in updated {
-            let in_order = generations::subtree(turn, root);
-            let after: BTreeSet<_> = in_order.iter().copied().collect();
-            let gone: Vec<_> = before
-                .into_iter()
-                .filter(|id| !after.contains(id))
-                .collect();
-            dropped.extend_from_slice(&gone);
-            retired.push(gone);
-            for id in in_order {
+            let mut after = BTreeSet::new();
+            for id in walk.subtree(turn, root) {
+                after.insert(id);
                 self.mounts.keep_or_take(id);
             }
+            dropped.extend(before.into_iter().filter(|id| !after.contains(id)));
         }
-        self.mounts.exchange(&self.mounted, retired, turn);
+        self.mounts
+            .exchange(&self.mounted, &dropped, &mut walk, turn);
         Ok(Patch {
             index_turn: None,
             #[cfg(test)]

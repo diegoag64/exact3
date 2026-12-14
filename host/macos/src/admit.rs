@@ -46,6 +46,41 @@ pub(crate) fn refuse_pull_to_refresh(plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
+// Ask the same parser as the native paint link about every selectable arm.
+// An unused keyframe definition does not change a product's requirements.
+fn opacity_keyframes(plan: &Plan) -> bool {
+    use exact_core_plan::Declaration;
+    use exact_schema::StyleId;
+    let supported = |d: &Declaration| match d {
+        Declaration::EmptyAnim(_) => true,
+        Declaration::KeyframeAnims(list) => list.entries().iter().all(|entry| {
+            entry.stops.iter().all(|s| {
+                s.translate.is_none()
+                    && s.scale.is_none()
+                    && s.rotate.is_none()
+                    && s.background.is_none()
+            })
+        }),
+        _ => false,
+    };
+    plan.bindings.iter().all(|b| {
+        if b.kind != exact_plan::BindingKind::Style
+            || !matches!(
+                StyleId::from_bit(b.id.into()),
+                Some(StyleId::Animation | StyleId::ExitAnimation)
+            )
+        {
+            return true;
+        }
+        let parse = exact_core_link::parse_style;
+        if let Some(value) = exact_core_plan::literal_value(plan, &b) {
+            return parse(plan, &b, &value).as_ref().is_some_and(supported);
+        }
+        exact_core_plan::guarded_forms::<{ exact_core_plan::GUARD_CALLS }>(plan, &b, parse)
+            .is_some_and(|forms| forms.iter().all(|(_, d)| supported(d)))
+    })
+}
+
 /// Returns structured refusals for motion features not yet presented by the macOS AppKit host.
 pub(crate) fn motion_refusals(plan: &Plan) -> Vec<MacosAdmissionRefusal> {
     let mut out = Vec::new();
@@ -61,14 +96,14 @@ pub(crate) fn motion_refusals(plan: &Plan) -> Vec<MacosAdmissionRefusal> {
             ),
         });
     }
-    if exact_core_link::plan_uses_animations(plan) {
+    if exact_core_link::plan_uses_animations(plan) && !opacity_keyframes(plan) {
         out.push(MacosAdmissionRefusal {
             key: Some("host.macos.keyframe-animations".into()),
             message:
-                "macOS native host does not yet present CSS keyframe animations (`Table::KeyframeAnim`)"
+                "macOS native host supports only opacity tracks in CSS keyframe animations (`Table::KeyframeAnim`)"
                     .into(),
             guidance: Some(
-                "remove `animation` / `-exact-exit-animation` declarations or target iOS".into(),
+                "use opacity keyframes with fixed timing choices or target iOS".into(),
             ),
         });
     }

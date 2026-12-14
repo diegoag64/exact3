@@ -810,6 +810,7 @@ fn named_height_releases_require_one_eligible_mounted_ancestor() {
     );
 }
 
+#[cfg(exact_native)]
 #[test]
 fn native_scale_tracks_state_and_releases_the_compositor_at_identity() {
     let plan = contract::compile(
@@ -1118,5 +1119,73 @@ fn pan_deltas_preserve_the_scroll_axis_and_release_velocity() {
             engine.slot_by_name(slot),
             Some(&exact_plan::Value::Number(expected))
         );
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn disabled_back_keeps_the_editor_until_its_own_control_is_enabled() {
+    let source = r#"routes nav:
+  home "/":
+    detail "/detail"
+component App:
+  state editing = true
+  state hits = 0
+  action leave:
+    nav = back(nav)
+  action shared:
+    hits = hits + 1
+  action done:
+    editing = false
+  view:
+    main navigationBack="back":
+      button id="back" press=shared:
+        text "Shared"
+      for entry in stack(nav) key=entry.id:
+        column navigationKey=`${entry.id}`:
+          if entry.name == "home":
+            text "Home"
+          if entry.name == "detail":
+            header:
+              button id="back" press=leave disabled=editing:
+                text "Back"
+              text "Details" role="heading" aria-level=2
+              button press=done testId="done":
+                text "Done"
+"#;
+    let without_shared = source.replace(
+        "      button id=\"back\" press=shared:\n        text \"Shared\"\n",
+        "",
+    );
+    assert_ne!(source, without_shared);
+    for (attached, contract) in [(false, source), (true, without_shared.as_str())] {
+        let plan = contract::compile(contract).unwrap();
+        let mut engine = CoreEngine::new(&plan, 7, host(VIEWPORT)).unwrap();
+        if attached {
+            engine.attach_app(exact_core_engine::ExactApp::new(plan), true, || {});
+        } else {
+            engine.select_back_guards().unwrap();
+        }
+        engine.open("/detail").unwrap();
+        let initial = engine.take_revision().unwrap().unwrap();
+        assert!(initial.entries.iter().any(|e| e.back_guarded()));
+        ack(&mut engine, &initial);
+        assert!(engine.back_top_is_guarded());
+        assert_eq!(engine.post(Event::Back), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Dropped);
+        assert_eq!(engine.url(), "/detail");
+        assert_eq!(
+            engine.slot_by_name("hits"),
+            Some(&exact_plan::Value::Number(0.))
+        );
+        assert!(engine.take_revision().unwrap().is_none());
+        let node = find_node(&mut engine, "done");
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let updated = engine.take_revision().unwrap().unwrap();
+        ack(&mut engine, &updated);
+        assert_eq!(engine.post(Event::Back), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(engine.url(), "/");
     }
 }

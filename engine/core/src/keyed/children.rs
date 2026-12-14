@@ -6,9 +6,7 @@ impl Turn<'_> {
     /// Positions from the root to this node in the turn's candidate child orders.
     pub fn document_order(&self, mut id: SlotId) -> Result<Vec<u32>, CoreFault> {
         let mut order = Vec::new();
-        loop {
-            let node = self.session.layout.output(id).ok_or(CoreFault::StaleSlot)?;
-            let Some(parent) = node.parent else { break };
+        while let Some(parent) = self.session.layout.parent(id)? {
             let children = self
                 .session
                 .keyed
@@ -187,8 +185,12 @@ impl CoreSession {
             ],
         )
     }
-    pub(crate) fn detach_order(&mut self, id: SlotId) -> Result<(), CoreFault> {
-        let parent = self.layout.output(id).and_then(|r| r.parent);
+    pub(crate) fn detach_order(
+        &mut self,
+        id: SlotId,
+        retiring_parent: Option<SlotId>,
+    ) -> Result<(), CoreFault> {
+        let parent = self.layout.parent(id).ok().flatten();
         if parent.is_none()
             && self.keyed.parents.get(id.bits()).is_none()
             && self.window(id).is_none()
@@ -197,7 +199,8 @@ impl CoreSession {
         }
         self.scratch.journal.before_keyed(&self.keyed)?;
         self.keyed.windows.remove(id.bits());
-        if let Some(p) = parent {
+        // A retiring parent clears its entire rendered order below, after its children leave.
+        if let Some(p) = parent.filter(|p| Some(*p) != retiring_parent) {
             let order = self.keyed.children(p);
             let (index, remove) = order.remove_in_turn(id)?;
             self.stage_children(

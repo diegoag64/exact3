@@ -1495,3 +1495,5 @@ fn computed_direction_above_control_still_refuses_control_inheritance() {
 
 #[path = "hello/descriptions.rs"]
 mod descriptions;
+#[path = "hello/selection.rs"]
+mod selection;

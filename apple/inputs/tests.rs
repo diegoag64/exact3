@@ -1161,6 +1161,8 @@ mod suspension_wake;
 
 #[path = "tests/turn_retention.rs"]
 mod turn_retention;
+#[cfg(all(exact_native, not(exact_apple_canvas)))]
+mod window_dialogs;
 
 #[test]
 #[cfg(exact_native)]

@@ -1,5 +1,14 @@
 import UIKit
 
+#if BACK_GUARDS && !NAV_CHROME
+  extension UINavigationItem {
+    fileprivate var routeBackAction: UIAction? {
+      get { backAction }
+      set { backAction = newValue }
+    }
+  }
+#endif
+
 extension SessionView: UINavigationControllerDelegate, UISheetPresentationControllerDelegate {
   /// The outlet whose top controller sets the viewport: the first in the scene's order
   /// that has a stack. An outlet's id says which node it is and never which outlet comes
@@ -180,7 +189,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         continue
       }
       #if BACK_GUARDS
-        if let outgoing = nav.topViewController, outgoing.navigationItem.backAction != nil,
+        if let outgoing = nav.topViewController, outgoing.navigationItem.routeBackAction != nil,
           let layer = outgoing.viewIfLoaded?.layer,
           departingLayers.contains(layer),
           let stack = stacks[outlet], !stack.isEmpty,
@@ -559,7 +568,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           && nav.transitionCoordinator == nil
         #if BACK_GUARDS
           let guardedModalPop =
-            self.backGuardsActive && nav.topViewController?.navigationItem.backAction != nil
+            self.backGuardsActive && nav.topViewController?.navigationItem.routeBackAction != nil
         #else
           let guardedModalPop = false
         #endif
@@ -920,7 +929,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           }
         guard predecessorMatches else { continue }
         #if BACK_GUARDS
-          let guarded = backGuardsActive && controller.navigationItem.backAction != nil
+          let guarded = backGuardsActive && controller.navigationItem.routeBackAction != nil
           #if DEVELOPMENT
             if guarded { worked("back-pop-visit", 0) }
           #endif
@@ -1005,13 +1014,13 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         nav.viewControllers.first !== controller
         && (entry.backGuarded
           || (nav.topViewController === controller && inspectorGuardsDetail(self, nav)))
-      guard (item.backAction != nil) != guarded else { return }
+      guard (item.routeBackAction != nil) != guarded else { return }
       #if DEVELOPMENT
         worked("back-guard-update", entry.node)
       #endif
       // backAction preserves UIKit's button appearance and replaces its tap action.
       // https://developer.apple.com/documentation/uikit/uinavigationitem/backaction
-      item.backAction =
+      item.routeBackAction =
         guarded
         ? UIAction { [weak self, weak controller] _ in
           guard let controller,
@@ -1439,7 +1448,7 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
     }
 
     func updatePopGuard() {
-      let guarded = topViewController?.navigationItem.backAction != nil
+      let guarded = topViewController?.navigationItem.routeBackAction != nil
       if guarded || interactivePopGestureRecognizer?.delegate is PopGuard {
         edge.update(interactivePopGestureRecognizer, guarded: guarded)
       }

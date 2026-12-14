@@ -207,7 +207,7 @@ fn a_paint_order_row_raises_transparent_box_to_uikit_view_and_tracks_removal() {
         "SceneRevision.raising must include stacking upserts and removals: {raising_decl}"
     );
     assert!(
-        SWIFT.contains("if has(.paintorder) && t.rawValue < SceneTier.view.rawValue"),
+        SWIFT.contains("if t.rawValue < SceneTier.view.rawValue && has(.paintorder)"),
         "generated Swift tier must raise PaintOrder nodes to View"
     );
 }

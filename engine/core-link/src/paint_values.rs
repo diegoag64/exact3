@@ -9,6 +9,53 @@ const _: () = {
     assert!(exact_motion::MAX_KEYFRAMES == exact_scene::motion::MAX_STOPS);
 };
 
+/// Bake both appearances once. The host only resolves the current appearance
+/// and Core Animation interpolates the kernel's premultiplied ramp.
+pub(super) fn gradient(
+    image: &exact_kernel_style::gradient::BackgroundImage,
+) -> Option<Option<super::super::paint::Gradient>> {
+    use exact_kernel_style::gradient::{premultiplied_ramp, GradientKind, StopUnit};
+    let g = match image.layers() {
+        [] => return Some(None),
+        [g] => g,
+        _ => return None,
+    };
+    let GradientKind::Linear(direction) = g.kind else {
+        return None;
+    };
+    let (axis, corner) = direction.axis();
+    if g.repeating
+        || !axis.iter().all(|v| v.is_finite())
+        || g.stops.iter().any(|s| {
+            s.unit != StopUnit::Percent
+                || !(0.0..=100.).contains(&s.at)
+                || !matches!(s.color, ColorValue::Fixed(_) | ColorValue::LightDark(..))
+        })
+    {
+        return None;
+    }
+    let ramps = [false, true].map(|dark| {
+        premultiplied_ramp(&g.resolved(dark))
+            .into_iter()
+            .map(|(pos, c)| [pos.to_bits(), c.0])
+            .collect::<Box<[_]>>()
+    });
+    if ramps
+        .iter()
+        .any(|r| !(2..=exact_scene::GradientRamp::default().stops.len()).contains(&r.len()))
+    {
+        return None;
+    }
+    Some(Some(
+        super::super::paint::LinearFill {
+            axis: axis.map(f32::to_bits),
+            corner,
+            ramps,
+        }
+        .into(),
+    ))
+}
+
 pub fn plan_uses_foreground_blur(plan: &Plan) -> bool {
     use exact_kernel_style::svg::filter::{FilterFn, FilterList};
     plan.bindings.iter().any(|b| {
@@ -25,9 +72,16 @@ pub fn plan_uses_foreground_blur(plan: &Plan) -> bool {
 
 /// Whether `p` declares any `box-shadow` binding whose value is not statically `"none"`.
 pub fn plan_uses_box_shadow(p: &Plan) -> bool {
-    let box_shadow = StyleId::BoxShadow as u16;
+    uses_layers(p, StyleId::BoxShadow)
+}
+
+pub fn plan_uses_gradient(p: &Plan) -> bool {
+    uses_layers(p, StyleId::BackgroundImage)
+}
+
+fn uses_layers(p: &Plan, style: StyleId) -> bool {
     p.bindings.iter().any(|b| {
-        if b.kind != exact_plan::BindingKind::Style || b.id != box_shadow {
+        if b.kind != exact_plan::BindingKind::Style || b.id != style as u16 {
             return false;
         }
         if p.code(b.expr)

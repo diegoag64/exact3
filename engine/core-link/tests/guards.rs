@@ -6,6 +6,7 @@ use exact_plan::Plan;
 /// The panel's declaration in the product fixture.
 const PANEL: &str = "display=(e.id == top(nav).id ? \"flex\" : \"none\")";
 const INCLUDES: &str = r#"display=(e.name.includes("home") ? "flex" : "none")"#;
+const VISIT: &str = r#"display=(e.id == 1 && ["home@1", "cart@3"].includes(`${e.name}@${e.id}`) ? "none" : "flex")"#;
 const INDEX_OF: &str = r#"display=(e.name.indexOf(top(nav).name) == -1 ? "none" : "flex")"#;
 const STARTS_WITH: &str = r#"display=(e.name.startsWith("home") ? "flex" : "none")"#;
 const ENDS_WITH: &str = r#"display=(e.name.endsWith("home") ? "flex" : "none")"#;
@@ -58,6 +59,8 @@ fn a_panel_requires_a_supported_guard_and_closed_display_values() {
         "display=(e.id == top(nav).id ? \"flex\" : (e.name == \"cart\" ? \"none\" : \"flex\"))";
     let seeds = [
         UNSUPPORTED,
+        r#"display=(["home@1", "cart@3"].includes(`${e.name}@${e.id}`) ? `${e.id}` : "flex")"#,
+        r#"overflow-x=(`${e.id}` == "1" ? "hidden" : "visible")"#,
         r#"overflow-x=(e.name.indexOf("om") == 1 ? "hidden" : "visible")"#,
         "overflow-x=(e.id == top(nav).id ? \"hidden\" : \"visible\")",
     ];
@@ -92,6 +95,7 @@ fn a_panel_requires_a_supported_guard_and_closed_display_values() {
         PANEL,
         nested,
         INCLUDES,
+        VISIT,
         INDEX_OF,
         STARTS_WITH,
         ENDS_WITH,
@@ -134,7 +138,15 @@ const WITHOUT: Links = Links {
 #[test]
 fn links_without_the_block_refuse_the_guard_by_its_keys() {
     let links = WITHOUT.in_column(StyleColumn::Web);
-    for guard in [PANEL, INCLUDES, INDEX_OF, STARTS_WITH, ENDS_WITH, LENGTH] {
+    for guard in [
+        PANEL,
+        INCLUDES,
+        VISIT,
+        INDEX_OF,
+        STARTS_WITH,
+        ENDS_WITH,
+        LENGTH,
+    ] {
         let admission = links
             .admit_linked::<true, { WITHOUT.selection() }>(&page(guard))
             .unwrap();
@@ -189,10 +201,21 @@ fn the_generator_selects_the_block_only_for_a_plan_whose_guard_calls() {
         "exact_core_plan::baked::prepare_guarded".to_owned(),
         format!("_with::<{block}>()"),
     ];
-    for guard in [PANEL, INCLUDES, INDEX_OF, STARTS_WITH, ENDS_WITH, LENGTH] {
+    for guard in [
+        PANEL,
+        INCLUDES,
+        VISIT,
+        INDEX_OF,
+        STARTS_WITH,
+        ENDS_WITH,
+        LENGTH,
+    ] {
         let links = exact_core_link::emit(&page(guard)).unwrap();
         assert_eq!(mask(&links) & block, block);
-        assert_eq!(links.contains("calls::includes"), guard == INCLUDES);
+        assert_eq!(
+            links.contains("calls::includes"),
+            matches!(guard, INCLUDES | VISIT)
+        );
         assert_eq!(links.contains("calls::index_of"), guard == INDEX_OF);
         assert_eq!(links.contains("calls::starts_with"), guard == STARTS_WITH);
         assert_eq!(links.contains("calls::ends_with"), guard == ENDS_WITH);
@@ -201,6 +224,13 @@ fn the_generator_selects_the_block_only_for_a_plan_whose_guard_calls() {
             assert!(links.contains(name), "{name}: {links}");
         }
     }
+    let plain = contract::compile(include_str!(
+        "../../core-plan/tests/fixtures/display-includes.contract"
+    ))
+    .unwrap();
+    let links = exact_core_link::emit(&plain).unwrap();
+    assert!(links.contains("calls::includes"));
+    assert!(!links.contains("calls::to_string"));
     let choice = contract::compile(include_str!("fixtures/choice.contract")).unwrap();
     let choice = Plan::decode(&choice.encode()).unwrap();
     for plan in [page("display=\"flex\""), choice] {

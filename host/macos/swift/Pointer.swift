@@ -3,8 +3,9 @@ struct MacPointerTarget {
   var motion = false
   var up = false
   var cursor: NSCursor?
+  var touch: UInt32 = 0
 
-  var listens: Bool { down || motion || up }
+  var listens: Bool { down || motion || up || touch & 4 != 0 }
   var hits: Bool { listens || cursor != nil }
 }
 
@@ -14,8 +15,10 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
 
 @MainActor func applyMacPointerTarget(_ view: NSView, _ snapshot: Snapshot, _ id: UInt32) {
   guard let box = view as? SceneBoxView else { return }
+  let transform: ExactSceneTransform? = snapshot.row(id, .transform)
+  let touch = transform?.touch_action ?? 0
   guard let row: ExactScenePointerTarget = snapshot.row(id, .pointertarget) else {
-    box.pointerTarget = MacPointerTarget()
+    box.pointerTarget = MacPointerTarget(touch: touch)
     return
   }
   let name = stringBytes {
@@ -40,7 +43,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   default: cursor = nil
   }
   box.pointerTarget = MacPointerTarget(
-    down: row.down != 0, motion: row.motion != 0, up: row.up != 0, cursor: cursor)
+    down: row.down != 0, motion: row.motion != 0, up: row.up != 0, cursor: cursor, touch: touch)
 }
 
 @MainActor final class MacPointerInput {
@@ -51,6 +54,11 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     let start: NSPoint
     var last: NSEvent
     var dragged = false
+    let touch: UInt32
+    var panning = false
+    var delivered: NSPoint
+    var velocity: NSPoint = .zero
+    private var lastMotion: TimeInterval
 
     @MainActor init(_ box: SceneBoxView, _ node: ExactSceneNode, _ event: NSEvent) {
       owner = box
@@ -58,6 +66,38 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       generation = node.generation
       start = event.locationInWindow
       last = event
+      touch = box.pointerTarget.touch
+      delivered = start
+      lastMotion = event.timestamp
+    }
+
+    func recognize(_ event: NSEvent) {
+      let p = event.locationInWindow
+      let dx = abs(p.x - start.x)
+      let dy = abs(p.y - start.y)
+      guard !dragged, hypot(dx, dy) > 4 else { return }
+      dragged = true
+      guard event.type == .leftMouseDragged, touch & 4 != 0 else { return }
+      switch touch & 3 {
+      case 2: panning = dy > dx
+      case 3: panning = dx > dy
+      default: panning = true
+      }
+    }
+
+    // Use the raw samples for speed, even when one frame combines several deltas.
+    func record(_ event: NSEvent) {
+      defer { last = event }
+      guard panning else { return }
+      let p = event.locationInWindow
+      let q = last.locationInWindow
+      let dt = event.timestamp - last.timestamp
+      if p != q {
+        velocity = dt > 0 ? NSPoint(x: (p.x - q.x) / dt, y: (q.y - p.y) / dt) : .zero
+        lastMotion = event.timestamp
+      } else if event.timestamp - lastMotion > 0.1 {
+        velocity = .zero
+      }
     }
   }
 
@@ -106,9 +146,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   }
 
   private func post(_ host: SessionView, _ c: Contact, _ kind: SceneNativeEvent) {
-    guard let box = live(c, host), let snapshot = host.snapshot, let session = host.session else {
-      return
-    }
+    guard let box = live(c, host) else { return }
     let event = c.last
     let offset = box.convert(event.locationInWindow, from: nil)
     let point = host.convert(event.locationInWindow, from: nil)
@@ -122,6 +160,25 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     let pressure = pressed ? (event.pressure > 0 ? min(event.pressure, 1) : 0.5) : 0
     let payload =
       "\(offset.x),\(offset.y),\(point.x),\(point.y),\(pressure),\(pressed ? 1 : 0),\(modifiers)"
+    send(host, c, kind, payload)
+  }
+
+  private func pan(_ host: SessionView, _ c: Contact, ending: Bool = false) {
+    guard c.panning, live(c, host)?.pointerTarget.touch == c.touch else { return }
+    let p = c.last.locationInWindow
+    if p != c.delivered {
+      let previous = c.delivered
+      c.delivered = p
+      send(host, c, .pan, "\(p.x - previous.x),\(previous.y - p.y)")
+    }
+    if ending, c.touch & 8 != 0, live(c, host)?.pointerTarget.touch == c.touch {
+      send(host, c, .panrelease, "\(c.velocity.x),\(c.velocity.y)")
+    }
+  }
+
+  private func send(_ host: SessionView, _ c: Contact, _ kind: SceneNativeEvent, _ payload: String)
+  {
+    guard let snapshot = host.snapshot, let session = host.session else { return }
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: c.node, generation: c.generation)
     if postAppNativeEvent(session, target, kind.rawValue, payload, snapshot) { host.take() }
@@ -155,7 +212,8 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     }
     guard let c = pending, let host else { return }
     pending = nil
-    post(host, c, .pointermove)
+    if c.owner?.pointerTarget.motion == true { post(host, c, .pointermove) }
+    pan(host, c)
   }
 
   func cancel() {
@@ -170,7 +228,8 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     if pending != nil { step() }
     guard let c = held else { return }
     cancel()
-    if let release { c.last = release }
+    if let release { c.record(release) } else { c.velocity = .zero }
+    pan(host, c, ending: true)
     if c.owner?.pointerTarget.up == true { post(host, c, .pointerup) }
   }
 
@@ -195,7 +254,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     case .leftMouseDragged, .leftMouseUp:
       guard let c = held else { return false }
       let p = event.locationInWindow
-      if hypot(p.x - c.start.x, p.y - c.start.y) > 4 { c.dragged = true }
+      c.recognize(event)
       if event.type == .leftMouseUp {
         end(host, release: event)
         if !c.dragged, let box = live(c, host), box.isPressable,
@@ -204,8 +263,8 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
           _ = host.performAccessiblePress(c.node)
         }
       } else {
-        c.last = event
-        if c.owner?.pointerTarget.motion == true { schedule(host, c) }
+        c.record(event)
+        if c.panning || c.owner?.pointerTarget.motion == true { schedule(host, c) }
       }
     default: return false
     }

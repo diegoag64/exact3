@@ -1362,24 +1362,15 @@ fn build_window_fixture(
         .arg("-I")
         .arg(&work)
         .arg("-I")
-        .arg(ws.join("apple/include"))
-        .arg(entry);
-    for source in [
-        "Snapshot",
-        "SessionView",
-        "Applier",
-        "Text",
-        "Controls",
-        "Input",
-        "WindowHit",
-    ] {
-        if live && source == "Input" {
-            compile.arg(mail::window_input(&root, "MailWheelWindow"));
-        } else if name == "ListWeights" && source == "Input" {
-            compile.arg(mail::window_input(&root, "LabelScaleWindow"));
-        } else {
-            compile.arg(host.join(format!("{source}.swift")));
-        }
+        .arg(ws.join("apple/include"));
+    for &source in exact_macos::build::HOST_SOURCES {
+        let path = match source {
+            "App.swift" => entry.clone(),
+            "Input.swift" if live => mail::window_input(&root, "MailWheelWindow"),
+            "Input.swift" if name == "ListWeights" => mail::window_input(&root, "LabelScaleWindow"),
+            _ => host.join(source),
+        };
+        compile.arg(path);
     }
     let menus = selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
     let chrome = selected.nav_chrome
@@ -1427,6 +1418,7 @@ fn build_window_fixture(
         compile.arg(ws.join("apple/transport/Carrier.swift"));
     }
     if selected.worker_engine {
+        compile.args(["-D", "TEST_WORKER_ENGINE"]);
         compile.arg(ws.join("apple/worker/CoreTextMeasure.swift"));
     }
     if selected.video {

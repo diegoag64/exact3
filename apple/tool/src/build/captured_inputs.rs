@@ -29,6 +29,7 @@ impl CapturedInputs {
     ) -> Option<Self> {
         use exact_plan::EventKind;
         let shown = dialogs
+            || super::sharing::uses_share(plan)
             || crate::selection::alerts(plan)
             || crate::selection::hrefs(plan)
             || crate::selection::native(plan, "Field")
@@ -783,17 +784,7 @@ pub(super) fn emit_field_entries(
             sources.push(root.join("apple/swift/FieldAutofocus.swift"));
         }
         if commands {
-            // The image companion shares its first member with the captured session.
-            let base = inputs.prefix();
-            sources.push(root.join("apple/swift/FieldCommands.swift"));
-            *header += &format!(
-                "uint32_t {base}take_host_commands(void *, void *, void (*)(void *, uint32_t, uint32_t));\n\
-                 uint32_t {base}acknowledge_host_commands(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
-            );
-            *swift += &format!(
-                "let takeFieldCommands = {base}take_host_commands\n\
-                 let acknowledgeFieldCommands = {base}acknowledge_host_commands\n"
-            );
+            super::sharing::emit_drain(inputs, sources, header, swift);
         }
         if companion {
             inputs.image_prefix()

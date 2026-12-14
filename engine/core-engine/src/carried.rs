@@ -596,6 +596,7 @@ pub(super) fn transform_row(
         // value reached during direct manipulation, including a reversal.
         if paint.skip_transition[0] {
             policy.timing = Default::default();
+            policy.background = Default::default();
         }
         if paint.skip_transition[1] {
             policy.layout = Default::default();
@@ -654,6 +655,7 @@ pub(super) fn transform_row(
         policy.timing[2],
         policy.timing[3],
         policy.layout,
+        policy.background,
     ))
 }
 
@@ -811,39 +813,21 @@ pub(super) fn remove_table_key(sides: &mut exact_scene::Sides, table: u32, key: 
     exact_scene::each_side(&mut RemoveKey(sides, table, key));
 }
 
-/// Merge changed side rows into both the retained projection and the producer's tables in place.
-#[cfg(exact_native)]
-pub(super) fn merge_sides_both(
-    dst_a: &mut exact_scene::Sides,
-    dst_b: &mut exact_scene::Sides,
-    src: &exact_scene::Sides,
-) {
-    struct MergeBoth<'a>(
-        &'a mut exact_scene::Sides,
-        &'a mut exact_scene::Sides,
-        &'a exact_scene::Sides,
-    );
-    impl exact_scene::Visit for MergeBoth<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            let rows = R::of(self.2);
-            if !rows.is_empty() {
-                for (k, v) in rows {
-                    R::of_mut(self.1).insert(*k, v.clone());
-                    R::of_mut(self.0).insert(*k, v.clone());
-                }
-            }
-        }
-    }
-    exact_scene::each_side(&mut MergeBoth(dst_a, dst_b, src));
-}
-
 /// Merge every row of `src` into `dst`.
 pub(super) fn merge_sides(dst: &mut exact_scene::Sides, src: exact_scene::Sides) {
     struct Merge<'a>(&'a mut exact_scene::Sides, exact_scene::Sides);
     impl exact_scene::Visit for Merge<'_> {
         fn side<R: exact_scene::Side>(&mut self) {
-            let rows = core::mem::take(R::of_mut(&mut self.1));
-            R::of_mut(self.0).extend(rows);
+            let rows = R::of_mut(&mut self.1);
+            if rows.is_empty() {
+                return;
+            }
+            let held = R::of_mut(self.0);
+            if held.is_empty() {
+                *held = core::mem::take(rows);
+            } else {
+                held.extend(core::mem::take(rows));
+            }
         }
     }
     exact_scene::each_side(&mut Merge(dst, src));

@@ -50,10 +50,11 @@ mod text_edit;
 mod undo;
 mod unmount;
 pub use inline::{
-    attach_shaper, driver_all_tier2, driver_all_with_inline, driver_block_buttons_tier2,
-    driver_block_tier2, driver_block_with_inline, driver_flex_buttons_tier2, driver_flex_tier2,
-    driver_grid_buttons_tier2, driver_grid_flex_tier2, driver_grid_rows_buttons_tier2,
-    driver_grid_rows_tier2, driver_grid_tier2, driver_rows_buttons_tier2, driver_rows_tier2,
+    attach_shaper, attach_shaper_with_label_breaks, driver_all_tier2, driver_all_with_inline,
+    driver_block_buttons_tier2, driver_block_tier2, driver_block_with_inline,
+    driver_flex_buttons_tier2, driver_flex_tier2, driver_grid_buttons_tier2,
+    driver_grid_flex_tier2, driver_grid_rows_buttons_tier2, driver_grid_rows_tier2,
+    driver_grid_tier2, driver_rows_buttons_tier2, driver_rows_tier2,
 };
 pub use leaf::with_typography;
 #[cfg(test)]
@@ -727,7 +728,7 @@ impl CoreLayoutDriver {
         let host = if modal { viewport } else { parent.or(viewport) };
         let key = self.job.txn_insert_shared(host, box_style.clone());
         let mut first_line = None;
-        if self.uses_measured_leaf(kind) {
+        if self.uses_measured_leaf(kind, style) {
             let (leaf, cell) = self.make_leaf(id, kind, style, text);
             self.job.txn_set_leaf(key, Some(leaf));
             first_line = Some(cell);
@@ -760,7 +761,7 @@ impl CoreLayoutDriver {
         if self.txn_active {
             self.undo.push(DriverUndo::Keyed(key));
         }
-        let is_leaf = self.uses_measured_leaf(kind);
+        let is_leaf = self.uses_measured_leaf(kind, &style);
         let meta = self.nodes.find_mut(&slot_key(slot)).unwrap();
         (meta.key, meta.is_caption, meta.style) = (Some(key), false, shared);
         meta.first_line = first_line;
@@ -779,6 +780,7 @@ impl CoreLayoutDriver {
                 }
             }
         }
+        let owner = meta.parent;
         if !matches!(
             kind,
             LayoutKind::Button
@@ -796,6 +798,7 @@ impl CoreLayoutDriver {
                 }
             }
         }
+        self.table_on_mount(slot, owner, kind);
         Ok(())
     }
 
@@ -1003,7 +1006,7 @@ impl LayoutDriver for CoreLayoutDriver {
                             && matches!(kind, LayoutKind::Text | LayoutKind::AbsentText))
                         || p.is_caption
                 });
-        let grid = !is_caption && self.keeps_line_lengths(kind);
+        let grid = !is_caption && self.keeps_line_lengths(kind, style);
         let core::task::Poll::Ready(text) =
             TextEdit::poll(&mut self.text_edit, "mount", id, text, None, grid)?
         else {
@@ -1199,7 +1202,8 @@ impl LayoutDriver for CoreLayoutDriver {
         let key = meta.key.ok_or(CoreFault::StaleSlot)?;
         let kind = meta.kind;
         let was_baseline = meta.style.align == exact_core::style_ir::Align::Baseline;
-        let remeasure = self.uses_measured_leaf(kind)
+        let switched = self.is_tier2_text(kind, &meta.style) != self.is_tier2_text(kind, style);
+        let remeasure = self.uses_measured_leaf(kind, style)
             && (meta.leaf_stale
                 || font_size(kind, &meta.style) != font_size(kind, style)
                 || if self.typography.is_some() {
@@ -1230,7 +1234,9 @@ impl LayoutDriver for CoreLayoutDriver {
                 }
             }
         }
-        if remeasure {
+        if switched {
+            self.switch_paragraph(id, key, kind, style)?;
+        } else if remeasure {
             self.refresh_leaf(id, key);
         } else {
             self.sync_inline_style(id, key, kind, style);
@@ -1247,7 +1253,7 @@ impl LayoutDriver for CoreLayoutDriver {
         let Some(meta) = self.nodes.find(&slot_key(id)) else {
             return Ok(true);
         };
-        let grid = !meta.is_caption && self.keeps_line_lengths(meta.kind);
+        let grid = !meta.is_caption && self.keeps_line_lengths(meta.kind, &meta.style);
         let result = TextEdit::poll(
             &mut self.text_edit,
             "set_text",
@@ -1292,8 +1298,8 @@ impl LayoutDriver for CoreLayoutDriver {
         let (_, box_style) = self.styled_for(id, kind, &style)?;
         self.update_button_registration(key, kind, &box_style);
         self.job.txn_set_shared_style(key, box_style);
-        self.clear_inline_on_kind(id, key, kind);
-        let first_line = if self.uses_measured_leaf(kind) {
+        self.clear_inline_on_kind(id, key, kind, &style);
+        let first_line = if self.uses_measured_leaf(kind, &style) {
             let (leaf, cell) = self.make_leaf(id, kind, &style, &text);
             self.job.txn_set_leaf(key, Some(leaf));
             Some(cell)

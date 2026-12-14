@@ -1,5 +1,5 @@
 //! Optional creation hooks for runtimes that mandate a physical device (LLP 1187.003).
-use super::{Adapter, Context, Instance};
+use super::{Adapter, Context, Instance, VulkanBinding};
 use crate::{VulkanDevice, presentation_mode::Plain};
 use ash::{Entry, vk};
 use exact_gpu_device::Capabilities;
@@ -13,14 +13,12 @@ use std::rc::Rc;
 /// ownership with the default allocator. Retain no pointers into the calls.
 /// Returned objects must remain valid independently of the provider.
 pub unsafe trait VulkanProvider {
-    /// Extra dependencies of instance extensions injected by the runtime.
+    /// Instance extensions required by the runtime when it creates the device.
     fn instance_extensions(&self) -> &[&std::ffi::CStr] {
         &[]
     }
 
-    /// Use fences if the runtime supplies its own timeline feature structure.
-    /// This avoids duplicate device-create entries without assuming the
-    /// runtime enables timeline semaphores for application use.
+    /// Use fences when the runtime supplies its own timeline feature structure.
     fn requires_fences(&self) -> bool {
         false
     }
@@ -72,41 +70,7 @@ pub unsafe trait VulkanProvider {
     ) -> Result<vk::Device, String>;
 }
 
-/// Borrowed handles for a runtime graphics binding. Valid only until device
-/// destruction or loss. The backend retains exclusive ownership of the queue.
-pub struct VulkanBinding {
-    pub instance: vk::Instance,
-    pub physical_device: vk::PhysicalDevice,
-    pub device: vk::Device,
-    pub queue_family_index: u32,
-    pub queue_index: u32,
-}
-
 impl VulkanDevice {
-    /// Before submitting work, opt into view-independent depth-only passes.
-    /// These passes must use a sampled, single-sample Depth32Float target
-    /// and a view-independent camera. Color passes keep stereo depth.
-    pub fn share_depth_passes(&mut self) -> Result<(), String> {
-        if self.cx.view_mask == 0 || self.serial != 0 || !self.objects.is_empty() {
-            return Err("shared depth requires an unused multiview queue".into());
-        }
-        self.cx.shared_depth.set(true);
-        Ok(())
-    }
-
-    /// Open a dedicated two-view offscreen queue. Attachment sizes are per
-    /// view. ReadTexture returns both layers vertically, left above right.
-    /// Only direct draws, single-level targets and shared presentation are
-    /// supported. Sampled assets stay ordinary textures. A sampled
-    /// single-sample depth attachment reads layer zero. Render it with a
-    /// view-independent light camera for a shared shadow map.
-    pub fn new_multiview(requested: Capabilities, validation: bool) -> Result<Self, String> {
-        let mut selected =
-            super::VulkanAdapter::configured::<Plain>(validation, true, requested, None)?;
-        selected.adapter.enable_stereo(&selected.instance)?;
-        selected.open()
-    }
-
     /// Open one offscreen queue on the mandatory adapter. Recreate the binding
     /// together with its runtime session on device loss.
     pub fn with_provider(
@@ -133,10 +97,7 @@ impl VulkanDevice {
         let instance = Rc::new(Instance::open(validation, None, Some(provider))?);
         // SAFETY: The provider created this live instance above.
         let physical = unsafe { provider.physical_device(&instance.raw) }?;
-        // SAFETY: The instance and loader outlive enumeration and probing.
-        let adapters = unsafe { instance.raw.enumerate_physical_devices() }
-            .map_err(|e| format!("enumerate Vulkan adapters: {e:?}"))?;
-        if !adapters.contains(&physical) {
+        if !instance.physical_devices()?.contains(&physical) {
             return Err("runtime selected an adapter outside this Vulkan instance".into());
         }
         let timeline = !provider.requires_fences();
@@ -151,7 +112,6 @@ impl VulkanDevice {
             adapter.enable_implicit_resolve(&instance)?;
         }
         adapter.profile.grant(requested)?;
-        let family = adapter.family;
         let opened = saved.map(|bytes| crate::cache::open(bytes, &adapter.properties));
         let native = opened.as_ref().and_then(|o| o.as_ref().ok());
         let (cx, refused) = Context::on_adapter::<Plain>(
@@ -161,15 +121,9 @@ impl VulkanDevice {
             native.copied().unwrap_or_default(),
             Some(provider),
         )?;
-        let binding = VulkanBinding {
-            instance: cx.instance.raw.handle(),
-            physical_device: physical,
-            device: cx.raw.handle(),
-            queue_family_index: family,
-            queue_index: 0,
-        };
         let mut device = Self::from_context(cx, requested, validation, timeline)?;
         device.record_cache(opened, refused);
+        let binding = device.binding()?;
         Ok((device, binding))
     }
 }

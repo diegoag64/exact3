@@ -1,3 +1,24 @@
+private final class RecycledChoice: SceneControlView {
+  var reads = 0
+  var writes = 0
+  override func isAccessibilitySelected() -> Bool {
+    reads += 1
+    return super.isAccessibilitySelected()
+  }
+  override func accessibilityValue() -> Any? {
+    reads += 1
+    return super.accessibilityValue()
+  }
+  override func setAccessibilitySelected(_ selected: Bool) {
+    writes += 1
+    super.setAccessibilitySelected(selected)
+  }
+  override func setAccessibilityValue(_ value: Any?) {
+    writes += 1
+    super.setAccessibilityValue(value)
+  }
+}
+
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -36,6 +57,28 @@ extension ExactMacAppDelegate {
     }
     checkChoice(all, true)
     checkChoice(open, false)
+    let recycled = RecycledChoice(nodeId: all.nodeId)
+    for selected in [true, false] {
+      syncMacChoice(recycled, scene)
+      checkChoice(recycled, selected)
+      recycled.reads = 0
+      recycled.writes = 0
+      syncMacChoice(recycled, scene)
+      precondition(recycled.reads == 0 && recycled.writes == 0, "unchanged choice queried AppKit")
+      recycled.resetForRecycle(newId: open.nodeId)
+      guard !recycled.isAccessibilitySelected(), recycled.accessibilityValue() == nil
+      else { fatalError("recycled control exposed the previous choice") }
+    }
+    let reload = choice("Reload")
+    recycled.setAccessibilitySelected(true)
+    recycled.setAccessibilityValue("Previous")
+    recycled.resetForRecycle(newId: reload.nodeId)
+    precondition(!recycled.isAccessibilitySelected() && recycled.accessibilityValue() == nil)
+    recycled.reads = 0
+    recycled.writes = 0
+    syncMacChoice(recycled, scene)
+    precondition(recycled.reads == 0 && recycled.writes == 0, "ordinary control queried AppKit")
+    precondition(!recycled.isAccessibilitySelected() && recycled.accessibilityValue() == nil)
     guard let group = all.superview,
       let filter = group.subviews.compactMap({ $0 as? NSSegmentedControl }).first,
       filter.accessibilityLabel() == "Filter", filter.segmentCount == 2,
@@ -86,6 +129,7 @@ extension ExactMacAppDelegate {
     let openFrame = open.frame
     open.frame.origin.y += 4
     syncMacTabs(host, scene, [open.nodeId])
+    precondition(window.firstResponder === control)
     precondition(filter.superview == nil && !all.isHidden && !open.isHidden)
     precondition(all.accessibilityPerformPress())
     checkChoice(all, true)
@@ -103,6 +147,7 @@ extension ExactMacAppDelegate {
     else { fatalError("selection did not follow the active controls") }
     open.frame = openFrame
     syncMacTabs(host, scene, [open.nodeId])
+    precondition(window.firstResponder === control)
     let filters = segments(in: group)
     precondition(filters.count == 1 && filters[0].selectedSegment == 1)
     precondition(all.isHidden && open.isHidden)
@@ -146,9 +191,19 @@ extension ExactMacAppDelegate {
     host.views[ids[0]]!.frame.origin.y += 8
     syncMacTabs(host, scene, [ids[0]])
     precondition(segments(in: sections).isEmpty && ids.allSatisfy { !host.views[$0]!.isHidden })
+    guard window.firstResponder === host.views[ids[2]], host.activeFocusedMacNodeId() == ids[2]
+    else {
+      fatalError("lost Stock focus on wrap: \(String(describing: window.firstResponder))")
+    }
+    host.rebuildKeyViewLoopIfNeeded()
+    precondition(host.nextKeyView === host.views[ids[0]])
     host.views[ids[0]]!.frame = original
     syncMacTabs(host, scene, [ids[0]])
-    precondition(segments(in: sections).first?.selectedSegment == 2)
+    guard let joined = segments(in: sections).first, joined.selectedSegment == 2,
+      window.firstResponder === joined, host.activeFocusedMacNodeId() == ids[2]
+    else { fatalError("lost Stock focus when tabs rejoined") }
+    host.rebuildKeyViewLoopIfNeeded()
+    precondition(host.nextKeyView === joined && joined.nextKeyView === filters[0])
     let rejected = host.views[ids[1]] as! SceneControlView
     rejected.isDisabled = true
     syncMacTabs(host, scene, [ids[1]])

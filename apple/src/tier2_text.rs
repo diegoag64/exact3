@@ -140,6 +140,7 @@ pub(crate) fn install(engine: &mut crate::CoreEngine, plan: &exact_plan::Plan) {
     register_plan_stacks(&mut raw_shaper, plan);
     let shaper: SharedCoreTextShaper = Rc::new(RefCell::new(raw_shaper));
     let for_driver = shaper.clone();
+    let label_breaks = cfg!(target_os = "ios").then_some(exact_schema::Hyphens::Auto as u16);
     let state = Tier2HostState {
         shaper,
         env_revision: core::cell::Cell::new(0),
@@ -152,7 +153,9 @@ pub(crate) fn install(engine: &mut crate::CoreEngine, plan: &exact_plan::Plan) {
     engine.set_tier2_shaper_attach(
         Box::new(move || {
             let s: Rc<RefCell<dyn Shaper>> = for_driver.clone();
-            Box::new(move |driver| exact_core_layout::attach_shaper(driver, s))
+            Box::new(move |driver| {
+                exact_core_layout::attach_shaper_with_label_breaks(driver, s, label_breaks)
+            })
         }),
         Box::new(state),
     );
@@ -160,7 +163,12 @@ pub(crate) fn install(engine: &mut crate::CoreEngine, plan: &exact_plan::Plan) {
     engine.set_tier2_layout_factory(
         Box::new(move || {
             let s: Rc<RefCell<dyn Shaper>> = for_driver.clone();
-            exact_core_layout::driver_all_with_inline(s)
+            exact_core_layout::attach_shaper_with_label_breaks(
+                exact_core_layout::driver_all_tier2(),
+                s,
+                label_breaks,
+            )
+            .expect("Tier-2 driver accepts shaper")
         }),
         Box::new(state),
     );

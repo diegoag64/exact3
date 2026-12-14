@@ -198,6 +198,8 @@ impl CalcExpression {
 pub(crate) type Compare = fn(&CalcTable, CalcId, LayoutUnit) -> f64;
 #[derive(Default, Debug)]
 pub struct CalcTable {
+    #[cfg(test)]
+    box_scans: core::cell::Cell<usize>,
     pub(crate) expressions: Vec<CalcExpression>,
     /// Set only when a comparison is inserted, so a table without one links
     /// no comparison evaluator.
@@ -548,6 +550,8 @@ impl BoxStyle {
     }
 
     pub fn dependencies(&self, calc: &CalcTable) -> SubtreeDeps {
+        #[cfg(test)]
+        calc.box_scans.set(calc.box_scans.get() + 1);
         let mut deps = self.resolved_deps;
         let mut read = |axis, length| read_length_deps(&mut deps, calc, axis, length);
         for axis in 0..2 {
@@ -1162,8 +1166,7 @@ impl SimpleTree {
         let style = computed(style);
         let deps = style.dependencies(&self.calc);
         let mut hints = Self::style_hints(&style, &self.calc, &deps);
-        hints.node_flags =
-            Self::compute_node_flags(&style, &self.plain_text, false, &self.calc, &deps);
+        hints.node_flags = Self::compute_node_flags(&style, &self.plain_text, &self.calc, &deps);
         let refusal = style.admission(&self.plain_text, None);
         let unsupported_boxes = u32::from(refusal.is_some());
         let n = TreeNode {
@@ -1218,7 +1221,7 @@ impl SimpleTree {
     }
     pub fn set_style(&mut self, k: NodeKey, style: BoxStyle) {
         let style = computed(style);
-        let old = self.style(k).dependencies(&self.calc);
+        let old = self.previous_box_deps(k);
         let new = style.dependencies(&self.calc);
         if old == new {
             if let Some(p) = self.parent(k) {
@@ -1277,7 +1280,7 @@ impl SimpleTree {
         self.adjust_child_refusal(k, visible, new_visible);
         self.adjust_keywords(self.parent(k), keywords, self.node(k).keyword_uses());
         self.adjust(Some(k), old, new, old_h, new_h);
-        self.refresh_node_flags(k);
+        self.refresh_node_flags(k, Some(new));
         self.touch(k);
         self.bump_natural_gen();
     }
@@ -1335,7 +1338,7 @@ impl SimpleTree {
         self.adjust_child_refusal(k, visible, new_visible);
         let new_h = self.own_hints(k);
         self.adjust(Some(k), old, new, old_h, new_h);
-        self.refresh_node_flags(k);
+        self.refresh_node_flags(k, None);
         self.touch(k);
         self.bump_natural_gen();
     }

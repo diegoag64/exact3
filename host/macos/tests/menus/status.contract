@@ -3,6 +3,21 @@ component App:
   state muted = false
   state show = true
   state locked = false
+  state confirms = 0
+  state closes = 0
+  state warning = false
+  action warn:
+    warning = !warning
+  action reopen:
+    close("editor")
+    showModal("editor")
+  action flash:
+    showModal("editor")
+    close("editor")
+  action confirm:
+    confirms = confirms + 1
+  action closed:
+    closes = closes + 1
   action putAway:
     hideWindow()
   action bringBack:
@@ -38,3 +53,21 @@ component App:
         text "Lock"
       text((pinned ? "Yes" : "No"), testId="state")
       text((muted ? "Muted" : "Live"), testId="sound")
+      button commandfor="review" command="show-modal" testId="review":
+        text "Review"
+      dialog id="review" role="alertdialog" aria-label="Confirm change?" close=closed testId="alert":
+        button commandfor="review" command="close" press=confirm disabled=locked:
+          text (show ? "Confirm" : "Publish")
+      text `${confirms}/${closes}` testId="counts"
+      button press=flash testId="flash":
+        text "Open then close"
+      button press=warn testId="warn":
+        text "Change presentation"
+      dialog id="editor" role=(warning ? "alertdialog" : "dialog") aria-label="Edit item" close=closed testId="editor":
+        button press=reopen testId="reopen":
+          text "Reopen"
+        button commandfor="editor" command="close":
+          text "Close"
+      column id="options" popover="auto" role=(warning ? "alertdialog" : "menu") testId="options":
+        button popovertarget="options" popovertargetaction="hide":
+          text "Hide"

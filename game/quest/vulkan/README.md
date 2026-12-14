@@ -11,17 +11,26 @@ Disable it to compile the same tracking, input, focus, session and teardown
 code using only `VulkanDevice::with_provider`, two ordinary sRGB swapchains,
 `submit_to_image` and `drain_images`. The executor still owns the device and
 queue. Each acquired image is used for a single submission. The host releases
-it on that queue and drains the device before destroying the swapchains.
+it after submission on the bound queue and drains the device before
+destroying the swapchains.
 
-Use an isolated checkout. The following commands start at the fork revision
-you want to qualify. They replace only the new worktree's GPU sources with
-the reviewed [upstream version](https://github.com/expo/exact3/pull/1329).
-The upstream GPU workspace must expose both `runtime-creation` and
-`borrowed-presentation`. The launcher requests both explicitly and disables
-the host's default features for the bake, desktop probe and Android library.
+The host dependency enables both upstream Vulkan features. Ordinary GPU
+builds can enable either feature independently or leave both off. On this
+fork, run the following commands from the engine root to exercise the
+separate-eye path without changing any sources.
 
 ```powershell
-$gpu = "a6f9b4166e1c13bbce8f5678ca0e71b6edb616b6"
+cargo test --locked -j4 --manifest-path game/Cargo.toml -p exact-game-quest-vulkan --lib --example vk_session --no-default-features -- --include-ignored --test-threads=1
+bun game/quest/vulkan/tracking.mjs --offscreen --upstream
+bun game/quest/vulkan/tracking.mjs --quest --upstream
+```
+
+To verify independence from fork extensions, repeat the commands above in
+a fresh worktree with the [landed GPU sources](https://github.com/expo/exact3/commit/65e0cc272420189d30f6f42ffbd6b6b02f8ab905).
+Only the new worktree should have staged changes.
+
+```powershell
+$gpu = "65e0cc272420189d30f6f42ffbd6b6b02f8ab905"
 git fetch --no-tags https://github.com/expo/exact3.git $gpu
 git worktree add --detach ../exact3-upstream-xr HEAD
 if ($LASTEXITCODE) { throw "Choose a fresh worktree path" }
@@ -30,9 +39,6 @@ git restore --source=$gpu --staged --worktree -- gpu
 if ($LASTEXITCODE) { throw "Could not stage the selected GPU sources" }
 git diff --exit-code $gpu -- gpu
 if ($LASTEXITCODE) { throw "The GPU sources differ from the selected revision" }
-cargo test --locked -j4 --manifest-path game/Cargo.toml -p exact-game-quest-vulkan --lib --example vk_session --no-default-features --features exact-gpu-vulkan/runtime-creation,exact-gpu-vulkan/borrowed-presentation -- --include-ignored --test-threads=1
-bun game/quest/vulkan/tracking.mjs --offscreen --upstream
-bun game/quest/vulkan/tracking.mjs --quest --upstream
 ```
 
 The Windows tests include a Vulkan driver check and a hardware-free replay

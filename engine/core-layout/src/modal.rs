@@ -424,7 +424,7 @@ fn reversed_vertical_travel_is_independent_of_horizontal_overflow() {
         height: px(180),
         ..Default::default()
     };
-    let bounds = scroll_bounds(Some(ScrollGeometry { port, overflow })).unwrap();
+    let bounds = scroll_bounds(Some(ScrollGeometry { port, overflow }), [0; 4]).unwrap();
     assert_eq!(bounds.overflow_bottom, px(100).raw());
     assert_eq!(bounds.travel(), (100., 80.));
 }

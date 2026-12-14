@@ -39,6 +39,29 @@ fn display_empty_guards_reflow_search_and_results_independently() {
 }
 
 #[test]
+fn display_membership_keeps_the_same_card_on_another_visit() {
+    let source = r#"component App:
+  state visits = [7, 17]
+  state cards = ["peak", "lake"]
+  state gap = 7
+  state lifted: string[] = []
+  action toggle:
+    lifted = (lifted.isEmpty() ? ["peak@7", "lake@17"] : [])
+  view:
+    column:
+      for visit in visits key=visit:
+        for card in cards key=card:
+          view height=24 display=(gap == visit && lifted.includes(`${card}@${visit}`) ? "none" : "flex")
+      button "Toggle" press=toggle
+"#;
+    let plan = contract::compile(source).unwrap();
+    let links = exact_core_link::emit(&plan).unwrap();
+    assert!(links.contains("calls::to_string"));
+    assert!(links.contains("calls::includes"));
+    super::check_display_plan([&plan, &plan], &[24., 24., 24., 24.], &[0., 24., 24., 24.]);
+}
+
+#[test]
 fn display_first_swaps_panels_when_the_list_empties_and_refills() {
     super::check_display_swap(
         include_str!("../../../core-plan/tests/fixtures/display-first.contract"),

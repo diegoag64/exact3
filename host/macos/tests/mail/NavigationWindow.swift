@@ -114,7 +114,61 @@ extension ExactMacAppDelegate {
           else { fatalError("window inset moved row from \(anchor) to \(y) at +\(depth)") }
         }
       }
-      backToInbox(from: "body")
+      guard let previous = find("previous"), let edit = find("edit"),
+        let item = window.toolbar?.items.first(where: {
+          $0.itemIdentifier.rawValue == "exact.nav.back"
+        }), item.isEnabled
+      else { fatalError("missing native Back") }
+      let origin = pane.flippedDoc.convert(NSPoint.zero, to: nil).y
+      guard let pause = find("pause"), let header = find("detail-header")
+      else { fatalError("missing header") }
+      for (control, target, flag) in [
+        (edit, previous, SceneFlag.disabled), (pause, header, SceneFlag.authoredInert),
+      ] {
+        for disabled in [true, false] {
+          guard host.performAccessiblePress(control) else { fatalError("change refused") }
+          until("authored Back state") {
+            guard let node = host.snapshot?.node(target) else { return false }
+            return (node.flags & flag != 0) == disabled
+          }
+          window.toolbar?.validateVisibleItems()
+          guard item.isEnabled != disabled else {
+            fatalError(
+              "Back did not follow disabled=\(disabled) \(String(describing: appToolbarBack(host)))"
+            )
+          }
+          guard window.toolbar?.items.contains(where: { $0 === item }) == true
+          else { fatalError("replaced native Back on edit") }
+          let movement = pane.flippedDoc.convert(NSPoint.zero, to: nil).y - origin
+          guard abs(movement) <= 0.5 else { fatalError("Back moved the viewport by \(movement)") }
+          if disabled {
+            guard !host.performAccessiblePress(previous), !host.performNavigationBack()
+            else { fatalError("disabled Back left editor") }
+          }
+        }
+      }
+      if visit == 0 {
+        guard let draft = (host.views[find("draft")!] as? SceneTextAreaScroll)?.textArea,
+          window.makeFirstResponder(draft)
+        else { fatalError("cannot focus draft") }
+        draft.setMarkedText(
+          "海", selectedRange: NSRange(location: 1, length: 0),
+          replacementRange: NSRange(location: 0, length: 0))
+        precondition(draft.hasMarkedText())
+        _ = host.performAccessiblePress(previous)
+        guard !draft.hasMarkedText() else { fatalError("Back skipped composition") }
+        guard !host.performNavigationBack() else { fatalError("Back overtook the edit") }
+        guard window.makeFirstResponder(host), !host.performNavigationBack()
+        else { fatalError("Back overtook the edit after blur") }
+        until("commit blocked Back") { find("done") != nil && !item.isEnabled }
+        guard host.performAccessiblePress(edit)
+        else { fatalError("finish editing") }
+        until("enable Back after editing") { find("done") == nil && item.isEnabled }
+        guard host.performAccessiblePress(previous) else { fatalError("authored Back refused") }
+        until("authored Back") { find("body") == nil && !list.isHiddenOrHasHiddenAncestor }
+      } else {
+        backToInbox(from: "body")
+      }
     }
     guard host.performAccessiblePress(find("open-map")!) else { fatalError("map refused") }
     until("map") { find("badge") != nil && list.isHiddenOrHasHiddenAncestor }

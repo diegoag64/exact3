@@ -626,7 +626,9 @@ extension SessionView {
         || revision.removals.contains { $0.table == SceneTable.chrome.rawValue }
       var itemRoutes = removedChromeItemRoutes
       for row in revision.chrome_items { itemRoutes.insert(row.route) }
-      applyNavigationChrome(changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes)
+      applyNavigationChrome(
+        changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
+        nodesRemoved: !removed.isEmpty)
       refreshChromeBadges(self, touched, ancestors)
     #endif
     #if VIEWPORT
@@ -736,6 +738,7 @@ extension SessionView {
       containerAccess.remove(ObjectIdentifier(view))
       bindSpringLink(self, view, nil)
       bindDragLink(self, view, nil)
+      bindLinkMenu(self, view, nil)
       detachGestureBridge(id)
       retireVideo(self, view)
       retireNativeView(self, view)
@@ -893,6 +896,7 @@ extension SessionView {
           type = PlainTypographyLabel.self
         }
       #endif
+      if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
       type = foregroundTextType(self, id, type)
       if let held = views[id], Swift.type(of: held) != type { remove(id) }
       #if APPEARANCE
@@ -944,6 +948,7 @@ extension SessionView {
       updateHover(view, n)
       bindSpringLink(self, view, n)
       bindDragLink(self, view, n)
+      bindLinkMenu(self, view, n)
       if !skipAccess { syncAccess(view, id, n, snapshot) }
     }
     style(id)
@@ -1275,6 +1280,9 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
   -> UIView.Type
 { type }
 
+@inline(__always) private func selectableParagraphType<T: UIView>(
+  _: T, _: UInt32, _ type: UIView.Type
+) -> UIView.Type { type }
 @inline(__always) private func foregroundTextType<T: UIView>(_: T, _: UInt32, _ type: UIView.Type)
   -> UIView.Type
 { type }

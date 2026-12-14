@@ -96,14 +96,24 @@ pub(super) struct Shader {
 
 pub(super) enum TextureImage {
     // The presentation owner keeps this image alive through the final drain.
+    #[cfg(feature = "borrowed-presentation")]
     Borrowed(vk::Image, Option<ffi::Owned<vk::ImageView>>),
     Allocated(ffi::Image),
     Transient(ffi::transient::TransientImage),
 }
 
 impl TextureImage {
+    pub fn borrowed(&self) -> bool {
+        match self {
+            #[cfg(feature = "borrowed-presentation")]
+            Self::Borrowed(..) => true,
+            _ => false,
+        }
+    }
+
     pub fn raw(&self) -> vk::Image {
         match self {
+            #[cfg(feature = "borrowed-presentation")]
             Self::Borrowed(image, _) => *image,
             Self::Allocated(image) => image.raw(),
             Self::Transient(image) => image.raw(),
@@ -113,7 +123,7 @@ impl TextureImage {
     pub fn allocated(&self) -> &ffi::Image {
         match self {
             Self::Allocated(image) => image,
-            Self::Transient(_) | Self::Borrowed(..) => {
+            _ => {
                 unreachable!("transfer on attachment-only image")
             }
         }
@@ -855,7 +865,7 @@ impl<M: Mode> GraphicsQueue<M> {
         &mut self,
         frame: &Frame,
         pass_delta: &mut legacy::Cache,
-        direct: Option<ffi::borrowed::Binding>,
+        #[cfg(feature = "borrowed-presentation")] direct: Option<ffi::borrowed::Binding>,
     ) -> Result<Objects, Unstaged> {
         let mut passes = legacy::Passes {
             live: &self.passes,
@@ -899,6 +909,7 @@ impl<M: Mode> GraphicsQueue<M> {
                         cx.buffer(size, cv::buffer_usage(d), false).map_err(fail)?,
                     ))
                 }
+                #[cfg(feature = "borrowed-presentation")]
                 CreateTexture(h, d) | CreateMipTexture(h, d, 1)
                     if direct.is_some_and(|binding| binding.texture == h.index) =>
                 {

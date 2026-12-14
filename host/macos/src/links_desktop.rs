@@ -9,6 +9,121 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     emit_video_and_world_links(selected, swift);
     emit_form_control_links(selected, swift);
     emit_box_shadow_links(selected, swift);
+    if selected.text_selection && selected.native_hints {
+        swift.push_str(include_str!("../swift/SelectableParagraph.swift"));
+    } else {
+        swift.push_str(r#"
+@MainActor enum MacParagraph {
+  @inline(__always) static func display(_ reader:NSTextView, _ text:NSAttributedString) {}
+  @inline(__always) static func reader(_ view: SceneTextView) -> NSTextView? { nil }
+  @inline(__always) static func configure(_ view: SceneTextView, _ snapshot: Snapshot, _ id: UInt32, _ enabled: Bool, _ pointerNone: Bool) {}
+}
+"#);
+    }
+    if selected.gradient && selected.native_hints {
+        swift.push_str(include_str!("../../../apple/gradient/NativeGradient.swift"));
+    } else {
+        swift.push_str(
+            r#"
+struct NativeGradient {
+  @inline(__always) static func current(_ view: AnyObject) -> NativeGradient? { nil }
+  @inline(__always) static func clear(_ view: AnyObject) {}
+  @inline(__always) static func configure(_ view: AnyObject, _ snapshot: Snapshot, _ id: UInt32) {}
+  @inline(__always) func paint(_ owner: CALayer, dark: Bool) {}
+}
+"#,
+        );
+    }
+    if selected.share {
+        swift.push_str(include_str!("../../../apple/swift/ShareRequest.swift"));
+        swift.push_str(include_str!("../swift/Share.swift"));
+    } else {
+        swift.push_str(
+            r#"
+struct MacShare {
+  @inline(__always) func apply(_: SessionView, _: UInt32, _: UInt32) {}
+}
+"#,
+        );
+    }
+    if selected.fades {
+        swift.push_str(exact_scene::MOTION_SWIFT);
+        swift.push_str(include_str!("../../../apple/motion/KeyframeTracks.swift"));
+        swift.push_str(include_str!("../swift/Fades.swift"));
+    } else {
+        swift.push_str(
+            r#"
+struct MacFades {
+  @inline(__always) func retire(_ host: SessionView, _ snapshot: Snapshot, _ removed: [UInt32], _ whole: Bool, _ recycled: (UInt32) -> Bool) {}
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: [UInt32]) {}
+}
+"#,
+        );
+    }
+    if selected.transform {
+        swift.push_str(include_str!("../swift/Transform.swift"));
+    } else {
+        swift.push_str(
+            r#"
+@MainActor @inline(__always) func restoreMacScaleVisibility(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
+@inline(__always) func macRouteTransform(_ snapshot: Snapshot, _ id: UInt32, _ width: CGFloat) -> (hidden: Bool, x: CGFloat) { (false, 0) }
+@MainActor @inline(__always) func placeMacView(_ view: NSView, _ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
+  guard view.frame != frame else { return false }
+  view.frame = frame
+  return true
+}
+"#,
+        );
+    }
+    if selected.layout_transitions && selected.worker_engine {
+        header.push_str("bool exact_worker_frame_resized(void *);\n");
+        swift.push_str(
+            r#"
+@MainActor struct MacLayoutViewport {
+  static let enabled = true
+  func changed(_ host: SessionView) -> Bool {
+    host.placementScale != host.textScale || (host.session.map(exact_worker_frame_resized) ?? false)
+  }
+}
+"#,
+        );
+    } else if selected.layout_transitions {
+        swift.push_str(include_str!("../swift/LayoutViewport.swift"));
+    } else {
+        swift.push_str(
+            r#"
+struct MacLayoutViewport {
+  static let enabled = false
+  @inline(__always) func changed(_ host: SessionView) -> Bool { false }
+}
+"#,
+        );
+    }
+    if selected.transitions {
+        swift.push_str(include_str!(
+            "../../../apple/transform/TransitionTiming.swift"
+        ));
+        swift.push_str(include_str!("../swift/Transitions.swift"));
+    } else {
+        swift.push_str(
+            r#"
+struct MacBackground {
+  @inline(__always) mutating func configure(_ snapshot: Snapshot, _ node: ExactSceneNode) {}
+  @inline(__always) mutating func reset() {}
+  @inline(__always) func detach() {}
+  var active: Bool { false }
+  @inline(__always) func painted(_ layer: CALayer) {}
+}
+struct MacTransitions {
+  @inline(__always) init(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
+  @inline(__always) mutating func placing(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) {}
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot) {}
+  @inline(__always) static func reset(_ view: NSView) {}
+  @inline(__always) static func settleScale(_ view: NSView) {}
+}
+"#,
+        );
+    }
     emit_shortcut_and_context_menu_links(selected, swift);
     emit_multi_window_and_host_command_links(selected, header, swift);
 }
@@ -408,15 +523,9 @@ func dispatchAppMenuKeyEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool
   (host.menuHostStorage as? MacMenuHost)?.dispatchKeyEquivalent(event) ?? false
 }
 func dispatchAppShortcutSpec(_ host: SessionView, _ spec: String) -> Bool {
-  guard let mh = host.menuHostStorage as? MacMenuHost, let chord = MacKeyChord.parse(spec),
-    let nodes = mh.shortcutIndex[chord], let snapshot = host.snapshot
+  guard let menus = host.menuHostStorage as? MacMenuHost, let chord = MacKeyChord.parse(spec)
   else { return false }
-  for id in nodes {
-    guard let node = snapshot.node(id), !snapshot.inert(id), (node.flags & SceneFlag.disabled) == 0
-    else { continue }
-    if host.performAccessiblePress(id) { return true }
-  }
-  return false
+  return menus.dispatchShortcut(chord)
 }
 "#,
         );
@@ -701,6 +810,7 @@ func createAppSessionInApp(
     if selected.prepare_editor {
         swift.push_str(
             r#"struct AppEditorIdle {
+  static let enabled = true
   var pending: MacEditorWait?
   func activity() { pending?.postpone() }
 }
@@ -742,6 +852,7 @@ final class MacEditorWait {
         else { return }
         // Initialize cursor services without attaching the editor or moving focus.
         editor.setSelectedRange(NSRange(location: 0, length: 0))
+        host.prepareDialogGlass()
       }
       CFRunLoopAddObserver(CFRunLoopGetMain(), idle, .defaultMode)
     }
@@ -752,6 +863,7 @@ final class MacEditorWait {
     } else {
         swift.push_str(
             r#"struct AppEditorIdle {
+  static let enabled = false
   @inline(__always) func activity() {}
 }
 @inline(__always) func prepareMacShortcutEditor(_ host: SessionView) {}
@@ -762,6 +874,7 @@ final class MacEditorWait {
         swift.push_str(
             r#"struct AppOpeningKeys {
   private var events: [NSEvent]? = []
+  var isOpening: Bool { events != nil }
 
   mutating func cancel() {
     events?.removeAll()
@@ -799,6 +912,7 @@ final class MacEditorWait {
       guard let window else { return }
       for key in keys {
         guard !host.retired, host.isWindowKey, host.window === window else { return }
+        if replayMacEdit(host, window, key) { continue }
         if key.type == .keyDown, !key.modifierFlags.isDisjoint(with: [.command, .control, .option]),
           dispatchAppMenuKeyEquivalent(host, key)
         {
@@ -821,6 +935,51 @@ final class MacEditorWait {
 "#,
         );
     }
+    if selected.opening_keys && selected.field {
+        swift.push_str(
+            r#"// A replayed sendEvent bypasses AppKit's Edit menu. Keep the original event
+// until focus settles, then validate the standard item against this window's editor.
+@MainActor private func macStandardEdit(_ event: NSEvent) -> NSMenuItem? {
+  guard event.type == .keyDown, event.modifierFlags.contains(.command),
+    let key = event.charactersIgnoringModifiers,
+    let menu = NSApp.mainMenu?.items.first(where: { $0.submenu?.title == "Edit" })?.submenu
+  else { return nil }
+  let flags = event.modifierFlags.intersection([.command, .option, .control])
+  let equivalent = event.modifierFlags.contains(.shift) ? key.uppercased() : key.lowercased()
+  return menu.items.first {
+    $0.target == nil && $0.action != nil && $0.keyEquivalent == equivalent
+      && $0.keyEquivalentModifierMask == flags
+  }
+}
+
+extension ExactWindow {
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if super.performKeyEquivalent(with: event) { return true }
+    guard let host = sessionView, host.openingKeys.isOpening || host.shortcutInput.hasPendingKey,
+      let session = host.session, !host.retired, host.isWindowKey,
+      event.window == nil || event.window === self, macStandardEdit(event) != nil
+    else { return false }
+    return host.openingKeys.hold(event, host) || host.shortcutInput.hold(event, session)
+  }
+}
+
+@MainActor func replayMacEdit(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool {
+  guard let item = macStandardEdit(event), let action = item.action else { return false }
+  if let session = host.session, host.shortcutInput.hold(event, session) { return true }
+  guard macInputWindow(host) === window, let editor = window.firstResponder as? NSTextView,
+    editor.window === window, !editor.hasMarkedText()
+  else { return false }
+  if editor.performKeyEquivalent(with: event) { return true }
+  if editor.validateMenuItem(item) { _ = editor.tryToPerform(action, with: item) }
+  return true
+}
+"#,
+        );
+    } else if selected.opening_keys {
+        swift.push_str(
+            "@inline(__always) func replayMacEdit(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool { false }\n",
+        );
+    }
     if selected.ordered_keys {
         header.push_str("bool exact_worker_key_needs_wake(void *, uint64_t);\n");
         header.push_str("bool exact_worker_shortcut(void *, const ExactSceneTarget *, const ExactShownIdentity *, uint64_t);\n");
@@ -828,6 +987,7 @@ final class MacEditorWait {
     } else {
         swift.push_str(
             r#"struct AppShortcutInput {
+  var hasPendingKey: Bool { false }
   @inline(__always) func cancel() {}
   @inline(__always) func hold(_ event: NSEvent, _ session: UnsafeMutableRawPointer) -> Bool { false }
   @inline(__always) func postKey(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot, _ event: NSEvent, composing: Bool = false) -> Bool {

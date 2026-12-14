@@ -2,6 +2,7 @@
 struct AppShortcutInput {
   private var next: UInt64 = 0
   private var pending: UInt64?
+  var hasPendingKey: Bool { pending != nil }
   private enum Input {
     case key(NSEvent)
     case shortcut(UInt32, UInt32)
@@ -89,10 +90,10 @@ struct AppShortcutInput {
         switch input {
         case .key(let event):
           guard event.window == nil || event.window === window else { return }
+          if replayMacEdit(host, window, event) { continue }
           window.sendEvent(event)
         case .shortcut(let node, let generation):
-          guard host.snapshot?.acceptsTarget(node, generation: generation) == true,
-            host.performAccessiblePress(node, shortcut: true)
+          guard host.performAccessiblePress(node, shortcut: true, queuedGeneration: generation)
           else { return }
         }
       }

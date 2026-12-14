@@ -245,7 +245,7 @@ fn every_refusal_after_decoding_leaves_snapshot_untouched() {
             r.texts[0].text_count = 2;
             r
         }),
-        ("E12_duplicate_side_key", "has two rows", {
+        ("E12_duplicate_side_key", "Text 6 has two rows", {
             let mut r = valid_mutating_delta();
             let dup = r.texts[0];
             r.texts.push(dup);
@@ -696,20 +696,7 @@ fn random_valid_and_refused_sequence_matches_clone_reference() {
                             .iter_mut()
                             .for_each(|i| i.children.retain(|&c| c != victim));
                         let wiped: Ids = [victim].into_iter().collect();
-                        let mut empty_rows = Sides::default();
-                        let mut commit = Pass {
-                            held: &mut next_tables.sides,
-                            rows: &mut empty_rows,
-                            removals: &[],
-                            removal_mask: 0,
-                            gone: &wiped,
-                            after: &|_| true,
-                            commit: true,
-                            result: Ok(()),
-                            touched: &mut 0,
-                            defer_label: false,
-                        };
-                        each_side(&mut commit);
+                        next_tables.sides.remove_nodes(&wiped);
                         let rebind_to = next_tables.items[0].node.node;
                         let mut to_remove = Vec::new();
                         for (&v, (e, _)) in &mut next_tables.sides.entries {

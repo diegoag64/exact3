@@ -352,9 +352,12 @@ final class ScreenController: LaunchScreen {
     private func rootAccessibilityCore(_ content: () -> [Any]) -> [Any] {
       #if NAVIGATION
         if !navigation.isEmpty, let snapshot {
-          let bars =
-            mountOrder(snapshot.all).compactMap { navigation[$0]?.navigationBar }
-            + splitColumnNavs().map(\.navigationBar)
+          let controllers =
+            mountOrder(snapshot.all).compactMap { navigation[$0] } + splitColumnNavs()
+          var bars: [Any] = controllers.map(\.navigationBar)
+          for controller in controllers {
+            if let editor = floatingSearchEditor(controller) { bars.append(editor) }
+          }
           return bars + content()
         }
       #endif
@@ -364,7 +367,11 @@ final class ScreenController: LaunchScreen {
       @inline(__always)
       func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] {
         guard let snapshot else { return [] }
-        return snapshot.order.compactMap { id -> Any? in
+        #if TEST_IDENTIFIERS
+          // Viewless identifiers must not intercept their controls in the flat list either.
+          var markers = [UIAccessibilityElement]()
+        #endif
+        let content = snapshot.order.compactMap { id -> Any? in
           if let root {
             var at = Int64(id)
             while at >= 0 && at != Int64(root) { at = snapshot.parent(at) }
@@ -376,7 +383,13 @@ final class ScreenController: LaunchScreen {
               return view
             }
             #if TEST_IDENTIFIERS
-              return identifiedContainer(id, forAutomation: forAutomation, children: { [] })?.first
+              let entry = identifiedContainer(id, forAutomation: forAutomation, children: { [] })?
+                .first
+              if let marker = entry as? UIAccessibilityElement {
+                markers.append(marker)
+                return nil
+              }
+              return entry
             #else
               return nil
             #endif
@@ -402,13 +415,21 @@ final class ScreenController: LaunchScreen {
               && frame.size.height.isFinite ? frame : .zero
           return element
         }
+        #if TEST_IDENTIFIERS
+          if !markers.isEmpty { return content + markers }
+        #endif
+        return content
       }
     #endif
   }
 #endif
 #if NAVIGATION || ALERTS
   final class SceneContent: UIView {
-    weak var host: SessionView?
+    weak var host: SessionView? {
+      didSet {
+        if let host { bindLinkDestination(host, self) }
+      }
+    }
     #if APPEARANCE
       override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         sceneHit(self, point, event)
@@ -466,6 +487,8 @@ private func ensureSharedExactApp<T: UIResponder>(
 ) -> UnsafeMutableRawPointer? { nil }
 @inline(__always)
 private func destroySharedExactApp<T: UIResponder>(_: T, _ slot: inout UnsafeMutableRawPointer?) {}
+@inline(__always)
+private func floatingSearchEditor<T: UIViewController>(_: T) -> UIView? { nil }
 @inline(__always)
 private func appendTabBarAccessibility<T: UIView>(_: T, _ base: [Any]) -> [Any] { base }
 @inline(__always)

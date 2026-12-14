@@ -34,6 +34,16 @@ impl CoreLayoutDriver {
                 percent: AuthoredPercentage::from_basis_points(c.basis_points),
             })),
             StyleValue::Math(id) => self.resolve_math(id, signed, initial, None)?.0,
+            StyleValue::MathPx(id, bits) => {
+                self.resolve_before_extension(
+                    (u32::from(id), f64::from_le_bytes(bits)),
+                    signed,
+                    initial,
+                    None,
+                    [0; 4],
+                )?
+                .0
+            }
             _ => return Err(CoreFault::MalformedStyle),
         })
     }
@@ -248,20 +258,7 @@ impl CoreLayoutDriver {
                 Align::FlexEnd => AlignItems::FlexEnd,
                 Align::Baseline => AlignItems::Baseline,
             },
-            align_self: pick(
-                &[
-                    AlignSelf::Auto,
-                    AlignSelf::Normal,
-                    AlignSelf::Start,
-                    AlignSelf::End,
-                    AlignSelf::Center,
-                    AlignSelf::FlexStart,
-                    AlignSelf::FlexEnd,
-                    AlignSelf::Stretch,
-                    AlignSelf::Baseline,
-                ],
-                style.align_self,
-            )?,
+            align_self: pick(&SELF_ALIGNMENT, style.align_self)?,
             justify_content: pick(&CONTENT, style.justify)?.0,
             align_content: pick(&CONTENT, style.align_content)?.1,
             writing,
@@ -271,6 +268,10 @@ impl CoreLayoutDriver {
             ..Default::default()
         };
         // A declared template with no linked resolver is refused, never laid out as none.
+        if let Some(code) = style.justify_items() {
+            out.grid_container.justify_items =
+                GridAlignment::Standard(pick(&SELF_ALIGNMENT, code)?);
+        }
         if let Some(id) = style.grid_columns() {
             let columns = self.columns.as_ref().ok_or(CoreFault::MalformedStyle)?;
             let (fixed, auto_repeat) =
@@ -356,6 +357,18 @@ fn pick<T: Copy>(table: &[T], index: u16) -> Result<T, CoreFault> {
         .copied()
         .ok_or(CoreFault::MalformedStyle)
 }
+
+const SELF_ALIGNMENT: [AlignSelf; 9] = [
+    AlignSelf::Auto,
+    AlignSelf::Normal,
+    AlignSelf::Start,
+    AlignSelf::End,
+    AlignSelf::Center,
+    AlignSelf::FlexStart,
+    AlignSelf::FlexEnd,
+    AlignSelf::Stretch,
+    AlignSelf::Baseline,
+];
 
 const CONTENT: [(JustifyContent, AlignContent); 10] = {
     use AlignContent as A;

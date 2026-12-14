@@ -1,6 +1,34 @@
 use super::*;
 use exact_plan::Value;
 
+fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>>> {
+    let [title, text, url, files] = args else {
+        return None;
+    };
+    let pictures = match files {
+        Value::Option(None) => Vec::new(),
+        Value::List(entries) if !entries.is_empty() => entries
+            .iter()
+            .map(|entry| {
+                // Only scene references are available without a file grant.
+                entry
+                    .as_str()?
+                    .strip_prefix('#')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect::<Option<Vec<_>>>()?,
+        _ => return None,
+    };
+    Some(Box::new(ShareRequest {
+        origin,
+        title: title.as_str().unwrap_or_default().to_owned(),
+        text: text.as_str().unwrap_or_default().to_owned(),
+        url: url.as_str().map(str::to_owned),
+        pictures,
+    }))
+}
+
 fn reveal<const DATA: bool, const SELECT: u32>(
     session: &mut exact_core_plan::Session<DATA, SELECT>,
     args: &[Value],
@@ -56,7 +84,7 @@ where
 {
     /// Single-pass ordered host command drain gated behind
     /// `SELECT & HOST_COMMANDS != 0` so `apps/hello` pays `+0 B` (`LLP 1258.001` D3, `P9`).
-    pub(super) fn collect_host_commands(&mut self) {
+    pub(super) fn collect_host_commands(&mut self, origin: Option<exact_core::SlotId>) {
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return;
         }
@@ -65,12 +93,22 @@ where
         };
         let drained = session.drain_matching_commands(|name| {
             matches!(name, "setScheme" | "focus" | "blur")
+                || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "share")
                 || (cfg!(exact_host_appkit)
                     && (name == "scrollIntoView" || exact_core_plan::appkit_command(name)))
         });
         let session_id = self.view.scene.session();
         for (name, args) in drained {
             let command = match (name.as_str(), args.as_slice()) {
+                ("share", args) if cfg!(any(exact_host_appkit, target_os = "ios")) => {
+                    let node = origin.and_then(|slot| {
+                        self.view
+                            .numbers
+                            .held(slot)
+                            .or_else(|| session.reader().number(slot))
+                    });
+                    PendingHostCommand::Share(share(args, node))
+                }
                 ("scrollIntoView", args) if cfg!(exact_host_appkit) => {
                     let Some(command) = reveal(session, args) else {
                         continue;
@@ -170,18 +208,23 @@ where
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return;
         }
-        self.collect_host_commands();
+        self.collect_host_commands(None);
         let pending = core::mem::take(&mut self.window.pending_host_commands);
         if pending.is_empty() {
             return;
         }
-        let needs_ids = pending.iter().any(|c| {
-            matches!(
-                c,
-                PendingHostCommand::Focus(_)
-                    | PendingHostCommand::Reveal(RevealTarget::Element(_), _)
-            )
-        });
+        let pictures = pending
+            .iter()
+            .any(|c| matches!(c, PendingHostCommand::Share(Some(r)) if !r.pictures.is_empty()));
+        let mut ambiguous = alloc::collections::BTreeSet::new();
+        let needs_ids = pictures
+            || pending.iter().any(|c| {
+                matches!(
+                    c,
+                    PendingHostCommand::Focus(_)
+                        | PendingHostCommand::Reveal(RevealTarget::Element(_), _)
+                )
+            });
         let by_id = if needs_ids {
             let numbers = &self.view.numbers;
             let mut map = alloc::collections::BTreeMap::new();
@@ -195,7 +238,11 @@ where
                             .owned(exact_core::scene_delta::StringProperty::Id)
                         {
                             if let Some(node) = numbers.held(slot).or_else(|| reader.number(slot)) {
-                                map.entry(id).or_insert((node, slot));
+                                if pictures && map.contains_key(&id) {
+                                    ambiguous.insert(id);
+                                } else {
+                                    map.entry(id).or_insert((node, slot));
+                                }
                             }
                         }
                     }
@@ -243,6 +290,25 @@ where
                     }
                     HostCommand::Reveal(node, position)
                 }
+                PendingHostCommand::Share(request) => HostCommand::Share(request.and_then(|r| {
+                    let pictures = r
+                        .pictures
+                        .iter()
+                        .map(|id| {
+                            if ambiguous.contains(id) {
+                                return None;
+                            }
+                            by_id.get(id).map(|&(node, _)| node)
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    Some(Box::new(ShareRequest {
+                        origin: r.origin,
+                        title: r.title,
+                        text: r.text,
+                        url: r.url,
+                        pictures,
+                    }))
+                })),
                 PendingHostCommand::Blur => HostCommand::Blur,
                 PendingHostCommand::FocusWindow => HostCommand::FocusWindow,
                 PendingHostCommand::HideWindow => HostCommand::HideWindow,

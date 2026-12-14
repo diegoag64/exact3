@@ -1056,7 +1056,10 @@ pub use exact_core_engine::HostCommand;
 #[doc(hidden)]
 pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32)> {
     let mut edges = None;
+    let mut parts = Vec::new();
     let first = match command {
+        HostCommand::Share(None) => (15, 0),
+        HostCommand::Share(Some(request)) => share::encode(*request, &mut parts),
         HostCommand::RevealInsets(node, values) => {
             edges = Some(values);
             (48, node)
@@ -1083,16 +1086,19 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
             (kind, node)
         }
     };
-    core::iter::once(first).chain(
-        edges
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .map(|(i, value)| (49 + i as u32, value as u32)),
-    )
+    core::iter::once(first)
+        .chain(
+            edges
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, value)| (49 + i as u32, value as u32)),
+        )
+        .chain(parts)
 }
 
 mod controller;
+mod share;
 pub use controller::exact_session_update_controller;
 
 /// Multi-window, split/fold geometry, auth-fence, and NavSnapshot C ABI exports for

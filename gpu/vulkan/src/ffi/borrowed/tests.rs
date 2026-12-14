@@ -76,6 +76,7 @@ fn resolves_four_samples_into_the_acquired_image() {
     }
 }
 
+#[cfg(feature = "runtime-creation")]
 #[test]
 #[ignore = "requires Vulkan multiview, timestamps and VK_EXT_multisampled_render_to_single_sampled"]
 fn resolves_into_a_flagged_single_sample_image() {
@@ -84,10 +85,25 @@ fn resolves_into_a_flagged_single_sample_image() {
     check_image(gpu, Some(97), 2, Some(SampleCount::Four));
 }
 
+#[cfg(feature = "runtime-creation")]
+#[test]
+#[ignore = "requires a Vulkan driver"]
+fn presents_on_the_runtime_selected_queue_with_fences() {
+    check_image(
+        crate::ffi::provider::tests::device_with_fences(),
+        None,
+        1,
+        None,
+    );
+}
+
 fn check_attachment(timing: Option<u32>, layers: u32, direct: Option<SampleCount>) {
     let requested = timing.map_or(Capabilities::default(), |_| Capabilities::TIMESTAMP_QUERIES);
+    let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
     let device = if layers == 2 {
-        VulkanDevice::new_multiview(requested, false)
+        VulkanDevice::new_multiview(requested, validation)
+    } else if validation {
+        VulkanDevice::with_validation(requested)
     } else {
         VulkanDevice::new(requested)
     }
@@ -102,7 +118,23 @@ fn check_image(
     layers: u32,
     direct: Option<SampleCount>,
 ) {
+    check_submission(&mut device, timing, layers, direct);
+    let messages = device.close_with_validation_messages().unwrap();
+    assert!(messages.is_empty(), "{messages:#?}");
+}
+
+fn check_submission(
+    device: &mut VulkanDevice,
+    timing: Option<u32>,
+    layers: u32,
+    direct: Option<SampleCount>,
+) {
+    let binding = device.binding().unwrap();
     let cx = device.cx.clone();
+    assert_eq!(binding.device, cx.raw.handle());
+    assert_eq!(binding.physical_device, cx.physical);
+    assert_eq!(binding.queue_family_index, cx.family);
+    assert_eq!(binding.queue_index, 0);
     let format = vk::Format::R8G8B8A8_SRGB;
     let size = Size {
         width: 2,
@@ -170,7 +202,7 @@ fn check_image(
             desc.size.width += 1;
         }
         assert!(
-            submit(&mut device, &frame)
+            submit(device, &frame)
                 .unwrap_err()
                 .contains("size or format")
         );
@@ -181,7 +213,7 @@ fn check_image(
             pass.colors[0].load = ColorLoad::Load;
         }
         assert!(
-            submit(&mut device, &frame)
+            submit(device, &frame)
                 .unwrap_err()
                 .contains("one clearing pass")
         );
@@ -197,7 +229,7 @@ fn check_image(
                 pass.colors[0].resolve = Some(view);
             }
             assert!(
-                submit(&mut device, &frame)
+                submit(device, &frame)
                     .unwrap_err()
                     .contains("discard the multisample")
             );
@@ -260,7 +292,7 @@ fn check_image(
             );
         }
         for i in 0..4 {
-            submit(&mut device, &frame).unwrap();
+            submit(device, &frame).unwrap();
             if samples == SampleCount::Four {
                 if shadow {
                     let crate::Object::Texture(sun) = &device.objects[&(Kind::Texture as u32, 5)]
@@ -378,20 +410,23 @@ fn check_image(
                 }
             };
             assert!(
-                copy(&mut device, 2)
+                copy(device, 2)
                     .unwrap_err()
                     .contains("invalid borrowed crop")
             );
-            copy(&mut device, 1).unwrap();
+            copy(device, 1).unwrap();
             device.drain_images().unwrap();
-            readback(&mut device, &destination, extent, 1);
+            readback(device, &destination, extent, 1);
         }
-        return readback(&mut device, &image, extent, layers);
+        return readback(device, &image, extent, layers);
     }
     let mut invalid = source();
     invalid.commands.pop();
     // SAFETY: This standalone attachment is live and exclusive until drained.
     let submit = |device: &mut VulkanDevice, frame: &Frame| unsafe {
+        if layers == 1 && timing.is_none() {
+            return device.submit_to_image(SubmissionId(1), frame, image.raw(), format, size);
+        }
         let submit = if layers == 2 {
             VulkanDevice::submit_to_stereo_image
         } else {
@@ -408,7 +443,7 @@ fn check_image(
         )
     };
     assert!(
-        submit(&mut device, &invalid)
+        submit(device, &invalid)
             .unwrap_err()
             .contains("exactly one")
     );
@@ -423,7 +458,7 @@ fn check_image(
             }),
         );
         assert!(
-            submit(&mut device, &duplicate)
+            submit(device, &duplicate)
                 .unwrap_err()
                 .contains("conflicts")
         );
@@ -468,7 +503,7 @@ fn check_image(
             ],
         );
     }
-    submit(&mut device, &frame).unwrap();
+    submit(device, &frame).unwrap();
     assert_eq!(device.flight[0]._present_held.len(), layers as usize);
     assert_eq!(device.flight.len(), 1);
     assert!(device.flight[0]._present_held[0].destination.is_some());
@@ -494,7 +529,7 @@ fn check_image(
         .collect();
     assert_eq!(ids, expected);
 
-    readback(&mut device, &image, extent, layers);
+    readback(device, &image, extent, layers);
 }
 
 fn readback(
@@ -672,4 +707,21 @@ fn seeded_borrowed_image_mutations_fail_before_submission() {
     assert!(check_target(image, format, size, 1, 3).is_err());
     assert!(check_target(image, format, Size { width: 0, ..size }, 2, 3).is_err());
     assert!(check_target(image, format, Size { height: 0, ..size }, 2, 3).is_err());
+}
+
+#[test]
+fn borrowed_submission_requires_one_shared_presentation() {
+    let mut frame = source();
+    assert!(check_presentation(&frame).is_ok());
+    let shared = frame.commands.pop().unwrap();
+    assert!(check_presentation(&frame).is_err());
+    frame.commands.push(Command::Present {
+        target: PresentTarget::Surface {
+            surface: SurfaceId(1),
+            texture: Handle::new(0, 1),
+        },
+    });
+    assert!(check_presentation(&frame).is_err());
+    frame.commands.push(shared);
+    assert!(check_presentation(&frame).is_err());
 }

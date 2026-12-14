@@ -140,6 +140,10 @@ extension ExactMacAppDelegate {
     }
     if find("editor-body") == nil {
       capture("light")
+      if #available(macOS 26.0, *), background {
+        let dialog = host.views[find("new-entry-sheet")!]!
+        precondition(dialog.isHidden && dialog.subviews.first.map(isAppBackdropSubview) != true)
+      }
       let first = openPanel()
       let parentResponder = window.firstResponder
       func keyEvent(_ owner: NSWindow, _ code: UInt16, _ string: String) -> NSEvent {
@@ -464,8 +468,55 @@ extension ExactMacAppDelegate {
     }
     let bytes = bitmap.representation(using: .png, properties: [:])!
     let picture = "![Shore](data:image/png;base64," + bytes.base64EncodedString() + ")"
+    func pastedHTML(_ fragment: String, _ expected: String?) {
+      let actual = MacMarkdownPaste.decode(Data(fragment.utf8), type: .html)
+      guard actual == expected else {
+        fatalError("pasted \(String(describing: actual)), expected \(String(describing: expected))")
+      }
+    }
+    let header = "<thead><tr><th>Station</th><th>Height</th></tr></thead>"
+    let body = """
+      <tbody>
+        <tr><td>Bay | 海</td><td><strong>2.4</strong></td></tr>
+        <tr hidden><td>Skip</td><td>0</td></tr>
+        <tr><td><a href="https://example.test/cove">Cove</a></td><td></td></tr>
+      </tbody>
+      """
+    let table = """
+      | Station | Height |
+      | --- | --- |
+      | Bay \\| 海 | **2.4** |
+      | [Cove](https://example.test/cove) |  |
+      """
+    pastedHTML(
+      "<div>Today</div><table>\(header)\(body)</table><div>End</div>", "Today\n\n\(table)\n\nEnd")
+    pastedHTML("<table role='presentation'><tr><td>See</td><td>you</td></tr></table>", "See\tyou")
+    pastedHTML(
+      "<table><tr><td>12</td><td>34</td></tr><tr><td>Total</td></tr></table>", "12\t34\nTotal")
+    pastedHTML(
+      "<table><tr><td></td><td><img src='https://example.test/empty'></td></tr></table>", nil)
+    pastedHTML(
+      "<ol start='8'><li>Water<ul><li>High<br>at noon</li><li>Low</li></ul></li><li value='12'>Land</li><li>Sky</li></ol>",
+      "8. Water\n  - High\n    at noon\n  - Low\n12. Land\n13. Sky")
+    let empty = "<tr><td></td><td></td></tr>"
+    pastedHTML("<table>\(empty)\(empty)</table>", nil)
+    pastedHTML(
+      "<table role='none'>\(header)\(body)</table>",
+      "Station\tHeight\nBay | 海\t**2.4**\n[Cove](https://example.test/cove)")
+    pastedHTML(
+      "<table><tr><th colspan='2'>When</th><th>Where</th></tr><tr><td>Noon</td><td colspan='2'>Beach</td></tr></table>",
+      "When\tWhere\nNoon\tBeach")
+    pastedHTML(
+      "<ol reversed><li>Sky</li><li>Sea<ul>\n<li>Foam</li>\n</ul></li></ol>",
+      "2. Sky\n1. Sea\n  - Foam")
     let scratch = MacMarkdownArea(nodeId: id, frame: editor.frame)
     MacMarkdownEditor.configure(scratch, NSFont.systemFont(ofSize: 14), .labelColor, enabled: true)
+    scratch.applyControlledValue("**Report**\n\n" + table)
+    func pastedFont(_ offset: Int) -> NSFont {
+      scratch.textStorage!.attribute(.font, at: offset, effectiveRange: nil) as! NSFont
+    }
+    until { NSFontManager.shared.traits(of: pastedFont(2)).contains(.boldFontMask) }
+    precondition(pastedFont(15).isFixedPitch, "pipe table lost fixed pitch")
     for literal in [
       "`" + picture + "`", "![bad](data:image/png;base64,AA==)",
       "![local](file:///example.png)", "![remote](https://example.org/picture.png)",

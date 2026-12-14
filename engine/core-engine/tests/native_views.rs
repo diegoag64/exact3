@@ -477,7 +477,7 @@ fn transition_gates_keep_the_current_pose_for_release() {
   view:
     column:
       button "Toggle" testId="trigger" press=toggle
-      view testId="panel" pan=move width=(dragging ? 220 : 100) height=80 opacity=(dragging ? 0.7 : 1) translate=(dragging ? "31px 0px" : "100px 0px") transition=(dragging ? "none" : "translate 220ms ease-out, opacity 100ms linear") -exact-layout-transition=(dragging ? "none" : "300ms ease-in")
+      view testId="panel" pan=move width=(dragging ? 220 : 100) height=80 opacity=(dragging ? 0.7 : 1) translate=(dragging ? "31px 0px" : "100px 0px") transition=(dragging ? "none" : "translate 220ms ease-out, opacity 100ms linear, background-color 350ms ease") -exact-layout-transition=(dragging ? "none" : "300ms ease-in")
       for name in ["badge", "peer"] key=name:
         view testId=name width=12 height=12 scale=(dragging ? 1.2 : 1)
           transition=(dragging == (name == "badge") ? "scale 450ms ease-in" : "none")
@@ -512,7 +512,8 @@ fn transition_gates_keep_the_current_pose_for_release() {
     for drag in [false, true, false] {
         let row = scene.row::<exact_scene::Transform>(panel).unwrap().0;
         let scale = scene.row::<exact_scene::Transform>(badge).unwrap().0;
-        assert_eq!(row.transitions, 2 | 4 | 16);
+        assert_eq!(row.transitions, 2 | 4 | 16 | 64);
+        assert_eq!(row.background_timing.duration, if drag { 0. } else { 0.35 });
         assert_eq!(row.touch_action, 4);
         assert_eq!(row.tx, if drag { 31. } else { 100. });
         assert_eq!(row.translate_timing.duration, if drag { 0. } else { 0.22 });
@@ -649,5 +650,116 @@ fn native_view_callbacks_keep_field_submit_and_refused_revisions_separate() {
             send(&mut engine, target(&scene, map), NativeEvent::Submit),
             Verdict::Accepted
         );
+    }
+}
+
+#[test]
+fn linear_background_keeps_the_alpha_ramp_and_removes_it_on_none() {
+    let plan = contract::compile(r#"component App:
+  state enabled = true
+  action toggle:
+    enabled = !enabled
+  view:
+    column:
+      button "Toggle" testId="trigger" press=toggle
+      view testId="panel" width=240 height=120 background-image=(enabled ? "linear-gradient(to top, rgba(0,0,0,0.8) 0%, transparent 50%)" : "none")
+"#).unwrap();
+    let host = HostInputs {
+        column: StyleColumn::Ios,
+        platform: Box::new(FixedMeasure),
+        viewport: Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+    };
+    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    apply_next(&mut engine, &mut scene);
+    let mut find = |name: &str| match engine
+        .sync(Question::Find {
+            test_id: name.into(),
+        })
+        .unwrap()
+    {
+        Answered::Node(Some(id)) => id,
+        _ => panic!("missing {name}"),
+    };
+    let trigger = find("trigger");
+    let panel = find("panel");
+    for enabled in [true, false, true] {
+        let row = scene.row::<exact_scene::LinearGradient>(panel);
+        assert_eq!(row.is_some(), enabled);
+        if let Some((line, _)) = row {
+            assert_eq!(
+                [line.start_x, line.start_y, line.end_x, line.end_y],
+                [0.5, 1., 0.5, 0.]
+            );
+            assert_eq!(line.light.count, 3);
+            assert_eq!(
+                line.light.stops[..3],
+                [(0., 204), (0.5, 0), (1., 0)].map(|(at, c)| exact_scene::GradientStop::new(at, c))
+            );
+            assert_eq!(line.light, line.dark);
+        }
+        assert_eq!(engine.post(Event::Press { node: trigger }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        apply_next(&mut engine, &mut scene);
+    }
+}
+
+#[test]
+fn selectable_paragraph_survives_a_text_update_without_affecting_other_labels() {
+    let plan = contract::compile(
+        r#"component App:
+  state enabled = true
+  action toggle:
+    enabled = !enabled
+  view:
+    column:
+      button "Toggle" testId="trigger" press=toggle
+      text (enabled ? "One mountain" : "Two lakes") testId="reader" user-select="text"
+      text "Title" testId="label" user-select="none"
+"#,
+    )
+    .unwrap();
+    let host = HostInputs {
+        column: StyleColumn::Ios,
+        platform: Box::new(FixedMeasure),
+        viewport: Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+    };
+    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    apply_next(&mut engine, &mut scene);
+    let mut find = |name: &str| match engine
+        .sync(Question::Find {
+            test_id: name.into(),
+        })
+        .unwrap()
+    {
+        Answered::Node(Some(id)) => id,
+        _ => panic!("missing {name}"),
+    };
+    let trigger = find("trigger");
+
+    let reader = find("reader");
+    let label = find("label");
+    for expected in ["One mountain", "Two lakes", "One mountain"] {
+        let (row, value) = scene.row::<exact_scene::Text>(reader).unwrap();
+        assert_eq!(value, expected);
+        assert_eq!(row.selectable, 1);
+        assert_eq!(
+            scene.row::<exact_scene::Text>(label).unwrap().0.selectable,
+            0
+        );
+        assert_eq!(engine.post(Event::Press { node: trigger }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        apply_next(&mut engine, &mut scene);
     }
 }

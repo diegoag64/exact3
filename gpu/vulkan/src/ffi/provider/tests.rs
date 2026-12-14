@@ -5,20 +5,23 @@ use std::cell::Cell;
 struct Runtime {
     version: Option<u32>,
     instance: Cell<vk::Instance>,
+    extensions: Vec<&'static std::ffi::CStr>,
+    fences: bool,
+    implicit: bool,
     selected: Cell<vk::PhysicalDevice>,
     reject: bool,
     invalid: bool,
-    implicit: bool,
-    fences: bool,
 }
 
 // SAFETY: Uses the backend loader, unmodified creation chains and default
 // allocator. The saved handles are only used during the initial open.
 unsafe impl VulkanProvider for Runtime {
+    fn instance_extensions(&self) -> &[&std::ffi::CStr] {
+        &self.extensions
+    }
     fn requires_fences(&self) -> bool {
         self.fences
     }
-
     fn implicit_resolve(&self) -> bool {
         self.implicit
     }
@@ -76,30 +79,18 @@ unsafe impl VulkanProvider for Runtime {
 }
 
 fn open(runtime: &Runtime) -> Result<(VulkanDevice, VulkanBinding), String> {
-    VulkanDevice::with_provider(Capabilities::default(), false, runtime)
+    let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
+    VulkanDevice::with_provider(Capabilities::default(), validation, runtime)
 }
 
-#[test]
-fn seeded_provider_version_outside_loader_range() {
-    let ceiling = vk::API_VERSION_1_2;
-    for version in [vk::API_VERSION_1_1, ceiling] {
-        let provider = Runtime {
-            version: Some(version),
-            ..Default::default()
-        };
-        assert_eq!(checked_version(&provider, ceiling), Ok(version));
-    }
-    for version in [vk::API_VERSION_1_1 - 1, ceiling + 1] {
-        let provider = Runtime {
-            version: Some(version),
-            ..Default::default()
-        };
-        assert!(
-            checked_version(&provider, ceiling)
-                .unwrap_err()
-                .contains("outside")
-        );
-    }
+#[cfg(feature = "borrowed-presentation")]
+pub(in crate::ffi) fn device_with_fences() -> VulkanDevice {
+    open(&Runtime {
+        fences: true,
+        ..Default::default()
+    })
+    .unwrap()
+    .0
 }
 
 #[test]
@@ -133,6 +124,17 @@ fn never_falls_back_to_another_adapter_or_creation_path() {
             .unwrap()
             .contains("outside this Vulkan instance")
     );
+    let missing = Runtime {
+        extensions: vec![c"VK_EXACT_unavailable_test_extension"],
+        ..Default::default()
+    };
+    assert!(
+        open(&missing)
+            .err()
+            .unwrap()
+            .contains("unavailable Vulkan extension")
+    );
+    assert_eq!(missing.instance.get(), vk::Instance::null());
     let rejected = Runtime {
         reject: true,
         ..Default::default()
@@ -143,8 +145,12 @@ fn never_falls_back_to_another_adapter_or_creation_path() {
 #[test]
 #[ignore = "requires a Vulkan driver"]
 fn binds_the_selected_queue_and_requires_session_recreation() {
-    let runtime = Runtime::default();
+    let runtime = Runtime {
+        fences: true,
+        ..Default::default()
+    };
     let (device, binding) = open(&runtime).unwrap();
+    assert_eq!(device.profile().completion, crate::Path::Legacy);
     assert_eq!(binding.instance, runtime.instance.get());
     assert_eq!(binding.physical_device, runtime.selected.get());
     assert_eq!(binding.device, device.cx.raw.handle());
@@ -163,6 +169,27 @@ fn binds_the_selected_queue_and_requires_session_recreation() {
             .unwrap()
             .contains("recreate the runtime session")
     );
+}
+
+#[test]
+fn validates_the_selected_api_version_against_the_negotiated_ceiling() {
+    let ceiling = vk::API_VERSION_1_2;
+    for (version, allowed) in [
+        (vk::API_VERSION_1_0, false),
+        (vk::API_VERSION_1_1, true),
+        (ceiling, true),
+        (vk::API_VERSION_1_3, false),
+        (vk::make_api_version(1, 1, 1, 0), false),
+    ] {
+        let runtime = Runtime {
+            version: Some(version),
+            ..Default::default()
+        };
+        assert_eq!(
+            checked_version(&runtime, ceiling).ok(),
+            allowed.then_some(version)
+        );
+    }
 }
 
 #[test]
@@ -192,6 +219,7 @@ fn provider_cache_round_trip_and_corruption_fallback() {
     assert!(cold.pipeline_cache().refusal.is_some());
 }
 
+#[cfg(feature = "borrowed-presentation")]
 pub(in crate::ffi) fn implicit_device(requested: Capabilities) -> VulkanDevice {
     let runtime = Runtime {
         implicit: true,
@@ -202,6 +230,7 @@ pub(in crate::ffi) fn implicit_device(requested: Capabilities) -> VulkanDevice {
         .0
 }
 
+#[cfg(feature = "borrowed-presentation")]
 #[test]
 #[ignore = "requires a Vulkan driver"]
 fn provider_reserving_timeline_features_gets_fence_completion() {

@@ -2,6 +2,32 @@ use super::*;
 use crate::{demand::ViewQuery, journal::Write, CoreSession, Turn};
 use alloc::{boxed::Box, collections::LinkedList, rc::Rc};
 
+impl LayoutSeam {
+    /// Only a completed peer with the same cascade inputs can supply a result.
+    /// Both rows are live in this session and use its current fonts and environment.
+    fn matching_style(&self, id: SlotId, peer: SlotId) -> Option<Shared> {
+        if id == peer {
+            return None;
+        }
+        let (row, other) = (self.rows.get(id)?, self.rows.get(peer)?);
+        if row.kind != other.kind
+            || row.site.ptr_key() != other.site.ptr_key()
+            || row.state != other.state
+            || row.inline != other.inline
+        {
+            return None;
+        }
+        if row.parent != other.parent {
+            let parent = self.rows.get(row.parent?)?;
+            let previous = self.rows.get(other.parent?)?;
+            if !parent.style.0.identical(&previous.style.0) {
+                return None;
+            }
+        }
+        Some(other.style.clone())
+    }
+}
+
 impl CoreSession {
     /// Apply a viewport to every root in one layout turn.
     pub fn resize_roots(
@@ -576,18 +602,55 @@ impl Turn<'_> {
         property: StylePropId,
         value: Option<StyleOperand>,
     ) -> Result<(), CoreFault> {
-        self.stage(|s| {
-            if s.layout
+        let changed = self.stage(|s| {
+            s.layout
                 .edit(id, &mut s.scratch.journal)?
                 .inline
-                .set(property, value)?
-            {
-                s.layout
-                    .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)?;
+                .set(property, value)
+        })?;
+        if !changed {
+            return Ok(());
+        }
+        if let Some((target, dirty)) = &mut self.style_run {
+            if *target == id {
+                *dirty = true;
+                return Ok(());
             }
-            Ok(())
+        }
+        self.restyle_box(id, None)
+    }
+
+    fn restyle_box(&mut self, id: SlotId, peer: Option<SlotId>) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            let ready = peer.and_then(|other| s.layout.matching_style(id, other));
+            s.layout.restyle_from(
+                id,
+                ready,
+                &mut s.scratch.journal,
+                &mut s.layout_links.driver,
+            )
         })
     }
+
+    /// Bound declarations are validated and journaled in order. Only the
+    /// resulting cascade can be observed by the following field or child.
+    pub(crate) fn with_style_run(
+        &mut self,
+        id: SlotId,
+        peer: Option<SlotId>,
+        publish: impl FnOnce(&mut Self) -> Result<(), CoreFault>,
+    ) -> Result<(), CoreFault> {
+        let previous = self.style_run.replace((id, false));
+        let result = publish(self);
+        let dirty = self.style_run.is_some_and(|(_, changed)| changed);
+        self.style_run = previous;
+        self.guarded(|_| result)?;
+        if dirty {
+            self.restyle_box(id, peer.filter(|_| previous.is_none()))?;
+        }
+        Ok(())
+    }
+
     pub fn set_layout_style(&mut self, id: SlotId, site: StyleSite) -> Result<(), CoreFault> {
         self.stage(|s| {
             let r = s.layout.edit(id, &mut s.scratch.journal)?;

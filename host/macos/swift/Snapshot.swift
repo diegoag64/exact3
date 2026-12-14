@@ -29,6 +29,7 @@ final class Snapshot {
   #if CAPTURED_SHOWN
     var authority: ShownAuthority?
   #endif
+  private(set) var snapAreas = MacSnapAreas()
   private var hiddenRoots = Set<UInt32>()
   var hasHiddenRoots: Bool { !hiddenRoots.isEmpty }
   let raw = exact_snapshot_create()!
@@ -171,6 +172,7 @@ final class Snapshot {
     guard exact_snapshot_apply(raw, revision.raw) else {
       throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
     }
+    snapAreas.apply(revision)
     let whole = revision.header.whole != 0
     var changed: [UInt32] = []
     if whole {

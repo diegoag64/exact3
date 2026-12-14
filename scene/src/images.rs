@@ -35,7 +35,6 @@ pub use snapshot::Snapshot;
 #[path = "walk_stub.rs"]
 pub(crate) mod walk;
 pub use walk::Facts;
-use walk::Sink;
 include!(concat!(env!("OUT_DIR"), "/body-images.rs"));
 
 scene_headers!(VECTORS_C_HEADER, VECTORS_SWIFT, "-images-vectors");

@@ -136,6 +136,9 @@ fn binding_in<const SELECT: u32>(
                     crate::paint::PaintField::SymbolPalette,
                     false,
                 )),
+                crate::Declaration::Gradient(_) => {
+                    Some(Binding::Paint(crate::paint::PaintField::Gradient, false))
+                }
                 crate::Declaration::Shadows(_) => {
                     Some(Binding::Paint(crate::paint::PaintField::Shadows, false))
                 }

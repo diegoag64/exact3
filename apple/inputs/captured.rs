@@ -705,6 +705,17 @@ macro_rules! host_entries {
     }
 }
 
+#[cfg(all(not(exact_apple_canvas), any(exact_core_product, test)))]
+pub(crate) fn prepare_window(
+    engine: exact_apple_session::CoreEngine,
+    initial: Option<&str>,
+    open_default: bool,
+) -> Result<Session<exact_apple_session::CoreEngine>, String> {
+    #[cfg(exact_native)]
+    let engine = select_dialog_carrier(engine)?;
+    Session::prepare_with_url(engine, initial.or_else(|| open_default.then_some("/")))
+}
+
 macro_rules! host {
     ($module:ident, $prefix:literal, $clock:literal, $shown:literal; $($extra:ident $(($flag:literal))?),*) => {
         pub mod $module {
@@ -757,12 +768,7 @@ macro_rules! host {
                     wake_fn,
                     wake_drop,
                 )
-                .and_then(|(engine, initial)| {
-                    #[cfg(all(exact_host_appkit, exact_native))]
-                    let engine = select_dialog_carrier(engine)?;
-                    let url = initial.as_deref().or_else(|| open_default.then_some("/"));
-                    Session::prepare_with_url(engine, url)
-                });
+                .and_then(|(engine, initial)| prepare_window(engine, initial.as_deref(), open_default));
                 Box::into_raw(Box::new(res.unwrap_or_else(Session::failed))).cast()
             }
             #[cfg(all(exact_core_product, not(exact_apple_canvas)))]
@@ -798,12 +804,7 @@ macro_rules! host {
                     wake_fn,
                     wake_drop,
                 )
-                .and_then(|(engine, initial)| {
-                    #[cfg(all(exact_host_appkit, exact_native))]
-                    let engine = select_dialog_carrier(engine)?;
-                    let url = initial.as_deref().or_else(|| open_default.then_some("/"));
-                    Session::prepare_with_url(engine, url)
-                });
+                .and_then(|(engine, initial)| prepare_window(engine, initial.as_deref(), open_default));
                 Box::into_raw(Box::new(res.unwrap_or_else(Session::failed))).cast()
             }
         }

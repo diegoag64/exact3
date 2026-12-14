@@ -16,6 +16,9 @@ mod structure;
 pub(super) struct Sites<const SELECT: u32> {
     authored: Vec<(Kind, Site)>,
     clips: Option<&'static exact_core_plan::ClipUnit>,
+    #[cfg(exact_host_appkit)]
+    pub(super) repeated:
+        core::cell::RefCell<alloc::collections::BTreeMap<u32, Option<(Kind, Site)>>>,
     columns: Option<&'static exact_core_plan::ColumnLink>,
     #[cfg(exact_native)]
     native: Option<&'static exact_core_plan::native_tables::NativeTables>,
@@ -66,6 +69,8 @@ pub(super) struct Sites<const SELECT: u32> {
     /// drops the copy, still publishing the map it held.
     #[cfg(test)]
     pub copy_stacking: bool,
+    #[cfg(test)]
+    pub repeated_reads: core::cell::Cell<usize>,
     /// Seeds in the structural builder.
     #[cfg(test)]
     pub defects: Defects,
@@ -138,6 +143,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         );
         Ok(Self {
             clips: links.clips,
+            #[cfg(exact_host_appkit)]
+            repeated: Default::default(),
             columns: links.columns,
             #[cfg(exact_native)]
             native: links.native,
@@ -198,6 +205,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             rebuild_siblings: false,
             #[cfg(test)]
             copy_stacking: false,
+            #[cfg(test)]
+            repeated_reads: Default::default(),
             #[cfg(test)]
             defects: Defects::default(),
         })
@@ -309,13 +318,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                     },
                 ));
             }
-            Self::kind(
-                &self.plan,
-                Site::with_styles(&self.plan, declared, None, self.clips),
-                None,
-                self.hidden_text,
-            )
-            .ok()
+            self.repeated_site(declared)
         })
     }
 
@@ -454,7 +457,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-            dialogs.publish(&mut tables, native_links, numbers, &rows)?;
+            dialogs.publish(&mut tables, native_links, numbers, &rows, &reader)?;
         }
         #[cfg(exact_native)]
         if self.reorder {
@@ -630,31 +633,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             .count(|c| c.bytes_copied += extent(&last.tables).1);
         let reader = core.reader();
         #[cfg(exact_tier2_text)]
-        let updates = {
-            let mut updates = updates;
-            let mut extras = Vec::new();
-            for row in &updates {
-                let mut cur = row.layout.and_then(|l| l.parent);
-                while let Some(pid) = cur {
-                    if self.site(core, pid).is_some_and(|(k, _)| k == Kind::Text) {
-                        if !updates.iter().any(|u| u.id == pid)
-                            && !extras
-                                .iter()
-                                .any(|u: &exact_core::scene_delta::TextNode| u.id == pid)
-                        {
-                            if let Some(prow) = reader.get(pid) {
-                                extras.push(prow);
-                            }
-                        }
-                        cur = reader.get(pid).and_then(|r| r.layout?.parent);
-                    } else {
-                        break;
-                    }
-                }
-            }
-            updates.extend(extras);
-            updates
-        };
+        let updates = self.with_text_ancestors(core, updates);
         let changes = next.rows.changes(updates);
         for (at, row) in changes.map_err(fault)? {
             let node = numbers.number(&reader, row.id).map_err(fault)?;
@@ -688,8 +667,13 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-            next.dialogs
-                .publish(&mut next.tables, self.native.copied(), numbers, &next.rows)?;
+            next.dialogs.publish(
+                &mut next.tables,
+                self.native.copied(),
+                numbers,
+                &next.rows,
+                &reader,
+            )?;
         }
         Ok(next)
     }
@@ -703,25 +687,34 @@ impl<const SELECT: u32> Sites<SELECT> {
     pub(super) fn update_in_place(
         &self,
         core: &exact_core_plan::paint::Reader<'_>,
-        numbers: &mut NodeNumbers,
+        numbers: &NodeNumbers,
         last: &Projection,
         updates: Vec<exact_core::scene_delta::TextNode>,
         navigation: bool,
+        #[cfg(exact_native)] scene: &exact_scene::Snapshot,
     ) -> Result<Option<Staged>, String> {
+        #[cfg(all(exact_native, exact_tier2_text))]
+        let updates = self.with_text_ancestors(core, updates);
         if !self.keeps_stacking(core, last, &updates) {
             return Ok(None);
         }
         let reader = core.reader();
         let changes = last.rows.changes(updates).map_err(fault)?;
         let mut staged = Staged {
-            records: Vec::new(),
+            #[cfg(exact_native)]
+            dialog_updates: Vec::new(),
             items: Vec::new(),
             rows: exact_scene::Sides::default(),
             removals: Vec::new(),
         };
         let mut fresh = exact_scene::Sides::default();
         for (at, row) in changes {
-            let node = numbers.number(&reader, row.id).map_err(fault)?;
+            let held = &last.tables.items[at];
+            let node = held.node.node;
+            // Only an existing mount can keep its number without staging a new one.
+            if reader.number(row.id) != Some(node) || numbers.held(row.id) != Some(node) {
+                return Ok(None);
+            }
             // A keyed row, a back action or an entry's node is the structural builder's.
             let entries = &last.tables.sides.entries;
             if navigation && (navigates(&row) || last.keyed.holds(node))
@@ -731,10 +724,24 @@ impl<const SELECT: u32> Sites<SELECT> {
             {
                 return Ok(None);
             }
-            let held = &last.tables.items[at];
             // The record reads only whether the node has children; its children stay.
             let stand_in = held.children.first().map_or(Vec::new(), |&c| vec![c]);
             let host = HostRow::update(node, row, stand_in).map_err(fault)?;
+            #[cfg(exact_native)]
+            if self.dialogs {
+                let entry = crate::native::Dialogs::entry(
+                    &host,
+                    self.pressed(core, &host),
+                    self.native.copied(),
+                )?;
+                if !last.dialogs.independent(scene, node, Some(&entry)) {
+                    return Ok(None);
+                }
+                if let Some(menu) = last.dialogs.menu_for(scene, node, &entry) {
+                    side(&mut fresh, menu);
+                }
+                staged.dialog_updates.push((node, entry));
+            }
             let record = self.row(core, host, &mut fresh)?.node;
             self.keep_paint_order(node, &last.tables.sides, &mut fresh);
             core.table_work().count(|c| {
@@ -763,9 +770,6 @@ impl<const SELECT: u32> Sites<SELECT> {
             );
             crate::carried::remove_rows(&mut fresh, node);
             core.table_work().count(|c| c.entries_compared += compared);
-            if record != held.node {
-                staged.records.push((at, record));
-            }
             #[cfg(test)]
             if self.refuse_after_row {
                 return Err("seeded: refused after the first rebuilt row".into());
@@ -940,6 +944,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
             sides,
+            [width, height],
             node,
             kind,
             row,
@@ -1037,7 +1042,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 flags
             };
         #[cfg(exact_native)]
-        let flags = crate::submit::native_flags(self, site, &row.properties, flags);
+        let (flags, preview) = crate::submit::native_flags(self, site, &row.properties, flags);
+        #[cfg(exact_native)]
+        crate::native::publish_drop(node, &row.properties, sides, preview);
         #[cfg(exact_native)]
         let (flags, implicit_role) = match row
             .properties
@@ -1046,7 +1053,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             .filter(|s| !s.is_empty())
         {
             Some(href) => {
-                crate::native::publish_drag_offer(node, &row.properties, sides)?;
+                crate::native::publish_drag_offer(node, &row.properties, sides, &self.plan, site)?;
                 let external = !href.starts_with('/') || href.starts_with("//");
                 if external
                     && !href.split_once(':').is_some_and(|(scheme, _)| {
@@ -1341,7 +1348,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             } else {
                 text
             };
-            insert(sides, Text::new(node), text);
+            let record = Text::new(node);
+            #[cfg(exact_native)]
+            let record = crate::submit::text_record(self, site, record);
+            insert(sides, record, text);
         }
         #[cfg(exact_tier2_text)]
         if kind == Kind::Text {
@@ -1419,8 +1429,8 @@ impl<const SELECT: u32> Sites<SELECT> {
 /// The rows the pending delta rebuilds, held beside the last projection until the revision
 /// they make is published.
 pub(super) struct Staged {
-    /// Changed node records (`(at, record)`).
-    records: Vec<(usize, Node)>,
+    #[cfg(exact_native)]
+    dialog_updates: Vec<(u32, crate::native::DialogEntry)>,
     /// The records that changed, in preorder, with their children.
     pub items: Vec<(usize, Item)>,
     pub rows: exact_scene::Sides,
@@ -1447,33 +1457,17 @@ impl Staged {
         rows: exact_scene::Sides,
         removals: &[exact_scene::Removal],
     ) {
-        for (at, record) in self.records {
-            last.tables.items[at].node = record;
+        #[cfg(exact_native)]
+        for (node, entry) in self.dialog_updates {
+            last.dialogs.apply(node, entry);
+        }
+        for (at, item) in self.items {
+            last.tables.items[at].node = item.node;
         }
         for r in removals {
             crate::carried::remove_table_key(&mut last.tables.sides, r.table, r.key);
         }
         crate::carried::merge_sides(&mut last.tables.sides, rows);
-    }
-    #[cfg(exact_native)]
-    pub(super) fn install_both(
-        self,
-        last: &mut Projection,
-        producer_tables: &mut exact_scene::Tables,
-        rows: &exact_scene::Sides,
-        removals: &[exact_scene::Removal],
-    ) {
-        for (at, record) in self.records {
-            last.tables.items[at].node = record;
-            if at < producer_tables.items.len() {
-                producer_tables.items[at].node = record;
-            }
-        }
-        for r in removals {
-            crate::carried::remove_table_key(&mut last.tables.sides, r.table, r.key);
-            crate::carried::remove_table_key(&mut producer_tables.sides, r.table, r.key);
-        }
-        crate::carried::merge_sides_both(&mut last.tables.sides, &mut producer_tables.sides, rows);
     }
 }
 
@@ -1489,6 +1483,13 @@ pub(super) struct Projection {
     pub nav: Option<crate::native::Navigation>,
     #[cfg(exact_native)]
     pub dialogs: crate::native::Dialogs,
+}
+
+#[cfg(exact_native)]
+impl AsRef<Tables> for Projection {
+    fn as_ref(&self) -> &Tables {
+        &self.tables
+    }
 }
 
 #[path = "publication_helpers.rs"]
