@@ -4,6 +4,8 @@
 //! platform; `swiftc` linking and `.app` assembly require macOS with the Xcode macOS SDK.
 
 pub mod admit;
+#[cfg(test)]
+mod admit_tests;
 pub mod build;
 pub mod calls;
 pub mod links;
@@ -30,6 +32,7 @@ pub const DEFAULT_WINDOW: WindowConfig = WindowConfig {
     height: 640.0,
     min_width: 320.0,
     min_height: 240.0,
+    keep_running: false,
 };
 
 /// Window size and minimum constraints parsed from `app.json` (`host.macos.window`).
@@ -41,6 +44,8 @@ pub struct WindowConfig {
     pub min_width: f64,
     #[serde(rename = "minHeight")]
     pub min_height: f64,
+    #[serde(rename = "keepRunning", default)]
+    pub keep_running: bool,
 }
 
 impl WindowConfig {
@@ -81,6 +86,8 @@ pub struct MacosAppConfig {
     pub start_url: String,
     pub window: WindowConfig,
     #[serde(default)]
+    pub accessory: bool,
+    #[serde(default)]
     pub store: bool,
     /// Allow the engine worker when the release plan supports it.
     #[serde(default = "default_worker_engine")]
@@ -95,6 +102,24 @@ pub struct MacosAppConfig {
     /// Custom URL schemes declared via `protocol_handlers` in `app.json` (`CFBundleURLTypes`).
     #[serde(default)]
     pub url_schemes: Vec<String>,
+}
+
+// A client_mode list uses the first recognized preference.
+fn launches_documents(manifest: &serde_json::Value) -> bool {
+    let Some(mode) = manifest.pointer("/launch_handler/client_mode") else {
+        return false;
+    };
+    mode.as_array()
+        .map_or(std::slice::from_ref(mode), Vec::as_slice)
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .find(|s| {
+            matches!(
+                *s,
+                "auto" | "navigate-new" | "navigate-existing" | "focus-existing"
+            )
+        })
+        == Some("navigate-new")
 }
 
 fn default_worker_engine() -> bool {
@@ -190,6 +215,23 @@ impl MacosAppConfig {
             {
                 config.minimum_os = min_os.to_owned();
             }
+            if let Some(policy) = macos.get("activationPolicy") {
+                config.accessory = match policy.as_str() {
+                    Some("regular") => false,
+                    Some("accessory") => true,
+                    _ => {
+                        return Err(
+                            "host.macos.activationPolicy must be regular or accessory".into()
+                        )
+                    }
+                };
+                if config.accessory && launches_documents(&value) {
+                    return Err(
+                        "manifest-accessory-documents: accessory apps cannot use navigate-new"
+                            .into(),
+                    );
+                }
+            }
             if let Some(enabled) = macos.get("workerEngine") {
                 config.worker_engine = enabled
                     .as_bool()
@@ -227,6 +269,11 @@ impl MacosAppConfig {
                 if let Some(v) = win.get("minHeight").and_then(|v| v.as_f64()) {
                     w.min_height = v;
                 }
+                if let Some(value) = win.get("keepRunning") {
+                    w.keep_running = value
+                        .as_bool()
+                        .ok_or("host.macos.window.keepRunning must be true or false")?;
+                }
                 config.window = w;
             }
         }
@@ -252,6 +299,7 @@ impl MacosAppConfig {
             minimum_os: DEFAULT_MIN_OS.to_owned(),
             start_url: "/".to_owned(),
             window: DEFAULT_WINDOW,
+            accessory: false,
             store: false,
             store_sources: Vec::new(),
             workspace: None,

@@ -62,6 +62,39 @@ fn canonical_type_expr(value: &Expr) -> Option<Expr> {
     }
 }
 
+pub(crate) fn check_link_interactions(
+    tag: &str,
+    attrs: &[contract_syntax::Attr],
+) -> Result<(), LowerError> {
+    if let Some(a) = attrs
+        .iter()
+        .find(|a| matches!(a.name.as_str(), "draggable" | "dataTransfer"))
+    {
+        if tag != "link"
+            || !["href", "draggable", "dataTransfer"]
+                .iter()
+                .all(|name| attrs.iter().filter(|a| a.name == *name).count() == 1)
+        {
+            return err(
+                "lower-attr-tag",
+                "use draggable and dataTransfer together on a link with an href",
+                a.span,
+            );
+        }
+    }
+    let Some(request) = attrs.iter().find(|a| a.name == "springload") else {
+        return Ok(());
+    };
+    if tag != "link" || !attrs.iter().any(|a| a.name == "href") {
+        return err(
+            "lower-attr-tag",
+            "use springload on a link with an href",
+            request.span,
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn check_search_results(
     tag: &str,
     parent: Option<&str>,
@@ -725,6 +758,7 @@ const NATIVE_ROWS: &[StyleId] = &[
     StyleId::Transition,
     StyleId::Animation,
     StyleId::ExitAnimation,
+    StyleId::PressHaptic,
     StyleId::PressScale,
     StyleId::PressOpacity,
     StyleId::PressOpacityTo,
@@ -864,16 +898,6 @@ impl Lowerer<'_> {
                 }
                 "flex-direction" if !literals(&a.value).is_some_and(|vs| vs.iter().all(|v| matches!(*v, "row" | "column"))) => {
                     return refuse("lower-button-style-attr", format!("a native button's `flex-direction` is `row` or `column`: {alternative}"));
-                }
-                "-exact-press-haptic" => {
-                    let kind = match &a.value {
-                        Expr::Str(k, _) if !exact_plan::HAPTIC_KINDS.contains(&k.as_str()) => {
-                            return refuse("lower-button-style-attr", "a native button plays no `-exact-press-haptic`: remove `-exact-press-haptic`".into());
-                        }
-                        Expr::Str(k, _) => k.as_str(),
-                        _ => "impact-light",
-                    };
-                    return refuse("lower-button-style-attr", format!("a native button plays no `-exact-press-haptic`: play it from its `press` action, `haptic(\"{kind}\")`; or {alternative}"));
                 }
                 "buttonStyle" => match literals(&a.value) {
                     Some(names) => {
@@ -1147,7 +1171,7 @@ fn face_counts(
                             if tag == "text" {
                                 matches!(r, StyleId::FontSize | StyleId::FontWeight | StyleId::TextColor | StyleId::WhiteSpace | StyleId::LineClamp | StyleId::TextAlign)
                             } else {
-                                matches!(r, StyleId::TintColor | StyleId::FontSize | StyleId::FontWeight | StyleId::SymbolRendering)
+                                matches!(r, StyleId::TintColor | StyleId::FontSize | StyleId::FontWeight | StyleId::SymbolRendering | StyleId::SymbolPalette)
                             }
                         }),
                         _ => false,

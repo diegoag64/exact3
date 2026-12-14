@@ -1,0 +1,17 @@
+component App:
+  state titles = ["Inbox", "Archive", "Unread", "Conversations", "Beautiful", "Follow Up", "Reminders", "Primary", "Later", "Everything", "Important", "Receipts", "Documents", "Messages", "Snoozed", "Starred", "Settings", "Updates", "Files", "All Mail", "Drafts", "Sent", "Trash", "Compose"]
+  state rows = range(80)
+  state heavy = false
+  action toggle:
+    heavy = !heavy
+  view:
+    column width="100%" height="100%":
+      button press=toggle testId="switch":
+        text (heavy ? "Regular" : "Heavy") testId="caption"
+      row width=(heavy ? 357 : 2200) flex-wrap="wrap" gap=5 testId="bar":
+        for name in titles key=name:
+          text name font-size=13 font-weight=(heavy ? 650 : 425) flex-shrink=0
+      list virtualized=true width="100%" height=200 testId="rows":
+        for i in rows key=i:
+          row height=40:
+            text "Conversations" font-size=22 font-weight=(heavy ? 501 : 502) font-style="italic" testId=`title-${i}`

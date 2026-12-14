@@ -1,0 +1,15 @@
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_scene_admission --cfg exact_typography --cfg exact_canvas_images' cargo test -p exact-android --features inline-text --lib --test material --test image_placeholder --test custom_fonts --test deadlines --test dynamic_colours"
+builds = "Compiles exact-android with image and colour-scheme admission enabled but --cfg exact_dynamic_colours omitted."
+exclusive = ["build-directory"]
+gate = false
+package = "exact-android"
+paths = [
+    "android/hybrid/Cargo.toml",
+    "android/hybrid/src/core_engine.rs",
+    "android/hybrid/src/lib.rs",
+    "android/hybrid/src/material.rs",
+    "android/hybrid/src/delta.rs",
+    "android/hybrid/tests/dynamic_colours.rs",
+    "android/hybrid/tests/image_placeholder.rs",
+]
+reason = "Keeps the literal-only Android hybrid image build (without --cfg exact_dynamic_colours) compiled and tested hourly, including fail-closed unlinked colour-role refusal (P9, P13)."

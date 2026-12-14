@@ -4,7 +4,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-tier2 --has-clock --has-video --has-fonts --has-font-typography --has-color-scheme --has-dialogs --tier2-text"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-tier2 --has-clock --has-app-sources --has-video --has-transforms --has-hrefs --has-vectors --has-fonts --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-routes --tier2-text --has-paragraphs"
         );
         process::exit(2);
     }
@@ -16,10 +16,18 @@ fn main() {
                 "--has-images" => exact_core_link::plan_uses_images(&plan),
                 "--has-clock" => !exact_core_plan::never_wakes(&plan),
                 "--has-video" => exact_core_link::plan_uses_video(&plan),
+                "--has-transforms" => exact_core_link::plan_uses_standalone_translate(&plan),
+                "--has-hrefs" => exact_core_link::plan_uses_hrefs(&plan),
+                "--has-app-sources" => exact_core_plan::has_app_sources(&plan),
+                "--has-vectors" => exact_core_link::plan_uses_vectors(&plan),
                 "--has-fonts" => exact_core_link::plan_uses_custom_fonts(&plan),
                 "--has-font-typography" => exact_core_link::plan_uses_android_typography(&plan),
                 "--has-color-scheme" => exact_core_link::plan_uses_color_scheme(&plan),
+                "--has-accent-color" => exact_core_link::plan_uses_accent_color(&plan),
+                "--has-colour-roles" => exact_core_link::plan_uses_colour_roles(&plan),
                 "--has-dialogs" => exact_core_link::plan_uses_dialogs(&plan),
+                "--has-paragraphs" => exact_core_link::plan_uses_paragraphs(&plan),
+                "--has-routes" => plan.router.is_some(),
                 "--has-tier2" => exact_core_link::plan_needs_tier2_text(&plan),
                 "--tier2-text" => {
                     let promotions = exact_core_link::plan_tier2_text_promotions(&plan);

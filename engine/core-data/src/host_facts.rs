@@ -6,7 +6,7 @@ use super::{zero, Plan, TypeKind, TypesId, Value};
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use alloc::collections::BTreeMap;
-use exact_plan::{Opcode, ResourcesRow, StrId};
+use exact_plan::{page::Page, Opcode, ResourcesRow, StrId};
 
 const MAX_JSON_DEPTH: usize = 32;
 
@@ -90,7 +90,7 @@ pub struct HostFacts {
     pub delivery: DeliveryFacts,
     pub activities_linked: bool,
     /// Only a subscribed host supplies this field. A baked page has focus.
-    pub window_focused: Option<bool>,
+    pub window_page: Option<Page>,
     pub activities_json: Option<String>,
     pub surfaces: BTreeMap<String, String>,
 }
@@ -107,7 +107,7 @@ impl Default for HostFacts {
             seed: 0.0,
             delivery: DeliveryFacts::default(),
             activities_linked: false,
-            window_focused: None,
+            window_page: None,
             activities_json: None,
             surfaces: BTreeMap::new(),
         }
@@ -205,13 +205,21 @@ fn project_time(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
     Some(Value::record(fields))
 }
 
-pub fn reads_focus(plan: &Plan, row: &ResourcesRow) -> bool {
+/// At link time select any window field. At delivery refresh only the rows
+/// whose declared fields changed, without allocating the strings they project.
+pub fn reads_window(plan: &Plan, row: &ResourcesRow, change: Option<(Page, Page)>) -> bool {
     plan.str(row.source) == exact_plan::page::SOURCE
         && plan
             .type_(row.ty)
             .fields
             .iter()
-            .any(|i| plan.str(plan.field(i).name) == "hasFocus")
+            .any(|i| match plan.str(plan.field(i).name) {
+                "hasFocus" => change.is_none_or(|(a, b)| a.has_focus != b.has_focus),
+                "visibilityState" => change.is_none_or(|(a, b)| a.hidden != b.hidden),
+                "persisted" => change.is_none_or(|(a, b)| a.persisted != b.persisted),
+                "restores" => change.is_none_or(|(a, b)| a.restores != b.restores),
+                _ => false,
+            })
 }
 
 pub fn project_with_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Value> {
@@ -230,20 +238,22 @@ pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Optio
     {
         return None;
     }
-    let mut page = exact_plan::page::Page::default();
-    if let Some(focused) = facts.window_focused {
-        page.has_focus = focused;
-    }
+    let page = facts.window_page.unwrap_or_default();
     let fields = record
         .fields
         .iter()
         .map(|i| {
             let field = plan.field(i);
             let name = plan.str(field.name);
-            let value = if name == "name" {
-                Value::str("")
-            } else {
-                page.field(name)?
+            let value = match name {
+                "name" => Value::str(""),
+                "platform" if cfg!(target_os = "ios") => Value::str("ios"),
+                "platform" if cfg!(target_os = "macos") => Value::str("macos"),
+                "platform" if cfg!(target_os = "android") => Value::str("android"),
+                #[cfg(not(exact_core_no_std))]
+                "platform" if !cfg!(target_arch = "wasm32") => Value::str(std::env::consts::OS),
+                "platform" if !cfg!(target_arch = "wasm32") => return None,
+                _ => page.field(name)?,
             };
             value.conforms(plan, field.ty).then_some(value)
         })

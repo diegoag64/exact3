@@ -561,7 +561,7 @@ fn publishing_corpus() {
             (Ok(_), None) => {}
             (Ok(_), Some(_)) => declined.push(format!("{name}: named unpublished, published")),
             (Err(why), named) => {
-                let port = why.starts_with("no target carries the collection port yet");
+                let port = why.starts_with("this target cannot open the origin collection");
                 match (named, port) {
                     (Some((_, reason)), true) => eprintln!("{name}: not published, {reason}"),
                     (Some(_), false) => declined.push(format!("{name}: refused, not by the port")),

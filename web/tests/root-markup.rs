@@ -150,6 +150,11 @@ fn seeded_mutable_markdown_refuses_before_publication() {
                 "`markup=\"markdown\"` on static web renders at build time from constant text or a static `data`/baked resource field; it cannot read mutable state"
             );
             assert_eq!(finding.range.as_ref().unwrap().line, 8);
+            assert!(finding.fixes[0].title.contains("typed text runs"));
+            assert_eq!(
+                finding.doc,
+                "web/AUTHORING.md#formatted-replies-and-ordered-history"
+            );
             assert!(!out.exists());
         }
     }

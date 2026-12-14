@@ -104,12 +104,18 @@ pub fn run(request: &Request) -> Outcome {
 
     // Admission needs the same entry the editor checked, even before the first save.
     let mut target_findings = Vec::new();
-    let native = match request.host.as_deref() {
-        Some(host @ ("ios" | "macos" | "android")) if report.ok => {
+    let preview = request.host.is_none() && request.flag("strict");
+    let admission_plan = match request.host.or(preview.then_some("preview")) {
+        Some(host @ ("ios" | "macos" | "android" | "preview")) if report.ok => {
             let mut session = contract::CompileSession::new();
             session.set_contract_overlay(&path, report.files[&report.file].as_str());
-            let platform = if host == "macos" { "ios" } else { host };
-            match session.compile_path_ported_for_target(&path, platform) {
+            let platform = match host {
+                "preview" => None,
+                "macos" => Some("ios"),
+                host => Some(host),
+            };
+            let compiled = session.check_target(&path, platform, &mut report.files);
+            match compiled {
                 Ok(ported) => match ported {
                     contract::PortCompiled::Ordinary(plan, map) => Some((host, plan, map, false)),
                     contract::PortCompiled::Collection(coll) if host == "ios" => {
@@ -191,11 +197,7 @@ pub fn run(request: &Request) -> Outcome {
             h["end_col"] = json!(err.span.end_col);
             holes.push(h);
         }
-        if let Some(src_text) = report
-            .files
-            .get(&file_key)
-            .or_else(|| report.files.get(&report.file))
-        {
+        if let Some(src_text) = report.files.get(&file_key) {
             if let Some((start, end)) = contract::edits::span_byte_range(src_text, err.span) {
                 diag = diag.range(Range::in_text(&rel_file, src_text, start, end));
             }
@@ -239,7 +241,7 @@ pub fn run(request: &Request) -> Outcome {
         }
         findings.push(diagnostic);
     }
-    if let Some((host, plan, map, is_origin)) = native {
+    if let Some((host, plan, map, is_origin)) = admission_plan {
         let app_dir = path.parent().unwrap_or(&request.cwd);
         let ctx = admit::AdmissionContext {
             plan: &plan,
@@ -248,25 +250,45 @@ pub fn run(request: &Request) -> Outcome {
             target,
             host,
         };
-        if !is_origin {
+        if preview || !is_origin {
+            let mut admission_sites = admit::Sites::new();
             let column = if host == "ios" {
                 exact_core_plan::StyleColumn::Ios
             } else {
                 exact_core_plan::StyleColumn::Web
             };
-            let mut binding_sites = admit::BindingSites::new();
-            let admission = exact_core_link::dynamic_images(column).admit_with_binding_sites(
-                &plan,
-                |id, key| {
-                    binding_sites.entry(key.to_owned()).or_default().insert(id);
-                },
-            );
+            let links = if preview {
+                exact_core_link::development(
+                    &plan,
+                    column,
+                    is_origin && plan.needs_account_classification(),
+                )
+            } else {
+                exact_core_link::dynamic_images(column)
+            };
+            let admission_host = if host == "ios" && !preview {
+                exact_core_plan::AdmissionHost::UIKit
+            } else {
+                exact_core_plan::AdmissionHost::CURRENT
+            };
+            let admission = links.admit_on(admission_host, &plan, |id, key| {
+                admission_sites
+                    .entry(key.to_owned())
+                    .or_default()
+                    .insert(id);
+            });
             match admission {
                 Ok(adm) if !adm.missing.is_empty() => admit::push_admission_missing(
                     &ctx,
                     &adm.missing,
-                    &binding_sites,
-                    |k| exact_macos::format_refusal_guidance(k).1,
+                    &admission_sites,
+                    |k| {
+                        if preview {
+                            None
+                        } else {
+                            exact_macos::format_refusal_guidance(k).1
+                        }
+                    },
                     &mut findings,
                     &mut text_lines,
                     &mut error_count,
@@ -279,33 +301,38 @@ pub fn run(request: &Request) -> Outcome {
                 _ => {}
             }
         }
-        if error_count == 0 {
-            let mut refuse = |message: String, key: Option<String>, hint: Option<String>| {
-                error_count += 1;
-                text_lines.push(format!("{target} ({host}): {message}"));
-                let mut diag = Diagnostic::new(ids::CHECK_FINDING, message);
-                if let Some(key) = key {
-                    if let Some((_, range)) = admit::range_for_refusal_key(&ctx, &key) {
-                        diag = diag.range(range);
-                    }
-                    diag = diag.actual(key);
+        let engine_admitted = error_count == 0;
+        let previous = findings.len();
+        let mut refuse = |message: String,
+                          key: Option<String>,
+                          hint: Option<String>,
+                          nodes: &[exact_plan::NodesId]| {
+            let ranges = admit::refusal_ranges(&ctx, key.as_deref(), nodes);
+            if admit::reported_host_style(&findings[..previous], key.as_deref(), &ranges) {
+                return;
+            }
+            error_count += 1;
+            let mut diag = Diagnostic::new(ids::CHECK_FINDING, message);
+            if let Some(key) = key {
+                diag = diag.actual(key);
+            }
+            if let Some(hint) = hint {
+                diag = diag.expected(hint);
+            }
+            findings.push(admit::locate(&ctx, diag, ranges, &mut text_lines));
+        };
+        if host == "macos" && engine_admitted {
+            if let Err(refusals) = exact_macos::admit_plan(&plan, app_dir, is_origin) {
+                for r in refusals {
+                    refuse(r.message, r.key, r.guidance, &[]);
                 }
-                if let Some(hint) = hint {
-                    diag = diag.expected(hint);
-                }
-                findings.push(diag);
-            };
-            if host == "macos" {
-                if let Err(refusals) = exact_macos::admit_plan(&plan, app_dir, is_origin) {
-                    for r in refusals {
-                        refuse(r.message, r.key, r.guidance);
-                    }
-                }
-            } else if host == "ios" {
-                if let Err(refusals) = exact_apple_tool::admit_ios_plan(&plan, app_dir, is_origin) {
-                    for r in refusals {
-                        refuse(r.message, r.key, r.guidance);
-                    }
+            }
+        } else if host == "ios" {
+            if let Err(refusals) =
+                exact_apple_tool::admit::check_ios_plan(&plan, app_dir, is_origin, engine_admitted)
+            {
+                for r in refusals {
+                    refuse(r.message, r.key, r.guidance, &r.nodes);
                 }
             }
         }

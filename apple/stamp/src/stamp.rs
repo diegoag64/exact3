@@ -187,13 +187,9 @@ pub fn stamp_with_signer(
 
     on_step(StepEvent::start("vectors"));
     let t2 = Instant::now();
-    let has_svg = compiled
-        .plan
-        .nodes
-        .iter()
-        .any(|n| n.node_type == exact_schema::NodeType::Svg as u8);
+    let has_svg = crate::vectors::needed(&compiled.plan);
     let vector_data = if has_svg {
-        exact_vector::bake(&compiled.plan).map_err(|e| {
+        crate::vectors::bake(&compiled.plan).map_err(|e| {
             StampError::new("stamp.svg-bake-failed", format!("SVG bake failed: {e}"))
         })?
     } else if verified.template.engine == "interim" {

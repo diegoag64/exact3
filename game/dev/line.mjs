@@ -40,7 +40,7 @@ const within = (root, path) => { const to = relative(root, path); return !!to &&
 /** A game's directory as its manifest states it: a workspace of its own with an engine line,
  * or a member of the engine workspace it is in, whose engine is its checkout. */
 export function readGame(dir) {
-  dir = resolve(dir);
+  dir = existsSync(dir) ? realpathSync(dir) : resolve(dir);
   const file = join(dir, 'Cargo.toml');
   if (!existsSync(file)) throw new Refusal(`${dir} holds no Cargo.toml, so it is no game`, 'run this from a game\'s directory, or make one with game new <dir>');
   const manifest = toml(file), name = manifest.package?.name, line = manifest.package?.metadata?.['exact-game']?.engine;
@@ -110,7 +110,7 @@ function* changing(stated) {
 }
 
 /** Check even before seeding a lock. Cargo reads these settings during metadata resolution. */
-export function checkCargo(dir, env = process.env, home = env.CARGO_HOME || join(env.HOME ?? homedir(), '.cargo')) {
+export function checkCargo(dir, env = process.env, home = env.CARGO_HOME ? resolve(dir, env.CARGO_HOME) : join(env.HOME ?? homedir(), '.cargo')) {
   const causes = [], fixes = [], names = Object.keys(env).filter(changes).sort();
   if (names.length) {
     causes.push(`the environment sets ${names.join(', ')}`);
@@ -184,10 +184,15 @@ export function sourced(game, packages) {
 }
 
 /** The proof and page builder can also be invoked directly. Check the pin before sharing its artifacts. */
-export function standaloneCargo(dir) {
+export function standaloneCargo(dir, content = false) {
   const game = readGame(dir);
   if (!game.own) throw new Refusal(`${dir} belongs to the engine workspace`, 'omit --game for a member proof');
   holds(game);
+  if (content) {
+    const engine = realpathSync(resolve(import.meta.dir, '../..'));
+    if (realpathSync(game.engine) !== engine || realpathSync('.') !== engine)
+      throw new Refusal(`${dir} needs its linked engine for the checker and the page`, `from the linked engine checkout run bun game/web/build.mjs --game ${JSON.stringify(game.dir)} --development`);
+  }
   sourced(game, resolvedPackages(game));
   return cargoEnv(game);
 }

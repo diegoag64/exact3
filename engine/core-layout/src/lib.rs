@@ -874,6 +874,10 @@ impl CoreLayoutDriver {
         let expansion = self.observe_expansion(id, style);
         if kind.is_top_layer()
             || expansion.is_some()
+            || style
+                .margin
+                .iter()
+                .any(|v| matches!(v, exact_core::style_ir::StyleValue::ControllerMargin(_)))
             || (self.math.is_some() && math::has_math(style))
         {
             let mut solved = self.box_style(kind, style)?;
@@ -1384,6 +1388,11 @@ impl LayoutDriver for CoreLayoutDriver {
     fn set_covered(&mut self, id: SlotId, covered: bool) -> Result<(), CoreFault> {
         unmounted!(self, "set_covered");
         self.apply_covered(id, covered)
+    }
+
+    #[cfg(exact_host_appkit)]
+    fn remeasure_text(&mut self) {
+        self.refresh_text_leaves();
     }
 
     fn set_native_button_sizing(&mut self, enabled: bool) {

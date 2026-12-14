@@ -25,6 +25,7 @@ extension SessionView {
     (view.isAccessibilityElement, view.accessibilityTraits, view.semanticContentAttribute) = (
       isLabel, isLabel ? .staticText : [], .unspecified
     )
+    resetRecycledLabel(self, view)
     if let label = view as? UILabel {
       (label.numberOfLines, label.textColor, label.lineBreakMode, label.textAlignment) = (
         0, .label, .byWordWrapping, .natural
@@ -37,12 +38,14 @@ extension SessionView {
     resetRecycledColourScope(id, view)
     resetRecycledGesture(view)
     resetRecycledGlyphText(view)
-    resetRecycledLabel(self, view)
     resetRecycledVideo(self, view)
     resetRecycledNativeView(self, view)
     resetRecycledMaterial(self, id, view)
     resetRecycledBoxShadow(self, id)
     resetRecycledTransform(self, id, view)
+    resetRecycledScrollEdge(self, id, view)
+    resetRecycledRefreshHook(self, id, view)
+    resetRecycledMotion(self, id, view)
   }
   func poolRemovedView(_ id: UInt32, _ view: UIView) -> Bool {
     let vt = type(of: view)
@@ -61,6 +64,7 @@ extension SessionView {
     (recyclePool as? RecyclePool)?.views[ObjectIdentifier(type)]?.popLast()
   }
   func poolRemovedLayer(_ layer: CALayer) {
+    resetPooledLayerMotion(self, layer)
     layer.removeFromSuperlayer()
     guard pool.layers.count < 128, canPoolLayer(layer) else { return }
     (layer.sublayers, layer.mask, layer.backgroundColor, layer.borderColor) = (nil, nil, nil, nil)
@@ -147,6 +151,11 @@ extension SessionView {
     for (new, view, layer) in detached {
       if let view {
         (views[new], view.tag) = (view, Int(new))
+        #if REPORTS
+          if let scroll = view as? UIScrollView {
+            recordCompletionOrigin(new, scroll)
+          }
+        #endif
         adoptRecycledTestIdentifier(new, view)
         worked("recycled", new)
       }
@@ -200,6 +209,14 @@ private func resetRecycledMaterial<T: UIView>(_: T, _: UInt32, _: UIView) {}
 private func resetRecycledBoxShadow<T: UIView>(_: T, _: UInt32) {}
 @inline(__always)
 private func resetRecycledTransform<T: UIView>(_: T, _: UInt32, _: UIView) {}
+@inline(__always)
+private func resetRecycledScrollEdge<T: UIView>(_: T, _: UInt32, _: UIView) {}
+@inline(__always)
+private func resetRecycledRefreshHook<T: UIView>(_: T, _: UInt32, _: UIView) {}
+@inline(__always)
+private func resetRecycledMotion<T: UIView>(_: T, _: UInt32, _: UIView) {}
+@inline(__always)
+private func resetPooledLayerMotion<T: UIView>(_: T, _: CALayer) {}
 @inline(__always)
 private func resetPooledLayerScope<T>(_ layer: T) {}
 

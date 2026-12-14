@@ -1,4 +1,6 @@
 //! Route input, native navigation chrome and safe-area viewport selection.
+#[path = "navigation/applier_helpers.rs"]
+mod applier_helpers;
 #[path = "hourly/mod.rs"]
 mod hourly;
 #[path = "navigation/modal_sheet_bounds.rs"]
@@ -155,6 +157,7 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
             },
             "apple-navigation",
         )?;
+        let mut reference_height = None;
         // The reset runs as two sequences: one uncovers the window with no bar and then
         // restores the bar, the other does both in one turn. The seed that drops the origin
         // write is held on the first only: the direct reset makes no such write, so the seed
@@ -194,6 +197,12 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
             let f = row["failures"].as_array().ok_or("missing failures")?;
             if refusal.is_empty() {
                 eprintln!("{reset} {seed}: {}", row["geometry"]);
+                if reset == "uncover" && seed == "control" {
+                    reference_height = row["geometry"].as_array().and_then(|rows| {
+                        rows.iter()
+                            .find_map(|row| row["reference"]["header"][3].as_f64())
+                    });
+                }
                 // Each of six stages also holds the two outlet comparisons.
                 let counts = if reset == "direct" { (69, 8) } else { (70, 9) };
                 if !f.is_empty()
@@ -225,12 +234,13 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                 f.len()
             );
         }
-        // The covered stage with no bar is held to the independent controller's page. A
-        // fixture whose header is given a height, none (what a header's cover kept from the
-        // stage before leaves) or one point, is refused there by both of its lines.
+        // The no-bar stage must catch the missing header, a one-point substitute and a
+        // height exactly one layout unit below the independently measured UIKit header.
         let fixture = fs::read_to_string(root().join("apps/apple-navigation/app.contract"))
             .map_err(|error| error.to_string())?;
-        for height in [0, 1] {
+        let natural = reference_height.ok_or("missing reference header height")? as f32;
+        let adjacent = ((natural * 64.).round() - 1.) / 64.;
+        for height in [0., 1., adjacent] {
             let seeded = fixture.replacen("header ", &format!("header height={height} "), 1);
             assert_ne!(seeded, fixture, "the fixture's first header takes a height");
             let source = root().join(format!("target/navigation-header-height-{height}"));
@@ -318,6 +328,23 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
             else {
                 return Err(format!("wanted before and after authored padding: {row}").into());
             };
+            for state in sequence {
+                assert_eq!(state["sameScroll"], true, "{state}");
+                assert_eq!(state["scrollEnabled"], true, "{state}");
+                assert_eq!(state["adjustsIndicators"], true, "{state}");
+            }
+            for (visible, states) in [
+                (true, &[plain, removed, near_off, end_off][..]),
+                (
+                    false,
+                    &[padded, scrolled, restored, near, near_on, end, end_on][..],
+                ),
+            ] {
+                for state in states {
+                    assert_eq!(state["vertical"], visible, "{state}");
+                    assert_eq!(state["horizontal"], visible, "{state}");
+                }
+            }
             for state in [plain, padded] {
                 assert_eq!(state["cover"], true, "{state}");
                 assert_eq!(state["barVisible"], true, "{state}");
@@ -461,7 +488,7 @@ const MODAL_PRESENT_SEEDS: &[(&str, &str, &str, &str)] = &[
     (
         // A modal is recorded as presented whether or not UIKit took it.
         "commits-declined",
-        "  if canPresentModal(from: host), modal.presentingViewController == nil {\n    host.present(modal, animated: false)\n    if modal.presentingViewController != nil { return true }\n  }\n",
+        "  if canPresentModal(from: host), modal.presentingViewController == nil {\n    let shouldAnimate = shouldAnimateTransition(animated, in: host.viewIfLoaded)\n    withAnimationsEnabled(shouldAnimate) {\n      host.present(modal, animated: shouldAnimate)\n    }\n    if modal.presentingViewController != nil { return true }\n  }\n",
         "  host.present(modal, animated: false)\n  if !modal.isBeingDismissed { return true }\n",
         "windowless: the answer true disagreed with what UIKit presented",
     ),
@@ -486,23 +513,23 @@ const MODAL_CHAIN_SEEDS: &[(&str, &str, &str, &str)] = &[
     (
         // A group is recorded whether or not UIKit took it.
         "chain-records-declined",
-        "        guard let host, presentModal(nav, from: host, retry: retry) else {\n",
-        "        if let host { _ = presentModal(nav, from: host, retry: retry) }\n        guard host != nil else {\n",
+        "        guard let host, presentModal(nav, from: host, animated: animated, retry: retry) else {\n",
+        "        if let host { _ = presentModal(nav, from: host, animated: animated, retry: retry) }\n        guard host != nil else {\n",
         "a group UIKit did not present was recorded",
     ),
     (
         // A group presented out of order stays, so the group before it never presents.
         "chain-no-reconcile",
-        "      navigation[shown[kept]]?.presentingViewController?.dismiss(animated: false)\n",
-        "      _ = shown\n",
+        "      if let first = displacedItems.first {\n        let epoch = dismissEpoch\n        displaced.append(contentsOf: displacedItems.map { (epoch: epoch, nav: $0.nav) })\n        dismissWhenReady(\n          first.nav, animated: animated,\n          shouldProceed: { [weak self, weak nav = first.nav] in\n            guard let self, let nav else { return false }\n            return self.dismissEpoch == epoch && self.group(of: nav) != nil\n          },\n          afterDismiss: { [weak self] in\n            if let self {\n              self.displaced.removeAll {\n                $0.epoch == epoch || $0.nav.presentingViewController == nil\n              }\n              for item in displacedItems where item.nav.presentingViewController == nil {\n                item.nav.setViewControllers([], animated: false)\n                if self.navigation[item.group] === item.nav {\n                  self.navigation.removeValue(forKey: item.group)\n                  self.outlets.removeValue(forKey: item.group)\n                  self.reportedBounds.removeValue(forKey: item.group)\n                  self.order.removeAll { $0 == item.group }\n                }\n                onDisplaced?(item.group, item.nav)\n              }\n            }\n            retry()\n            onSettled?()\n          })\n      }\n",
+        "      _ = displacedItems\n",
         "the chain [B] did not become [A, B]",
     ),
     (
         // A retired group is asked to dismiss itself while it presents a kept one: UIKit
         // dismisses the kept one, and the retired group stays on screen.
         "chain-retire-dismisses-presented",
-        "        nav.presentingViewController?.dismiss(animated: false)\n",
-        "        if nav.presentingViewController != nil {\n          nav.dismiss(animated: false)\n        }\n",
+        "    withAnimationsEnabled(animate) {\n      presenter.dismiss(animated: animate) { finishOnce() }\n    }\n    if nav.presentingViewController != nil && !nav.isBeingDismissed {\n      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator, checkCancel: false)\n    }\n",
+        "    withAnimationsEnabled(animate) {\n      if nav.presentingViewController != nil {\n        nav.dismiss(animated: animate) { finishOnce() }\n      }\n    }\n",
         "the chain [A, B] did not become [B]",
     ),
     (
@@ -518,7 +545,7 @@ const MODAL_CHAIN_SEEDS: &[(&str, &str, &str, &str)] = &[
 /// The failures `probe` (a Swift file beside this one, writing `<record>.json`) gives, built
 /// with `ModalPresent.swift` after `edit` and run on `device`.
 fn modal_present_failures(
-    device: &mut Simulator,
+    device: &mut modal_sheet_bounds::ModalBoundsSim,
     dir: &std::path::Path,
     (probe, record): (&str, &str),
     tag: &str,
@@ -536,6 +563,14 @@ fn modal_present_failures(
     }
     let helper_path = dir.join(format!("ModalPresent-{tag}.swift"));
     fs::write(&helper_path, helper).map_err(|e| e.to_string())?;
+    let applier_src =
+        fs::read_to_string(root().join("apple/swift/Applier.swift")).map_err(|e| e.to_string())?;
+    let anim_path = dir.join(format!("AnimHelpers-{tag}.swift"));
+    fs::write(
+        &anim_path,
+        applier_helpers::extract_applier_animation_helpers(&applier_src),
+    )
+    .map_err(|e| e.to_string())?;
     let bundle = dir.join(format!("ModalProbe-{tag}.app"));
     fs::create_dir_all(&bundle).map_err(|e| e.to_string())?;
     let id = format!("org.exact.modal-probe.{tag}");
@@ -582,6 +617,7 @@ fn modal_present_failures(
         "Probe",
     ]);
     args.extend([
+        anim_path.display().to_string(),
         helper_path.display().to_string(),
         root()
             .join(format!("apple/tool/tests/navigation/{probe}.swift"))
@@ -603,19 +639,8 @@ fn modal_present_failures(
         bundle_bytes: 0,
         ledger: Default::default(),
     };
-    device.install(&product)?;
     let record = format!("{record}.json");
-    let _ = fs::remove_file(device.documents(&product)?.join(&record));
-    let pid = device.start(&product, &[])?;
-    let record = device.tree(&product, &record, pid);
-    device.stop(pid)?;
-    let failures = record?["failures"]
-        .as_array()
-        .ok_or("missing failures")?
-        .iter()
-        .map(|f| f.as_str().unwrap_or_default().to_string())
-        .collect();
-    Ok(failures)
+    modal_sheet_bounds::run_probe_record(device, &product, &record, &[])
 }
 
 /// Runs `probe` unedited, which must pass, then once with each seed, which must fail with
@@ -630,7 +655,10 @@ fn modal_probe_refuses_seeds(
         .join(format!("{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut device = Simulator::named(&format!("{record}-probe-{}", std::process::id()))?;
+    let mut device = modal_sheet_bounds::ModalBoundsSim::acquire(&format!(
+        "{record}-probe-{}",
+        std::process::id()
+    ))?;
     let outcome = (|| -> Result<()> {
         let failures = modal_present_failures(&mut device, &dir, (probe, record), "control", None)?;
         assert!(failures.is_empty(), "{probe}: {failures:?}");
@@ -674,4 +702,154 @@ fn ignored_navigation_shards_cover_the_harness() {
         "cargo test -p exact-apple-tool --test navigation",
         &[],
     );
+}
+
+#[test]
+#[ignore = "checks a pinned section in a real navigation controller"]
+fn pinned_heading_tracks_native_clearance() -> Result<()> {
+    check_scroll_clearance(
+        "heading",
+        include_str!("navigation/heading.contract"),
+        "--heading-inset",
+        |row| {
+            let stages = row["geometry"]
+                .as_array()
+                .ok_or("missing heading readings")?;
+            assert_eq!(stages.len(), 7, "{row}");
+            let number = |i: usize, key: &str| stages[i][key].as_f64().unwrap();
+            let credit = number(0, "inset") - number(1, "inset");
+            assert!(
+                credit > 0. && (credit - number(1, "window")).abs() <= 0.5,
+                "{row}"
+            );
+            for i in [3, 4] {
+                assert_eq!(number(2, "rev"), number(i, "rev"), "{row}");
+                assert!(
+                    (number(2, "marker") - number(i, "marker")).abs() <= 0.5,
+                    "{row}"
+                );
+            }
+            for i in [3, 5] {
+                let local = number(0, "inset") - number(i, "inset");
+                assert!(
+                    local > 0. && (local - number(i, "safe")).abs() <= 0.5,
+                    "{row}"
+                );
+            }
+            for i in [2, 4, 6] {
+                assert!(
+                    (number(0, "inset") - number(i, "inset")).abs() <= 0.5,
+                    "{row}"
+                );
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
+#[ignore = "checks native window inset changes at fixed padding and scroll position"]
+fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
+    check_scroll_clearance(
+        "window-padding",
+        include_str!("navigation/window_padding.contract"),
+        "--window-padding",
+        |row| {
+            let stages = row["geometry"]
+                .as_array()
+                .ok_or("missing window readings")?;
+            assert_eq!(stages.len(), 4, "{row}");
+            let number = |i: usize, key: &str| stages[i][key].as_f64().unwrap();
+            for (i, (top, bottom)) in [(0., 0.), (28., 17.), (12., 5.), (0., 0.)]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(number(i, "revision"), number(0, "revision"), "{row}");
+                assert!(
+                    (number(i, "marker") - number(0, "marker")).abs() <= 0.5,
+                    "{row}"
+                );
+                for (edge, extra, native, paid) in [
+                    ("top", top, "nativeTop", "paidTop"),
+                    ("bottom", bottom, "nativeBottom", "paidBottom"),
+                ] {
+                    assert!(
+                        (number(i, edge) - number(0, edge) - extra).abs() <= 0.5,
+                        "{row}"
+                    );
+                    assert!(number(i, native) + 0.5 >= number(i, edge), "{row}");
+                    let expected = number(i, edge).min(number(i, native));
+                    assert!((number(i, paid) - expected).abs() <= 0.5, "{row}");
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
+#[ignore = "compares the published scroll action with UIKit at the adjusted end"]
+fn scroll_action_reaches_adjusted_end() -> Result<()> {
+    let source = include_str!("navigation/window_padding.contract")
+        .replace("  action previous:", r#"  state reading = "-"
+  action moved(x: number, y: number, e: ScrollEvent):
+    reading = `read:${y}:${e.scrollHeight - e.clientHeight}`
+  action previous:"#)
+        .replace(r#"padding-top="max(140px, env(safe-area-inset-top))" padding-bottom="max(90px, env(safe-area-inset-bottom))""#, "scroll=moved")
+        .replace(r#"text "Back to map""#, "text reading");
+    check_scroll_clearance("scroll-range", &source, "--scroll-range", |row| {
+        let end = &row["geometry"][0];
+        let native = end["native"].as_f64().unwrap();
+        let values: Vec<_> = end["reported"]
+            .as_str()
+            .unwrap()
+            .split(':')
+            .skip(1)
+            .map(|v| v.parse::<f64>().unwrap())
+            .collect();
+        assert_eq!(values.len(), 2, "{row}");
+        assert!(values.iter().all(|v| (v - native).abs() < 0.5), "{row}");
+        Ok(())
+    })
+}
+
+fn check_scroll_clearance(
+    name: &str,
+    source: &str,
+    flag: &str,
+    check: impl Fn(&serde_json::Value) -> Result<()>,
+) -> Result<()> {
+    hourly::catalogue(true)?;
+    let dir = root().join(format!("target/navigation-{name}"));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::copy(
+        root().join("apps/apple-navigation/app.json"),
+        dir.join("app.json"),
+    )
+    .map_err(|e| e.to_string())?;
+    let path = dir.join("app.contract");
+    fs::write(&path, source).map_err(|e| e.to_string())?;
+    let mut device = Simulator::fresh_named(&format!("navigation-{name}-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        for development in [false, true] {
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "apple-navigation",
+                &path,
+            )?;
+            device.install(&product)?;
+            let row = read_navigation(&mut device, &product, &[flag, "yes"])?;
+            eprintln!("development={development} {row}");
+            assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+            check(&row)?;
+        }
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
 }

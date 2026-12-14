@@ -36,12 +36,11 @@ func inboxWait(_ label: String, until ready: () -> Bool) {
   }
 }
 
-// An applied label and a mounted row are separate checkpoints. Dispatch
-// alone does not include publication by a worker or the follow scroll.
+// An applied label and a fully visible selection are separate checkpoints.
 @MainActor
 func runInboxLoad(
   window: NSWindow, worker: Bool, send: (NSEvent) -> Void, status: () -> String,
-  follow: (Int) -> Void, covered: (Int) -> Bool
+  covered: (Int) -> Bool
 ) {
   let scenario = CommandLine.arguments.last!
   precondition(["repeat", "busy", "pressure", "resize"].contains(scenario))
@@ -89,7 +88,6 @@ func runInboxLoad(
       inboxWait("move \(i + 1)") { status() == expected(i + 1, arrivals) }
       window.layoutIfNeeded()
       let applied = now()
-      follow(i + 1 + arrivals)
       inboxWait("follow \(i + 1)") { covered(i + 1) }
       let end = now()
       samples.append([

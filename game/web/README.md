@@ -40,9 +40,17 @@ label before changing a type. Use `data::shown` for diagnostic names that
 belong in the sidecar. A substring still counts, and an obsolete entry in
 the page's `namesHeld` also fails the build.
 
-If the float formatting check finds Rust's `min > max, or either was NaN`
-panic text, look for `.clamp(min, max)` with runtime bounds. Even valid
-inputs can link code that formats both bounds on failure. For example,
+When a Wasm module exceeds several function size limits, the build reports
+them together. Under each total it lists up to three of the largest matching
+function bodies in bytes. A generic sort's name can include the game function
+that supplied its key. For small bounded lists, consider ordered insertion
+or reusing a sorted index. Check the order of equal keys before changing it.
+
+For float formatting, check `format!`, assertions and panic messages that
+print floats. If the build finds a float `clamp` symbol or Rust's panic text
+`min > max, or either was NaN`, check `.clamp(min, max)` with runtime bounds.
+Neither clue identifies the caller. Even valid inputs can link code that
+formats both bounds on failure. For example,
 this version checks the bounds without printing them. It returns `x`
 unchanged for NaN and for values in range, including signed zero.
 
@@ -67,7 +75,7 @@ the ceiling itself holds. Brotli, because its bytes are the same on every Bun;
 gzip's depend on the zlib a Bun is built with, so gzip is printed and not held.
 
 <details>
-<summary>Source allowances for delivery, recovery and device input</summary>
+<summary>Source allowances for the web build and runtime</summary>
 
 These are contributions to the line limits in `build.mjs`. The build column
 includes the comments counted when each allowance was set. The host and
@@ -101,6 +109,26 @@ worker also have a combined limit, checked again in [the embed tests](tests/embe
 | Eager compilation, adapter reuse, frame draining, pacing and worker shutdown | | 17 | 2 |
 | Event timestamps, clock origins and live input clamping (LLP 1221.000 D3.2) | 122 | 3 | 2 |
 | One contact on a keyboard page and mouse-only capture requests | | 6 | 1 |
+| Optional gamepad polling (LLP 1226.002 D4) and the development bridge that saves before reload (LLP 1229) | 272 | 72 | 2 |
+| WebGPU feature negotiation, Wasm capabilities and removal of unused `EXACT_GPU_TIMESTAMPS` code (LLP 1232.001 D3, D4) | 9 | 2 | 39 |
+| Detecting `EXACT_GPU_COMPUTE` and checking byte equality on pages without compute (LLP 1232.002 D5) | | | 28 |
+| Disabling timestamps in the development ring through `game.timestamps` or `--no-timestamps` | | | 7 |
+| OffscreenCanvas 2D text bridge, staged and custom compute exports and checks that unused code costs zero bytes | 31 | 256 | 7 |
+| Page pixel ratio and render scale controls | | 19 | 2 |
+| Named messages, cancellation and live scale on the embed handle | | 12 | |
+| Requeuing unprocessed session events on a recoverable refusal | 10 | | 1 |
+| Generating and validating the shared native page and bridge schema (LLP 1183.011 B8) | 30 + 37 | | 6 |
+| Unlocked wheel input and the shared source filter | 13 | 4 | 5 |
+| Virtual touch controls, preserving queued releases and queuing input callbacks (LLP 1183.008 F5) | 17 + 3 − 5 | 73 | 4 |
+| One checked description for assets and looks with separate standalone Cargo manifests | | | 3 |
+| Publishing the current bake and reporting asset bytes separately | | | 14 |
+| Holding the content lock through publication, including checker output and constants | | | 5 |
+| Checking the bake list and asset bytes against disk | | | 10 |
+| Checking the content exports called at startup | | | 10 |
+| Running native and Wasm Cargo from the checked standalone directory | | | 2 |
+| Requiring an asset directory for a pictured page and for development look exports | | | 3 + 2 |
+| Checking startup for the page and its alternate Wasm module | | | 5 |
+| Sharing the checker and Cargo runner in `game/dev/content.mjs` | | | −36 |
 
 </details>
 
@@ -152,6 +180,20 @@ generated `protocol.mjs`; unknown fields and invalid types are refused.
 `next_tick` reads the core's admission index: the number of completed ticks,
 before the next tick increments it. The host keeps no duplicate tick counter.
 
+In a development build, `await game.onFrame(listener)` subscribes to samples
+from the canvas worker. Pass `null` to stop. A sample spans at least 500 ms.
+The first picture sets the clock. Each subsequent GPU submission with a
+`Presentation` reply adds one interval in milliseconds to `intervals`.
+`frames` counts these intervals and `fps` divides that count by elapsed seconds.
+This measures submitted pictures, independent of display scanout and page callbacks.
+Changing the clock, suspending or losing the device starts a fresh sample.
+
+`gpuFrames` counts the pictures whose pass timings arrived before the sample
+closed. Among these pictures, `gpuMs` is the mean sum of pass times and
+`passes` gives each pass ID's contribution in milliseconds per picture.
+Without usable timestamps, `gpuMs` is null and `passes` is empty. No readback
+delays a report. Run `bun test game/web/tests/frames.test.mjs` to check this path.
+
 `bun game/web/tests/seeds.mjs` runs the retained browser mutations.
 `--record` on the acceptance command records bytes and timings in
 `measurements.json`. `seeds.json` records which mutations were refused by their
@@ -199,11 +241,61 @@ seeded deadline; the close seed withholds completion after the child has exited.
 The parent gives each invocation 15 seconds and verifies its
 nonzero exit, named refusal, dead browser PID, closed port and removed directory.
 
+## Simultaneous touch controls
+
+On a `devices: true` page, add `exact_game_web::export_virtual_controls!();` beside
+`export_devices!(bindings(), motion)` or `export_devices!(bindings(), pointer)`.
+Bind `PointerMotion` to your look axis. Set `touch-action: none` on the canvas so
+the browser leaves drags to the game. Pass a synchronous `touch` function to
+`open`. This example keeps Grey Box's stick on the left, turns in the middle
+and puts two buttons on the right.
+
+```js
+const game = await open(canvas, {
+  touch({ startX, startY, width, height, dx, dy }) {
+    if (startX < width * 0.4) return null
+    if (startX < width * 0.8) return { motion: [dx, dy] }
+    return { actions: [startY < height / 2 ? 'jump' : 'act'] }
+  },
+})
+```
+
+The page calls `touch` on down and move with the pointer `id`, canvas-local
+`x` and `y`, the start point, canvas size and displacement since the previous
+sample, all in CSS pixels. A null result on down leaves that finger to the
+game's single pointer. Every other finger owns its controls until up, cancel
+or lost capture. Return its complete list of held actions on each sample.
+For a directional pad, choose names from the signs of `x - startX` and
+`y - startY`. A bridge page declares those names in its `actions` schema.
+An action stays down while another finger, a page button or a bound device
+holds it.
+
+`motion` adds rightward and downward travel to the same tick sum as captured
+mouse motion. It needs no mouse grant. The binding applies its scale and
+reverses Y once. Ending a finger keeps its submitted displacement. Losing
+focus, suspending or replacing the world forgets all fingers and pending
+motion. A fresh down starts a new contact.
+
 ## Check a release in Chromium
 
-Native rendering and `./game ship` can pass while Chromium rejects a shader. For example, WGSL requires parentheses when mixing `&&` and `||`. Write `(a && b) || c` if the conjunction should run first.
+Native rendering can accept WGSL that Dawn rejects in a browser. For example, WGSL requires parentheses when mixing `&&` and `||`. Write `(a && b) || c` if the conjunction should run first.
 
-From a standalone game's directory, after `./game ship` has established its byte records, run this on a machine with GPU Chromium. The same command works in CI.
+From the game's directory, choose a release check for your machine.
+
+```sh
+./game ship --webgpu hardware   # Require a hardware adapter
+./game ship --webgpu software   # Use SwiftShader, including on CPU-only CI
+```
+
+Both modes need full Chromium. Use the browser the engine's Playwright version pins or set `CHROME` to its executable. A missing browser or unavailable adapter fails the requested check. Plain `./game ship` runs without a browser and reports that WebGPU was unchecked.
+
+Software mode runs both WebGPU and the canvas through SwiftShader. Leave Chromium's GPU process enabled. A launcher that adds `--disable-gpu` can lose the device on presentation.
+
+The check runs after each release build, before its first byte record and before the next build can replace the files. It opens the production host, worker and Wasm on a bare canvas with the defaults in `page.mjs`, holds the clock and requests a draw. The build report includes `webgpu.adapter` and `webgpu.digest`. A refusal stops shipment and names the profile. For a shader error, read Dawn's line, column and excerpt from the assembled WGSL.
+
+This covers startup and the held draw. The game's HTML, visible pixels, later scenes and pipelines created on demand need their own checks. Software rendering checks the submission without proving hardware support or performance.
+
+To check existing records separately on hardware, run the following from a standalone game. This rebuilds both pinned releases in a temporary directory. Add `--toolchain nightly` or `--toolchain stable` to select one.
 
 ```sh
 game_dir="$PWD"
@@ -214,10 +306,6 @@ game_dir="$PWD"
   bun game/web/check.mjs --game "$game_dir"
 )
 ```
-
-The check rebuilds both pinned releases in a temporary directory. Add `--toolchain nightly` or `--toolchain stable` to check one. It opens the production host, worker and Wasm on a bare canvas using the defaults in `page.mjs`, holds the clock and requests a draw. Success prints a frame digest per profile. A refusal exits nonzero with the browser's reason.
-
-This covers shaders and pipelines the game creates at startup and on that draw. The game's HTML, visible pixels, later scenes and pipelines created on demand need their own checks.
 
 ## Sound
 

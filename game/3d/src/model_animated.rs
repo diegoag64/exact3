@@ -96,6 +96,12 @@ pub(super) fn sync<M: Moving>(
                 None => out.payload(&bytes),
             }
         });
+        if let (Some(slot), Some(payload)) = (first_row, payload) {
+            a.motion
+                .animation()
+                .borrow_mut()
+                .defer(slot, out.view(), owner, look, payload);
+        }
         let m = &mut s.models[i];
         let tie = match owner {
             Owner::Entity(e) => e.index,
@@ -167,7 +173,10 @@ pub(super) fn sync<M: Moving>(
         s.work[1].set(s.work[1].get() + visits);
     }
     drop(s);
-    if let Some(motion) = a.motion.motion() {
-        motion.borrow_mut().sync(changes, out);
+    let mut motion = a.motion.animation().borrow_mut();
+    while let Some(((scope, owner), (look, payload))) = motion.retry() {
+        let row = motion.row(scope, &owner, Some(look.model.0));
+        out.update_payload(payload, &look.pack_override(row));
     }
+    motion.sync(changes, out);
 }

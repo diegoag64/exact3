@@ -57,6 +57,7 @@ pub(crate) struct Page {
     pub(crate) view_helpers: crate::expr::Helpers,
     pub viewport_activation: bool,
     pub(crate) has_inline_script: bool,
+    pub(crate) press_haptic: bool,
     pub(crate) window_baked: bool,
     pub viewport_reads: Option<exact_plan_analysis::viewport_reads::Reads>,
     pub root_height: bool,
@@ -293,6 +294,7 @@ pub(crate) fn project_plan<'p>(
     plan.facts.development = census.development;
     plan.facts.drawings = census.drawings.clone();
     plan.facts.worlds = census.worlds.clone();
+    plan.facts.tooltips = census.tooltips;
     plan.facts.shortcuts.clone_from(&census.shortcuts);
     plan.facts.modules = census.modules.clone();
     plan.facts.motion = census.motion.clone();
@@ -522,11 +524,11 @@ pub(crate) fn project_plan<'p>(
         props::literal(plan, site, PropId::AccessibilityRole).as_deref() == Some("tooltip")
             && props::literal(plan, site, PropId::Popover).as_deref() == Some("manual")
     }) {
-        plan.facts.part_rules.borrow_mut().insert("[role=tooltip][popover=manual]:popover-open{position:fixed;inset:auto;margin:0;pointer-events:none;max-width:100vw;max-height:100vh;box-sizing:border-box}".into());
-        page.html.push_str("<script>");
-        page.html.push_str(include_str!("tooltip.js"));
-        page.html.push_str("</script>");
-        page.has_inline_script = true;
+        plan.facts.tooltips.publish(plan, &mut page);
+    }
+    page.press_haptic = plan.facts.emitted_press_haptic.get();
+    if page.press_haptic && context.census.embed.is_none() {
+        crate::press_haptic::publish(&mut page);
     }
     if let Some(policy) = &plan.facts.shortcuts {
         crate::shortcuts::publish(policy, &mut page);
@@ -795,7 +797,7 @@ fn emit_checked(
     let (tag, namespace) = if let Some(custom_tag) = native_view {
         (custom_tag, nodes::HTML)
     } else {
-        nodes::element(kind, node.props).map_err(needs)?
+        nodes::element(plan, kind, node.props).map_err(needs)?
     };
     let tag = match node.is_inline_run() {
         true => nodes::inline_run(tag, node.props.str(PropId::Href).is_some()),
@@ -885,8 +887,9 @@ fn emit_checked(
     } else {
         crate::css_sheet::dynamic_style_ids(plan, site.0 as usize, tag, &census.pointer)
     };
+    let share = crate::css_sheet::can_share_class(plan, site, census);
     let split_prefix = !census.development
-        && census.css_sheet.enabled
+        && share
         && !excluded.is_empty()
         && crate::css_sheet::can_hoist_prefix(plan, site.0 as usize, tag, &census.pointer);
     let (body_css, dyn_css) = styles(
@@ -896,8 +899,7 @@ fn emit_checked(
         census,
         census.literal_window.map(|_| runner),
         if split_prefix { Some(&excluded) } else { None },
-    )
-    .map_err(needs)?;
+    );
     let (css, prefix_split) = if census.development {
         (format!("{prefix}{body_css}"), None)
     } else if split_prefix {
@@ -950,9 +952,9 @@ fn emit_checked(
         let tuple = crate::mode::words(plan, runner.view_tuple_at(node.id)).join(" ");
         attrs.push_str(&format!(" data-exact-mode=\"{}\"", escape(&tuple)));
     }
-    if crate::height_drag::target(plan, site) {
-        attrs.push_str(" data-exact-height-target");
-    }
+    nodes::input_attributes(plan, site, tag, |name, value| {
+        attrs.push_str(&format!(r#" {name}="{value}""#));
+    });
     if census.control_paint.contains_key(&(site.0 as usize)) {
         attrs.push_str(&format!(" data-exact-control=\"{}\"", site.0));
     }
@@ -1104,6 +1106,7 @@ fn emit_checked(
                             plan,
                             site.0 as usize,
                         )) => {}
+                id if crate::routes::split::browser_default(id, || value.as_str()) => {}
                 PropId::SemanticTag => {
                     if value.as_str() == Some("remote-surface") {
                         attrs.push_str(" data-exact-surface=\"remote\"");
@@ -1311,9 +1314,7 @@ fn emit_checked(
             .push_str(&styles::html_css(&dyn_css, styles::HtmlCss::Attribute));
         page.html.push('"');
     } else if !css.is_empty() {
-        if census.css_sheet.enabled
-            && crate::css_sheet::can_hoist_site(plan, site.0 as usize, tag, &census.pointer)
-        {
+        if share && crate::css_sheet::can_hoist_site(plan, site.0 as usize, tag, &census.pointer) {
             page.html.push_str(&census.css_sheet.html_attr(&css));
         } else {
             let css = styles::html_css(&css, styles::HtmlCss::Attribute);
@@ -1353,7 +1354,7 @@ fn emit_checked(
             .filter(|s| s.starts_with("symbol:"))
         {
             page.html
-                .push_str(&props::symbol(source).map_err(unsupported)?.1);
+                .push_str(&props::symbol(plan, source).map_err(unsupported)?.1);
         }
     }
     if nodes::is_void(tag) {

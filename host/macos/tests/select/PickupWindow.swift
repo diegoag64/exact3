@@ -59,5 +59,17 @@ extension ExactMacAppDelegate {
     precondition(host.performAccessiblePress(hours))
     precondition(popup.item(at: 2)?.isEnabled == false)
     check(2, "park")
+    let original = host.session
+    for _ in 0..<2 {
+      window.performClose(nil)
+      guard !applicationShouldTerminateAfterLastWindowClosed(NSApp),
+        NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false) == false,
+        NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false) == true,
+        sessionView === host, !host.retired, original != nil, host.session == original
+      else { fatalError("close and Dock reopen lost the pickup session") }
+      check(2, "park")
+    }
+    guard applicationShouldTerminate(NSApp) == .terminateNow else { fatalError("Quit refused") }
+    print("Checked two close and reopen cycles with the selected pickup and Quit")
   }
 }

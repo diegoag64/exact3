@@ -1,4 +1,5 @@
 import { demangle } from '../build-ledger.mjs';
+import { qualityRecord } from '../../starter/3d/page.mjs';
 import { assertOneCallDriver } from './devices.mjs';
 import { descriptionGuard, importsAt, missingRowGuard, recordGuard, subscriberGuard, textAssetGuard } from './build-guards.mjs';
 import assert from 'node:assert/strict';
@@ -196,17 +197,86 @@ describe('delivery byte table', () => {
     );
   });
 
-  test('stable Wasm identifies the float panic from a clamp with a runtime bound', () => {
+  test('a single refusal lists each exceeded function budget and its three largest bodies', () => {
+    const kinds = {
+      'ordered map': { bytes: 12_001 },
+      'slice sort': { bytes: 12_376 },
+      'float formatting': { bytes: 18_893 },
+    };
+    const functions = Object.freeze([
+      { name: 'other::larger', bytes: 90_000 },
+      { name: 'alloc::collections::btree::map::insert', bytes: 12_001 },
+      { name: 'core::slice::sort::small', bytes: 76 },
+      { name: 'core::slice::sort::third', bytes: 2_300 },
+      { name: 'core::slice::sort::first', bytes: 6_000 },
+      { name: 'core::slice::sort::second', bytes: 4_000 },
+      { name: 'core::fmt::float::float_to_decimal_common_exact::<f32>', bytes: 18_893 },
+      { name: '<f32>::clamp', bytes: 45 },
+    ]);
+    const check = allow => assertKindCeilings(kinds, allow, Buffer.alloc(0), functions);
+    assert.throws(() => check({}), error => {
+      const text = error.message;
+      assert.match(text, /ordered map function bodies are 12001 bytes; the ceiling is 12000.*shared engine index/);
+      assert.match(text, /12001 bytes +alloc::collections::btree::map::insert/);
+      assert.match(text, /slice sort function bodies are 12376 bytes; the ceiling is 9000.*sort_unstable_by_key.*insertion/);
+      assert.match(text, /6000 bytes +core::slice::sort::first.*4000 bytes +core::slice::sort::second.*2300 bytes +core::slice::sort::third/s);
+      assert.doesNotMatch(text, /::small|other::larger/);
+      assert.match(text, /float formatting function bodies are 18893 bytes; the ceiling is 0.*<f32>::clamp.*runtime bounds.*format!/);
+      assert.match(text, /18893 bytes +core::fmt::float::float_to_decimal_common_exact::<f32>/);
+      assert.match(text, /<f32>::clamp \(45 bytes\)/);
+      assert.doesNotMatch(text, /clamp panic text/);
+      return true;
+    });
+    const covered = { ordered: 12_001, float: 18_893 };
+    assert.throws(() => check(covered), error => {
+      assert.match(error.message, /slice sort/);
+      assert.doesNotMatch(error.message, /ordered map|btree|float formatting|clamp/);
+      return true;
+    });
+    check({ ...covered, sort: 12_376 });
+  });
+
+  test('only float clamp symbols or panic text suggest runtime bounds', () => {
+    const kinds = { 'float formatting': { bytes: 2 } };
+    const check = name => assertKindCeilings(kinds, {}, undefined, [{ name, bytes: 3 }]);
+    for (const symbol of ['<f64>::clamp', 'core::f32::<impl f32>::clamp', 'f32::clamp']) {
+      assert.throws(() => check(symbol), error => {
+        assert(error.message.includes(symbol));
+        assert.match(error.message, /runtime bounds.*format!/);
+        return true;
+      });
+    }
+    for (const symbol of ['<u32>::clamp', 'game::Point::clamp', 'game::f32::clamp', '<f32>::clamp_factor']) {
+      assert.throws(() => check(symbol), error => {
+        assert.match(error.message, /format!.*assert_eq!/);
+        assert.doesNotMatch(error.message, /clamp|runtime bounds/);
+        return true;
+      });
+    }
+  });
+
+  test('stable Wasm reports a sort and a runtime clamp together with their linked bodies', () => {
     const { native } = toolchainEnv({ nightly: false }, process.env);
     const result = Bun.spawnSync(['rustc', '--target', 'wasm32-unknown-unknown', '--crate-type', 'cdylib', '-Copt-level=z', '-Cstrip=debuginfo', '-o', '-', '-'], {
       env: native,
-      stdin: Buffer.from('#[no_mangle] pub extern "C" fn limit(x: f32, upper: f32) -> f32 { x.clamp(0., upper) }'),
+      stdin: Buffer.from(`
+        #[no_mangle]
+        pub extern "C" fn limit(x: f32, upper: f32) -> f32 { x.clamp(0., upper) }
+        #[no_mangle]
+        pub fn order(slots: &mut [(u32, u32); 24]) {
+            slots.sort_unstable_by_key(|entry| entry.1);
+        }
+      `),
     });
     assert.equal(result.exitCode, 0, result.stderr.toString());
-    assert.throws(
-      () => assertCompilerLinks(result.stdout, { game: { name: 'fixture' }, kind: 'stable' }),
-      /float formatting function bodies are [1-9]\d* bytes.*min > max, or either was NaN.*fix:.*clamp.*runtime bounds.*assert!\(min <= max.*README\.md/,
-    );
+    const game = { name: 'fixture', allowances: { stable: { sort: 0 } } };
+    assert.throws(() => assertCompilerLinks(result.stdout, { game, kind: 'stable' }), error => {
+      assert.match(error.message, /slice sort function bodies are [1-9]\d* bytes; the ceiling is 0/);
+      assert.match(error.message, /[1-9]\d* bytes +core::slice::sort::/);
+      assert.match(error.message, /float formatting function bodies are [1-9]\d* bytes.*min > max, or either was NaN.*fix:.*clamp.*runtime bounds.*assert!\(min <= max.*README\.md/);
+      assert.match(error.message, /[1-9]\d* bytes +core::(?:num::imp::flt2dec|fmt::float)::/);
+      return true;
+    });
   });
 
   test('classifies a generic by its defining path', () => {
@@ -521,15 +591,16 @@ const ALLOWANCES = {
   "plant-life-stable": [131072, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"],
   "look-rows-plain-stable": [16384, "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
   "look-rows-stable": [17408, "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
-  "cairn-nightly": [9216, "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
+  "cairn-nightly": [11264, "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
   "wharf-stable": [8192, "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
-  "cairn-stable": [41984, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, the spatial physics' free tumble and its sweep, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4), and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization, and the rigid-body solver's whole-pack contact paths, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
-  "lantern-isle-nightly": [23552, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
-  "lantern-isle-stable": [56320, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
+  "cairn-stable": [44032, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, the spatial physics' free tumble and its sweep, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4), and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization, and the rigid-body solver's whole-pack contact paths, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
+  "lantern-isle-nightly": [25600, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
+  "lantern-isle-stable": [58368, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
   "starter-2d-stable": [20480, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
   "greybox-stable": [40960, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and captured pointer motion through the device rules, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and touch controls whose held contact a capability keeps, saving and hashing nothing while no contact is held (LLP 1183.014), and 3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"],
   "plant-life-contract-web-nightly": [72704, "Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"],
   "plant-life-contract-web-stable": [131072, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"],
+  "starter-3d-low-stable": [20480, "The stable toolchain ships panic locations and formatting from the prebuilt standard library alongside the courtyard's lit materials and two sun maps."],
   "starter-3d-stable": [36864, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and procedural PBR surface patterns, animated water, sky clouds, backlit foliage translucency, beveled/architectural Shape builders, ShadowQuality::High, horizon-based GTAO, and ContactShadows in starter-3d, and LLP 1232 multi-pass bilateral GTAO, denoised ContactShadows, capability admission, and compressed-texture pipeline updates"],
   "vector-swarm-contract-web-nightly": [53248, "Vector Swarm compute-culled DrawIndexedIndirect overlay, exact-gpu-painter Slice 2 EXGL glyph atlas + GPU two-pass Gaussian blur WGSL, and WebCanvas2D OffscreenCanvas OS text bridge"],
   "vector-swarm-contract-web-stable": [80896, "the stable toolchain's prebuilt std with panic messages and formatting, plus Vector Swarm compute-culled DrawIndexedIndirect overlay, exact-gpu-painter Slice 2 EXGL glyph atlas + GPU two-pass Gaussian blur WGSL, and WebCanvas2D OffscreenCanvas OS text bridge"],
@@ -539,6 +610,10 @@ async function recordedPages() {
   const records = JSON.parse(await readFile('game/web/bytes-recorded.json', 'utf8')), pages = [];
   for (const name of Object.keys(games)) {
     const page = await selectGame(['--game', name]); pages.push(page);
+    if (name === 'starter-3d') {
+      const other = process.env.EXACT_3D_QUALITY === 'low' ? 'high' : 'low';
+      pages.push({ ...page, record: qualityRecord(name, other) });
+    }
     if (page.check?.instrument) pages.push(await selectGame(['--game', name, '--check', '--store']));
   }
   const rows = pages.flatMap(page => ['nightly', 'stable'].map(kind => {
@@ -577,6 +652,13 @@ function tierBoundaries(assertRecorded) {
 }
 
 describe('game selection and allowances', () => {
+  test('a renamed 3D game keeps a separate record for each quality and toolchain', () => {
+    const page = quality => ({ name: 'courtyard', record: qualityRecord('courtyard', quality) });
+    for (const kind of ['nightly', 'stable']) {
+      assert.equal(recordKindFor(page('high'), kind), `courtyard-${kind}`);
+      assert.equal(recordKindFor(page('low'), kind), `courtyard-low-${kind}`);
+    }
+  });
   test('every row over its tier states the allowance the table holds, and no other row states one', async () => {
     const { records, rows } = await recordedPages();
     assert.deepEqual(allowancesHeld(records, rows, ALLOWANCES), []);
@@ -893,9 +975,8 @@ describe('delivery JavaScript bundling and minification', () => {
       'package.json',
       'game/web/build.mjs', 'game/web/bun-pin.mjs', 'game/web/bundler-pin.mjs', 'game/web/store.mjs', 'game/web/plain.mjs',
       'game/web/build-ledger.mjs', 'game/web/development-scan.mjs',
-      'game/web/pages.mjs', 'game/web/device-seams.mjs',
-      'game/dev/place.mjs',
-      'game/dev/line.mjs',
+      'game/web/pages.mjs', 'game/web/device-seams.mjs', 'game/web/gamepad.mjs',
+      'game/dev/content.mjs', 'game/dev/line.mjs', 'game/dev/place.mjs',
       'game/web/head.mjs',
       'game/post/tests/linked.mjs',
       'game/web/host.mjs',

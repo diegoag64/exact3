@@ -339,3 +339,254 @@ fn publish_delta_with_does_not_run_install_callback_when_walked_apply_refuses() 
     // Producer remains clean and based for a subsequent valid delta.
     assert!(producer.based());
 }
+
+#[test]
+fn motion_exka_wire_codec_roundtrips_and_rejects_malformed_payloads() {
+    use crate::motion::{
+        decode_base64_wire, decode_wire, encode_base64_wire, encode_wire, WireAnim, WireEasing,
+        WireStop,
+    };
+    let sample_stop = |offset: f32| WireStop {
+        offset,
+        easing: None,
+        opacity: Some(offset),
+        translate: Some([0.0, 12.0, 0.0, 0.0]),
+        scale: Some(0.95),
+        rotate: Some(-4.0),
+        background: Some([0x1122_33ff, 0x4455_66ff]),
+    };
+    let valid_enter = vec![WireAnim {
+        name: "onboardingIn".into(),
+        duration_ms: 400.0,
+        delay_ms: -50.0,
+        iterations: 1.5,
+        infinite: false,
+        paused: false,
+        direction: 2,
+        fill_mode: 3,
+        easing: WireEasing::CubicBezier { x1: 0.2, y1: 0.0, x2: 0.0, y2: 1.0 },
+        stops: vec![sample_stop(0.0), sample_stop(1.0)],
+    }];
+    let valid_exit = vec![WireAnim {
+        name: "fadeOut".into(),
+        duration_ms: 180.0,
+        delay_ms: 0.0,
+        iterations: 1.0,
+        infinite: false,
+        paused: false,
+        direction: 0,
+        fill_mode: 1,
+        easing: WireEasing::EaseIn,
+        stops: vec![
+            WireStop {
+                offset: 0.0,
+                easing: None,
+                opacity: Some(1.0),
+                translate: None,
+                scale: None,
+                rotate: None,
+                background: None,
+            },
+            WireStop {
+                offset: 1.0,
+                easing: None,
+                opacity: Some(0.0),
+                translate: None,
+                scale: None,
+                rotate: None,
+                background: None,
+            },
+        ],
+    }];
+    let b64 = encode_base64_wire(&valid_enter, &valid_exit).expect("encode EXKA");
+    let (dec_enter, dec_exit) = decode_base64_wire(&b64).expect("decode EXKA");
+    assert_eq!(dec_enter, valid_enter);
+    assert_eq!(dec_exit, valid_exit);
+
+    // Encoder rejects every invalid field fail-closed:
+    let mut bad = valid_enter[0].clone();
+    bad.duration_ms = -1.0;
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    bad.duration_ms = f32::NAN;
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    bad.duration_ms = 100.0;
+    bad.delay_ms = f32::INFINITY;
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    bad.delay_ms = 0.0;
+    bad.iterations = -0.5;
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    bad.iterations = f32::INFINITY;
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    bad.iterations = 1.0;
+    bad.direction = 4;
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    bad.direction = 0;
+    bad.fill_mode = 4;
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    bad.fill_mode = 0;
+    bad.easing = WireEasing::CubicBezier { x1: f32::NAN, y1: 0.0, x2: 0.5, y2: 1.0 };
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    bad.easing = WireEasing::CubicBezier { x1: 1.5, y1: 0.0, x2: 0.5, y2: 1.0 };
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    bad.easing = WireEasing::Linear;
+    // Unsorted / non-monotonic stop offsets:
+    bad.stops = vec![sample_stop(0.8), sample_stop(0.2)];
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    // Out-of-range offset:
+    bad.stops = vec![sample_stop(1.1)];
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    // Too many stops (>32):
+    bad.stops = (0..33).map(|i| sample_stop(i as f32 / 33.0)).collect();
+    assert!(encode_wire(&[bad.clone()], &[]).is_err());
+    // Too many animations (>8):
+    assert!(encode_wire(&vec![valid_enter[0].clone(); 9], &[]).is_err());
+
+    // Decoder rejects corrupted raw bytes fail-closed:
+    let raw = encode_wire(&valid_enter, &[]).unwrap();
+    let mut bad_magic = raw.clone();
+    bad_magic[0] = b'Z';
+    assert!(decode_wire(&bad_magic).is_err());
+    let mut bad_ver = raw.clone();
+    bad_ver[4] = 2;
+    assert!(decode_wire(&bad_ver).is_err());
+    let mut trailing = raw.clone();
+    trailing.push(0);
+    assert!(decode_wire(&trailing).is_err());
+    // Unknown entry flags (bit 2 = 0x04):
+    // Header(7) + name_len(2) + "onboardingIn"(12) + dur(4) + delay(4) + iters(4) + dir(1) + fill(1) = offset 35
+    let mut bad_entry_flags = raw.clone();
+    bad_entry_flags[35] |= 0x04;
+    assert!(decode_wire(&bad_entry_flags).is_err());
+    // Unknown direction (>3): offset 33
+    let mut bad_dir = raw.clone();
+    bad_dir[33] = 4;
+    assert!(decode_wire(&bad_dir).is_err());
+    // Unknown fillMode (>3): offset 34
+    let mut bad_fill = raw.clone();
+    bad_fill[34] = 4;
+    assert!(decode_wire(&bad_fill).is_err());
+    // Unknown property mask bit (0x20) on stop 0:
+    // After entry_flags(35): easing kind=5 (1) + 4*f32(16) + stop_count(1) + offset(4) + has_easing(1) = offset 58
+    let mut bad_mask = raw.clone();
+    bad_mask[58] |= 0x20;
+    assert!(decode_wire(&bad_mask).is_err());
+    // Base64 empty / invalid:
+    assert!(decode_base64_wire("").is_err());
+    assert!(decode_base64_wire("not-valid-base64!").is_err());
+}
+
+#[cfg(exact_native)]
+#[test]
+fn snapshot_apply_refuses_invalid_press_feedback_and_keyframe_anim_rows() {
+    use crate::motion::{anim_flag, encode_base64_wire, WireAnim, WireEasing};
+    let make_rev = |sides: &Sides| {
+        let items =
+            [Item { node: Node { node: 1, generation: 1, ..Node::default() }, children: vec![] }];
+        let refs = [&items[0]];
+        let header = Header {
+            schema: SCHEMA,
+            session: 1,
+            generation: 1,
+            revision: 1,
+            base: 0,
+            whole: 1,
+            ..Header::default()
+        };
+        encode(header, &[1], &refs, sides, vec![]).unwrap()
+    };
+    // Invalid PressFeedback: NaN opacity, negative scale, out-of-range flags (>15)
+    for pf in [
+        PressFeedback::new(1, f32::NAN, 1.0, 0, 0, 1),
+        PressFeedback::new(1, 1.5, 1.0, 0, 0, 1),
+        PressFeedback::new(1, 0.8, -0.5, 0, 0, 4),
+        PressFeedback::new(1, 0.8, f32::INFINITY, 0, 0, 4),
+        PressFeedback::new(1, 0.8, 0.95, 0, 0, 16),
+    ] {
+        let mut sides = Sides::default();
+        sides.press_feedback.insert(1, (pf, String::new()));
+        let mut snap = Snapshot::default();
+        assert!(snap.apply(&make_rev(&sides)).is_err(), "expected refusal for {pf:?}");
+    }
+    // Invalid KeyframeAnim: flags > 3, corrupt EXKA wire, flags/wire mismatch
+    let mut bad_flags = Sides::default();
+    bad_flags
+        .keyframe_anims
+        .insert(1, (KeyframeAnim::new(1, 4), encode_base64_wire(&[], &[]).unwrap()));
+    assert!(Snapshot::default().apply(&make_rev(&bad_flags)).is_err());
+
+    let mut bad_wire = Sides::default();
+    bad_wire.keyframe_anims.insert(1, (KeyframeAnim::new(1, anim_flag::HAS_ENTER), "AAAA".into()));
+    assert!(Snapshot::default().apply(&make_rev(&bad_wire)).is_err());
+
+    let mut mismatch = Sides::default();
+    mismatch.keyframe_anims.insert(
+        1,
+        (KeyframeAnim::new(1, anim_flag::HAS_ENTER), encode_base64_wire(&[], &[]).unwrap()),
+    );
+    assert!(Snapshot::default().apply(&make_rev(&mismatch)).is_err());
+
+    // Valid KeyframeAnim passes Snapshot::apply
+    let enter = vec![WireAnim {
+        name: "ok".into(),
+        duration_ms: 200.0,
+        delay_ms: 0.0,
+        iterations: 1.0,
+        infinite: false,
+        paused: false,
+        direction: 0,
+        fill_mode: 1,
+        easing: WireEasing::Linear,
+        stops: vec![],
+    }];
+    let mut ok = Sides::default();
+    ok.keyframe_anims.insert(
+        1,
+        (KeyframeAnim::new(1, anim_flag::HAS_ENTER), encode_base64_wire(&enter, &[]).unwrap()),
+    );
+    assert!(Snapshot::default().apply(&make_rev(&ok)).is_ok());
+}
+
+#[test]
+fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_catalogues() {
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../tables/scene.json")).expect("parse scene.json");
+    let tables = table["tables"].as_array().expect("tables array");
+    let pos = |name: &str| {
+        tables
+            .iter()
+            .position(|row| row["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing table {name}"))
+    };
+    // Exact base discriminants for admission / vectors / tier2_text tables must remain unchanged.
+    assert_eq!(pos("ContextMenu"), 41);
+    assert_eq!(pos("DocumentTitle"), 42);
+    assert_eq!(pos("ColourScope"), 43);
+    assert_eq!(pos("VectorPaint"), 44);
+    assert_eq!(pos("ScrollExtent"), 45);
+    assert_eq!(pos("GlyphLines"), 46);
+    assert_eq!(pos("FieldInsets"), 47);
+    assert_eq!(pos("WebViewSource"), 48);
+    assert_eq!(pos("AdvisoryTitle"), 49);
+    assert_eq!(pos("PointerTarget"), 50);
+    assert_eq!(pos("ScrollEdge"), 51);
+    assert_eq!(pos("Refresh"), 52);
+    assert_eq!(pos("PressFeedback"), 53);
+    assert_eq!(pos("KeyframeAnim"), 54);
+    assert_eq!(pos("ColourRoles"), 55);
+    assert_eq!(tables[pos("KeyframeAnim")]["text_codec"].as_str(), Some("exka"));
+
+    // Verify generated Swift enums across admission + vectors catalogues keep base discriminants.
+    let admission_swift = include_str!(concat!(env!("OUT_DIR"), "/Scene-images-admission.swift"));
+    assert!(admission_swift.contains("case `documenttitle` = 42\n"));
+    assert!(admission_swift.contains("case `colourscope` = 43\n"));
+    assert!(admission_swift.contains("case `pressfeedback` = 51\n"));
+    assert!(admission_swift.contains("case `keyframeanim` = 52\n"));
+
+    let vectors_admission_swift =
+        include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-admission.swift"));
+    assert!(vectors_admission_swift.contains("case `documenttitle` = 42\n"));
+    assert!(vectors_admission_swift.contains("case `colourscope` = 43\n"));
+    assert!(vectors_admission_swift.contains("case `vectorpaint` = 44\n"));
+    assert!(vectors_admission_swift.contains("case `pressfeedback` = 52\n"));
+    assert!(vectors_admission_swift.contains("case `keyframeanim` = 53\n"));
+}

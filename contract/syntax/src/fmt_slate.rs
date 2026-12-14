@@ -14,9 +14,7 @@ use crate::{parse_source_partial_raw, Span, SyntaxError};
 /// semantic AST equivalence before returning (`P13`, `P17`, `LLP 1248` D3).
 pub fn format_slate(src: &str) -> Result<String, SyntaxError> {
     let before = parse_source_partial_raw(src, 0).map_err(|mut p| p.errors.swap_remove(0))?;
-    let step1 = rewrite_tokens_slate(src);
-    let step2 = rewrite_declarations_and_blocks_slate(&step1);
-    let out = format(&step2)?;
+    let out = format(&rewrite_legacy(src))?;
     let after = parse_source_partial_raw(&out, 0).map_err(|mut p| p.errors.swap_remove(0))?;
     if !semantic_eq(before, after) {
         return Err(SyntaxError {
@@ -29,15 +27,9 @@ pub fn format_slate(src: &str) -> Result<String, SyntaxError> {
     Ok(out)
 }
 
-/// Rewrite legacy pre-Slate Contract source into canonical Contract Slate v1 syntax without
-/// requiring the retired legacy parser, validating that the rewritten result parses cleanly
-/// as Slate v1 (`P13`, `P17`, `LLP 1248` D3).
-pub(crate) fn migrate_to_slate(src: &str) -> Result<String, Vec<SyntaxError>> {
-    let step1 = rewrite_tokens_slate(src);
-    let step2 = rewrite_declarations_and_blocks_slate(&step1);
-    let out = format(&step2).map_err(|e| vec![e])?;
-    parse_source_partial_raw(&out, 0).map_err(|p| p.errors)?;
-    Ok(out)
+/// Rewrite legacy tokens and block headers before applying the parser's source edits.
+pub(crate) fn rewrite_legacy(src: &str) -> String {
+    rewrite_declarations_and_blocks_slate(&rewrite_tokens_slate(src))
 }
 
 /// Phase 1: token-level Slate canonicalizations preserving comments, strings, templates,
@@ -235,6 +227,7 @@ fn rewrite_declarations_and_blocks_slate(src: &str) -> String {
     let mut brace_stack: Vec<(usize, BraceKind)> = Vec::new();
     let mut paren_depth: i32 = 0;
     let mut bracket_depth: i32 = 0;
+    let mut multiline_start = 0;
 
     while i < lines.len() {
         let raw_line = lines[i];
@@ -284,6 +277,7 @@ fn rewrite_declarations_and_blocks_slate(src: &str) -> String {
                         && !code_trimmed.ends_with(':')
                         && !code_trimmed.ends_with('=')
                         && !code_trimmed.ends_with('}')
+                        && !has_indented_clauses(&lines[multiline_start..=i])
                         && !next_is_continued_attr_only(&lines, i + 1, indent)
                     {
                         let lead = &raw_line[..indent];
@@ -304,6 +298,7 @@ fn rewrite_declarations_and_blocks_slate(src: &str) -> String {
             i += 1;
             continue;
         }
+        multiline_start = i;
 
         // Top-level `shape Name` (indented or braced) -> `type Name = { ... }`
         if indent == 0 && code_trimmed.starts_with("shape ") {
@@ -640,30 +635,30 @@ fn should_add_block_colon(code: &str, lines: &[&str], line_idx: usize, indent: u
     {
         return false;
     }
+    !has_indented_clauses(&[code]) && !next_is_continued_attr_only(lines, line_idx + 1, indent)
+}
+
+// The opening line distinguishes a resource call followed by `pages` from a
+// view element followed by children, even when both end on a line with `)`.
+fn has_indented_clauses(lines: &[&str]) -> bool {
+    let code = lines[0].trim_start();
     let first = code
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
         .next()
         .unwrap_or("");
-
-    // Continued single-line declarations (mutation/tool/query/resource with indented clauses)
-    // must NOT get a trailing `:` because their indented lines are clause continuations.
-    if matches!(
-        first,
-        "mutation" | "resource" | "tool" | "query" | "state" | "derive"
-    ) {
-        return false;
+    let rest = code[first.len()..].trim_start();
+    match first {
+        "mutation" | "resource" | "tool" | "query" | "state" | "derive" | "atom" => {
+            rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        }
+        "next" => {
+            !rest.starts_with('"')
+                && lines
+                    .iter()
+                    .any(|line| split_line_comment(line).0.contains("=>"))
+        }
+        _ => false,
     }
-    // `atom Name attr=val` with indented `:hover` rows: atom does not take `:`.
-    if first == "atom" {
-        return false;
-    }
-    // `fn name(...) -> T =` already handled by `ends_with('=')`.
-    // Multi-line element whose indented children are ONLY continued `attr=val` lines without children:
-    if next_is_continued_attr_only(lines, line_idx + 1, indent) {
-        return false;
-    }
-    // Indented route child or `when` guard under a route row, or any ordinary block header!
-    true
 }
 
 /// Returns true if the immediately following indented line is a continued `attr=value` line

@@ -35,7 +35,19 @@ extension ExactMacAppDelegate {
       fatalError("scroll refused")
     }
     until("message row") { find("open-30") != nil }
-    for _ in 0..<2 {
+    func backToInbox(from child: String) {
+      let back = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command,
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, characters: "[", charactersIgnoringModifiers: "[", isARepeat: false,
+        keyCode: 33)!
+      guard host.performKeyEquivalent(with: back) else { fatalError("Back refused") }
+      until("back to inbox") { find(child) == nil && !list.isHiddenOrHasHiddenAncestor }
+      guard host.views[rows] === list, find("open-30") != nil,
+        abs(list.mainAxis().offset - 1200) < 1
+      else { fatalError("lost list position \(list.mainAxis().offset)") }
+    }
+    for visit in 0..<2 {
       guard host.performAccessiblePress(find("open-30")!) else { fatalError("link refused") }
       until("conversation") {
         guard let body = find("body") else { return false }
@@ -54,17 +66,115 @@ extension ExactMacAppDelegate {
         guard let measured = clearance(host.snapshot!.header.revision, detail) else { return false }
         return measured.credit.top == 32 && measured.padding.top == 32
       }
-      let back = NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: .command,
-        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-        context: nil, characters: "[", charactersIgnoringModifiers: "[", isARepeat: false,
-        keyCode: 33)!
-      guard host.performKeyEquivalent(with: back) else { fatalError("Back refused") }
-      until("back to inbox") { find("body") == nil && !list.isHiddenOrHasHiddenAncestor }
-      guard host.views[rows] === list, find("open-30") != nil,
-        abs(list.mainAxis().offset - 1200) < 1
-      else { fatalError("lost list position \(list.mainAxis().offset)") }
+      guard let pane = host.views[detail] as? SceneScrollView,
+        !pane.automaticallyAdjustsContentInsets
+      else { fatalError("missing padding") }
+      pane.contentView.scroll(to: NSPoint(x: 0, y: 120))
+      pane.reflectScrolledClipView(pane.contentView)
+      window.layoutIfNeeded()
+      let position = pane.flippedDoc.convert(NSPoint.zero, to: nil).y
+      guard abs(pane.contentView.bounds.minY - 120) <= 0.5 else {
+        fatalError("detail did not scroll")
+      }
+      let rev = host.snapshot!.header.revision
+      for fixed in [true, false] {
+        guard host.performAccessiblePress(find("toggle")!) else { fatalError("toggle refused") }
+        until("change padding source") {
+          pane.automaticallyAdjustsContentInsets == fixed
+        }
+        guard host.snapshot!.header.revision == rev, host.views[detail] === pane,
+          let reading = clearance(rev, detail), reading.padding.top == 32,
+          reading.credit.top == (fixed ? 0 : 32),
+          abs(pane.flippedDoc.convert(NSPoint.zero, to: nil).y - position) <= 0.5
+        else { fatalError("padding change replaced the scene, scroll view or row position") }
+      }
+      if visit == 1 {
+        guard host.performAccessiblePress(find("hold")!) else { fatalError("minimum refused") }
+        until("minimum padding") {
+          clearance(host.snapshot!.header.revision, detail)?.padding.top == 140
+        }
+        let fixedRev = host.snapshot!.header.revision
+        let original = host.additionalSafeAreaInsets
+        let initial = host.safeAreaInsets.top
+        let anchor = pane.flippedDoc.convert(NSPoint.zero, to: nil).y
+        for depth: CGFloat in [16, 32, 0] {
+          var extra = original
+          extra.top += depth
+          host.additionalSafeAreaInsets = extra
+          until("window clearance at +\(depth)") {
+            guard let measured = clearance(fixedRev, detail) else { return false }
+            return host.safeAreaInsets.top == initial + depth
+              && pane.safeAreaInsets.top == host.safeAreaInsets.top
+              && measured.credit.top == Float(host.safeAreaInsets.top)
+              && pane.scrollerInsets.top == pane.safeAreaInsets.top && pane.contentInsets.top == 0
+          }
+          let y = pane.flippedDoc.convert(NSPoint.zero, to: nil).y
+          guard host.snapshot!.header.revision == fixedRev, host.views[detail] === pane,
+            abs(y - anchor) <= 0.5
+          else { fatalError("window inset moved row from \(anchor) to \(y) at +\(depth)") }
+        }
+      }
+      backToInbox(from: "body")
     }
-    print("Checked list navigation, window cover, toolbar clearance and Back")
+    guard host.performAccessiblePress(find("open-map")!) else { fatalError("map refused") }
+    until("map") { find("badge") != nil && list.isHiddenOrHasHiddenAncestor }
+    func mounted(_ name: String) -> NSView? { find(name).flatMap { host.views[$0] } }
+    guard let surface = mounted("map") as? SceneControlView, let safe = mounted("safe"),
+      let hero = mounted("hero"), let badge = mounted("badge") as? SceneControlView
+    else { fatalError("missing map controls") }
+    func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: host) }
+    let size = host.bounds.size
+    let original = host.additionalSafeAreaInsets
+    let openingSafe = host.safeAreaInsets
+    var taps = ""
+    func click(_ control: SceneControlView, _ name: String, at point: NSPoint) {
+      let location = host.convert(point, to: nil)
+      guard host.contentHit(at: location) === control else {
+        fatalError("wrong hit for \(name) at \(point), badge \(frame(badge))")
+      }
+      func mouse(_ type: NSEvent.EventType) -> NSEvent {
+        NSEvent.mouseEvent(
+          with: type, location: location, modifierFlags: [], timestamp: 0,
+          windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+          pressure: 1)!
+      }
+      control.mouseDown(with: mouse(.leftMouseDown))
+      control.mouseUp(with: mouse(.leftMouseUp))
+      taps += name
+      until("map taps \(taps)") { find("taps").flatMap { host.snapshot?.text($0) } == taps }
+    }
+    var previous: NSPoint?
+    for extra in [
+      NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 84),
+      NSEdgeInsets(top: 0, left: 0, bottom: 34, right: 84),
+      NSEdgeInsets(top: 16, left: 0, bottom: 34, right: 84),
+      NSEdgeInsets(top: 16, left: 84, bottom: 34, right: 84),
+      NSEdgeInsets(top: 16, left: 84, bottom: 34, right: 0),
+      NSEdgeInsets(top: 16, left: 84, bottom: 96, right: 0),
+      original,
+    ] {
+      host.additionalSafeAreaInsets = extra
+      until("overlay inside \(extra)") {
+        let rect = host.safeAreaRect
+        return host.safeAreaInsets.right == extra.right && host.safeAreaInsets.left == extra.left
+          && host.safeAreaInsets.bottom == extra.bottom
+          && host.safeAreaInsets.top == openingSafe.top + extra.top - original.top
+          && frame(safe) == rect
+          && frame(badge) == NSRect(x: rect.maxX - 77, y: rect.maxY - 62, width: 48, height: 46)
+          && abs(frame(hero).height - (size.height - host.safeAreaInsets.top) / 2) <= 0.5
+      }
+      guard host.bounds.size == size, frame(surface) == host.bounds,
+        mounted("map") === surface, mounted("badge") === badge,
+        surface.isAccessibilityElement(), surface.accessibilityLabel() == "Map",
+        badge.isAccessibilityElement(), badge.accessibilityLabel() == "Badges"
+      else { fatalError("map moved or lost its controls at \(extra)") }
+      let current = NSPoint(x: frame(badge).midX, y: frame(badge).midY)
+      let center = NSPoint(x: size.width / 2, y: size.height / 2)
+      click(surface, "M", at: previous == current ? center : previous ?? center)
+      click(badge, "B", at: current)
+      previous = current
+    }
+    backToInbox(from: "badge")
+    print("Checked list navigation, window cover, toolbar clearance, overlay hits and Back")
   }
 }

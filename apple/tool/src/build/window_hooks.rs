@@ -313,6 +313,10 @@ pub(crate) struct OwnerPolicy {
     pub inspector: bool,
     pub search_detail: bool,
     pub inset_padding: bool,
+    pub dynamic_inset_padding: bool,
+    pub reorder_padding: bool,
+    pub scroll_indicators: bool,
+    pub scroll_completion: bool,
     pub routed: bool,
 }
 
@@ -325,9 +329,27 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                 && b.id == exact_schema::PropId::InteractiveWidget as u16
         })
         .and_then(|b| crate::selection::literal_string(plan, b.expr));
-    let local = crate::selection::style_reads(plan, |s| {
+    use exact_schema::StyleId::{self, PaddingBottom, PaddingLeft, PaddingRight, PaddingTop};
+    let reads_local = |s: &str| {
         s.contains("--exact-safe-area-inset-") || s.contains("--exact-keyboard-inset-bottom")
-    });
+    };
+    let reads_window = |s: &str| s.contains("env(safe-area-inset-");
+    let local = crate::selection::style_reads(plan, |_, _, s| reads_local(s));
+    let inset_padding = local || crate::selection::style_reads(plan, |_, _, s| reads_window(s));
+    let reads_padding = |id: u16, s: &str| {
+        matches!(
+            StyleId::from_bit(id.into()),
+            Some(PaddingTop | PaddingBottom | PaddingLeft | PaddingRight)
+        ) && (reads_local(s) || reads_window(s))
+    };
+    let dynamic_inset_padding = inset_padding
+        && crate::selection::style_reads(plan, |id, code, s| {
+            reads_padding(id, s) && crate::selection::literal_string(plan, code).is_none()
+        });
+    let reorder_padding = inset_padding
+        && crate::selection::native_property(plan, &[exact_schema::PropId::ReorderFor])
+        && (dynamic_inset_padding
+            || crate::selection::style_reads(plan, |id, _, s| reads_padding(id, s)));
     let routed = plan.router.is_some()
         && plan.bindings.iter().any(|b| {
             b.kind == exact_plan::BindingKind::Prop
@@ -351,14 +373,48 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                 b.kind == exact_plan::BindingKind::Prop
                     && b.id == exact_schema::PropId::SearchResultsPlacement as u16
             }),
-        inset_padding: local
-            || crate::selection::style_reads(plan, |s| s.contains("env(safe-area-inset-")),
+        scroll_indicators: crate::selection::scroll_indicators(plan),
+        scroll_completion: plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Scrollend),
+        inset_padding,
+        dynamic_inset_padding,
+        reorder_padding,
         keep_height: owner_keyboard
             || matches!(widget, Some("overlays-content" | "resizes-visual")),
     }
 }
 
 pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
+    if !hooks.chrome_badges {
+        no_chrome_badges(out);
+    }
+    if hooks.owner.scroll_indicators || hooks.resident || (hooks.development && hooks.scroll) {
+        out.push_str(r#"@MainActor func applyScrollIndicators(_ view: UIView, _ node: ExactSceneNode) {
+  guard node.flags & SceneFlag.scrolls != 0, let scroll = view as? UIScrollView else { return }
+  let visible = node.flags & SceneFlag.scrollbarHidden == 0
+  if scroll.showsVerticalScrollIndicator != visible { scroll.showsVerticalScrollIndicator = visible }
+  if scroll.showsHorizontalScrollIndicator != visible { scroll.showsHorizontalScrollIndicator = visible }
+}
+"#);
+    } else {
+        out.push_str("@inline(__always) func applyScrollIndicators(_ view: UIView, _ node: ExactSceneNode) {}\n");
+    }
+    if hooks.hrefs && (hooks.drag_links || hooks.spring_links) {
+        out.push_str(include_str!("../../../swift/LinkHit.swift"));
+    }
+    if hooks.hrefs && hooks.drag_links {
+        out.push_str(include_str!("../../../swift/LinkOffer.swift"));
+        out.push_str(include_str!("../../../swift/DragLinks.swift"));
+    } else {
+        out.push_str("@inline(__always) func bindDragLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
+    }
+    if hooks.hrefs && hooks.spring_links {
+        out.push_str(include_str!("../../../swift/SpringLinks.swift"));
+    } else {
+        out.push_str("@inline(__always) func bindSpringLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
+    }
     let owner = hooks.owner.enabled;
     if !(hooks.header_search && hooks.owner.search_detail) {
         out.push_str(r#"@MainActor @inline(__always) func bindSearchPanes(_ host: SessionView, _ scene: Snapshot, _ geometry: inout [UInt32]) {}
@@ -390,7 +446,41 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if hooks.owner.keep_height {
         out.push_str("@MainActor func keepsViewportHeight(_ view: SessionView) -> Bool { true }\n");
     }
+    let drag_padding =
+        hooks.gestures && hooks.owner.reorder_padding && hooks.scroll && hooks.viewport;
+    if drag_padding {
+        out.push_str(
+            r#"struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
+@MainActor func reorderCredit(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets {
+  view.scrollInsets.applied[id]?.reorder.edges ?? .zero
+}
+"#,
+        );
+    } else {
+        if hooks.scroll && hooks.viewport {
+            out.push_str("struct ReorderClearance: Equatable { @inline(__always) init(edges: UIEdgeInsets) {} }\n");
+        }
+        if hooks.gestures {
+            out.push_str("@inline(__always) func reorderCredit(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets { .zero }\n");
+        }
+    }
     if hooks.owner.inset_padding && hooks.scroll && hooks.viewport {
+        if !owner {
+            out.push_str(
+                r#"@MainActor func refreshScrollTerms(_ view: SessionView) {
+  view.applyScrollInsets(cover: view.viewportCover, barChanges: [])
+}
+"#,
+            );
+        }
+        if hooks.owner.dynamic_inset_padding {
+            out.push_str(
+                r#"@MainActor func refreshUnpublishedPadding(_ view: SessionView) {
+  view.applyScrollInsets(cover: view.viewportCover, barChanges: [])
+}
+"#,
+            );
+        }
         out.push_str(r#"@MainActor func usesScrollPadding(_ view: SessionView) -> Bool { true }
 @MainActor func scrollPaddingHook(_ view: SessionView, _ revision: UInt64, _ node: UInt32) -> ExactScrollClearance? {
   guard let session = view.session else { return nil }
@@ -401,7 +491,9 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     }
     if owner && hooks.scroll {
         out.push_str(r#"@MainActor func usesScrollTerms(_ view: SessionView) -> Bool { true }
-@MainActor func refreshScrollTerms(_ view: SessionView) { view.applyReportedInsets() }
+@MainActor func refreshScrollTerms(_ view: SessionView, within owner: UIView? = nil) {
+  view.applyReportedInsets(within: owner)
+}
 @MainActor func scrollTermsHook(_ view: SessionView, _ revision: UInt64, _ node: UInt32) -> ExactScrollTerms? {
   guard let session = view.session else { return nil }
   var terms = ExactScrollTerms()
@@ -453,7 +545,34 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     }
 }
 
+fn no_chrome_badges(out: &mut String) {
+    out.push_str(
+        "@MainActor @inline(__always) func projectChromeBadge(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) {}\n\
+         @MainActor @inline(__always) func refreshChromeBadges(_ host: SessionView, _ touched: Set<UInt32>?, _ ancestors: Set<UInt32>?) {}\n",
+    );
+}
+
 impl super::SwiftHooks {
+    pub(crate) fn select_chrome_badges(&mut self, chrome: bool, sources: &mut Vec<PathBuf>) {
+        self.chrome_badges = chrome && self.appearance;
+        if self.chrome_badges {
+            sources.push(crate::root().join("apple/swift/ChromeBadge.swift"));
+        }
+    }
+
+    pub(super) fn emit_scroll_base(&self, out: &mut String, scroll: &str) {
+        if !self.appearance {
+            return;
+        }
+        if self.pinned_headers {
+            let _ = writeln!(out, "typealias SectionScrollBase = {scroll}");
+            out.push_str("typealias SceneScrollBase = SectionScroll\n");
+        } else {
+            let _ = writeln!(out, "typealias SceneScrollBase = {scroll}");
+            out.push_str("@inline(__always) func applySectionHeaders(_ host: SessionView, _ snapshot: Snapshot, _ owners: Set<UInt32>, _ touched: Set<UInt32>) {}\n");
+        }
+    }
+
     pub(super) fn emit_viewport_hooks(&self, out: &mut String) {
         if self.fold_env {
             out.push_str(
@@ -486,4 +605,34 @@ impl super::SwiftHooks {
             );
         }
     }
+}
+
+pub const SCROLL_EDGE_HOOKS: &str = "\
+@MainActor @inline(__always) func scrollEdgeFaceHook(_ view: SessionView, _ id: UInt32) { view.syncScrollEdgeFace(id) }\n\
+@MainActor @inline(__always) func retireScrollEdgeHook(_ view: SessionView, _ id: UInt32, _ child: UIView?, _ departing: Bool) { view.retireScrollEdge(id, child, keepingDisplay: departing) }\n\
+@MainActor @inline(__always) func resetRecycledScrollEdge(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledScrollEdgeView(id, child) }\n\
+@MainActor @inline(__always) func closeScrollEdgeHost(_ view: SessionView) { view.detachScrollEdgeHost() }\n";
+
+pub(crate) fn attach_effect_hosts(
+    plan: &exact_plan::Plan,
+    canvas: bool,
+    resident: bool,
+    dynamic_core: bool,
+    uses_transform: bool,
+    sources: &mut Vec<PathBuf>,
+) -> (bool, bool, bool) {
+    let box_shadow = !canvas && (resident || exact_core_link::plan_uses_box_shadow(plan));
+    let transform = !canvas && (resident || uses_transform);
+    let scroll_edge =
+        !canvas && (resident || dynamic_core || exact_core_link::plan_uses_scroll_edge(plan));
+    for (enabled, path) in [
+        (box_shadow, "apple/shadow/BoxShadowHost.swift"),
+        (transform, "apple/transform/TransformHost.swift"),
+        (scroll_edge, "apple/scroll-edge/ScrollEdgeHost.swift"),
+    ] {
+        if enabled {
+            sources.push(crate::root().join(path));
+        }
+    }
+    (box_shadow, transform, scroll_edge)
 }

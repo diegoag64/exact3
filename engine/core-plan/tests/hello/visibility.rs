@@ -14,6 +14,19 @@ fn hidden_text_requires_a_noninteractive_leaf_and_a_literal() {
     for node in [
         r#"view visibility="hidden""#,
         r#"text "Hello" role="status" visibility="hidden""#,
+        r#"text "Parent":
+      if true:
+        text "Inline" visibility="hidden""#,
+        r#"text "Parent" visibility="hidden":
+      text "Child""#,
+        r#"text "Hello" tabindex=0 visibility="hidden""#,
+        r#"text "Hello" visibility="collapse""#,
+        r#"text "Hello" visibility="visible""#,
+    ] {
+        let missing = admit(&label(node)).unwrap().missing;
+        assert_eq!(missing.get("value.style.visibility"), Some(&1), "{node}");
+    }
+    for node in [
         r#"column:
       if true:
         text "Hello" visibility="hidden""#,
@@ -24,12 +37,10 @@ fn hidden_text_requires_a_noninteractive_leaf_and_a_literal() {
         text "Hello" visibility="hidden"
       if true:
         text "Last""#,
-        r#"text "Hello" tabindex=0 visibility="hidden""#,
-        r#"text "Hello" visibility="collapse""#,
-        r#"text "Hello" visibility="visible""#,
     ] {
-        let missing = admit(&label(node)).unwrap().missing;
-        assert_eq!(missing.get("value.style.visibility"), Some(&1), "{node}");
+        let plan = label(node);
+        assert!(admit(&plan).unwrap().missing.is_empty(), "{node}");
+        exact_core_link::admit_ios(&plan, false).unwrap();
     }
     let computed = compile(
         r#"component App:

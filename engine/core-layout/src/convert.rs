@@ -38,6 +38,21 @@ impl CoreLayoutDriver {
         })
     }
 
+    fn grouped_margin(
+        &mut self,
+        value: StyleValue,
+        mounted: impl FnOnce([i32; 2]) -> i32,
+    ) -> Result<LengthValue, CoreFault> {
+        if let StyleValue::ControllerMargin(fallback) = value {
+            let slot = self.math_slot.ok_or(CoreFault::MalformedStyle)?;
+            self.observe_query(slot);
+            let minimum = self.observations.as_ref().unwrap().queries[&slot].minimum_margins;
+            let units = minimum.map_or(fallback, mounted);
+            return Ok(LengthValue::Px(units as f32 / 64.));
+        }
+        self.box_length(value, true, LengthValue::Px(0.))
+    }
+
     fn padding_lengths(
         &mut self,
         values: [StyleValue; 4],
@@ -64,15 +79,8 @@ impl CoreLayoutDriver {
         let uniform_border = style.border.length(0)?.unwrap_or(0).max(0);
         let painted = style.painted_border();
         let border_side = |i: usize| -> Result<LayoutUnit, CoreFault> {
-            if !painted[i].is_finite() || painted[i] < 0. {
-                return Err(CoreFault::OutOfBounds);
-            }
-            let scaled = f64::from(painted[i]) * 64. + 0.5;
-            if scaled >= f64::from(i32::MAX) + 1. {
-                return Err(CoreFault::OutOfBounds);
-            }
             let sum = uniform_border
-                .checked_add(scaled as i32)
+                .checked_add(exact_core::layout_seam::point_units(painted[i])?)
                 .ok_or(CoreFault::IntegerOverflow)?;
             Ok(LayoutUnit::from_raw(sum))
         };
@@ -120,6 +128,7 @@ impl CoreLayoutDriver {
             LayoutKind::Text | LayoutKind::AbsentText | LayoutKind::ProgressBar => {
                 LeafSizing::BlockText
             }
+            LayoutKind::NativeView if position == Position::Absolute => LeafSizing::Intrinsic,
             LayoutKind::Image
             | LayoutKind::Svg
             | LayoutKind::WebView
@@ -195,10 +204,11 @@ impl CoreLayoutDriver {
             },
             padding: self.padding_lengths(style.padding, &mut limits)?,
             margin: [
-                self.box_length(style.margin[0], true, LengthValue::Px(0.))?,
-                self.box_length(style.margin[1], true, LengthValue::Px(0.))?,
+                // A headerless first section starts at the controller’s list origin.
+                self.grouped_margin(style.margin[0], |_| 0)?,
+                self.grouped_margin(style.margin[1], |m| m[1])?,
                 self.box_length(style.margin[2], true, LengthValue::Px(0.))?,
-                self.box_length(style.margin[3], true, LengthValue::Px(0.))?,
+                self.grouped_margin(style.margin[3], |m| m[0])?,
             ],
             border: LayoutSides {
                 top: border_side(0)?,

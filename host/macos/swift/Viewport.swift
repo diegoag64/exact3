@@ -23,7 +23,7 @@ final class AppViewport {
     opening = false
     last = Sample(
       size: view.bounds.size, font: Float(NSFont.systemFontSize), insets: NSEdgeInsets())
-    fit(view, session)
+    fit(view, cover: openingViewportCover(session))
     observation = view.observe(\.safeAreaInsets) { view, _ in
       // Sample only the settled value in layout. Changing window style can
       // issue several notifications, including intermediate zero insets.
@@ -36,13 +36,12 @@ final class AppViewport {
     if revision.header.whole != 0 || !revision.viewports.isEmpty
       || revision.removals.contains(where: { $0.table == SceneTable.viewportfit.rawValue })
     {
-      fit(view, session)
+      fit(view, cover: exact_session_viewport_cover(session))
     }
   }
 
-  private func fit(_ view: SessionView, _ session: UnsafeMutableRawPointer) {
+  private func fit(_ view: SessionView, cover: Bool) {
     guard let window = view.window else { return }
-    let cover = exact_session_viewport_cover(session)
     guard window.styleMask.contains(.fullSizeContentView) != cover else { return }
     // AppKit lays out synchronously while changing the style mask.
     fitting = true
@@ -60,7 +59,8 @@ final class AppViewport {
     guard !fitting, size.width > 0, size.height > 0 else { return 0 }
     let safe = view.safeAreaInsets
     let next = Sample(size: size, font: Float(NSFont.systemFontSize), insets: safe)
-    let result = next == last ? 0 : report(next, session)
+    let changed = next != last
+    let result = changed ? report(next, session) : 0
     if result == -2 {
       // A full worker queue leaves the last accepted sample unchanged.
       DispatchQueue.main.async { [weak view] in view?.needsLayout = true }
@@ -74,6 +74,8 @@ final class AppViewport {
       view.finishBoot(session)
       return resize(view, session)
     }
+    // A direct session can accept a new credit without publishing a scene.
+    if changed && result == 0 { refreshNavigationInsets(view) }
     return result
   }
 

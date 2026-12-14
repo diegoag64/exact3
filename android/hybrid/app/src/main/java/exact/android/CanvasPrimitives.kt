@@ -6,12 +6,16 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.text.Layout
 import android.text.StaticLayout
+import android.text.TextUtils
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /**
  * Reusable HWUI drawing primitives and scratch buffers owned per [ExactCanvasView] instance:
@@ -20,13 +24,17 @@ import kotlin.math.ceil
  */
 internal class CanvasPrimitives(
     private val density: Float,
-    private val measurer: TextMeasurer,
+    val measurer: TextMeasurer,
+    private val vectors: ExactVectorRenderer,
+    private val themeState: ExactThemeState,
 ) {
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rectFillPaint = Paint().apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private var lastTintColor: Int = 0
+    private var lastTintFilter: PorterDuffColorFilter? = null
     private val shaderMatrix = Matrix()
     private val tmpRectF = RectF()
     private val tmpSrcRect = Rect()
@@ -34,7 +42,93 @@ internal class CanvasPrimitives(
     private val tmpPath = Path()
     private val tmpRadii = FloatArray(8)
 
+    fun isInvisibleLeaf(node: SceneNode): Boolean =
+        node.kind == KIND_BOX &&
+            node.children.isEmpty() &&
+            node.bgColor == 0 &&
+            node.borderTop == 0f &&
+            node.borderRight == 0f &&
+            node.borderBottom == 0f &&
+            node.borderLeft == 0f
+
+    /**
+     * The colour a press ripples in: the pressed node's content colour, the colour of the first
+     * visible text or symbol inside it, as Material's ripple takes `LocalContentColor`. A child
+     * with its own background is another surface and is not searched. Where the node holds no
+     * text or symbol, the scheme's ink.
+     */
+    fun contentColour(scene: SceneState, node: SceneNode, fallbackInk: Int, depth: Int = 0): Int {
+        if (node.kind == KIND_TEXT && node.text.isNotEmpty() && node.width > 0f && node.height > 0f) {
+            if (!node.hasTextColor) return fallbackInk
+            if ((node.textColor ushr 24) != 0) return node.textColor
+        }
+        if (node.kind == KIND_IMAGE && node.imageUrl.startsWith("exact-vec:") && node.width > 0f && node.height > 0f) {
+            if ((node.textColor ushr 24) != 0) return node.textColor
+            if (!node.hasTextColor) return fallbackInk
+        }
+        if (node.kind == KIND_SVG && node.width > 0f && node.height > 0f) {
+            return vectors.currentColorOf(node.id, fallbackInk, themeState.onSurfaceArgb(false), themeState.onSurfaceArgb(true))
+        }
+        if (depth < MAX_SCENE_DEPTH) {
+            for (id in node.children) {
+                val child = scene.nodes[id] ?: continue
+                if (child.isCovered || child.isDialogRoot || child.opacity <= 0f || (child.bgColor ushr 24) != 0) continue
+                val colour = contentColour(scene, child, fallbackInk, depth + 1)
+                if (colour != 0) return colour
+            }
+        }
+        return if (depth == 0) fallbackInk else 0
+    }
+
+    fun drawSymbol(
+        canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float,
+        symbols: ExactSymbolRenderer, fallbackInk: Int,
+    ) {
+        val tint = if (node.hasTextColor) node.textColor else fallbackInk
+        if ((tint ushr 24) != 0) symbols.draw(canvas, node.imageUrl, tint, wPx, hPx)
+    }
+
+    fun drawButtonCaption(
+        canvas: Canvas, scene: SceneState, node: SceneNode, wPx: Float, hPx: Float,
+        symbols: ExactSymbolRenderer, fallbackInk: Int,
+    ) {
+        val caption = scene.buttonCaption(node)
+        val symbol = caption.symbol
+        val face = caption.face ?: symbol ?: return
+        fun tint(part: SceneNode): Int {
+            val color = if (part.textColor != 0) part.textColor else fallbackInk
+            val alpha = (color ushr 24) * (if (node.isDisabled) 0.38f else 1f)
+            return (alpha.roundToInt() shl 24) or (color and 0xffffff)
+        }
+        val paint = measurer.drawPaintFor(
+            face.fontSize, face.fontWeight, face.fontFamily, face.italic, face.tabularNums, tint(face),
+        )
+        val size = if (symbol == null) 0f else {
+            val points = if (symbol.fontSize > 0f) symbol.fontSize else 18f
+            minOf(wPx, hPx, points * density)
+        }
+        val gap = if (symbol == null || caption.title.isEmpty()) 0f else 4f * density
+        val room = (wPx - size - gap).coerceAtLeast(0f)
+        val label = TextUtils.ellipsize(caption.title, paint, room, TextUtils.TruncateAt.END).toString()
+        val textWidth = paint.measureText(label)
+        val spacing = if (label.isEmpty()) 0f else gap
+        val left = (wPx - textWidth - spacing - size) / 2
+        val save = canvas.save()
+        canvas.clipRect(0f, 0f, wPx, hPx)
+        if (label.isNotEmpty()) {
+            val x = if (caption.leading) left + size + spacing else left
+            canvas.drawText(label, x, (hPx - paint.ascent() - paint.descent()) / 2, paint)
+        }
+        if (symbol != null) {
+            val x = if (caption.leading) left else left + textWidth + spacing
+            canvas.translate(x, (hPx - size) / 2)
+            symbols.draw(canvas, symbol.imageUrl, tint(symbol), size, size)
+        }
+        canvas.restoreToCount(save)
+    }
+
     fun drawBackground(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {
+        val filter = if (node.hasTextColor) tintFilter(node.textColor) else null
         if (hasRadius) {
             fillPaint.color = node.bgColor
             if (uniformRadius(node)) {
@@ -53,6 +147,7 @@ internal class CanvasPrimitives(
     fun punchClearShape(canvas: Canvas, clear: Paint, node: SceneNode, wPx: Float, hPx: Float) {
         if (wPx <= 0f || hPx <= 0f) return
         val hasRadius = node.radiusTL > 0f || node.radiusTR > 0f || node.radiusBR > 0f || node.radiusBL > 0f
+        val filter = if (node.hasTextColor) tintFilter(node.textColor) else null
         if (hasRadius) {
             if (uniformRadius(node)) {
                 val r = node.radiusTL * density
@@ -118,6 +213,8 @@ internal class CanvasPrimitives(
         val bw = bmp.width.toFloat()
         val bh = bmp.height.toFloat()
         if (bw <= 0f || bh <= 0f) return
+        // Authored transparent tint (`#00000000` or any alpha == 0) renders completely invisible.
+        if (node.hasTextColor && (node.textColor ushr 24) == 0) return
 
         val scaleX: Float
         val scaleY: Float
@@ -159,6 +256,7 @@ internal class CanvasPrimitives(
             }
         }
 
+        val filter = if (node.hasTextColor) tintFilter(node.textColor) else null
         if (hasRadius) {
             // Single hardware textured rounded-rect draw call via cached BitmapShader (avoids clipPath stalls & per-frame allocation).
             val shader = if (node.cachedShader != null &&
@@ -181,6 +279,7 @@ internal class CanvasPrimitives(
                 created
             }
             shaderPaint.shader = shader
+            shaderPaint.colorFilter = filter
             val drawLeft = if (node.objectFit == FIT_CONTAIN || node.objectFit == FIT_NONE || node.objectFit == FIT_SCALE_DOWN) {
                 tx.coerceIn(0f, wPx)
             } else {
@@ -208,10 +307,12 @@ internal class CanvasPrimitives(
                 fillRoundPath(node, wPx, hPx)
                 canvas.drawPath(tmpPath, shaderPaint)
             }
+            shaderPaint.colorFilter = null
             shaderPaint.shader = null
             return
         }
 
+        bitmapPaint.colorFilter = filter
         tmpSrcRect.set(0, 0, bmp.width, bmp.height)
         tmpDstRect.set(tx, ty, tx + bw * scaleX, ty + bh * scaleY)
         val needsClip = tmpDstRect.left < 0f || tmpDstRect.top < 0f || tmpDstRect.right > wPx || tmpDstRect.bottom > hPx
@@ -223,10 +324,18 @@ internal class CanvasPrimitives(
         } else {
             canvas.drawBitmap(bmp, tmpSrcRect, tmpDstRect, bitmapPaint)
         }
+        bitmapPaint.colorFilter = null
+    }
+
+    private fun tintFilter(color: Int): PorterDuffColorFilter {
+        val cached = lastTintFilter
+        if (cached != null && color == lastTintColor) return cached
+        lastTintColor = color
+        return PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN).also { lastTintFilter = it }
     }
 
     fun drawTextFast(canvas: Canvas, node: SceneNode, wPx: Float, fallbackInk: Int) {
-        val color = if (node.textColor != 0) node.textColor else fallbackInk
+        val color = if (node.hasTextColor) node.textColor else fallbackInk
         if (node.singleLineState != 2) {
             val drawPaint = measurer.drawPaintFor(
                 node.fontSize,
@@ -261,11 +370,15 @@ internal class CanvasPrimitives(
                 return
             }
         }
-        val layout = obtainLayout(node, wPx, color)
-        layout.draw(canvas)
+        obtainLayout(node, wPx, color) { node.text }.draw(canvas)
     }
 
-    private fun obtainLayout(node: SceneNode, wPx: Float, color: Int): StaticLayout {
+    internal inline fun obtainLayout(
+        node: SceneNode,
+        wPx: Float,
+        color: Int,
+        content: () -> CharSequence,
+    ): StaticLayout {
         val widthInt = ceil(wPx).toInt().coerceAtLeast(1)
         val cached = node.cachedLayout
         if (cached != null && node.cachedLayoutWidthPx == widthInt) {
@@ -284,7 +397,8 @@ internal class CanvasPrimitives(
             2 -> Layout.Alignment.ALIGN_OPPOSITE
             else -> Layout.Alignment.ALIGN_NORMAL
         }
-        val builder = StaticLayout.Builder.obtain(node.text, 0, node.text.length, drawPaint, widthInt)
+        val text = content()
+        val builder = StaticLayout.Builder.obtain(text, 0, text.length, drawPaint, widthInt)
             .setAlignment(align)
             .setIncludePad(false)
         if (node.lineHeight > 0f) {

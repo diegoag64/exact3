@@ -416,10 +416,20 @@ fn changing_a_standalone_read_argument_selects_its_identity() {
             "    column:",
             "    column:\n      button press=change:\n        text \"Change\"",
         );
-    for (source, needs_identity) in [(constant, false), (changing.as_str(), true)] {
+    let paginated = changing.replace(
+        "  action change:",
+        r#"  resource feed = batch(cursor)
+    pages cursor: string
+    next page => some(page)
+    limit 2
+    as shape string
+  action change:"#,
+    );
+    // The page runtime already tracks the scalar request's input identity.
+    for (source, needs_family) in [(constant, false), (&changing, true), (&paginated, false)] {
         let plan = contract::compile(source).unwrap();
         let plan = crate::plan::Plan::new(&plan);
-        assert_eq!(keyed(&plan), needs_identity);
+        assert_eq!(keyed(&plan), needs_family);
         assert!(arguments(&plan, &plan.resources[0]).is_ok());
     }
 }

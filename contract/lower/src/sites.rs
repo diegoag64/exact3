@@ -49,6 +49,7 @@ impl From<bool> for CaptureSites {
 
 #[derive(Default, Debug, Clone)]
 pub struct BindingSpans {
+    literal_props: bool,
     pub props: std::collections::BTreeMap<(u32, u16), Span>,
     pub events: std::collections::BTreeMap<(u32, u32), Span>,
 }
@@ -96,7 +97,7 @@ pub struct Sites {
     pub(crate) sequences: Vec<Span>,
     /// Authored property and event tokens used by host diagnostics.
     pub binding_spans: Option<BindingSpans>,
-    /// Authored command tokens keyed by action and instruction offset.
+    /// Authored commands and sends keyed by action and instruction offset.
     pub commands: Option<std::collections::BTreeMap<(exact_plan::ActionsId, usize), Span>>,
     /// Authored writes keyed by action index (high 32 bits) and instruction offset.
     pub writes: Vec<(u64, Span)>,
@@ -245,7 +246,8 @@ impl Sites {
         };
         for (binding, origin) in bindings.iter().zip(origins) {
             if binding.kind == BindingKind::Prop
-                && !exact_plan::bytecode::is_literal(plan, plan.code(binding.expr))
+                && (spans.literal_props
+                    || !exact_plan::bytecode::is_literal(plan, plan.code(binding.expr)))
             {
                 if let Some(written) = origin.written() {
                     spans.props.insert((node.0, binding.id), written.span);
@@ -332,7 +334,10 @@ impl Sites {
                 capture,
                 CaptureSites::Admission | CaptureSites::Publication { .. }
             )
-            .then(Default::default),
+            .then(|| BindingSpans {
+                literal_props: capture == CaptureSites::Admission,
+                ..Default::default()
+            }),
             commands: matches!(
                 capture,
                 CaptureSites::Admission | CaptureSites::Publication { .. }

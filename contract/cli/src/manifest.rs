@@ -30,6 +30,20 @@ pub struct Manifest {
     pub declared: bool,
 }
 
+/// Callbacks and the idle deadline for a declared web event stream (LLP 1016.000 D1).
+#[derive(Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventStream {
+    /// Root action to run for each decoded event.
+    pub on_event: String,
+    /// Root action to run when the connection opens.
+    pub on_open: Option<String>,
+    /// Root action to run when the current connection ends.
+    pub on_end: Option<String>,
+    /// Maximum interval between incoming bytes.
+    pub idle_ms: Option<u64>,
+}
+
 /// The selected manifest bytes previously captured by a publication driver.
 #[derive(Clone, Copy)]
 pub struct CapturedManifest<'a> {
@@ -47,6 +61,47 @@ pub(crate) type Inspected = (
 );
 
 impl Manifest {
+    pub(crate) fn event_streams(
+        &self,
+        root: Option<&contract_syntax::Component>,
+    ) -> Result<Vec<(String, EventStream)>, String> {
+        let Some(streams) = self.json.get("event_streams") else {
+            return Ok(Vec::new());
+        };
+        let streams = streams
+            .as_object()
+            .filter(|rows| !rows.is_empty())
+            .ok_or("event_streams must name at least one root resource")?;
+        let root = root.ok_or("event_streams requires a root component")?;
+        streams
+            .iter()
+            .map(|(name, options)| {
+                let stream: EventStream = serde::Deserialize::deserialize(options)
+                    .map_err(|error| format!("event_streams.{name}: {error}"))?;
+                if !root.resources.iter().any(|resource| resource.name == *name) {
+                    return Err(format!(
+                        "event_streams.{name} must select one declared root resource"
+                    ));
+                }
+                for action in [
+                    Some(&stream.on_event),
+                    stream.on_open.as_ref(),
+                    stream.on_end.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if !root.actions.iter().any(|declared| declared.name == *action) {
+                        return Err(format!(
+                            "Missing stream action {action} on the root component"
+                        ));
+                    }
+                }
+                Ok((name.clone(), stream))
+            })
+            .collect()
+    }
+
     /// Resolve the replacement executor baked into a platform/environment.
     /// Matches `scripts/app.mjs::rustPolicy` (LLP 1029.000 §2): global,
     /// environment, platform, then platform environment; true means auto.

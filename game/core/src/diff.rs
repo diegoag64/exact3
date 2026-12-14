@@ -230,7 +230,11 @@ fn pointer_difference(
     }
     let (_, moves_a, anchors_a) = Pending::read(a.input, a.version)?;
     let (_, moves_b, anchors_b) = Pending::read(b.input, b.version)?;
-    Ok(first(&moves_a, &moves_b).or_else(|| first(&anchors_a, &anchors_b)))
+    let difference =
+        first(&moves_a, &moves_b).or_else(|| first(&anchors_a.primary, &anchors_b.primary));
+    #[cfg(exact_game_two_contacts)]
+    let difference = difference.or_else(|| first(&anchors_a.slots, &anchors_b.slots));
+    Ok(difference)
 }
 
 fn compare(

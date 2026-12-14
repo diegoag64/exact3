@@ -28,6 +28,21 @@ fn unwritten_child_lengths_keep_their_publications() {
 }
 
 #[test]
+fn responsive_font_sizes_are_css_in_both_publications() {
+    let size = "min(1rem, clamp(12px, 3vw, 22px))";
+    let source = format!("component App:\n  view:\n    text \"Diary\" font-size=\"{size}\"\n");
+    for development in [false, true] {
+        let (dir, result) = publish(&source, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let document = html(dir.path());
+        assert!(
+            document.contains(&format!("font-size:{size};")),
+            "{document}"
+        );
+    }
+}
+
+#[test]
 fn sheet_stops_publish_from_a_root_mounted_child() {
     let source = SHEET.replace(
         "component Sheet:\n",

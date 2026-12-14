@@ -241,6 +241,32 @@ fn seeded_native_blockers_and_raw_plist_entitlements_refused() {
 }
 
 #[test]
+fn page_status_in_a_dataset_keeps_gesture_keys_distinct_from_values() {
+    for (attribute, expected) in [
+        (r#"data-title="exact-gesture""#, false),
+        (r#"gesture="detents(translate, 0, 300)""#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  resource feed = catalog(cursor)
+    pages cursor: string
+    next page => some(page)
+    limit 3
+    as shape string
+  view:
+    column data-more=(hasMore(feed) ? "yes" : "no") {attribute}:
+      text "Feed"
+"#
+        ))
+        .unwrap();
+        assert_eq!(
+            exact_apple_stamp::gesture::needs_gesture_bridge(&plan),
+            expected
+        );
+    }
+}
+
+#[test]
 fn seeded_gesture_feedback_needs_a_per_app_host() {
     let app = TempDir::new().unwrap();
     write_hello_app(
@@ -298,6 +324,27 @@ fn seeded_gesture_feedback_needs_a_per_app_host() {
         let before = fs::read(&plan).unwrap();
         for text in [
             "component App\n  view\n    column gesture=\"detents(translate, 0, 300)\"\n      text \"Sheet\"\n",
+            r#"component App
+  state sheetPx = 140
+  action resize(height: number, velocity: number)
+    sheetPx = height
+  view
+    column id="sheet" height=sheetPx
+      column heightDragFor="sheet" heightrelease=resize
+        text "Resize"
+"#,
+            r#"component App
+  state shown = 0
+  action geometry(w: number, h: number, pw: number, ph: number)
+    shown = w
+  action release(x: number, y: number, scale: number, vx: number, vy: number, vs: number)
+    shown = scale
+  view
+    column overflow="hidden"
+      column id="photo" width="100%" height="100%" box-sizing="border-box"
+        column transformDragFor="photo" transformgeometry=geometry transformrelease=release
+          text "Move"
+"#,
             reorder,
         ] {
             fs::write(&source, text).unwrap();

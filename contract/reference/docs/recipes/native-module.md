@@ -61,8 +61,7 @@ costs 0 bytes and zero link work). Verify Contract and tests with `exact check` 
 
 ## Copy text on the web
 
-To port `copyText(value)`, add `"@exact/clipboard"` to `packages` and
-`"clipboard.write"` to `grants` in `app.json`. In `app.contract`, import
-`use writeText from "@exact/clipboard"` and call `writeText(text=value)` in
-the action. The clipboard receives the text captured at that statement once the
-turn commits. A refused turn leaves the clipboard untouched.
+Add `"clipboard.write"` to `grants` in `app.json` and call `copyText(value)`
+in an action. If the app already imports `writeText` from `"@exact/clipboard"`,
+it can call `writeText(text=value)`. Both use the same adapter. It writes the
+text captured at the call after the turn commits, while the page is in the foreground.

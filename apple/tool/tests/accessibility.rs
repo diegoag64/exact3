@@ -597,9 +597,34 @@ final class SessionView: UIView {
     }
 }
 
+// UIKit may return accessibilityElements in place of the assigned automation children.
+final class ReusedView: UIView {
+    var assignedAutomation: [Any]?
+    @available(iOS 17.0, *)
+    override var automationElements: [Any]? {
+        get { super.automationElements }
+        set {
+            assignedAutomation = newValue
+            super.automationElements = newValue
+        }
+    }
+}
+
 func runChecks(_ rootView: UIView) -> [String] {
     var failures: [String] = []
     func check(_ cond: Bool, _ msg: String) { if !cond { failures.append(msg) } }
+
+    func checkAutomation(_ owner: NSObject, _ expected: [NSObject], _ context: String) {
+        if #available(iOS 17.0, *) {
+            func matches(_ children: [Any]?) -> Bool {
+                (children ?? []).elementsEqual(expected) { ($0 as? NSObject) === $1 }
+            }
+            check(matches(owner.automationElements), "\(context): unexpected automation children")
+            if let view = owner as? ReusedView {
+                check(matches(view.assignedAutomation), "\(context): unexpected assigned automation children")
+            }
+        }
+    }
 
     // --- Case A: Reused UIView across role transitions ---
     do {
@@ -614,7 +639,7 @@ func runChecks(_ rootView: UIView) -> [String] {
 
         let outside = UIButton(type: .system)
         outside.accessibilityLabel = "Outside"; outside.isAccessibilityElement = true
-        let target = UIView(frame: CGRect(x: 0, y: 60, width: 200, height: 80))
+        let target = ReusedView(frame: CGRect(x: 0, y: 60, width: 200, height: 80))
         target.accessibilityLabel = "Confirm?"
         let child = UILabel(frame: CGRect(x: 0, y: 0, width: 100, height: 30))
         child.accessibilityLabel = "Detail"; child.isAccessibilityElement = true
@@ -629,6 +654,7 @@ func runChecks(_ rootView: UIView) -> [String] {
         check(target.accessibilityElements?.count == 1, "A1 setup: accessibilityElements populated")
         check(modalVO.count == 1 && (modalVO.first as? UIView) === target, "A1 setup: modal isolates tree")
         check(modalAuto.count == 1 && (modalAuto.first as? UIView) === target, "A1 setup: modal isolates automation")
+        checkAutomation(target, [child], "A1 setup")
 
         // A1: alertdialog -> status on same reused UIView.
         s.rolesMap[3] = .status; s.namesMap[3] = "Ready"
@@ -637,9 +663,7 @@ func runChecks(_ rootView: UIView) -> [String] {
         check(!target.accessibilityViewIsModal, "A1: alertdialog -> status kept accessibilityViewIsModal")
         check(target.accessibilityContainerType == .none, "A1: alertdialog -> status kept containerType")
         check(target.accessibilityElements == nil, "A1: alertdialog -> status kept accessibilityElements")
-        if #available(iOS 17.0, *) {
-            check(target.automationElements == nil, "A1: alertdialog -> status kept automationElements")
-        }
+        checkAutomation(target, [], "A1: alertdialog -> status")
         let statusVO = host.accessibleTree(nil).compactMap { $0 as? NSObject }
         check(statusVO.contains(where: { $0 === outside }) && statusVO.contains(where: { $0 === target }),
               "A1: alertdialog -> status blacked out siblings (\(statusVO.count))")
@@ -648,15 +672,14 @@ func runChecks(_ rootView: UIView) -> [String] {
         s.rolesMap[3] = .alertdialog; s.namesMap[3] = "Again?"
         target.accessibilityLabel = "Again?"; host.presentAccess(target, 3)
         _ = host.accessibleTree(nil); _ = host.accessibleTree(nil, forAutomation: true)
+        checkAutomation(target, [child], "A2 setup")
         s.rolesMap[3] = SceneRole.none; s.namesMap[3] = ""
         target.accessibilityLabel = ""; target.isAccessibilityElement = false
         host.presentAccess(target, 3)
         check(!target.accessibilityViewIsModal, "A2: alertdialog -> none kept accessibilityViewIsModal")
         check(target.accessibilityContainerType == .none, "A2: alertdialog -> none kept containerType")
         check(target.accessibilityElements == nil, "A2: alertdialog -> none kept accessibilityElements")
-        if #available(iOS 17.0, *) {
-            check(target.automationElements == nil, "A2: alertdialog -> none kept automationElements")
-        }
+        checkAutomation(target, [], "A2: alertdialog -> none")
         let noneAuto = host.accessibleTree(nil, forAutomation: true).compactMap { $0 as? NSObject }
         check(noneAuto.contains(where: { $0 === outside }) && noneAuto.contains(where: { $0 === child }),
               "A2: alertdialog -> none blacked out automation tree")
@@ -666,26 +689,24 @@ func runChecks(_ rootView: UIView) -> [String] {
         target.accessibilityLabel = "Options"; host.presentAccess(target, 3)
         _ = host.accessibleTree(nil); _ = host.accessibleTree(nil, forAutomation: true)
         check(target.accessibilityContainerType == .semanticGroup, "A3 setup: group container")
+        checkAutomation(target, [child], "A3 group setup")
         s.namesMap[3] = ""; target.accessibilityLabel = ""; target.isAccessibilityElement = true
         host.presentAccess(target, 3)
         check(!target.isAccessibilityElement, "A3: unnamed group should not be an accessibility element")
         check(target.accessibilityContainerType == .none, "A3: unnamed group kept containerType")
         check(target.accessibilityElements == nil, "A3: unnamed group kept accessibilityElements")
-        if #available(iOS 17.0, *) {
-            check(target.automationElements == nil, "A3: unnamed group kept automationElements")
-        }
+        checkAutomation(target, [], "A3: unnamed group")
 
         s.rolesMap[3] = .region; s.namesMap[3] = "Main"
         target.accessibilityLabel = "Main"; host.presentAccess(target, 3)
         _ = host.accessibleTree(nil); _ = host.accessibleTree(nil, forAutomation: true)
         check(target.accessibilityContainerType == .landmark, "A3 setup: region landmark")
+        checkAutomation(target, [child], "A3 region setup")
         s.rolesMap[3] = .tabpanel; s.namesMap[3] = ""
         target.accessibilityLabel = ""; host.presentAccess(target, 3)
         check(target.accessibilityContainerType == .none, "A3: region -> tabpanel kept landmark")
         check(target.accessibilityElements == nil, "A3: region -> tabpanel kept accessibilityElements")
-        if #available(iOS 17.0, *) {
-            check(target.automationElements == nil, "A3: region -> tabpanel kept automationElements")
-        }
+        checkAutomation(target, [], "A3: region -> tabpanel")
         host.removeFromSuperview()
     }
 
@@ -730,6 +751,7 @@ func runChecks(_ rootView: UIView) -> [String] {
         check(elem.accessibilityValue == nil, "B2: progressbar -> alertdialog retained accessibilityValue")
         check(elem.accessibilityViewIsModal && elem.accessibilityContainerType == .semanticGroup,
               "B2 setup: alertdialog modal/container missing")
+        checkAutomation(elem, [body], "B2 setup")
 
         // B3: alertdialog -> status clears modal, containerType, accessibilityElements, automationElements.
         s.rolesMap[5] = .status; s.namesMap[5] = "Saved"
@@ -739,9 +761,7 @@ func runChecks(_ rootView: UIView) -> [String] {
         check(!elem.accessibilityViewIsModal, "B3: alertdialog -> status kept accessibilityViewIsModal")
         check(elem.accessibilityContainerType == .none, "B3: alertdialog -> status kept containerType")
         check(elem.accessibilityElements == nil, "B3: alertdialog -> status kept accessibilityElements")
-        if #available(iOS 17.0, *) {
-            check(elem.automationElements == nil, "B3: alertdialog -> status kept automationElements")
-        }
+        checkAutomation(elem, [], "B3: alertdialog -> status")
         check(afterStatus.contains(where: { $0 === sibling }) && afterStatus.contains(where: { $0 === elem }),
               "B3: viewless alertdialog -> status blacked out siblings")
 
@@ -752,6 +772,7 @@ func runChecks(_ rootView: UIView) -> [String] {
         s.rolesMap[5] = .alertdialog; s.namesMap[5] = "Confirm?"
         s.authoredMap[5] = ExactSceneAuthored(node: 5, role: SceneRole.alertdialog.rawValue, state: 0, value: 0)
         _ = host.accessibleTree(nil); _ = host.accessibleTree(nil, forAutomation: true)
+        checkAutomation(elem, [body], "B4 setup")
         s.rolesMap[5] = SceneRole.none; s.namesMap[5] = ""; s.authoredMap[5] = nil
         host.testIdentifiers.names[5] = (2, "viewless-id")
         if #available(iOS 17.0, *) {
@@ -760,7 +781,7 @@ func runChecks(_ rootView: UIView) -> [String] {
             check(!elem.accessibilityViewIsModal, "B4: identifiedContainer kept accessibilityViewIsModal")
             check(elem.accessibilityContainerType == .none, "B4: identifiedContainer kept containerType")
             check(elem.accessibilityElements == nil, "B4: identifiedContainer kept accessibilityElements")
-            check(elem.automationElements == nil, "B4: identifiedContainer kept automationElements")
+            checkAutomation(elem, [], "B4: identifiedContainer")
             check(elem.accessibilityValue == nil, "B4: identifiedContainer kept accessibilityValue")
             check(elem.accessibilityTraits.isEmpty, "B4: identifiedContainer kept traits")
             check(afterId.contains(where: { $0 === sibling }) && afterId.contains(where: { $0 === elem }),

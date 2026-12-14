@@ -448,3 +448,113 @@ component App
         assert!(emitted.contains(term), "{term}");
     }
 }
+
+#[test]
+fn symbol_palette_requires_a_resolved_role_override() {
+    use exact_core_plan::Declaration;
+    use exact_kernel_style::{style::roles, StyleId};
+    use exact_plan::{builder::PlanBuilder, BindingKind, BindingsRow, Code, Value};
+    let role = roles::role("-exact-system-indigo").unwrap();
+    let color = |override_value: Option<(&str, &[&str])>| {
+        let mut b = PlanBuilder::new(0, 0);
+        if let Some((value, slices)) = override_value {
+            b.theme_token(
+                "brand.ink",
+                roles::role_of(role).unwrap().name,
+                value,
+                0,
+                slices,
+            );
+        }
+        let plan = b.finish().unwrap();
+        let binding = BindingsRow {
+            kind: BindingKind::Style,
+            id: StyleId::SymbolPalette as u16,
+            expr: Code { offset: 0, len: 0 },
+            written: true,
+        };
+        let value = Value::str("white -exact-system-indigo");
+        exact_core_link::parse_style(&plan, &binding, &value).map(|decl| {
+            let Declaration::Palette(colors) = decl else {
+                panic!("expected palette")
+            };
+            colors[1]
+        })
+    };
+    assert_eq!(color(None).unwrap()[2], u32::from(role) + 1);
+    assert_eq!(
+        color(Some(("#112233", &[]))),
+        Some([0x112233ff, 0x112233ff, 0])
+    );
+    assert_eq!(color(Some(("#112233", &["#112233", "#445566"]))), None);
+}
+
+#[test]
+fn open_grouped_padding_keeps_its_literal_safe_area_alternative() {
+    for class in ["custom ? Sum : Tint", "!custom ? Tint : Sum"] {
+        let source = format!(
+            r#"
+style Tint:
+  listStyle="inset-grouped"
+style Sum = Tint with:
+  padding=(6 + 6)
+component App:
+  state custom = false
+  view:
+    main viewport-fit="cover":
+      list class=({class}) width="100%":
+        section:
+          row:
+            text "Mount Fuji"
+"#
+        );
+        let emitted = exact_core_link::emit(&contract::compile(&source).unwrap()).unwrap();
+        assert!(emitted.contains(r#"Web) if !b.written && v.as_str() == Some("-exact-grouped-section-top-first") => Some(Set(ControllerMargin("#));
+        for (column, answer) in [
+            ("Ios", "ControllerMargin(1024)"),
+            ("Mac", "ControllerMargin(1280)"),
+            ("Web", "ControllerMargin(1024)"),
+        ] {
+            let arm = format!(
+                r#"{column}) if !b.written && v.as_str() == Some("-exact-grouped-card-inset") => Some(Set({answer}))"#
+            );
+            assert_eq!(emitted.matches(&arm).count(), 2, "{arm}");
+        }
+        assert!(emitted.contains("Op::LocalInset(1)") && emitted.contains("Op::LocalInset(3)"));
+        assert!(emitted.contains("insets: Some(") && emitted.contains("parse_scalar_open"));
+        let contained = source.replace("viewport-fit=\"cover\"", "");
+        let other = exact_core_link::emit(&contract::compile(&contained).unwrap()).unwrap();
+        assert!(other.contains("math: None, insets: None"));
+    }
+}
+
+#[test]
+fn open_grouped_padding_ignores_a_string_used_only_in_the_guard() {
+    let source = r#"
+component App:
+  state name = "default"
+  view:
+    main viewport-fit="cover":
+      list listStyle="inset-grouped" padding-right=(name == "var(--exact-safe-area-inset-right, 0px)" ? (6 + 6) : 8) padding-left=0:
+        section:
+          row:
+            text "Mount Fuji"
+"#;
+    let emitted = exact_core_link::emit(&contract::compile(source).unwrap()).unwrap();
+    assert!(!emitted.contains("Op::LocalInset"));
+    assert!(emitted.contains("math: None, insets: None"));
+}
+
+#[test]
+fn inline_paragraphs_select_android_spans_without_promoting_plain_text() {
+    let plain = contract::compile("component App\n  view\n    text \"Hello\"\n").unwrap();
+    let styled = contract::compile(
+        "component App\n  view\n    text\n      text \"Hello \"\n      strong \"world\"\n",
+    )
+    .unwrap();
+    assert!(!exact_core_link::plan_uses_paragraphs(&plain));
+    assert!(!exact_core_link::plan_uses_android_typography(&plain));
+    assert!(exact_core_link::plan_uses_paragraphs(&styled));
+    assert!(exact_core_link::plan_uses_android_typography(&styled));
+    assert!(!exact_core_link::plan_needs_tier2_text(&styled));
+}

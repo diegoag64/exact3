@@ -14,6 +14,11 @@ struct Revision {
 enum SceneTable: Int { case viewportfit }
 
 @MainActor
+func openingViewportCover(_ raw: UnsafeMutableRawPointer) -> Bool {
+  Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().openingCover
+}
+
+@MainActor
 func exact_session_viewport_cover(_ raw: UnsafeMutableRawPointer) -> Bool {
   Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().cover
 }
@@ -26,7 +31,7 @@ func exact_session_resize_with_insets(
   let view = Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue()
   precondition(width == Float(view.bounds.width) && height == Float(view.bounds.height))
   view.samples.append(insets)
-  return view.refused ? -1 : 1
+  return view.refused ? -1 : view.result
 }
 
 final class SessionView: NSView {
@@ -34,15 +39,22 @@ final class SessionView: NSView {
   var samples: [ExactSafeAreaInsets] = []
   var ready = false
   var started = false
+  var openingCover = false
   var openings = 0
   func finishBoot(_ session: UnsafeMutableRawPointer) {
     precondition(session == raw)
+    if openingCover {
+      precondition(!cover && safeAreaInsets.top > 0)
+      precondition(samples.count == 1 && samples.first?.top == Float(safeAreaInsets.top))
+    }
     openings += 1
     cover = true
     viewport.applied(self, session, Revision(viewports: [1]))
   }
   var cover = false
   var refused = false
+  var result: Int32 = 1
+  var refreshes = 0
   var raw: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
   override var isFlipped: Bool { true }
 
@@ -67,11 +79,24 @@ final class SessionView: NSView {
   }
 }
 
+@MainActor func refreshNavigationInsets(_ view: SessionView) {
+  view.refreshes += 1
+}
+
 MainActor.assumeIsolated {
   NSApplication.shared.setActivationPolicy(.accessory)
   let frame = NSMakeRect(100, 100, 600, 400)
   let window = NSWindow(
     contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+  let workerView = SessionView(frame: frame)
+  window.contentView = workerView
+  workerView.openingCover = true
+  workerView.ready = true
+  workerView.needsLayout = true
+  workerView.verify(1)
+  precondition(workerView.openings == 1)
+  window.contentView = nil
+  window.styleMask.remove(.fullSizeContentView)
   let firstView = SessionView(frame: frame)
   window.contentView = firstView
   window.setFrame(window.frameRect(forContentRect: frame), display: false)
@@ -122,5 +147,12 @@ MainActor.assumeIsolated {
   view.refused = false
   precondition(view.viewport.resize(view, view.raw) == 1)
   view.verify(7)
+  precondition(view.refreshes == 0)
+  view.additionalSafeAreaInsets = NSEdgeInsets(top: 12, left: 0, bottom: 0, right: 0)
+  view.result = -2
+  precondition(view.viewport.resize(view, view.raw) == 0 && view.refreshes == 0)
+  view.result = 0
+  precondition(view.viewport.resize(view, view.raw) == 0 && view.refreshes == 1)
+  precondition(view.viewport.resize(view, view.raw) == 0 && view.refreshes == 1)
   precondition(view.openings == 1)
 }

@@ -14,6 +14,26 @@ function worldStart(){
   worldReady=true;
   for(const [id,node] of [...worldMounted])if(worldMounted.has(id))worldNotify(id,node._worldName);
 }
+/*cursor{*/function worldCursor(canvas){
+  let hold;
+  const clear=()=>{
+    hold?.abort();
+    hold=null;
+    canvas.removeAttribute('data-world-pressed');
+  };
+  const down=e=>{
+    if(hold||!e.isPrimary||e.button!==0)return;
+    hold=new AbortController();
+    const options={capture:true,signal:hold.signal};
+    const end=event=>{if(event.pointerId===e.pointerId)clear();};
+    for(const type of ['pointerup','pointercancel','lostpointercapture'])window.addEventListener(type,end,options);
+    window.addEventListener('blur',clear,{signal:hold.signal});
+    window.addEventListener('pagehide',clear,options);
+    canvas.setAttribute('data-world-pressed','');
+  };
+  canvas.addEventListener('pointerdown',down,true);
+  return ()=>{canvas.removeEventListener('pointerdown',down,true);clear();};
+}/*}else{*//*}cursor*/
 function worldMount(node,name){
   let id=node._worldId;
   if(id&&node._worldName===name&&worldViews.get(id)===node)return;
@@ -22,6 +42,7 @@ function worldMount(node,name){
   for(const post of worldExact.pendingPosts??[])if(post.name===name&&post.id===undefined)post.id=id;
   node._worldId=id;
   node._worldName=name;
+  /*cursor{*/if(node.hasAttribute('data-world-cursor'))node._dropCursor=worldCursor(node);/*}else{*//*}cursor*/
   worldViews.set(id,node);
   worldMounted.set(id,node);
   if(worldReady)worldNotify(id,name);
@@ -31,6 +52,7 @@ function worldUnmount(node){
     const id=node._worldId;
     delete node._worldId;
     delete node._worldName;
+    /*cursor{*/node._dropCursor?.();delete node._dropCursor;/*}else{*//*}cursor*/
     worldViews.delete(id);
     worldMounted.delete(id);
     /*bundle{*/if(gameHandles.has(id))gameClose(id);else /*}else{*//*}bundle*/if(worldExact.gpu?.destroy)worldExact.gpu.destroy(id);

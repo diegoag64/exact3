@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { NIGHTLY, selectGame, serve } from '../build.mjs';
+import { heldDraw } from './held.mjs';
 import { Steps } from './steps.mjs';
 import { Owner } from '../../scripts/check-owner.mjs';
 import { ownedDirectory, ownedServer, reportCleanup } from '../../scripts/check-resources.mjs';
@@ -62,29 +63,6 @@ export async function checkPage(name, { check, profiles = Object.keys(BUILDS), t
   });
   reportCleanup(result);
   process.exit(result.status);
-}
-
-/** Open the delivery on a bare canvas. The worker draws at startup and again at the same tick on request. */
-export async function heldDraw(page, origin) {
-  await page.route(`${origin}/`, route => route.fulfill({
-    contentType: 'text/html', body: '<!doctype html><canvas width="640" height="360"></canvas>',
-  }));
-  await page.goto(`${origin}/`);
-  const digest = await page.evaluate(async () => {
-    const { open } = await import('./host.mjs');
-    const failure = Promise.withResolvers();
-    async function draw() {
-      const game = await open(document.querySelector('canvas'), {
-        held: true, onError: reason => failure.reject(Error(String(reason))),
-      });
-      const picture = await game.draw(1);
-      await game.close();
-      return picture?.digest;
-    }
-    return Promise.race([failure.promise, draw()]);
-  });
-  assert.match(digest ?? '', /^[0-9a-f]{64}$/, 'held draw returned no frame digest');
-  return digest;
 }
 
 /** The RGBA of a region of a page's canvas as the browser shows it, from a screenshot of the element: what was presented, not what was encoded. */

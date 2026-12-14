@@ -2,12 +2,18 @@
 use super::*;
 use exact_core::layout_seam::OwnerBlock;
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct PaneQuery {
+    pub size: [Option<i32>; 2],
+    pub minimum_margins: Option<[i32; 2]>,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Observations {
     expansions: BTreeMap<SlotId, Expansion>,
     padding: BTreeMap<SlotId, [i32; 4]>,
     pub(super) containers: BTreeMap<SlotId, (i32, Option<i32>)>,
-    pub(super) queries: BTreeMap<SlotId, [Option<i32>; 2]>,
+    pub(super) queries: BTreeMap<SlotId, PaneQuery>,
     pub(super) owners: BTreeMap<SlotId, OwnerBlock>,
     pub(super) readers: BTreeMap<SlotId, [i32; 5]>,
 }
@@ -47,7 +53,9 @@ impl CoreLayoutDriver {
     pub(super) fn observe_query(&mut self, slot: SlotId) {
         let state = self.observations.get_or_insert_with(Default::default);
         if !state.queries.contains_key(&slot) {
-            Rc::make_mut(state).queries.insert(slot, [None; 2]);
+            Rc::make_mut(state)
+                .queries
+                .insert(slot, PaneQuery::default());
         }
     }
 
@@ -65,13 +73,13 @@ impl CoreLayoutDriver {
         let mut chain = Vec::new();
         for (&slot, &old) in &state.queries {
             slices.charge().await;
-            let mut size = [None; 2];
+            let mut query = PaneQuery::default();
             if !state.containers.is_empty() {
                 let mut at = Some(slot);
                 while let Some(id) = at {
                     slices.charge().await;
                     if let Some(&known) = cache.get(&id) {
-                        size = known;
+                        query = known;
                         break;
                     }
                     let declared = state.containers.get(&id).copied();
@@ -85,20 +93,23 @@ impl CoreLayoutDriver {
                 while let Some((id, declared)) = chain.pop() {
                     slices.charge().await;
                     if let Some((w, h)) = declared {
-                        size = [Some(w), h.or(size[1])];
+                        query.size = [Some(w), h.or(query.size[1])];
+                        // Only a fitted height can inherit through a nearer pane.
+                        query.minimum_margins =
+                            state.owners.get(&id).and_then(|o| o.minimum_margins);
                     }
-                    cache.insert(id, size);
+                    cache.insert(id, query);
                 }
             }
-            if size != old {
-                changed.push((slot, size));
+            if query != old {
+                changed.push((slot, query));
             }
         }
-        for (id, size) in changed {
+        for (id, query) in changed {
             slices.charge().await;
             Rc::make_mut(self.observations.as_mut().unwrap())
                 .queries
-                .insert(id, size);
+                .insert(id, query);
             let Some(meta) = self.nodes.find(&slot_key(id)) else {
                 continue;
             };
@@ -199,6 +210,7 @@ impl CoreLayoutDriver {
                     cover: true,
                     keyboard: None,
                     reserved: 0,
+                    minimum_margins: None,
                 };
                 return Some((document, x, y));
             };

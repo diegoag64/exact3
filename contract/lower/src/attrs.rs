@@ -29,6 +29,56 @@ pub(super) fn compile_positional_prop(
 }
 
 impl Lowerer<'_> {
+    fn bind_transfer(
+        &mut self,
+        a: &Attr,
+        scope: &Scope,
+        locals: u16,
+        bindings: &mut Vec<BindingsRow>,
+    ) -> Result<(), LowerError> {
+        use exact_kernel_style::PropId::*;
+        const GUIDE: &str =
+            "use DataTransfer(text=...) with optional html and paired type and data strings";
+        let Expr::Call(name, fields, _) = &a.value else {
+            return err("lower-attr-value", GUIDE, a.span);
+        };
+        if name != "DataTransfer" {
+            return err("lower-attr-value", GUIDE, a.span);
+        }
+        let mut seen = Vec::new();
+        for field in fields {
+            let Expr::NamedArg(key, value, span) = field else {
+                return err("lower-attr-value", GUIDE, field.span());
+            };
+            let Some((_, prop)) = crate::vocab::TRANSFER_FIELDS
+                .into_iter()
+                .find(|(name, _)| *name == key)
+            else {
+                return err(
+                    "lower-attr-value",
+                    format!("unsupported transfer field `{key}`, {GUIDE}"),
+                    *span,
+                );
+            };
+            if seen.contains(&prop) {
+                return err(
+                    "lower-attr-value",
+                    format!("duplicate transfer field `{key}`"),
+                    *span,
+                );
+            }
+            seen.push(prop);
+            let code = compile_positional_prop(self, &a.name, value, prop, scope, locals)?;
+            bindings.push(prop_row(prop, code, a.written));
+        }
+        if !seen.contains(&TransferText)
+            || seen.contains(&TransferType) != seen.contains(&TransferData)
+        {
+            return err("lower-attr-value", GUIDE, a.span);
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn attr(
         &mut self,
@@ -452,6 +502,7 @@ impl Lowerer<'_> {
             tags::AttrTarget::Handler(event) => {
                 self.handler(tag, event, control, a, scope, locals, handlers)?;
             }
+            tags::AttrTarget::DataTransfer => self.bind_transfer(a, scope, locals, bindings)?,
             tags::AttrTarget::MediaMetadata => self.media_metadata(a, scope, locals, bindings)?,
         }
         Ok(())

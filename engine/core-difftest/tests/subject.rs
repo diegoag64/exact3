@@ -1027,6 +1027,7 @@ fn review_mirror_reads_typography_and_pointer_events_before_the_next_row() {
       text "spaced" letter-spacing=2 testId="spaced"
       text "quiet" pointer-events="none" testId="quiet"
       text "both" letter-spacing=2 pointer-events="none" testId="both"
+      scroll height=60 scrollbar-width="none" pointer-events="none" testId="scroll"
       text "next" testId="next"
 "#,
     )
@@ -1045,10 +1046,11 @@ fn review_mirror_reads_typography_and_pointer_events_before_the_next_row() {
     let order = mirror.preorder().unwrap();
     assert_eq!(
         order.iter().map(|n| n.1).collect::<Vec<_>>(),
-        ["", "spaced", "quiet", "both", "next"]
+        ["", "spaced", "quiet", "both", "", "next"]
     );
     assert_eq!(mirror.test_id(order[1].0), Some("spaced"));
     assert_eq!(mirror.test_id(order[2].0), Some("quiet"));
     assert_eq!(mirror.test_id(order[3].0), Some("both"));
-    assert_eq!(mirror.test_id(order[4].0), Some("next"));
+    assert_eq!(mirror.test_id(order[4].0), Some("scroll"));
+    assert_eq!(mirror.test_id(order[5].0), Some("next"));
 }

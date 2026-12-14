@@ -67,7 +67,7 @@ const uint32_t *exact_snapshot_all(const void *, size_t *);
 int64_t exact_snapshot_place(const void *, uint32_t);
 
 bool exact_session_development_sites(void *, const uint8_t *, size_t);
-bool exact_session_scrolled(void *, uint64_t, uint32_t, const ExactSceneTarget *, double);
+bool exact_session_scrolled(void *, uint64_t, uint32_t, const ExactSceneTarget *, double, double, bool);
 bool exact_session_scroll_quiet(void *, uint32_t, double *, double *);
 void exact_session_scroll_interactive(void *, bool);
 void exact_session_take_renewed(void *, void *, void (*)(void *, uint32_t));
@@ -125,6 +125,8 @@ typedef struct {
 int32_t exact_session_update_owner(void *, ExactContentOwnerId, const ExactOwnerSample *);
 // Docked overlap in controller points, including the bottom band. Zero means hidden.
 int32_t exact_session_update_owner_with_keyboard(void *, ExactContentOwnerId, const ExactOwnerSample *, float);
+// A mounted controller's physical left/right minimum margins. NULL keyboard inherits.
+int32_t exact_session_update_controller(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *);
 
 typedef struct {
     ExactSafeAreaInsets reach, overlap, keyboard;

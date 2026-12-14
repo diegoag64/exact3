@@ -112,13 +112,12 @@ impl BoxStyle {
         if kind.metadata {
             result.style.display = crate::style_ir::Display::None;
         }
-        // The solvers lay out in sixty-fourths: a border between two of them is
-        // painted at a width no box is laid out with.
+        // The driver rounds each side once. Paint keeps the authored width.
         if result
             .style
             .painted_border()
             .iter()
-            .any(|&v| (v * 64.) != (v * 64.) as i32 as f32 || v >= i32::MAX as f32 / 64.)
+            .any(|&v| super::point_units(v).is_err())
         {
             gap("layout.border-width-grid".into());
         }

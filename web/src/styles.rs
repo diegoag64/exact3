@@ -160,6 +160,7 @@ pub(crate) fn part(id: StyleId) -> Option<(&'static str, StyleId)> {
     match id {
         StyleId::PressBackgroundColor => Some((":active", StyleId::BackgroundColor)),
         StyleId::PressColor => Some((":active", StyleId::TextColor)),
+        StyleId::PressCursor => Some((":active", StyleId::Cursor)),
         StyleId::PlaceholderColor => Some(("::placeholder", StyleId::TextColor)),
         _ => None,
     }
@@ -187,15 +188,18 @@ pub(crate) fn control_paint(
             // State paint wins over inline base declarations. Plan order puts
             // keyboard focus above hover, then press above both.
             let declaration = css.text.trim_end_matches(';');
-            let selector = if selector == ":focus-visible"
-                && plan
-                    .facts
-                    .worlds
-                    .admits(plan, &plan.node(exact_plan::NodesId(site as u32)))
-            {
-                ":is(:focus-visible,:has(>canvas[data-exact-world]:focus-visible))"
-            } else {
-                selector
+            let world = plan
+                .facts
+                .worlds
+                .admits(plan, &plan.node(exact_plan::NodesId(site as u32)));
+            let selector = match selector {
+                ":focus-visible" if world => {
+                    ":is(:focus-visible,:has(>canvas[data-exact-world]:focus-visible))"
+                }
+                ":active" if world && b.id == StyleId::Cursor as u16 => {
+                    ":has(>canvas[data-world-pressed])"
+                }
+                _ => selector,
             };
             rule.push_str(&format!(
                 "{target}:not(:disabled,[aria-disabled=true]){selector}{{{declaration}!important}}"
@@ -249,7 +253,7 @@ pub(crate) fn node_styles(
     census: &mut crate::census::Census,
     mode_runner: Option<&exact_core_engine::DevStyleSnapshot>,
     split_dyn: Option<&std::collections::BTreeSet<StyleId>>,
-) -> Result<(String, String), String> {
+) -> (String, String) {
     let mut css = String::new();
     let mut dyn_css = String::new();
     let mut gaps = [String::new(), String::new()];
@@ -287,11 +291,23 @@ pub(crate) fn node_styles(
                 &exact_plan::Value::str(&value),
                 &tuples,
                 census,
-            )?
-            .0
-            .text
+            )
+            .map(|(css, _)| css.text)
         } else {
-            declaration(node.style, id, plan)?
+            declaration(node.style, id, plan)
+        };
+        let declaration = match declaration {
+            Ok(css) => css,
+            Err(reason) => {
+                let owner =
+                    crate::mode::style_binding(plan, &plan.node(exact_plan::NodesId(site)), id)
+                        .map_or_else(
+                            || format!("node:{site}"),
+                            |binding| format!("binding:{}", binding.0),
+                        );
+                census.refuse(owner, reason);
+                continue;
+            }
         };
         if split_dyn.is_some_and(|s| s.contains(&id)) {
             dyn_css.push_str(&declaration);
@@ -312,7 +328,7 @@ pub(crate) fn node_styles(
         (Some(row), Some(column)) if row == column => css.push_str(&format!("gap:{row}")),
         _ => css.push_str(&(row + &column)),
     }
-    Ok((css, dyn_css))
+    (css, dyn_css)
 }
 
 /// Collected from cold elements and live templates for one publication.
@@ -490,7 +506,7 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         | S::BorderRadiusTopRight | S::BorderRadiusBottomRight | S::BorderRadiusBottomLeft => Print(Length),
         S::LineHeight => Print(LineHeight),
         S::FontVariantNumeric => Print(Bits),
-        S::CornerShape | S::BoxShadow | S::BackdropFilter | S::Filter | S::BackgroundImage => Print(Text),
+        S::ClipPath | S::CornerShape | S::BoxShadow | S::BackdropFilter | S::Filter | S::BackgroundImage => Print(Text),
         S::FontFamily => Print(FontStack),
 
         S::LocalInsetTop | S::LocalInsetRight | S::LocalInsetBottom | S::LocalInsetLeft => Print(Length),
@@ -498,8 +514,9 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::PositionArea => NotYet(POPOVER),
         S::Transition | S::Animation => Print(Text),
         S::ExitAnimation | S::LayoutTransition | S::DragTimeline | S::TranslateVelocity => Behaviour(MOTION),
-        S::PressScale | S::PressOpacity | S::PressOpacityTo | S::PressBackgroundColor | S::PressColor | S::PressHaptic => Behaviour(PRESS),
-        S::HoverEffect | S::ScrollEdgeEffect | S::SmartInvert | S::ContentTransition | S::GlassTint | S::TintAdjustment
+        S::PressScale | S::PressOpacity | S::PressOpacityTo | S::PressBackgroundColor | S::PressColor | S::PressCursor => Behaviour(PRESS),
+        S::PressHaptic => Print(Keyword),
+        S::HoverEffect | S::ScrollEdgeEffect | S::ScrollEdgeEffectHidden | S::SmartInvert | S::ContentTransition | S::GlassTint | S::TintAdjustment
         | S::ControlSize | S::ControlCornerStyle | S::SymbolRendering | S::SymbolPalette | S::SymbolValue
         | S::SymbolEffect | S::Mode | S::SafeArea
         | S::HitSlopTop | S::HitSlopRight | S::HitSlopBottom | S::HitSlopLeft => Behaviour(NATIVE),
@@ -535,7 +552,9 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::WrapFlow => Behaviour("absolute exclusions need layout integration; Chrome does not implement wrap-flow"),
         S::Fit => Behaviour("text shrinking needs measured font scaling; CSS has no equivalent property"),
         S::Zoom => NotYet("zoom is admitted only on WebView, whose navigation and message policy is not projected"),
-        S::VerticalAlign | S::BaselineShift | S::OutlineWidth | S::OutlineColor | S::OutlineOffset => NotYet("inline image and atom paint rows need the paragraph atom projection"),
+        S::OutlineWidth | S::OutlineOffset => Print(Px),
+        S::OutlineColor => Print(Color),
+        S::VerticalAlign | S::BaselineShift => NotYet("inline image and atom paint rows need the paragraph atom projection"),
         S::PlaceholderColor => Behaviour("the field paints its hint through ::placeholder"),
         S::FontSmoothing => NotYet("-webkit-font-smoothing affects macOS rasterization; this browser comparison cannot qualify it on Linux"),
         S::Rotate => Print(Text),
@@ -543,7 +562,7 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::Translate | S::TranslatePercent | S::TranslateZ => NotYet("translation needs its pixel and percentage rows combined"),
         S::AnimationTimeline | S::AnimationRange | S::TimelineScope | S::AnimationTrigger
         | S::ScrollTimelineName | S::ViewTimelineName | S::ViewTimelineInset => NotYet("timeline values need an animated target and scroll-driven browser cases"),
-        S::ClipPath | S::ShapeOutside
+        S::ShapeOutside
         | S::TextShadow | S::MaskImage | S::PositionTryFallbacks
         | S::FontVariationSettings | S::FontFeatureSettings => NotYet(UNUSED),
     }
@@ -564,6 +583,7 @@ const fn printed() -> usize {
 /// through a shorthand. Their output names belong to this projection.
 pub(crate) const fn css_name(id: StyleId) -> &'static str {
     match id {
+        StyleId::PressHaptic => return "--exact-press-haptic",
         StyleId::TintColor => return "color",
         StyleId::Rotate => return "rotate",
         StyleId::LineClamp => return "-webkit-line-clamp",
@@ -613,6 +633,10 @@ pub(crate) const STYLES: [(StyleId, &str, Printer); printed()] = {
     rows
 };
 
+pub(crate) fn unsupported(id: StyleId) -> String {
+    format!("The web publisher cannot emit the {} style", id.name())
+}
+
 /// Row `id` of `style` as one declaration, `name:value;`. `plan` resolves a
 /// font stack. A row the table does not print is refused by name.
 pub(crate) fn declaration(
@@ -635,7 +659,7 @@ pub(crate) fn declaration(
                 return Ok(css);
             }
         }
-        return Err(format!("style {} projection", id.name()));
+        return Err(unsupported(id));
     };
     let text = value(style, id, printer, plan)?;
     // Symbol ink already reads the computed colour; currentcolor must not reset it.
@@ -656,7 +680,15 @@ pub(crate) fn declaration(
     if printer == Printer::Clamp && style.mask.has(id) && text != "none" {
         return Ok(format!("display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;-webkit-line-clamp:{text};"));
     }
-    Ok(format!("{}:{text};", css_name(id)))
+    let mut css = format!("{}:{text};", css_name(id));
+    if id == StyleId::Transition {
+        if let (Some(drags), RowValue::Transitions(value)) =
+            (crate::height_drag::selected(plan), style.get(id))
+        {
+            drags.choice_declaration(value, &mut css)?;
+        }
+    }
+    Ok(css)
 }
 
 fn motion_style_declaration(style: &StyleProps, id: StyleId) -> Option<String> {
@@ -679,7 +711,12 @@ pub(crate) fn value(
     plan: &crate::plan::Plan,
 ) -> Result<String, String> {
     if !style.mask.has(id) {
-        return Ok("unset".into());
+        return Ok(if id == StyleId::PressHaptic {
+            "none"
+        } else {
+            "unset"
+        }
+        .into());
     }
     if let Some((relative, value)) = style.relative.get(id) {
         let mut out = String::new();
@@ -731,6 +768,12 @@ pub(crate) fn value(
             }
         }
         (Printer::Text, RowValue::BackdropFilter(v)) => v.css(),
+        (Printer::Text, RowValue::ClipPath(clip)) => {
+            if clip.url().is_some() {
+                return Err("clip-path requires a resolved SVG definition for url(#id)".into());
+            }
+            clip.css()
+        }
         (Printer::Text, RowValue::Filter(v)) => v.css(),
         (Printer::Text, RowValue::BoxShadow(v)) => {
             for shadow in v.shadows() {
@@ -798,8 +841,50 @@ fn bits_text(id: StyleId, bits: f64) -> Option<String> {
         .map(|n| n.join(" "))
 }
 
-/// The CSS family list of the plan's stack `handle`. A family whose faces the
-/// plan carries needs its font delivered, which the page does not yet do.
+fn quoted_css(value: &str) -> String {
+    format!(
+        "\"{}\"",
+        value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('<', "\\3c ")
+    )
+}
+
+pub(crate) fn font_faces(plan: &crate::plan::Plan) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let mut css = String::new();
+    for family in &plan.families {
+        let name = quoted_css(plan.str(family.name));
+        for face in family.faces.iter().map(|id| plan.face(id)) {
+            let authored = plan.str(face.source);
+            let path = authored.strip_prefix('/').unwrap_or(authored);
+            if !plan.facts.asset_urls.contains_key(path) {
+                return Err(format!("Place the local font {authored} under assets/"));
+            }
+            let source = quoted_css(&crate::assets::url_for(plan, authored));
+            let weight = if face.weight == face.weight_max {
+                face.weight.to_string()
+            } else {
+                format!("{} {}", face.weight, face.weight_max)
+            };
+            let stretch = if face.stretch_min == face.stretch_max {
+                format!("{}%", f64::from(face.stretch_min) / 10.0)
+            } else {
+                format!(
+                    "{}% {}%",
+                    f64::from(face.stretch_min) / 10.0,
+                    f64::from(face.stretch_max) / 10.0
+                )
+            };
+            let style = if face.italic { "italic" } else { "normal" };
+            write!(css, "@font-face{{font-family:{name};src:url({source});font-weight:{weight};font-stretch:{stretch};font-style:{style};font-display:swap}}").unwrap();
+        }
+    }
+    Ok(css)
+}
+
+/// The CSS family list of the plan's stack `handle`.
 fn stack(plan: &crate::plan::Plan, handle: usize) -> Option<String> {
     use exact_plan::StackMemberKind as K;
     let row = plan.stacks.get(handle)?;
@@ -808,15 +893,7 @@ fn stack(plan: &crate::plan::Plan, handle: usize) -> Option<String> {
         match (member.kind, member.family) {
             (K::Family, Some(family)) => {
                 let family = &plan.families[family.0 as usize];
-                family.faces.is_empty().then(|| {
-                    let name = plan.str(family.name);
-                    format!(
-                        "\"{}\"",
-                        name.replace('\\', "\\\\")
-                            .replace('"', "\\\"")
-                            .replace('<', "\\3c ")
-                    )
-                })
+                Some(quoted_css(plan.str(family.name)))
             }
             (K::Family, None) => None,
             (kind, _) => Some(kind.name().to_string()),

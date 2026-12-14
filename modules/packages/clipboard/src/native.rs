@@ -7,8 +7,8 @@
 #![forbid(unsafe_code)]
 
 use crate::{
-    sanitize_html, sanitize_png, ClipboardTempTracker, SanitizeError, MAX_CLIPBOARD_BYTES,
-    PACKAGE_ID,
+    sanitize_html, sanitize_png, ClipboardItem, ClipboardTempTracker, SanitizeError,
+    MAX_CLIPBOARD_BYTES, PACKAGE_ID,
 };
 use exact_module_door::lease::{Admission, HostCoordinatorRegistry, LeaseId};
 use exact_module_door::{CallOrigin, DoorError, ModuleDoor};
@@ -32,6 +32,8 @@ pub trait ClipboardEdge: Send {
     fn write_text(&mut self, text: &str) -> Result<(), String>;
     fn write_html(&mut self, clean_html: &str) -> Result<(), String>;
     fn write_png_spill(&mut self, clean_png: &[u8], expires_at_ms: u64) -> Result<PathBuf, String>;
+    /// Called with the staged image once the door accepts the write.
+    fn spill_accepted(&mut self, _path: &Path) {}
     /// Unlinks a spill this edge wrote and stops tracking it.
     fn discard_spill(&mut self, path: &Path);
     fn sweep_expired_spills(&mut self, now_ms: u64) -> usize;
@@ -54,8 +56,7 @@ fn unique_session_tag() -> String {
 /// Session-scoped real host pasteboard + real filesystem temp-file spill tracker (zero global state, P12).
 pub struct RealClipboardEdge {
     destroyed: bool,
-    text: Option<String>,
-    html: Option<String>,
+    item: ClipboardItem,
     spill_dir: PathBuf,
     session_tag: String,
     next_spill_seq: u64,
@@ -73,8 +74,7 @@ impl RealClipboardEdge {
     pub(crate) fn with_session_tag(spill_dir: PathBuf, session_tag: String) -> Self {
         Self {
             destroyed: false,
-            text: None,
-            html: None,
+            item: ClipboardItem::default(),
             spill_dir,
             session_tag,
             next_spill_seq: 0,
@@ -89,7 +89,7 @@ impl RealClipboardEdge {
     }
 
     pub fn last_html(&self) -> Option<&str> {
-        self.html.as_deref()
+        self.item.html.as_deref()
     }
 
     pub fn spill_paths(&self) -> Vec<PathBuf> {
@@ -109,14 +109,14 @@ impl RealClipboardEdge {
 
 impl ClipboardEdge for RealClipboardEdge {
     fn read_text(&self) -> Option<String> {
-        self.text.clone()
+        self.item.text.clone()
     }
 
     fn write_text(&mut self, text: &str) -> Result<(), String> {
         if self.destroyed {
             return Err("SESSION_DESTROYED".into());
         }
-        self.text = Some(text.to_string());
+        self.item = ClipboardItem::text(text);
         Ok(())
     }
 
@@ -124,7 +124,7 @@ impl ClipboardEdge for RealClipboardEdge {
         if self.destroyed {
             return Err("SESSION_DESTROYED".into());
         }
-        self.html = Some(clean_html.to_string());
+        self.item = ClipboardItem::html(clean_html);
         Ok(())
     }
 
@@ -159,6 +159,10 @@ impl ClipboardEdge for RealClipboardEdge {
         ))
     }
 
+    fn spill_accepted(&mut self, _path: &Path) {
+        self.item = ClipboardItem::default();
+    }
+
     fn discard_spill(&mut self, path: &Path) {
         self.tracker.discard(path);
     }
@@ -169,8 +173,7 @@ impl ClipboardEdge for RealClipboardEdge {
 
     fn destroy(&mut self) -> usize {
         self.destroyed = true;
-        self.text = None;
-        self.html = None;
+        self.item = ClipboardItem::default();
         self.tracker.destroy()
     }
 
@@ -429,6 +432,9 @@ impl<E: ClipboardEdge> ClipboardNativeHost<E> {
         let wire = outcome.clone().map_err(|(code, _)| code);
         match door.deliver_reply_waking(coords, request_id, &wire) {
             (Ok(()), woken) => {
+                if let Some(path) = spill {
+                    self.edge.spill_accepted(&path);
+                }
                 let result = outcome.map_err(|(code, message)| DoorError::Custom { code, message });
                 (result, woken)
             }

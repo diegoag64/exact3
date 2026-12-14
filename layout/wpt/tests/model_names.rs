@@ -104,6 +104,7 @@ pub fn overflow_name(value: Overflow) -> &'static str {
         Overflow::Hidden => "hidden",
         Overflow::Clip => "clip",
         Overflow::Auto => "auto",
+        Overflow::Scroll => "scroll",
         _ => "visible",
     }
 }

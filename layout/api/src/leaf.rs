@@ -1049,6 +1049,7 @@ fn answer_complex(
     if style.leaf_sizing.is_replaced() {
         // Resolve block limits before transferring a definite block size to inline.
         // An inset stretch target still needs the leaf's intrinsic limits (CSS Sizing 3 §5).
+        let ratio_only = has_ratio && !answer.has_natural_size;
         for axis in [1, 0] {
             if !style.size[axis].is_intrinsic_keyword()
                 && !style.min_size[axis].is_intrinsic_keyword()
@@ -1062,29 +1063,37 @@ fn answer_complex(
                 Available::Definite(v) => Some((v - edges[axis]).max(ZERO)),
                 _ => None,
             };
-            let mut intrinsic = answer.contributions[axis];
-            if has_ratio && (axis == 0 || stretch) {
-                if let Some(other) = known[1 - axis] {
-                    let size = transfer(1 - axis, other)?;
-                    intrinsic = MinMaxSizes {
-                        min_content: size,
-                        max_content: size,
-                    };
+            let fixed = |v| MinMaxSizes {
+                min_content: v,
+                max_content: v,
+            };
+            let sizes = match (axis, known[1 - axis]) {
+                (1, Some(inline)) if stretch && has_ratio => fixed(transfer(0, inline)?),
+                (0, Some(block)) if has_ratio => fixed(transfer(1, block)?),
+                // A ratio alone contributes zero during intrinsic measurement.
+                // Leave the inline size automatic until layout has an offer.
+                (0, None) if ratio_only => continue,
+                (1, _) if ratio_only => {
+                    let inline = known[0].or(available_inline).unwrap_or(ZERO);
+                    fixed(transfer(0, clamp_bounds(0, min, max, inline))?)
                 }
-            }
-            let resolve =
-                |value: LengthValue| value.intrinsic_keyword()?.evaluate(intrinsic, available);
+                _ => answer.contributions[axis],
+            };
+            let keyword =
+                |value: LengthValue| value.intrinsic_keyword()?.evaluate(sizes, available);
             if !space.ignore_own_bounds[axis] {
-                if let Some(v) = resolve(style.min_size[axis]) {
+                if let Some(v) = keyword(style.min_size[axis]) {
                     min[axis] = min[axis].max(v);
                 }
-                if let Some(v) = resolve(style.max_size[axis]) {
+                if let Some(v) = keyword(style.max_size[axis]) {
                     max[axis] = max[axis].min(v);
                 }
             }
             if space.fixed[axis].is_none() || stretch {
-                if known[axis].is_none() && !space.ignore_own_size[axis] {
-                    known[axis] = resolve(style.size[axis]);
+                // A ratio-only block size follows the used inline size. Keep
+                // that direction of transfer to avoid rounding twice.
+                if !space.ignore_own_size[axis] && !(axis == 1 && ratio_only) {
+                    known[axis] = known[axis].or_else(|| keyword(style.size[axis]));
                 }
                 known[axis] = known[axis].map(|v| clamp_bounds(axis, min, max, v));
             }

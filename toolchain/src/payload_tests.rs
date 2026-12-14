@@ -2,7 +2,69 @@ use crate::{
     install, install_parts, manifest_for, pack_component, pack_component_verified, payload,
     release::CommitRecord, verify_part, Component, Fetch, Pack, Part, Use,
 };
-use std::{collections::BTreeMap, fs, os::unix::fs::symlink};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
+use std::{collections::BTreeMap, fs};
+
+#[test]
+fn seeded_windows_pack_requires_verified_exe_entries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stage = tmp.path().join("stage");
+    fs::create_dir_all(stage.join("bin")).unwrap();
+    let request = Pack {
+        directory: stage.clone(),
+        origin: tmp.path().join("origin"),
+        commit: "b".repeat(40),
+        target: "x86_64-pc-windows-msvc".into(),
+    };
+    let mut pe = [0u8; 88];
+    pe[..2].copy_from_slice(b"MZ");
+    pe[60] = 64;
+    pe[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+    for (component, entry) in [
+        (Component::Core, "bin/exact.exe"),
+        (Component::Javascript, "bin/bun.exe"),
+    ] {
+        let pack = || pack_component_verified(&request, component, BTreeMap::new());
+        let file = stage.join(entry);
+        fs::write(&file, pe).unwrap();
+        let packed = pack().expect("Windows pack");
+        let archive = fs::read(request.origin.join(format!("{}.tar.gz", packed.hash))).unwrap();
+        let (manifest, _) = crate::unpack(&archive, &packed.hash, &request.target).unwrap();
+        assert!(manifest.files[entry].executable);
+        for alias in [
+            "Bin/EXACT-shadow.exe",
+            "manifest.JSON",
+            "aux.txt",
+            "dir./bad",
+            "BIN",
+            &entry.to_uppercase(),
+        ] {
+            let mut seeded = manifest.clone();
+            seeded
+                .files
+                .insert(alias.into(), manifest.files[entry].clone());
+            assert_eq!(
+                crate::validate_manifest_structure(&seeded)
+                    .unwrap_err()
+                    .code,
+                "toolchain.unsafe-path",
+                "{alias}"
+            );
+        }
+        fs::write(&file, b"not PE").unwrap();
+        assert_eq!(pack().unwrap_err().code, "toolchain.payload-invalid");
+        assert_eq!(
+            pack_component(&request, component, BTreeMap::new())
+                .unwrap_err()
+                .code,
+            "toolchain.payload-invalid"
+        );
+        fs::remove_file(file).unwrap();
+    }
+}
 
 fn build_elf64(
     e_type: u16,

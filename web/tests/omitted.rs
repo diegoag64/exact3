@@ -408,7 +408,7 @@ fn port_refused(app: &Path) -> bool {
         development: false,
         fragment: None,
     });
-    let port = "no target carries the collection port yet";
+    let port = "this target cannot open the origin collection";
     (envelope.findings.iter()).any(|d| d.id == "web.input-invalid" && d.message.starts_with(port))
 }
 

@@ -1,11 +1,78 @@
 //! Document viewport declarations and their shape projections.
 
 use super::{
-    keyed, platform, platforms, topology, value, viewport_placeholder, viewport_size, Checked,
-    Plan, VIEWPORT_PLACEHOLDER_REFUSAL,
+    keyed, platform, platforms, topology, value, viewport_field, viewport_placeholder,
+    viewport_size, Checked, Plan, VIEWPORT_PLACEHOLDER_REFUSAL,
 };
 use exact_plan::TypeKind;
 use exact_plan_analysis::viewport_reads::Reads;
+
+pub(crate) fn viewport_admit(
+    plan: &Plan,
+    embedded: bool,
+) -> Result<(), (exact_plan::StrId, String)> {
+    for row in plan.resources.iter().filter(|r| platform(plan, r)) {
+        if plan.str(row.source) == exact_plan_analysis::page::SOURCE {
+            page_platform(plan, row).map_err(|why| (row.name, why))?;
+            continue;
+        }
+        if embedded && plan.str(row.source) == crate::wall_time::SOURCE {
+            return Err((
+                row.name,
+                "Publish a standalone document to read exactTime() in the browser.".into(),
+            ));
+        }
+        if embedded {
+            return Err((row.name, "an embedded mount does not measure itself yet; publish a standalone document to read viewport width and height".into()));
+        }
+        if plan.str(row.source) == crate::wall_time::SOURCE {
+            crate::wall_time::admit(plan, row).map_err(|why| (row.name, why))?;
+            continue;
+        }
+        if viewport_placeholder(row) {
+            return Err((row.name, VIEWPORT_PLACEHOLDER_REFUSAL.into()));
+        }
+        for field in plan.type_(row.ty).fields.iter() {
+            let name = plan.str(plan.field(field).name);
+            if matches!(name, "accessibilityTextSize" | "prefersReducedMotion")
+                && plan.type_(plan.field(field).ty).kind != TypeKind::Bool
+            {
+                return Err((row.name, format!("declare viewport.{name} as bool")));
+            }
+            if name == "devicePixelRatio" {
+                let ty = plan.type_(plan.field(field).ty);
+                if ty.kind != TypeKind::Number
+                    && !(ty.kind == TypeKind::Option
+                        && ty
+                            .elem
+                            .is_some_and(|id| plan.type_(id).kind == TypeKind::Number))
+                {
+                    return Err((
+                        row.name,
+                        "declare viewport.devicePixelRatio as number or number?".into(),
+                    ));
+                }
+            }
+            if name == "prefersColorScheme"
+                && plan.type_(plan.field(field).ty).kind != TypeKind::String
+            {
+                return Err((
+                    row.name,
+                    "declare viewport.prefersColorScheme as string".into(),
+                ));
+            }
+            if !viewport_field(name) {
+                return Err((
+                    row.name,
+                    format!(
+                        "viewport.{name} is not provided on the web yet; use width, height or pointer, or remove this field until its web slice is provided"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 
 // The data bake may stamp host answers as initial values and store readers.
 // Publish the platform declarations the compiler supplied, then settle them
@@ -17,12 +84,7 @@ pub(crate) fn preserve_viewport_rows<T, E>(
     let declarations: std::collections::BTreeMap<_, _> = plan
         .resources
         .iter()
-        .filter(|row| {
-            matches!(
-                plan.str(row.source),
-                exact_plan_analysis::viewport::SOURCE | crate::wall_time::SOURCE
-            )
-        })
+        .filter(|row| platform(plan, row))
         .map(|row| (row.name, (row.initial, row.initial_args, row.reader)))
         .collect();
     let result = specialize(plan)?;
@@ -84,7 +146,35 @@ fn declaration_reads(plan: &Plan, row: &exact_plan::ResourcesRow) -> Reads {
     Reads::of(&isolated)
 }
 
+// Only the immutable host identity can be answered without page lifecycle listeners.
+fn page_platform(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
+    let shape = plan.type_(row.ty);
+    if shape.kind != TypeKind::Record
+        || shape.fields.len != 1
+        || !shape.fields.iter().all(|id| {
+            let field = plan.field(id);
+            plan.str(field.name) == "platform" && plan.type_(field.ty).kind == TypeKind::String
+        })
+        || !row.args.is_empty()
+        || !row.each.is_empty()
+        || row.keep
+        || row.reader
+        || row.initial.len != 0
+        || viewport_placeholder(row)
+        || !row.gate.is_empty()
+    {
+        return Err(
+            "Use an unconditional exactPage() resource with shape { platform: string } on web."
+                .into(),
+        );
+    }
+    Ok("{platform:{read:()=>['web'],key:JSON.stringify,valid:v=>Array.isArray(v)&&v.length===1&&v[0]==='web'},value:['web'],enabled:true,pending:false,failed:false,failure:null,active:null,gate:()=>true}".into())
+}
+
 pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
+    if plan.str(row.source) == exact_plan_analysis::page::SOURCE {
+        return page_platform(plan, row);
+    }
     if plan.str(row.source) == crate::wall_time::SOURCE {
         return crate::wall_time::row(plan, row, sampled_fields(&Reads::of(plan)).count());
     }

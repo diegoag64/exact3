@@ -1,13 +1,46 @@
+@MainActor
+private final class CommandTarget: NSObject {
+  var calls = 0
+  @objc func performClose(_ sender: Any?) { calls += 1 }
+  @objc func pasteAsPlainText(_ sender: Any?) { calls += 1 }
+}
+
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
+    guard let first = window, let original = sessionView else {
+      fatalError("background window waited for a launch event")
+    }
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     guard let window, let host = sessionView, let bar = NSApp.mainMenu else {
       fatalError("missing command window")
     }
+    guard window === first, host === original else { fatalError("started the session twice") }
     let standard = bar.items
     let app = standard.first!.submenu!
     let edit = standard.first { $0.submenu?.title == "Edit" }!.submenu!
+    guard
+      let plainPaste = edit.items.first(where: {
+        $0.action == #selector(NSTextView.pasteAsPlainText(_:))
+      }), plainPaste.target == nil, plainPaste.keyEquivalent == "V",
+      plainPaste.keyEquivalentModifierMask == [.command, .option]
+    else { fatalError("missing native Paste and Match Style shortcut") }
     let windows = NSApp.windowsMenu!
+    let zoom = windows.addItem(
+      withTitle: "Agrandir", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+    let close = windows.items.first { $0.action == #selector(NSWindow.performClose(_:)) }!
+    let minimize = windows.items.first { $0.action == #selector(NSWindow.performMiniaturize(_:)) }!
+    func checkWindowMenu(active: Bool) {
+      guard close.keyEquivalent == (active ? "W" : "w"),
+        close.keyEquivalentModifierMask == .command,
+        windows.items.contains(minimize) != active,
+        windows.items.contains(zoom) != active
+      else {
+        fatalError(
+          "window commands did not follow activation: \(close.keyEquivalent), \(minimize.menu != nil)"
+        )
+      }
+    }
+    checkWindowMenu(active: false)
     let builtIns = [app, edit, windows].map { $0.items }
     func contains(_ menu: NSMenu, _ title: String) -> Bool {
       menu.items.contains { $0.title == title }
@@ -17,6 +50,7 @@ extension ExactMacAppDelegate {
       return host.views[id]
     }
     func checkTitles(_ flagged: Bool) {
+      checkWindowMenu(active: true)
       let help = flagged ? nil : "Marquer comme lu : ⌘↩"
       guard let mark = view("mark"), mark.toolTip == help, mark.accessibilityHelp() == help,
         mark.accessibilityLabel() == "Mark read"
@@ -37,8 +71,46 @@ extension ExactMacAppDelegate {
       app.items.filter { $0.keyEquivalent == "," && $0.keyEquivalentModifierMask == .command }
     }
     guard settings().isEmpty else { fatalError("inactive window owns Settings") }
+    func dock(_ flagged: Bool) -> NSMenu {
+      guard let menu = NSApp.delegate?.applicationDockMenu?(NSApp) else {
+        fatalError("the app delegate supplied no Dock menu")
+      }
+      menu.update()
+      guard
+        menu.items.map({ $0.isSeparatorItem ? "-" : $0.title }) == [
+          "Export", "Pin", "-", "Show unread", "Archive",
+        ], menu.items.allSatisfy({ $0.keyEquivalent.isEmpty }),
+        menu.items[1].state == (flagged ? .on : .off),
+        menu.items[1].toolTip == "Pin this message",
+        menu.items[3].state == (flagged ? .on : .off),
+        menu.items[4].isEnabled == !flagged
+      else { fatalError("incorrect Dock commands \(menu.items)") }
+      return menu
+    }
+    func choose(_ item: NSMenuItem) {
+      guard let target = item.target, let action = item.action else {
+        fatalError("menu command has no target")
+      }
+      precondition(NSApp.sendAction(action, to: target, from: item))
+    }
+    precondition(NSApp.delegate?.applicationDockMenu?(NSApp) == nil)
     window.becomeKey()
     checkTitles(false)
+    let handler = host.menuHostStorage as! MacMenuHost
+    let initialDock = dock(false)
+    let oldArchive = initialDock.items[4]
+    choose(initialDock.items[1].copy() as! NSMenuItem)
+    checkTitles(true)
+    choose(oldArchive)
+    checkTitles(true)
+    let flaggedDock = dock(true)
+    choose(flaggedDock.items[4])
+    checkTitles(true)
+    choose(flaggedDock.items[3])
+    checkTitles(false)
+    choose(oldArchive)
+    checkTitles(false)
+    precondition(!bar.items.compactMap(\.submenu).contains { contains($0, "Pin") })
     guard contains(app, "Mailboxes"), contains(edit, "Mark read"), contains(windows, "Next message")
     else {
       fatalError(
@@ -69,7 +141,6 @@ extension ExactMacAppDelegate {
     guard next.keyEquivalent == down && next.keyEquivalentModifierMask == .option else {
       fatalError("wrong arrow shortcut: \(next.keyEquivalent)")
     }
-    let handler = host.menuHostStorage as! MacMenuHost
     let functionKey = NSEvent.keyEvent(
       with: .keyDown, location: .zero, modifierFlags: .function, timestamp: 0,
       windowNumber: window.windowNumber, context: nil, characters: f12,
@@ -82,6 +153,13 @@ extension ExactMacAppDelegate {
         windowNumber: window.windowNumber, context: nil, characters: value,
         charactersIgnoringModifiers: value, isARepeat: false, keyCode: code)!
     }
+    let receiver = CommandTarget()
+    let previous = close.target
+    close.target = receiver
+    guard !bar.performKeyEquivalent(with: key("w", .command, 13)),
+      bar.performKeyEquivalent(with: key("W", [.command, .shift], 13)), receiver.calls == 1
+    else { fatalError("the remapped shortcut did not reach the native Close action exactly once") }
+    close.target = previous
     for (name, value) in [("/", "?"), ("=", "+"), ("1", "!"), ("-", "_"), ("ä", "Ä")] {
       let chord = MacKeyChord.parse("Meta+Shift+\(name)")!
       let event = key(value, [.command, .shift], 40)
@@ -93,9 +171,49 @@ extension ExactMacAppDelegate {
     guard selectAll.keyEquivalent.isEmpty, message.items.last?.keyEquivalent == "a" else {
       fatalError("Select All shadowed the app's shortcut outside the editor")
     }
+    guard let mute = menus[3].items.first(where: { $0.title == "Mute" }),
+      let forwardItem = message.items.last
+    else { fatalError("missing message commands") }
+    func checkMuted(_ muted: Bool) {
+      guard bar.items.compactMap(\.submenu).elementsEqual(menus, by: ===),
+        menus[3].items.contains(where: { $0 === mute }),
+        message.items.last === forwardItem, message.items[1] === archive,
+        mute.state == (muted ? .on : .off), mute.title == (muted ? "Unmute" : "Mute"),
+        mute.toolTip == (muted ? "Resume alerts" : nil),
+        forwardItem.isEnabled == !muted, handler.validateMenuItem(forwardItem) == !muted,
+        (handler.shortcutIndex[MacKeyChord.parse("Meta+A")!] == nil) == muted
+      else { fatalError("a command state change replaced menu items or left them stale") }
+    }
+    checkMuted(false)
+    choose(mute)
+    checkMuted(true)
+    precondition(selectAll.keyEquivalent == "a" && forwardItem.keyEquivalent.isEmpty)
+    choose(mute)
+    checkMuted(false)
+    precondition(selectAll.keyEquivalent.isEmpty && forwardItem.keyEquivalent == "a")
+    let preview = edit.items.first { $0.title == "Preview" }!
+    let pasteKey = key("V", [.command, .option, .shift], 9)
+    func checkPlainPaste(editing: Bool) {
+      guard plainPaste.keyEquivalent == (editing ? "V" : ""),
+        preview.keyEquivalent == (editing ? "" : "V"),
+        !editing || !handler.dispatchKeyEquivalent(pasteKey)
+      else { fatalError("Paste and Match Style shortcut did not follow focus") }
+    }
+    checkPlainPaste(editing: false)
     let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 30))
     host.addSubview(editor)
     precondition(window.makeFirstResponder(editor))
+    checkPlainPaste(editing: true)
+    // Check the native key equivalent without reading the system pasteboard.
+    let pasteTarget = CommandTarget()
+    plainPaste.target = pasteTarget
+    precondition(bar.performKeyEquivalent(with: pasteKey) && pasteTarget.calls == 1)
+    plainPaste.target = nil
+    choose(mute)
+    checkMuted(true)
+    choose(mute)
+    checkMuted(false)
+    precondition(selectAll.keyEquivalent == "a" && forwardItem.keyEquivalent.isEmpty)
     let letter = key("e", [], 14)
     guard !host.performKeyEquivalent(with: letter) else {
       fatalError("a menu command intercepted typing in the editor")
@@ -117,14 +235,14 @@ extension ExactMacAppDelegate {
     guard archive.keyEquivalent == "e", message.items.last?.keyEquivalent == "a" else {
       fatalError("shortcuts did not return after leaving the text view")
     }
-    let field = NSTextField(frame: editor.frame)
-    host.addSubview(field)
+    guard let field = view("search") as? NSTextField else { fatalError("missing search field") }
     guard window.makeFirstResponder(field) else { fatalError("field refused focus") }
     guard window.firstResponder is NSTextView, archive.keyEquivalent.isEmpty,
       !bar.performKeyEquivalent(with: letter)
     else { fatalError("field editor lost typed characters to a menu command") }
+    checkPlainPaste(editing: true)
     guard window.makeFirstResponder(host) else { fatalError("field retained focus") }
-    field.removeFromSuperview()
+    checkPlainPaste(editing: false)
     guard archive.keyEquivalent == "e", archive.keyEquivalentModifierMask.isEmpty else {
       fatalError("archive failed to reclaim its key after field editing")
     }
@@ -138,6 +256,9 @@ extension ExactMacAppDelegate {
       fatalError("pressed or selected menu state missing")
     }
     precondition(!changed[4].items[1].isEnabled && !handler.validateMenuItem(archive))
+    guard changed[4].items[1].keyEquivalent == "e" else {
+      fatalError("disabled Archive lost its key hint")
+    }
     precondition(handler.shortcutIndex[MacKeyChord.parse("e")!] == nil)
     precondition(handler.dispatchKeyEquivalent(functionKey))
     checkTitles(false)
@@ -192,8 +313,27 @@ extension ExactMacAppDelegate {
     checkTitles(true)
     precondition(handler.dispatchKeyEquivalent(key("a", .command, 0)))
     checkTitles(false)
+    // A fresh owner can occupy the same slot with the same title.
+    var replacement = handler.projectedItems
+    let index = replacement.firstIndex { $0.title == "Mute" }!
+    let priorMute = replacement[index]
+    let stale = bar.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == "Mute" }!
+    replacement[index] = MacProjectedMenuItem(
+      menuTitle: priorMute.menuTitle, title: priorMute.title, nodeId: priorMute.nodeId,
+      generation: priorMute.generation + 1, chord: priorMute.chord, enabled: priorMute.enabled,
+      checked: priorMute.checked, startsSection: priorMute.startsSection, toolTip: priorMute.toolTip
+    )
+    handler.setProjectedMenuItems(replacement)
+    precondition(!handler.validateMenuItem(stale))
+    handler.publishCommands()
     window.resignKey()
-    precondition(selectAll.keyEquivalent == "a")
+    checkWindowMenu(active: false)
+    let inactiveDock = dock(false)
+    choose(inactiveDock.items[0])
+    precondition(host.snapshot!.order.contains { host.snapshot!.text($0) == "Flagged" })
+    choose(dock(true).items[1])
+    precondition(host.snapshot!.order.contains { host.snapshot!.text($0) == "Unflagged" })
+    precondition(selectAll.keyEquivalent == "a" && plainPaste.keyEquivalent == "V")
     precondition(settings().isEmpty)
     precondition(bar.items.elementsEqual(standard, by: ===))
     for (menu, original) in zip([app, edit, windows], builtIns) {

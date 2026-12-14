@@ -194,6 +194,52 @@ final class Observe: XCTestCase {
     )
   }
 
+  @MainActor
+  func testSpringLoadedDrop() {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.spring-links-core.release")
+    for (name, card) in [("Plain", false), ("Collections", false), ("Collections", true)] {
+      app.launch()
+      defer { app.terminate() }
+      let field = app.textFields["Source"]
+      XCTAssertTrue(field.waitForExistence(timeout: 8))
+      let sourceEdge = app.navigationBars["Places"].frame.maxY
+      XCTAssertEqual(field.frame.minY, sourceEdge + 16, accuracy: 0.5)
+      XCTAssertEqual(field.value as? String, "Landmark")
+
+      let start: XCUICoordinate
+      if card {
+        start = app.links["Card"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+      } else {
+        start = field.coordinate(withNormalizedOffset: .zero)
+          .withOffset(CGVector(dx: 34, dy: field.frame.height / 2))
+        start.doubleTap()
+      }
+      let link = app.links[name]
+      XCTAssertTrue(link.isHittable)
+      let center = link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+      let held = center.screenPoint
+      start.press(forDuration: 0.8, thenDragTo: center, withVelocity: 280, thenHoldForDuration: 2.5)
+
+      let destination = app.textFields["Destination"]
+      if name == "Plain" {
+        XCTAssertTrue(link.isHittable)
+        XCTAssertFalse(destination.exists)
+      } else {
+        XCTAssertTrue(app.staticTexts["Opened 1"].waitForExistence(timeout: 5))
+        let detailEdge = app.navigationBars["Detail"].frame.maxY
+        print(
+          "Spring-loaded drop, source bar ends at \(sourceEdge), detail bar ends at \(detailEdge), field begins at \(destination.frame.minY)"
+        )
+        XCTAssertEqual(destination.frame.minY, detailEdge, accuracy: 0.5)
+        let expected = card ? "Sierra" : "Landmark"
+        XCTAssertTrue(app.staticTexts["Received \(expected)"].waitForExistence(timeout: 5))
+        XCTAssertEqual(destination.value as? String, expected)
+        XCTAssertTrue(destination.frame.contains(held))
+      }
+    }
+  }
+
   func testDevelopment() { driveGestures("development") }
   func testRelease() { driveGestures("release") }
 }

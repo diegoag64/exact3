@@ -31,6 +31,127 @@ fn accept(reads: u64, expected: u64) -> Result<(), String> {
     }
 }
 
+#[cfg(exact_host_appkit)]
+#[test]
+fn reveal_spacing_follows_the_new_style_and_stays_with_its_command() {
+    let plan = contract::compile(
+        r#"component App
+  state wide = false
+  action reveal
+    wide = true
+    scrollIntoView("target", block="nearest")
+    scrollIntoView("other", block="end")
+  task loaded mount
+    after(10, reveal)
+  view
+    scroll width=320 height=180 scroll-padding-top="10%"
+      column width=320 height=600
+        scroll width=200 height=100 scroll-padding-left=(wide ? 16 : 8)
+          column id="target" width=400 height=200 scroll-margin-bottom="-4px"
+        column id="other" height=100
+"#,
+    )
+    .unwrap();
+    let mut host = CoreEngine::new(
+        &plan,
+        7,
+        test_host(Viewport {
+            width: 320.,
+            height: 180.,
+            font: 16.,
+        }),
+    )
+    .unwrap();
+    host.open("/").unwrap();
+    let h = host.take_revision().unwrap().unwrap().header;
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(host.acknowledge(ack), Verdict::Accepted);
+    assert_eq!(host.clock_due(Some(10.)), Some(Verdict::Accepted));
+    let commands = if let Some(frame) = host.take_revision().unwrap() {
+        let h = frame.header;
+        let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+        assert_eq!(host.acknowledge(ack), Verdict::Accepted);
+        host.take_acknowledged_host_commands(ack)
+    } else {
+        host.take_host_commands()
+    };
+    use HostCommand::{Reveal, RevealInsets};
+    let [RevealInsets(target, [0, 0, -256, 0]), RevealInsets(inner, [0, 0, 0, 1024]), RevealInsets(outer, [1152, 0, 0, 0]), Reveal(first, _), RevealInsets(again, [1152, 0, 0, 0]), Reveal(second, _)] =
+        commands.as_slice()
+    else {
+        panic!("wrong reveal spacing: {commands:?}");
+    };
+    assert_eq!(target, first);
+    assert_eq!(outer, again);
+    assert_ne!(inner, outer);
+    assert_ne!(first, second);
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn timed_list_reveal_publishes_its_row_before_the_host_command() {
+    let plan = contract::compile(r#"component App
+  action reveal
+    scrollIntoView("threads", 199, block="center", behavior="instant")
+  task loaded mount
+    after(10, reveal)
+  view
+    list id="threads" testId="rows" listStyle="none" virtualized=true estimated-item-height=36 width=320 height=180 scroll-padding-top=72 scroll-padding-bottom=72
+      for i in range(200) key=i
+        view height=36 testId=`thread-${i}`
+"#).unwrap();
+    let mut host = CoreEngine::new(
+        &plan,
+        7,
+        test_host(Viewport {
+            width: 320.,
+            height: 180.,
+            font: 16.,
+        }),
+    )
+    .unwrap();
+    host.open("/").unwrap();
+    let h = host.take_revision().unwrap().unwrap().header;
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(host.acknowledge(ack), Verdict::Accepted);
+    assert!(host
+        .session
+        .as_ref()
+        .unwrap()
+        .target("thread-199")
+        .is_none());
+    assert_eq!(host.clock_due(Some(10.)), Some(Verdict::Accepted));
+    let next = host
+        .take_revision()
+        .unwrap()
+        .expect("mount the requested row");
+    assert!(host
+        .session
+        .as_ref()
+        .unwrap()
+        .target("thread-199")
+        .is_some());
+    assert!(host.take_host_commands().is_empty());
+    let h = next.header;
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(host.acknowledge(ack), Verdict::Accepted);
+    let commands = host.take_acknowledged_host_commands(ack);
+    let [HostCommand::RevealInsets(list, [4608, 0, 4608, 0]), HostCommand::Reveal(
+        id,
+        RevealPosition::Align {
+            block: 1,
+            inline: 3,
+            smooth: false,
+        },
+    )] = commands.as_slice()
+    else {
+        panic!("missing timed reveal: {commands:?}");
+    };
+    assert_ne!(list, id);
+    assert!(next.nodes.iter().any(|node| node.node == *id));
+    assert!(host.take_host_commands().is_empty());
+}
+
 #[test]
 fn command_only_drain_waits_while_a_scene_is_in_flight() {
     let plan = contract::compile("component App\n  view\n    text \"Inbox\"\n").unwrap();

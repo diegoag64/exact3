@@ -13,14 +13,16 @@ final class MacDragDropHost {
     view.registerForDraggedTypes(acceptedTypes)
   }
 
-  private func target(_ sender: NSDraggingInfo, in view: SessionView) -> ExactSceneTarget? {
-    let local = view.convert(sender.draggingLocation, from: nil)
-    guard view.bounds.contains(local), view.session != nil, let snapshot = view.snapshot,
-      sender.draggingSourceOperationMask.contains(.copy),
+  private func copyLocation(_ sender: NSDraggingInfo) -> NSPoint? {
+    guard sender.draggingSourceOperationMask.contains(.copy),
       sender.draggingPasteboard.availableType(from: acceptedTypes) != nil
     else { return nil }
-    let inSuper = view.superview.map { $0.convert(sender.draggingLocation, from: nil) } ?? local
-    var hit = view.hitTest(inSuper)
+    return sender.draggingLocation
+  }
+
+  private func target(_ point: NSPoint?, in view: SessionView) -> ExactSceneTarget? {
+    guard let point, view.session != nil, let snapshot = view.snapshot else { return nil }
+    var hit = view.contentHit(at: point)
     while let current = hit, current !== view {
       let id: UInt32
       if let field = current as? SceneTextField, field.isEditable, field.isEnabled,
@@ -47,43 +49,60 @@ final class MacDragDropHost {
   }
 
   func validateDrag(_ sender: NSDraggingInfo, in view: SessionView) -> NSDragOperation {
-    target(sender, in: view) == nil ? [] : .copy
+    target(copyLocation(sender), in: view) == nil ? [] : .copy
   }
 
   func performDrop(_ sender: NSDraggingInfo, in view: SessionView) -> Bool {
-    guard let original = target(sender, in: view), let control = view.views[original.node] else {
-      return false
+    insert(in: view, location: { self.copyLocation(sender) }) {
+      let pb = sender.draggingPasteboard
+      if let urls = pb.readObjects(
+        forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        as? [URL], !urls.isEmpty
+      {
+        return urls.map(\.path).joined(separator: "\n")
+      }
+      return pb.string(forType: .string)
     }
-    let pb = sender.draggingPasteboard
-    let text: String?
-    if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-      as? [URL],
-      !urls.isEmpty
-    {
-      text = urls.map(\.path).joined(separator: "\n")
-    } else {
-      text = pb.string(forType: .string)
-    }
+  }
+
+  func insert(in view: SessionView, location: () -> NSPoint?, read: () -> String?) -> Bool {
+    guard let original = target(location(), in: view), let control = view.views[original.node],
+      let text = read(), !text.isEmpty
+    else { return false }
     // Both the pasteboard provider and a focus change can reenter the session.
-    func currentTarget() -> ExactSceneTarget? {
-      guard let current = target(sender, in: view),
+    func currentTarget(_ point: NSPoint?) -> ExactSceneTarget? {
+      guard let current = target(point, in: view),
         current.node == original.node, current.generation == original.generation,
         view.views[current.node] === control
       else { return nil }
       return current
     }
-    guard currentTarget() != nil, let text, !text.isEmpty else { return false }
+    guard currentTarget(location()) != nil else { return false }
     let field = control as? SceneTextField
     let area = (control as? SceneTextAreaScroll)?.textArea
     guard let responder = area as NSView? ?? field,
       let window = view.window, window.makeFirstResponder(responder),
-      let editor = area ?? field?.activeEditor, !editor.hasMarkedText()
+      let point = location(), let live = currentTarget(point),
+      view.window === window, let editor = area ?? field?.activeEditor,
+      window.firstResponder === editor, !editor.hasMarkedText()
     else { return false }
-    let point = editor.convert(sender.draggingLocation, from: nil)
-    let index = editor.characterIndexForInsertion(at: point)
+    let index = editor.characterIndexForInsertion(at: editor.convert(point, from: nil))
+    guard index != NSNotFound else { return false }
+    func insertText() {
+      editor.allowsUndo = true
+      editor.breakUndoCoalescing()
+      editor.insertText(text, replacementRange: NSRange(location: index, length: 0))
+      editor.breakUndoCoalescing()
+      dropCount += 1
+    }
+    // A change-only field keeps the drop in its native draft until the usual commit.
+    if field?.changeOnly == true || area?.changeOnly == true {
+      insertText()
+      return true
+    }
     let (source, offset) = area?.sourceForInsertion(at: index) ?? (editor.string, index)
     let merged = MacDrop.inserting(text, into: source, at: offset)
-    return MacDrop.commit(currentTarget(), text: merged) { target, value in
+    return MacDrop.commit(live, text: merged) { target, value in
       guard let snapshot = view.snapshot, let session = view.session,
         postAppText(session, target, value, snapshot)
       else { return false }
@@ -91,18 +110,12 @@ final class MacDragDropHost {
       // Suppress the normal edit callback because that would post the same change twice.
       field?.writingValue = true
       area?.writingValue = true
-      editor.allowsUndo = true
-      editor.breakUndoCoalescing()
-      editor.insertText(text, replacementRange: NSRange(location: index, length: 0))
-      editor.breakUndoCoalescing()
+      insertText()
       field?.writingValue = false
       area?.writingValue = false
       field?.lastAuthoredValue = editor.string
       area?.lastAuthoredValue = value
       area?.formatting?.refresh()
-      field?.editingStartValue = editor.string
-      area?.editingStartValue = value
-      dropCount += 1
       view.take()
       return true
     }

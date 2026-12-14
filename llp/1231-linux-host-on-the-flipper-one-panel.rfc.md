@@ -119,3 +119,42 @@ Each is a limit of this slice, stated so that no reader assumes otherwise.
 1. **A metric column for the panel.** The `Neutral` column sizes an unstyled button at 34 pixels, a quarter of the panel. The panel's own rows are 20. *Recommendation:* a column for the panel in the metrics table, before more controls are drawn. *Confidence:* 70.
 2. **The other faces.** The panel's interface sets a row at rest and its titles in two more fonts, one of which is share-alike. *Recommendation:* carry the permissively licensed one beside its notice; leave the share-alike face to an app that accepts its terms. *Confidence:* 60.
 3. **Where the engine's driver lives.** This host and the terminal host each hold the loop that settles a session. *Recommendation:* move it to one crate both link, once a second painted host needs it. *Confidence:* 65.
+
+## 5. Post-beta desktop trial
+
+Can GTK 4 present the session's controls over the same painter while it owns the
+caret, selection and accessibility tree? This experiment in `host/linux/trials/gtk`
+(LLP 1177.010 §3) leaves the beta scope unchanged. The Linux desktop decision
+remains open under LLP 1209.010 D3 and LLP 1185.003 E1.
+
+The worker compiles one Contract file and drives the Linux session. At each leaf
+the painter can hand its face and final rectangle to a toolkit. The worker sends
+the painted ground and the native leaves together and acknowledges that frame
+after the window's frame clock signals `after-paint`. GTK keeps each surviving
+entry by node id. An edit has a serial so that a publication answering an earlier
+edit cannot overwrite later typing. GTK applies a changed value from the app
+without sending it back as a new edit.
+
+On Linux with GTK 4 development libraries, run from the checkout:
+
+```sh
+cargo run --locked -p exact-linux --features gtk4 --example gtk-desktop -- host/linux/trials/gtk/form.contract
+```
+
+With Xvfb, xauth, xdotool, D-Bus, AT-SPI, python3-pyatspi and python3-xlib,
+run this against the built example:
+
+```sh
+xvfb-run -a dbus-run-session -- /usr/bin/python3 host/linux/trials/gtk/desktop_test.py target/debug/examples/gtk-desktop
+```
+
+The test reads the form through AT-SPI, edits and pastes in the field, saves
+by keyboard and pointer, reads the changed ground pixel on the display, checks
+the wider field after resize and closes the window. The panel tests check that
+delegating faces preserves hit targets and leaves no duplicate ink.
+
+Use flat forms with non-overlapping text, single-line fields and buttons sized
+for the native widgets. Layout retains the panel's text measurements. GTK draws
+the leaves in its own theme above the entire CPU surface. This does not qualify
+clipping, stacking, authored typography, scrolling, dialogs, input methods,
+fractional scale, frame cost or packaging. No renderer is selected by this trial.

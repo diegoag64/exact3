@@ -273,11 +273,14 @@ fn captured_shown_image_load_event_dispatches_action_and_rejects_stale_generatio
 #[test]
 fn field_insets_follow_the_content_box_through_restyle() {
     let manifest = r#"{"name":"Fields","app":{"id":"org.example.fields","name":"Fields"}}"#;
-    let plan = compile_app(
-        manifest,
-        include_str!("../../../apps/apple-fields/app.contract"),
-    )
-    .unwrap();
+    let fields = include_str!("../../../apps/apple-fields/app.contract");
+    check_field_insets(compile_app(manifest, fields).unwrap());
+    let area = fields.replacen("input value=", "textarea value=", 1);
+    assert_ne!(fields, area);
+    check_field_insets(compile_app(manifest, &area).unwrap());
+}
+
+fn check_field_insets(plan: Plan) {
     let host = HostInputs {
         viewport: Viewport {
             width: 390.,
@@ -405,5 +408,246 @@ fn completed_field_value_dispatches_change_once_without_repeating_input() {
         assert_eq!(engine.run(), Verdict::Dropped);
         apply_next(&mut engine, &mut scene);
         assert_eq!(scene.row::<exact_scene::Text>(status).unwrap().1, "1|2|");
+    }
+}
+
+#[test]
+fn scale_origin_tracks_the_mounted_border_box() {
+    let plan = contract::compile(r#"component App:
+  state wide = false
+  action resize:
+    wide = !wide
+  view:
+    column:
+      button "Resize" press=resize testId="resize"
+      view testId="panel" width=(wide ? 240 : 180) height=100 scale=0.5 transform-origin="left center" transition="scale 200ms ease-in"
+      view testId="badge" width=120 height=80 scale=1.25 transform-origin="75% 10px"
+      view testId="default" width=120 height=80 scale=1.25
+"#).unwrap();
+    let host = HostInputs {
+        viewport: Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+        platform: Box::new(FixedMeasure),
+        column: StyleColumn::Ios,
+    };
+    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+    let mut snapshot = Snapshot::default();
+    engine.open("/").unwrap();
+    apply_next(&mut engine, &mut snapshot);
+    let mut find = |name: &str| match engine
+        .sync(Question::Find {
+            test_id: name.into(),
+        })
+        .unwrap()
+    {
+        Answered::Node(Some(id)) => id,
+        _ => panic!("missing {name}"),
+    };
+    let resize = find("resize");
+    let panel = find("panel");
+    let badge = find("badge");
+    let centered = find("default");
+    let row = |s: &Snapshot, id| s.row::<exact_scene::Transform>(id).unwrap().0;
+    let initial = row(&snapshot, panel);
+    assert_eq!((initial.tx, initial.ty, initial.scale), (-45., 0., 0.5));
+    assert_eq!(initial.transitions, 1 | 32);
+    assert_eq!(initial.scale_timing.duration, 0.2);
+    assert_eq!(initial.scale_timing.curve, 2);
+    let corner = row(&snapshot, badge);
+    assert_eq!((corner.tx, corner.ty), (-7.5, 7.5));
+    let middle = row(&snapshot, centered);
+    assert_eq!((middle.tx, middle.ty), (0., 0.));
+    assert_eq!(engine.post(Event::Press { node: resize }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    apply_next(&mut engine, &mut snapshot);
+    assert_eq!(row(&snapshot, panel).tx, -60.);
+}
+
+#[test]
+fn transition_gates_keep_the_current_pose_for_release() {
+    let plan = contract::compile(r#"component App:
+  state dragging = false
+  action move(dx: number, dy: number):
+    dragging = dx != 0 || dy != 0
+  action toggle:
+    dragging = !dragging
+  view:
+    column:
+      button "Toggle" testId="trigger" press=toggle
+      view testId="panel" pan=move width=(dragging ? 220 : 100) height=80 opacity=(dragging ? 0.7 : 1) translate=(dragging ? "31px 0px" : "100px 0px") transition=(dragging ? "none" : "translate 220ms ease-out, opacity 100ms linear") -exact-layout-transition=(dragging ? "none" : "300ms ease-in")
+      for name in ["badge", "peer"] key=name:
+        view testId=name width=12 height=12 scale=(dragging ? 1.2 : 1)
+          transition=(dragging == (name == "badge") ? "scale 450ms ease-in" : "none")
+          -exact-layout-transition=(dragging ? "none" : "180ms ease")
+"#).unwrap();
+    let host = HostInputs {
+        column: StyleColumn::Ios,
+        platform: Box::new(FixedMeasure),
+        viewport: Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+    };
+    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    apply_next(&mut engine, &mut scene);
+    let mut find = |name: &str| match engine
+        .sync(Question::Find {
+            test_id: name.into(),
+        })
+        .unwrap()
+    {
+        Answered::Node(Some(id)) => id,
+        _ => panic!("missing {name}"),
+    };
+    let trigger = find("trigger");
+    let panel = find("panel");
+    let badge = find("badge");
+    let peer = find("peer");
+    for drag in [false, true, false] {
+        let row = scene.row::<exact_scene::Transform>(panel).unwrap().0;
+        let scale = scene.row::<exact_scene::Transform>(badge).unwrap().0;
+        assert_eq!(row.transitions, 2 | 4 | 16);
+        assert_eq!(row.touch_action, 4);
+        assert_eq!(row.tx, if drag { 31. } else { 100. });
+        assert_eq!(row.translate_timing.duration, if drag { 0. } else { 0.22 });
+        assert_eq!(row.opacity_timing.duration, if drag { 0. } else { 0.1 });
+        assert_eq!(row.layout_timing.duration, if drag { 0. } else { 0.3 });
+        let other = scene.row::<exact_scene::Transform>(peer).unwrap().0;
+        assert_eq!(scale.scale_timing.duration, if drag { 0.45 } else { 0. });
+        assert_eq!(other.scale_timing.duration, if drag { 0. } else { 0.45 });
+        assert_eq!(scale.layout_timing.duration, if drag { 0. } else { 0.18 });
+        assert_eq!(other.layout_timing, scale.layout_timing);
+        assert_eq!(engine.post(Event::Press { node: trigger }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        apply_next(&mut engine, &mut scene);
+    }
+}
+
+#[test]
+fn native_view_callbacks_keep_field_submit_and_refused_revisions_separate() {
+    use exact_engine_api::{ShownInput, ShownInputs};
+    let manifest =
+        r#"{"name":"MapApp","app":{"id":"dev.exact.map","name":"MapApp"},"modules":["map-view"]}"#;
+    let source = r#"component App:
+  state log = ""
+  action fieldSubmit:
+    log = "field"
+  action loaded:
+    log = log + "L"
+  action message(value: string):
+    log = log + value
+  action viewSubmit:
+    log = log + "S"
+  view:
+    column:
+      input aria-label="Search" submit=fieldSubmit testId="field"
+      map-view load=loaded message=message submit=viewSubmit width=240 height=160 testId="map"
+      text log testId="log"
+"#;
+    for captured in [false, true] {
+        let plan = compile_app(manifest, source).unwrap();
+        let host = HostInputs {
+            viewport: exact_engine_api::DEFAULT_VIEWPORT,
+            platform: Box::new(FixedMeasure),
+            column: StyleColumn::Web,
+        };
+        let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+        let identity = captured.then(|| engine.shown_identity());
+        let mut scene = Snapshot::default();
+        engine.open("/").unwrap();
+        apply_next(&mut engine, &mut scene);
+        let mut find = |id: &str| {
+            let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find { test_id: id.into() })
+            else {
+                panic!("missing {id}")
+            };
+            node
+        };
+        let field = find("field");
+        let map = find("map");
+        let log = find("log");
+        let target = |scene: &Snapshot, node| {
+            Target::new(
+                scene.header.revision,
+                node,
+                scene.item(node).unwrap().node.generation,
+            )
+        };
+        let send = |engine: &mut CoreEngine, target: Target, kind| {
+            let event = Event::Native {
+                target,
+                kind,
+                request: 0,
+                value: "M".into(),
+            };
+            let post = match identity {
+                Some(identity) => engine.post_shown(
+                    identity,
+                    target.revision,
+                    target.generation,
+                    ShownInput::from(event),
+                ),
+                None => engine.post(event),
+            };
+            assert_eq!(post, Verdict::Queued);
+            engine.run()
+        };
+        // A Return from the input belongs to Event::Submit and requires a
+        // field receiver. These callbacks belong to the app-owned view.
+        let callbacks = [NativeEvent::Load, NativeEvent::Message, NativeEvent::Submit];
+        for kind in callbacks {
+            assert_eq!(
+                send(&mut engine, target(&scene, field), kind),
+                Verdict::Dropped
+            );
+            assert_eq!(
+                send(&mut engine, target(&scene, map), kind),
+                Verdict::Accepted
+            );
+            apply_next(&mut engine, &mut scene);
+        }
+        assert_eq!(scene.row::<exact_scene::Text>(log).unwrap().1, "LMS");
+        if !captured {
+            continue;
+        }
+        // A refused frame can leave the same view mounted through recovery.
+        let mut refused = target(&scene, map);
+        assert_eq!(
+            send(&mut engine, refused, NativeEvent::Submit),
+            Verdict::Accepted
+        );
+        let frame = engine.take_revision().unwrap().unwrap();
+        refused.revision = frame.header.revision;
+        assert_eq!(
+            engine.refuse(Acknowledgement {
+                session: frame.header.session,
+                generation: frame.header.generation,
+                revision: refused.revision,
+            }),
+            Verdict::Accepted
+        );
+        apply_next(&mut engine, &mut scene);
+        assert_eq!(target(&scene, map).generation, refused.generation);
+        for kind in callbacks.into_iter().chain([
+            NativeEvent::Activate,
+            NativeEvent::Focus,
+            NativeEvent::ControlChange,
+        ]) {
+            assert_eq!(
+                send(&mut engine, refused, kind),
+                Verdict::Dropped,
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            send(&mut engine, target(&scene, map), NativeEvent::Submit),
+            Verdict::Accepted
+        );
     }
 }

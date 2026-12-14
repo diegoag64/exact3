@@ -76,11 +76,11 @@ enum MacReview {
   }
 }
 
-/// Menu and chrome records are sparse. Only owners and the paths joining them to the
+/// Command and key listener records are sparse. Only owners and the paths joining them to the
 /// scene roots are retained. Changing a label does not read the owner's siblings.
 struct MacProjectionIndex<Value: Equatable> {
   private var records: [UInt32: Value] = [:]
-  private var order: [UInt32] = []
+  private(set) var order: [UInt32] = []
   private var roots: [UInt32] = []
   private var parents: [UInt32: Int64] = [:]
   private var branches: Set<UInt32> = []
@@ -89,7 +89,7 @@ struct MacProjectionIndex<Value: Equatable> {
 
   mutating func update(
     whole: Bool, candidates: Set<UInt32>, changed: Set<UInt32>, removed: [UInt32],
-    reordered: Bool, refreshAll: Bool, roots: [UInt32],
+    reordered: Bool, refreshAll: Bool, roots: [UInt32], inherits: Bool = true,
     parent: (UInt32) -> Int64, children: (UInt32) -> [UInt32], read: (UInt32) -> Value?
   ) -> Bool {
     let ancestorChanged = !changed.isDisjoint(with: branches)
@@ -108,7 +108,7 @@ struct MacProjectionIndex<Value: Equatable> {
         structural = true
         updated = true
       }
-      if ancestorChanged || refreshAll || moved {
+      if refreshAll || (inherits && (ancestorChanged || moved)) {
         dirty.formUnion(records.keys)
       } else {
         for id in changed where records[id] != nil { dirty.insert(id) }

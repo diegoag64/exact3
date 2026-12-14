@@ -89,6 +89,7 @@ mod native_typed;
 mod nodes;
 mod origin;
 mod overflow;
+mod pages;
 pub mod params;
 mod popover_surface;
 mod resource_args;
@@ -309,6 +310,8 @@ pub(crate) struct Lowerer<'a> {
     errors: Vec<LowerError>,
     /// The locale slot, once a `t` call made it (LLP 1060 D4).
     locale: Option<exact_plan::SlotsId>,
+    /// A command-only catalog gets its slot after lowering the action bodies.
+    sets_locale: bool,
     /// The format locale's slot, once the first localized formatter's call
     /// decided it: `Some(None)` when no table formats otherwise than `en`
     /// (LLP 1054.000.003 D6).
@@ -506,6 +509,7 @@ fn lower_with_sites(
         fixed: BTreeMap::new(),
         errors: Vec::new(),
         locale: None,
+        sets_locale: false,
         format: None,
         texts_used: Default::default(),
         profile,

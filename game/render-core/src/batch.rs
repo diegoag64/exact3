@@ -248,10 +248,11 @@ impl Pass<'_> {
                 crate::refusal::VertexFormats(&pipeline.layout),
             );
         }
-        let (first, count) = batch.range.unwrap_or((0, geometry.len()));
+        let elements = geometry.elements;
+        let (first, count) = batch.range.unwrap_or((0, elements));
         let indexed = geometry.indices.is_some();
         let end = first.checked_add(count);
-        let inside = end.is_some_and(|end| end <= geometry.len());
+        let inside = end.is_some_and(|end| end <= elements);
         let (lowest, highest) = match inside && count > 0 {
             true => geometry.reach(first, count),
             false => (0, 0),
@@ -259,7 +260,7 @@ impl Pass<'_> {
         let vertices = geometry.vertices.len() as i64;
         let base = batch.base_vertex as i64;
         if !(inside && lowest as i64 + base >= 0 && (highest as i64 + base) < vertices) {
-            crate::refusal::batch_range(name, pass, count, first, base, geometry.len(), vertices);
+            crate::refusal::batch_range(name, pass, count, first, base, elements, vertices);
         }
         for (_, texture, _) in &pipeline.samples {
             if self.validate_reads && !self.pass.reads.contains(texture) {

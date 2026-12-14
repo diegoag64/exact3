@@ -1,4 +1,4 @@
-import UIKit
+import Foundation
 
 final class Revision: SceneRevision {
   let raw: UnsafeMutableRawPointer
@@ -110,6 +110,7 @@ final class Snapshot {
   func font(_ id: UInt32) -> Float? { exact_snapshot_font(raw, id)?.pointee.size }
   #if APPEARANCE
     func tier(_ n: ExactSceneNode) -> SceneTier {
+      if n.flags & SceneFlag.stickyTopHeader != 0 { return .view }
       let base = n.tier { table in
         guard let ptr = exact_snapshot_row(raw, table.rawValue, UInt64(n.node)) else {
           return false

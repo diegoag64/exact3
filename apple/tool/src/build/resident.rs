@@ -227,13 +227,14 @@ fn inspect(
         }
     };
     if swift_hooks::needs_gesture_bridge(plan) {
-        let message = "The shared iOS simulator host cannot run gestures or drag to reorder. Build a standalone app with `exact-apple-tool build simulator core --app <path/to/app.contract>`.";
+        let message = "Gesture programs, drag handles and reorder lists require a per-app iOS gesture bridge. Build a standalone app with `exact-apple-tool build simulator core --app <path/to/app.contract>`.";
         admission.push(
             Failure::finding(message, &["exact", "open", "ios", "/"]),
             message.into(),
         );
     }
-    let styles = crate::selection::style_refusals(plan);
+    let styles =
+        crate::selection::style_refusals_for_product(plan, false, !canvas.drawers.is_empty());
     for (node, name) in styles {
         let original = format!(
             "UIKit cannot present {:?}; remove those styles or add their scene and applier translation",
@@ -277,8 +278,13 @@ fn inspect(
                 "plans combining Canvas and native UITabBarController are not yet supported on Apple";
             admission.push(message.into(), message.into());
         }
+        if exact_core_link::plan_uses_refresh(plan) {
+            let message =
+                "plans combining Canvas and pull-to-refresh are not yet supported on Apple";
+            admission.push(message.into(), message.into());
+        }
     }
-    let vector = exact_vector::bake(plan).unwrap_or_else(|error| {
+    let vector = exact_apple_stamp::vectors::bake(plan).unwrap_or_else(|error| {
         let message = format!("SVG bake refused: {error}");
         admission.push(error.into(), message);
         Vec::new()
@@ -425,14 +431,14 @@ mod tests {
                 r##"component App
   view
     column backgroundMaterial="none"
-      text "Probe" overflow-wrap="anywhere"
+      text "Probe" corner-shape="bevel"
       canvas surface=rectangle(36, "#d02020") width=100 height=32
 "##,
             )
             .expect_err("probe style refusal stops before linking")
             .to_string();
             assert!(
-                standalone_none.contains("overflow_wrap")
+                standalone_none.contains("corner_shape")
                     && !standalone_none
                         .contains("plans combining Canvas and native glass/materials"),
                 "standalone Canvas with backgroundMaterial=\"none\" must not trip material refusal: {standalone_none}"

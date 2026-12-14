@@ -105,7 +105,7 @@ final class Observe: XCTestCase {
       Entry(.staticText, "filter-heading", "Filters"),
       Entry(.staticText, "", "Limited quantity"),
       Entry(.staticText, "", "Five dollars"),
-      Entry(.other, "4", "Choices"),
+      Entry(.other, "fixture-choices", "Choices"),
     ]
     entries += (1...4).map { Entry(.button, "radio-\($0)", "Item \($0)") }
     entries += (0..<6).map { Entry(.button, "filter-\($0)", "Filter \($0)") }

@@ -95,7 +95,18 @@ impl State {
     }
 }
 
+pub type Waiting = ((Option<ViewId>, Owner), (ModelLook, PayloadId));
+
 pub trait Motion {
+    fn defer(
+        &mut self,
+        slot: u32,
+        scope: Option<ViewId>,
+        owner: &Owner,
+        look: &ModelLook,
+        payload: PayloadId,
+    );
+    fn retry(&mut self) -> Option<Waiting>;
     fn sockets(&self) -> bool;
     fn admit(
         &self,

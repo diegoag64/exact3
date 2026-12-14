@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { tool } from "../../../tools/browser/paths.mjs";
 import { suiteBrowser } from "../../../tools/browser/launch.mjs";
+import { withStaticHandler } from "../../../web/tests/route-loading/publication-host.mjs";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const HERE = resolve(import.meta.dir, "betapkg_web_browser");
@@ -234,12 +235,16 @@ test("each seeded adapter guard fails the check written for it, in chromium unle
   expect(refused.length).toBe(SEEDS.length);
 }, 600_000);
 
-test("published package commands send named options after an accepted turn", async () => {
+test("published package commands send named options after an accepted turn on a nested route", async () => {
   const exact = tool(ROOT, "exact", ["-p", "exact-cli", "--bin", "exact"]);
   const app = mkdtempSync(join(tmpdir(), "exact-published-clipboard-"));
   const browser = await suiteBrowser();
   const manifest = {app: {id: "dev.exact.packagecopy", name: "Clipboard"}, packages: ["@exact/clipboard"]};
   const source = `use writeText from "@exact/clipboard"
+routes nav:
+  home "/":
+    entry "/entries/:id"
+
 component App:
   state draft = ""
   state count = 1
@@ -255,6 +260,7 @@ component App:
   view:
     column:
       input value=draft input=edit aria-label="Text to copy" testId="draft"
+      text top(nav).name testId="active-route"
       text count.toString() testId="count"
       button press=refuse testId="refuse":
         text "Refuse"
@@ -276,26 +282,26 @@ component App:
       const site = join(app, dev ? "dev" : "release");
       const result = publish(["clipboard.write"], site, dev);
       expect(result.verdict, JSON.stringify(result.findings)).toBe("pass");
-      const page = await browser.newPage();
-      try {
-        await page.route("https://package.example/**", route => {
-          const path = new URL(route.request().url()).pathname.slice(1) || "index.html";
-          return route.fulfill({path: join(site, path), contentType: path.endsWith(".mjs") ? "text/javascript" : "text/html"});
-        });
-        await page.addInitScript(() => {
-          globalThis.writes = [];
-          Object.defineProperty(navigator, "clipboard", {value: {writeText: async text => { writes.push(text); }}});
-        });
-        await page.goto("https://package.example/");
-        await page.getByTestId("draft").fill("Field notes 📝");
-        await page.getByTestId("refuse").click();
-        await page.getByTestId("copy").click();
-        await page.waitForFunction(() => writes.includes("finished"), null, {timeout: 3000});
-        expect(await page.evaluate(() => writes)).toEqual(["Field notes 📝", "finished"]);
-        expect(await page.getByTestId("count").textContent()).toBe("1");
-      } finally {
-        await page.close();
-      }
+      writeFileSync(site + ".json", JSON.stringify(result));
+      await withStaticHandler(site, async origin => {
+        const page = await browser.newPage();
+        try {
+          await page.addInitScript(() => {
+            globalThis.writes = [];
+            Object.defineProperty(navigator, "clipboard", {value: {writeText: async text => { writes.push(text); }}});
+          });
+          await page.goto(new URL("/entries/42", origin).href);
+          expect(await page.getByTestId("active-route").textContent()).toBe("entry");
+          await page.getByTestId("draft").fill("Field notes 📝");
+          await page.getByTestId("refuse").click();
+          await page.getByTestId("copy").click();
+          await page.waitForFunction(() => writes.includes("finished"), null, {timeout: 3000});
+          expect(await page.evaluate(() => writes)).toEqual(["Field notes 📝", "finished"]);
+          expect(await page.getByTestId("count").textContent()).toBe("1");
+        } finally {
+          await page.close();
+        }
+      });
     }
   } finally {
     await browser.close();

@@ -196,6 +196,9 @@ fn build_for_checked(
                     if let Some(regions) = prepared.regions {
                         outcome.result["regions"] = regions;
                     }
+                    if let Some(policies) = prepared.reader_policies {
+                        outcome.result["reader_policies"] = policies;
+                    }
                     if !prepared.statuses.is_empty() {
                         outcome.result["statuses"] = json!(prepared.statuses);
                     }

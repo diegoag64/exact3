@@ -55,15 +55,14 @@ impl<V: ViewStorage> Session<V> {
         }
         let at = self.sim.as_ref().expect("checked ready").tick();
         for event in held {
-            use exact_game_core::{InputKind as K, PointerPhase};
+            use exact_game_core::InputKind as K;
             let kind = match event.kind {
                 K::Pressed(name) | K::Released(name) => K::Released(name),
                 K::Axis(name, _) => K::Axis(name, [0.0; 2]),
-                K::Pointer(mut pointer) => {
-                    pointer.phase = PointerPhase::Cancel;
-                    K::Pointer(pointer)
-                }
-                _ => continue,
+                other => match other.cancelled_pointer() {
+                    Some(cancel) => cancel,
+                    None => continue,
+                },
             };
             self.queue(InputEvent {
                 at,

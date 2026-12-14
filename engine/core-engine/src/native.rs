@@ -2,7 +2,7 @@
 use super::publication::{insert, side};
 use exact_core::{
     scene_delta::{columns::Value, Properties, ReaderProjection, StringProperty, Text},
-    scene_names::{HostRow, NodeNumbers},
+    scene_names::{HostRow, NodeNumbers, PublishedRows},
     style_ir::Display,
 };
 use exact_core_plan::Site;
@@ -372,9 +372,10 @@ impl Navigation {
                     emit_items(&shape.trailing, true);
                 }
             }
+            let back = route_back.map_or(0, |name| self.find_back_control(r.node, name));
             insert(
                 sides,
-                exact_scene::Chrome::new(r.node, bar, r.mode, large.into(), scroll, header),
+                exact_scene::Chrome::new(r.node, bar, r.mode, large.into(), scroll, header, back),
                 title,
             );
         }
@@ -414,6 +415,26 @@ impl Navigation {
         }))
     }
 
+    fn find_back_control(&self, route: u32, back_name: &str) -> u32 {
+        if !self.names.contains_key(back_name) {
+            return 0;
+        }
+        let mut stack = vec![route];
+        while let Some(cur) = stack.pop() {
+            let Some(node) = self.nodes.get(&cur) else {
+                continue;
+            };
+            if cur != route && (self.routes.contains_key(&cur) || node.facts & fact::HIDDEN != 0) {
+                continue;
+            }
+            if node.facts & fact::PRESS != 0 && node.name.as_deref() == Some(back_name) {
+                return cur;
+            }
+            stack.extend(node.children.iter().rev().copied());
+        }
+        0
+    }
+
     fn chrome_item_spec(&self, node: u32, sides: &Sides) -> (String, String, String) {
         let label = sides
             .labels
@@ -448,6 +469,40 @@ impl Navigation {
         }
         (texts.join(" "), symbol, label)
     }
+}
+
+// Each native side owns one string. Byte boundaries keep fields independent
+// even when a combining character starts the next representation.
+pub(super) fn publish_drag_offer(
+    node: u32,
+    props: &Properties,
+    sides: &mut Sides,
+) -> Result<(), String> {
+    if props.flag(PropId::Draggable as u16) != Some(true) {
+        return Ok(());
+    }
+    let Some(columns) = props.carried() else {
+        return Ok(());
+    };
+    let mut payload = String::new();
+    let mut append = |prop: PropId| {
+        if let Some(Value::Str(text)) = columns.get(prop as u16) {
+            text.with_str(|s| payload.push_str(s));
+        }
+        u32::try_from(payload.len()).map_err(|_| "link transfer exceeds scene capacity")
+    };
+    let plain_end = append(PropId::TransferText)?;
+    let html_end = append(PropId::TransferHtml)?;
+    let type_end = append(PropId::TransferType)?;
+    append(PropId::TransferData)?;
+    if html_end > 0 {
+        insert(
+            sides,
+            exact_scene::DragOffer::new(node, plain_end, html_end, type_end),
+            payload,
+        );
+    }
+    Ok(())
 }
 
 /// Length-prefixed UTF-8 encoding (`<tlen>:<title><slen>:<symbol><llen>:<label>`) so
@@ -508,7 +563,7 @@ impl Dialogs {
         let props = &host.row.properties;
         let alert = props
             .string(StringProperty::RoleTokens)
-            .is_some_and(|s| s == "alertdialog");
+            .is_some_and(|s| s.with_str(exact_core_plan::native_tables::is_alertdialog_role));
         let has_popover = props
             .carried()
             .is_some_and(|c| c.get(PropId::Popover as u16).is_some());
@@ -608,6 +663,8 @@ impl Dialogs {
         &self,
         tables: &mut exact_scene::Tables,
         links: Option<NativeTables>,
+        numbers: &NodeNumbers,
+        rows: &PublishedRows,
     ) -> Result<(), String> {
         use exact_scene::{ContextMenu, Dialog, DialogPart, Invocation};
         tables.sides.dialogs.clear();
@@ -619,22 +676,22 @@ impl Dialogs {
             "popover commands are not presented by UIKit; use a dialog with show-modal or close";
         if !popovers_presented {
             for root in self.roots.values() {
-                if root.popover && root.kind == 3 {
+                if exact_core_plan::native_tables::uikit_refuses_popover_root(
+                    root.popover,
+                    root.kind != 3,
+                ) {
                     return Err(POPOVER_ERR.into());
                 }
             }
         }
         let popover_close_of = |props: &Properties| -> Option<u32> {
             let columns = props.carried()?;
-            if columns.get(PropId::Commandfor as u16).is_some() {
-                return None;
-            }
-            let Value::Str(action) = columns.get(PropId::Popovertargetaction as u16)? else {
-                return None;
-            };
-            if !action.with_str(|s| s.eq_ignore_ascii_case("hide")) {
-                return None;
-            }
+            let has_commandfor = columns.get(PropId::Commandfor as u16).is_some();
+            let action_is_hide = matches!(
+                columns.get(PropId::Popovertargetaction as u16),
+                Some(Value::Str(action))
+                    if action.with_str(exact_core_plan::native_tables::is_popover_hide_action)
+            );
             let Value::Str(target_name) = columns.get(PropId::Popovertarget as u16)? else {
                 return None;
             };
@@ -643,10 +700,16 @@ impl Dialogs {
                     .get(id)
                     .and_then(|nodes| nodes.first().copied())
             })?;
-            self.roots
+            let target_ok = self
+                .roots
                 .get(&target)
-                .is_some_and(|r| r.popover && (popovers_presented || r.kind != 3))
-                .then_some(target)
+                .is_some_and(|r| r.popover && (popovers_presented || r.kind != 3));
+            exact_core_plan::native_tables::uikit_admits_popover_close(
+                has_commandfor,
+                action_is_hide,
+                target_ok,
+            )
+            .then_some(target)
         };
         let popover_target_cmd = |props: &Properties| -> Option<(u32, &'static str)> {
             let columns = props.carried()?;
@@ -694,7 +757,7 @@ impl Dialogs {
             if !popovers_presented {
                 if let Some(columns) = props.carried() {
                     if let Some(Value::Str(cmd)) = columns.get(PropId::Command as u16) {
-                        if cmd.with_str(|s| s.to_ascii_lowercase().ends_with("-popover")) {
+                        if cmd.with_str(exact_core_plan::native_tables::is_popover_command) {
                             return Err(POPOVER_ERR.into());
                         }
                     }
@@ -721,7 +784,9 @@ impl Dialogs {
             } else if let Some((cmd, id)) = command_of(props) {
                 let command = match cmd {
                     Some(text) => text.with_str(|s| {
-                        if !popovers_presented && s.to_ascii_lowercase().ends_with("-popover") {
+                        if !popovers_presented
+                            && exact_core_plan::native_tables::is_popover_command(s)
+                        {
                             Err(POPOVER_ERR.into())
                         } else {
                             exact_scene::native_command(s)
@@ -742,18 +807,23 @@ impl Dialogs {
                 side(&mut tables.sides, Invocation::new(node, target, command));
             }
         }
-        if self.roots.is_empty() {
-            return Ok(());
-        }
-        let items: BTreeMap<_, _> = tables.items.iter().map(|i| (i.node.node, i)).collect();
+        // The projection has already placed every row, including rows shifted by splices.
+        let item_at = |node| {
+            numbers
+                .id(node)
+                .and_then(|id| rows.index(id))
+                .and_then(|at| tables.items.get(at))
+                .filter(|item| item.node.node == node)
+                .ok_or_else(|| format!("dialog node {node} has no matching published row"))
+        };
         for (&node, root) in &self.roots {
             let mut lines = Vec::new();
-            let mut stack: Vec<_> = items[&node].children.iter().copied().rev().collect();
+            let mut stack: Vec<_> = item_at(node)?.children.iter().copied().rev().collect();
             while let Some(child) = stack.pop() {
                 if self.roots.contains_key(&child) {
                     continue;
                 }
-                let item = items[&child];
+                let item = item_at(child)?;
                 let authored = self.parts.get(&child);
                 let (part, destructive) = authored
                     .zip(links.and_then(|l| l.dialog_part))
@@ -804,6 +874,53 @@ impl Dialogs {
         }
         Ok(())
     }
+}
+
+#[test]
+fn dialog_rows_follow_published_positions() {
+    let numbers = NodeNumbers::default();
+    let mut rows = PublishedRows::default();
+    let mut tables = exact_scene::Tables::default();
+    let mut dialogs = Dialogs::default();
+    for node in [7, 4] {
+        dialogs.roots.insert(
+            node,
+            DialogRoot {
+                id: None,
+                label: None,
+                kind: 1,
+                commanded: true,
+                closes: 0,
+                popover: false,
+            },
+        );
+    }
+    for (node, kind, children) in [
+        (7, Kind::Box, vec![4, 2, 1]),
+        (4, Kind::Box, vec![3]),
+        (3, Kind::Text, vec![]),
+        (2, Kind::Text, vec![]),
+        (1, Kind::Button, vec![]),
+    ] {
+        rows.insert(numbers.id(node).unwrap(), tables.items.len());
+        tables.items.push(exact_scene::Item {
+            node: exact_scene::Node::new(node, 0, kind as u32, 0, 0., 0., 0., 0.),
+            children,
+        });
+    }
+    insert(&mut tables.sides, exact_scene::Text::new(3), "Inner".into());
+    insert(&mut tables.sides, exact_scene::Text::new(2), "Outer".into());
+    dialogs.publish(&mut tables, None, &numbers, &rows).unwrap();
+    assert_eq!(tables.sides.dialogs[&7].1, "Outer");
+    assert_eq!(tables.sides.dialogs[&4].1, "Inner");
+    assert_eq!(tables.sides.dialogparts.len(), 3);
+
+    // A splice moved the title. Refuse a stale position pointing at the other dialog.
+    let title = numbers.id(2).unwrap();
+    rows.place(title, 2);
+    assert!(dialogs.publish(&mut tables, None, &numbers, &rows).is_err());
+    rows.remove(title);
+    assert!(dialogs.publish(&mut tables, None, &numbers, &rows).is_err());
 }
 
 fn command_of(props: &Properties) -> Option<(Option<Text>, Text)> {
@@ -903,24 +1020,81 @@ fn gesture_spec(dataset: &str) -> Option<String> {
     None
 }
 
-pub(super) fn record_gesture(
+pub(super) fn press_feedback(
+    sides: &mut Sides,
+    node: u32,
+    flags: u32,
+    paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
+) {
+    if flags & (exact_scene::flag::PRESSABLE | exact_scene::flag::EDITABLE) != 0 {
+        if let Some(cue) = paint.map(|p| p.press_haptic).filter(|&cue| cue != 0) {
+            side(sides, exact_scene::PressCue::new(node, cue));
+        }
+    }
+}
+
+pub(super) fn present<const SELECT: u32>(
+    sides: &mut Sides,
+    node: u32,
+    kind: Kind,
+    row: &exact_core::scene_delta::TextNode,
+    style: Option<&exact_core::style_ir::ComputedStyle>,
+    paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
+    presentation: exact_core_plan::presentation::Presentation,
+) -> Result<(), String> {
+    if SELECT & exact_core_plan::CARRIED != 0 || presentation.depth != 0 {
+        record_gesture(sides, node, row, style, paint, presentation);
+    }
+    if SELECT & exact_core_plan::STYLED != 0 && kind.flags() & exact_scene::flag::SCROLLS != 0 {
+        if let Some(edge) = crate::carried::scroll_edge_row(node, paint) {
+            side(sides, edge);
+        }
+    }
+    if let Some(radius) = paint.and_then(|p| p.foreground_blur) {
+        side(sides, exact_scene::ForegroundBlur::new(node, radius));
+    }
+    if let Some((shadow, wire)) = crate::carried::box_shadow_row(node, paint) {
+        insert(sides, shadow, wire);
+    }
+    if presentation.depth != 0 || !sides.gestures.contains_key(&u64::from(node)) {
+        if let Some(tr) = crate::carried::transform_row(node, paint, presentation) {
+            side(sides, tr);
+        }
+    }
+    if let Some(press) = crate::carried::press_feedback_row(node, paint) {
+        side(sides, press);
+    }
+    if let Some((animation, wire)) = crate::carried::keyframe_anim_row(node, paint)? {
+        insert(sides, animation, wire);
+    }
+    Ok(())
+}
+
+fn record_gesture(
     sides: &mut Sides,
     node: u32,
     row: &exact_core::scene_delta::TextNode,
     style: Option<&exact_core::style_ir::ComputedStyle>,
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
+    presentation: exact_core_plan::presentation::Presentation,
 ) {
-    let Some(columns) = row.properties.carried() else {
-        return;
-    };
-    let Some(Value::Str(raw)) = columns.get(PropId::Dataset as u16) else {
-        return;
-    };
-    let Ok(raw) = raw.try_string() else {
-        return;
-    };
-    let Some(spec) = gesture_spec(&raw) else {
-        return;
+    let spec = if presentation.depth != 0 {
+        if presentation.photo {
+            "photo-transform()".to_owned()
+        } else {
+            String::new()
+        }
+    } else {
+        let Some(columns) = row.properties.carried() else {
+            return;
+        };
+        let Some(Value::Str(raw)) = columns.get(PropId::Dataset as u16) else {
+            return;
+        };
+        let Some(spec) = raw.try_string().ok().and_then(|text| gesture_spec(&text)) else {
+            return;
+        };
+        spec
     };
     let mut mask = 0u32;
     let (tx, ty) = match paint.and_then(|p| p.translate) {
@@ -937,6 +1111,10 @@ pub(super) fn record_gesture(
         }
         None => 1.0,
     };
+    let rotate = presentation.planar_rotation().map_or(0., |angle| {
+        mask |= 1 << 2;
+        angle
+    });
     let opacity = match paint.and_then(|p| p.opacity) {
         Some(o) => {
             mask |= 1 << 3;
@@ -957,7 +1135,17 @@ pub(super) fn record_gesture(
     };
     insert(
         sides,
-        exact_scene::Gesture::new(node, mask, tx, ty, scale, 0.0, opacity, height),
+        exact_scene::Gesture::new(
+            node,
+            mask,
+            tx,
+            ty,
+            scale,
+            rotate,
+            opacity,
+            height,
+            presentation.depth,
+        ),
         spec,
     );
 }
@@ -968,7 +1156,7 @@ pub(super) fn record_colour_scope(
     node: u32,
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
 ) {
-    use exact_core_plan::paint::AccentColor;
+    use exact_core_plan::paint::ScopeColor;
     use exact_scene::{ColourScope, ScopeAccent, ScopeScheme};
     let Some(paint) = paint else {
         return;
@@ -978,15 +1166,29 @@ pub(super) fn record_colour_scope(
         Some(2) => ScopeScheme::Dark,
         _ => ScopeScheme::Inherit,
     };
-    let (accent, light, dark) = match paint.accent_color {
-        Some(AccentColor::Auto) => (ScopeAccent::Auto, 0, 0),
-        Some(AccentColor::Pair([l, d])) => (ScopeAccent::Rgba, l, d),
-        Some(AccentColor::Inherit) | None => (ScopeAccent::Inherit, 0, 0),
+    let resolve = |color| match color {
+        Some(ScopeColor::Auto) => (ScopeAccent::Auto, 0, 0),
+        Some(ScopeColor::Pair([l, d])) => (ScopeAccent::Rgba, l, d),
+        Some(ScopeColor::Inherit) | None => (ScopeAccent::Inherit, 0, 0),
     };
-    if scheme != ScopeScheme::Inherit || accent != ScopeAccent::Inherit {
+    let (accent, light, dark) = resolve(paint.accent_color);
+    let (caret, caret_light, caret_dark) = resolve(paint.caret_color);
+    if scheme != ScopeScheme::Inherit
+        || accent != ScopeAccent::Inherit
+        || caret != ScopeAccent::Inherit
+    {
         side(
             sides,
-            ColourScope::new(node, scheme as u32, accent as u32, light, dark),
+            ColourScope::new(
+                node,
+                scheme as u32,
+                accent as u32,
+                light,
+                dark,
+                caret as u32,
+                caret_light,
+                caret_dark,
+            ),
         );
     }
 }

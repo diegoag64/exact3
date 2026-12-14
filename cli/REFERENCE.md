@@ -4166,14 +4166,12 @@ exact check: Check a Contract file (and optional target host admission) or emit 
 
 Usage: exact check [host] [path] [--stdin-as <string>] [--stdin] [--grammar-textmate] [--grammar-treesitter]
 
-Runs the full multi-file Contract compiler (`parse`, `types`, `analyze`, `assert`,
-`lower`) on a Contract source file (default `app.contract`) and reports structured
-diagnostics with `exact fix`-compatible edits (LLP 1209.009 D3, LLP 1223.003 D2).
-When given an optional host (`web`, `ios`, `macos`, `android`), also runs that
-host's pure target-admission check without invoking Cargo or platform SDKs
-(LLP 1258.003 D4.2). Pass `--stdin` (optionally with `--stdin-as <path>`) to check
-unsaved editor text, or `--grammar-textmate` / `--grammar-treesitter` to emit
-compiler-table grammars.
+Checks a Contract entry (default `app.contract`) and its imports. Reports parse,
+type, analysis, assertion and lowering diagnostics with `exact fix` edits.
+A named host checks target admission. Without a host, `--strict` checks preview
+session admission. Both run without Cargo or a platform SDK (LLP 1258.003 D4.2).
+Use `--stdin` with an optional `--stdin-as <path>` for an editor buffer.
+Use `--grammar-textmate` or `--grammar-treesitter` to emit an editor grammar.
 
 Hosts: web, ios, macos, android; optional (with none, serves the app interactively).
 Target: <path>, optional. Contract file to check (default app.contract).

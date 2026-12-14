@@ -5742,7 +5742,121 @@
    "absent": false,
    "inherited": false
   },
+  "outline_style=\"solid\"": {
+   "generated": "position:relative;display:flex;outline-style:solid;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
   "outline_style=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
+  "outline_width=0": {
+   "generated": "position:relative;display:flex;outline-width:0px;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_width=3": {
+   "generated": "position:relative;display:flex;outline-width:3px;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_width=1.5": {
+   "generated": "position:relative;display:flex;outline-width:1.5px;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_width=\"1rem\"": {
+   "generated": "position:relative;display:flex;outline-width:1rem;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_width=\"2em\"": {
+   "generated": "position:relative;display:flex;outline-width:2em;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_width=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
+  "outline_color=\"#ff0000\"": {
+   "generated": "position:relative;display:flex;outline-color:#ff0000ff;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_color=\"rgb(0 128 0 / 50%)\"": {
+   "generated": "position:relative;display:flex;outline-color:#00800080;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_color=\"light-dark(#fff4d6, #40351c)\"": {
+   "generated": "position:relative;display:flex;outline-color:light-dark(#fff4d6ff, #40351cff);",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_color=\"transparent\"": {
+   "generated": "position:relative;display:flex;outline-color:#00000000;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_color=\"currentcolor\"": {
+   "generated": "position:relative;display:flex;outline-color:currentcolor;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_color=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
+  "outline_offset=0": {
+   "generated": "position:relative;display:flex;outline-offset:0px;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_offset=3": {
+   "generated": "position:relative;display:flex;outline-offset:3px;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_offset=1.5": {
+   "generated": "position:relative;display:flex;outline-offset:1.5px;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_offset=\"1rem\"": {
+   "generated": "position:relative;display:flex;outline-offset:1rem;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_offset=\"2em\"": {
+   "generated": "position:relative;display:flex;outline-offset:2em;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "outline_offset=<absent>": {
    "generated": "position:relative;display:flex;",
    "same": true,
    "absent": true,
@@ -6368,6 +6482,60 @@
   },
   "filter=<absent>": {
    "generated": "",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
+  "clip_path=\"none\"": {
+   "generated": "position:relative;display:flex;clip-path:none;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "clip_path=\"inset(50%)\"": {
+   "generated": "position:relative;display:flex;clip-path:inset(50% 50% 50% 50% round 0px);",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "clip_path=\"inset(2px 5% round 3px)\"": {
+   "generated": "position:relative;display:flex;clip-path:inset(2px 5% 2px 5% round 3px);",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "clip_path=\"ellipse(45% 30% at 50% 50%)\"": {
+   "generated": "position:relative;display:flex;clip-path:ellipse(45% 30% at 50% 50%);",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "clip_path=\"circle(8px)\"": {
+   "generated": "position:relative;display:flex;clip-path:circle(8px);",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "clip_path=\"circle(8px at center)\"": {
+   "generated": "position:relative;display:flex;clip-path:circle(8px at 50% 50%);",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "clip_path=\"polygon(0 0, 100% 0, 0 100%)\"": {
+   "generated": "position:relative;display:flex;clip-path:polygon(0px 0px, 100% 0px, 0px 100%);",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "clip_path=\"path('M0 0 L10 0 L10 10 Z')\"": {
+   "generated": "position:relative;display:flex;clip-path:path(\"M 0 0 L 10 0 L 10 10 Z\");",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "clip_path=<absent>": {
+   "generated": "position:relative;display:flex;",
    "same": true,
    "absent": true,
    "inherited": false

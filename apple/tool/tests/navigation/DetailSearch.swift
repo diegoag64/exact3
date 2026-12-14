@@ -38,7 +38,8 @@ enum FoldHost {
   static func columnFrames(session: UnsafeMutableRawPointer?, activeCols: [UInt32], height: CGFloat)
     -> [CGRect]
   {
-    [
+    if height > 700 { return [] }
+    return [
       CGRect(x: 0, y: 0, width: 320, height: height),
       CGRect(x: 320, y: 0, width: 480, height: height),
     ]
@@ -114,6 +115,22 @@ enum Probe {
     bind()
     revealSearchResults(host, search.searchBar)
     precondition(resultParent(host, 21)?.isHidden == false, "editing did not reveal results")
+    let sidebar = UIView(frame: source.view.bounds)
+    sidebar.layer.zPosition = 3
+    source.view.addSubview(sidebar)
+    host.frame.size = CGSize(width: 400, height: 800)
+    host.layoutEntries()
+    let results = resultParent(host, 21)!
+    precondition(results.superview === source.view && !results.isHidden)
+    precondition(results.layer.zPosition >= sidebar.layer.zPosition, "sidebar covers results")
+    precondition(source.view.subviews.last === results)
+    sidebar.layer.zPosition = 5
+    host.layoutEntries()
+    precondition(results.layer.zPosition == 5, "sidebar changed paint order")
+    host.frame.size = CGSize(width: 800, height: 600)
+    host.layoutEntries()
+    precondition(resultParent(host, 21) === results && results.superview === host)
+    precondition(results.layer.zPosition == 0, "compact rank leaked into detail")
     print("Search replacement passed")
   }
 }

@@ -8,6 +8,9 @@ import { tool } from '../../tools/browser/paths.mjs';
 import { fixtureReady } from './support/browser.mjs';
 import { once } from './support/differential.mjs';
 
+import { tooltipContent, tooltipFixture } from './support/tooltip-content.mjs';
+import { shortcutHints } from './support/shortcut-hints.mjs';
+import { componentPercent, functionIcons } from './support/component-values.mjs';
 import { appShortcuts } from './support/app-shortcuts.mjs';
 
 for (const engine of ['chromium','firefox']) for (const dev of [false,true]) {
@@ -502,13 +505,13 @@ theme
 }
 for (const engine of ['chromium', 'firefox']) for (const dev of [false, true]) {
   test(`a delayed tooltip follows the live keyed target in a scrolling modal in ${engine} (dev=${dev})`, async () => {
-    const html = publish(`modal-tooltip-${engine}-${dev}`, readFileSync(join(import.meta.dir, 'fixtures/tooltip/app.contract'), 'utf8'), dev);
+    const html = publish(`modal-tooltip-${engine}-${dev}`, tooltipFixture(), dev);
     const host = engine === 'chromium' ? browser : await suiteBrowser(engine);
     try {
       await visit(html, async (page, url) => {
         await page.goto(url.href);
         await page.getByRole('button', { name: 'Open' }).click();
-        const row = page.getByRole('button', { name: 'One', exact: true });
+        const row = page.getByRole('dialog').getByRole('button', { name: 'One', exact: true });
         const open = page.locator('[role=tooltip]:popover-open');
         await page.clock.install();
         await page.clock.pauseAt(new Date(Date.now() + 1000));
@@ -531,7 +534,7 @@ for (const engine of ['chromium', 'firefox']) for (const dev of [false, true]) {
         expect(await open.evaluate(n => [n.closest('dialog').matches(':modal'), getComputedStyle(n).pointerEvents])).toEqual([true, 'none']);
         await page.getByTestId('scroll').dispatchEvent('scroll');
         expect(await open.count()).toBe(0);
-        await page.getByRole('button', { name: 'Two', exact: true }).focus();
+        await page.getByRole('dialog').getByRole('button', { name: 'Two', exact: true }).focus();
         await page.keyboard.press('Tab');
         expect(await row.evaluate(n => n.matches(':focus-visible'))).toBe(true);
         await page.clock.runFor(200);
@@ -553,7 +556,7 @@ for (const engine of ['chromium', 'firefox']) for (const dev of [false, true]) {
         await page.getByRole('button', { name: 'Remove' }).evaluate(n => n.click());
         await page.clock.runFor(380);
         expect(await open.count()).toBe(0);
-        await page.getByRole('button', { name: 'Two', exact: true }).dispatchEvent('pointerover');
+        await page.getByRole('dialog').getByRole('button', { name: 'Two', exact: true }).dispatchEvent('pointerover');
         await page.keyboard.press('Escape');
         expect(await page.locator('dialog:modal').count()).toBe(0);
         await page.clock.runFor(380);
@@ -564,6 +567,10 @@ for (const engine of ['chromium', 'firefox']) for (const dev of [false, true]) {
     }
   }, 15000);
 }
+
+test('a visual shortcut hint leaves focus and dialog Escape with the control', () => shortcutHints(build, visit));
+test('keyed tooltips wrap to the authored width and open only for live content', () =>
+  visit(publish('keyed-tooltip-content', tooltipFixture(), false), tooltipContent));
 
 test('modal backdrop tint and blur stay behind the dialog across Escape and reopen', async () => {
   const source = `component App:
@@ -697,34 +704,29 @@ test('keyboard records preserve native defaults except for handled shortcuts', a
   });
 });
 
+test('reused components preserve percentage widths through startup and updates', () => componentPercent(publish, visit));
+test('a function selects declared SVG artwork on startup and after a press', () => functionIcons(build, visit));
+
 test('numeric styles reject unknown units and keep the last valid width', async () => {
-  const source = `component App:
-  state size = 100
-  action invalid:
-    size = -1
-  action overflow:
-    size = size / 0
-  action recover:
-    size = 125
-  view:
-    column:
-      button "Invalid" press=invalid
-      button "Overflow" press=overflow
-      button "Recover" press=recover
-      view width=size testId="box"
-`;
+  const source = readFileSync(join(import.meta.dir, 'numeric-lengths.contract.in'), 'utf8');
   const { result } = build('bad-unit', source.replace('width=size', 'display="grid" grid-template-columns=\`\${size}qu 1fr\`'), false);
   expect(result.exitCode).toBe(1);
   expect(result.stdout.toString() + result.stderr.toString()).toContain('grid-template-columns needs numeric slots');
+  const unknown = build('bad-length-unit', source.replace('width=pct(size + delta)', 'width=\`\${size}qu\`'), false).result;
+  expect(unknown.exitCode).toBe(1);
+  expect(unknown.stdout.toString()).toContain('numeric slot followed by px or %');
   await visit(publish('numeric-domain', source, false), async (page, url) => {
     await page.goto(url.href);
-    const width = () => page.getByTestId('box').evaluate(n => n.style.width);
-    for (const label of ['Invalid', 'Overflow']) {
-      await page.getByText(label).click();
-      expect(await width()).toBe('100px');
+    const widths = () => page.locator('[data-testid="box"], [data-testid="percent"], [data-testid="choice"], [data-testid="meter"]')
+      .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width));
+    expect(await widths()).toEqual([25, 50, 50, 50, 100]);
+    for (const label of ['Invalid', 'Overflow', 'Invalid percentage']) {
+      await page.getByRole('button', { name: label, exact: true }).click();
+      expect(await widths()).toEqual([25, 50, 50, 50, 100]);
     }
     await page.getByText('Recover').click();
-    expect(await width()).toBe('125px');
+    expect(await widths()).toEqual([75, 150, 150, 150, 100]);
+    expect(await page.getByTestId('root').evaluate(node => node.getBoundingClientRect().height / innerHeight)).toBeCloseTo(0.75, 3);
   });
 });
 
@@ -781,23 +783,23 @@ test('numeric styles keep keyed controls mounted across fractional positions', a
   });
 });
 
-test('keyed swatches accept only six hexadecimal digits after the hash', async () => {
-  const { result, out } = build('swatches', `type Item = { color: string }
-component App:
-  resource points = load() as shape Item[] else empty()
-  state chosen = "#112233"
-  action edit(value: string):
-    chosen = value
-  view:
-    column:
-      input aria-label="Color" value=chosen input=edit
-      for item, i in points key=i:
-        view background-color=(i == 0 ? chosen : item.color) testId="swatch":
-          text "Node"
-`, false, { 'app.ts': 'export function load() { return [{color:"#112233"}, {color:"#13aAbB"}]; }' });
+test('backgrounds resolve finite theme names and validate hex colors in keyed rows', async () => {
+  const source = readFileSync(join(import.meta.dir, 'swatch-themes.contract.in'), 'utf8');
+  const { result, out } = build('swatches', source, false, {
+    'app.ts': 'export function load() { return [{color:"#112233"}, {color:"#13aAbB"}]; }',
+    'app.forma': 'forma Swatch\n\ntheme\n  red-soft = #ffaaaa\n  blue-soft = #aaaaff\n',
+  });
   expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
   await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
     await page.goto(url.href);
+    const theme = () => page.getByTestId('theme').evaluate(node => getComputedStyle(node).backgroundColor);
+    expect(await theme()).toBe('rgb(255, 170, 170)');
+    await page.getByRole('button', {name:'Grow'}).click();
+    expect(await theme()).toBe('rgb(170, 170, 255)');
+    expect(await page.getByTestId('number').textContent()).toBe('75');
+    expect(errors).toEqual([]);
     const rows = page.getByTestId('swatch');
     await rows.nth(1).waitFor();
     const colors = () => rows.evaluateAll(nodes => nodes.map(n => getComputedStyle(n).backgroundColor));

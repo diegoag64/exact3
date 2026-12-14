@@ -1,3 +1,56 @@
+private final class RangeProbeClip: NSClipView {
+  var invalid = false
+  override var documentRect: NSRect {
+    var rect = super.documentRect
+    if invalid { rect.size.width = .infinity }
+    return rect
+  }
+}
+
+private final class RecycledBox: SceneBoxView {
+  var appearanceWrites = 0
+  var visibilityWrites = 0
+  override var appearance: NSAppearance? {
+    didSet { appearanceWrites += 1 }
+  }
+  override var isHidden: Bool {
+    didSet { visibilityWrites += 1 }
+  }
+  override var alphaValue: CGFloat {
+    didSet { visibilityWrites += 1 }
+  }
+}
+
+@MainActor private func checkRowReset(_ host: SessionView) {
+  let old = UInt32.max
+  let box = RecycledBox(nodeId: old)
+  precondition(host.views[old] == nil)
+  func recycle(_ view: NSView) {
+    host.views[old] = view
+    let removed = host.detachMacRecycledViews([(old, old - 1)])
+    precondition(removed.count == 1 && removed.first?.view === view && host.views[old] == nil)
+    precondition(view.appearance == nil && view.accessibilityIdentifier() == "")
+    precondition(view.alphaValue == 1 && !view.isHidden)
+  }
+  box.appearance = NSAppearance(named: .darkAqua)
+  box.setAccessibilityIdentifier("prior")
+  box.appearanceWrites = 0
+  box.visibilityWrites = 0
+  recycle(box)
+  guard box.appearanceWrites == 1, box.visibilityWrites == 0 else {
+    fatalError(
+      "recycled row wrote appearance \(box.appearanceWrites) times and default visibility \(box.visibilityWrites) times"
+    )
+  }
+  for view in [SceneTextView(frame: .zero), NSView(frame: .zero)] {
+    view.appearance = NSAppearance(named: .aqua)
+    view.setAccessibilityIdentifier("prior")
+    view.alphaValue = 0.25
+    view.isHidden = true
+    recycle(view)
+  }
+}
+
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -29,13 +82,97 @@ extension ExactMacAppDelegate {
     expect("status", "1:80:2:row:0:120:r3:0")
     move("rows", 3000)
     expect("status", "1:90:3:row:0:3000:r75:0")
+    let inbox = host.views[find("rows")!] as! SceneScrollView
+    precondition(inbox.mainAxis().offset == 3000, "followed an appended page")
     move("rows", 3400)
     expect("status", "1:100:4:row:0:3400:r85:0")
+    precondition(inbox.mainAxis().offset == 3400, "followed the next page")
     expect("item-89", "Row 89")
     move("rows", 0)
     expect("status", "2:100:5:row:0:0:r0:0")
     move("strip", 240)
     expect("page", "240:0:240:720:240")
-    print("Checked scroll callbacks, repeated offsets, two page loads and horizontal paging")
+    func press(_ name: String) {
+      guard let id = find(name), host.performAccessiblePress(id) else {
+        fatalError("missing \(name)")
+      }
+    }
+    func waitForOffset(_ name: String, _ desired: Double) {
+      let deadline = Date().addingTimeInterval(4)
+      let view = host.views[find(name)!] as! SceneScrollView
+      while abs(view.mainAxis().offset - desired) > 0.01 {
+        if Date() > deadline {
+          fatalError("\(name) expected \(desired), got \(view.mainAxis().offset)")
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+      }
+    }
+    press("end")
+    waitForOffset("rows", 2468)
+    expect("item-65", "Row 65")
+    press("center")
+    waitForOffset("rows", 1248)
+    press("visible")
+    press("missing")
+    press("reveal")
+    waitForOffset("strip", 368)
+    waitForOffset("rows", 1248)
+    press("before")
+    waitForOffset("rows", 468)
+    press("after")
+    waitForOffset("rows", 988)
+    press("anchor")
+    waitForOffset("rows", 2009)
+    expect("item-50", "Row 50")
+    press("earlier")
+    waitForOffset("rows", 1993)
+    precondition(window.makeFirstResponder(host))
+    func repeatKey(_ key: String, _ count: Int) {
+      for _ in 0..<count {
+        window.sendEvent(
+          NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: key, charactersIgnoringModifiers: key,
+            isARepeat: true, keyCode: key == "j" ? 38 : 40)!)
+      }
+    }
+    repeatKey("j", 10)
+    expect("selection", "60")
+    waitForOffset("rows", 2268)
+    repeatKey("k", 7)
+    expect("selection", "53")
+    waitForOffset("rows", 2108)
+    let strip = host.views[find("strip")!] as! SceneScrollView
+    strip.automaticallyAdjustsContentInsets = false
+    strip.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 84)
+    strip.layoutSubtreeIfNeeded()
+    precondition(strip.mainAxis().maximum == 564, "unexpected strip range \(strip.mainAxis())")
+    move("strip", 564)
+    waitForOffset("strip", 564)
+    expect("page", "564:0:564:804:240")
+    let id = strip.nodeId
+    let probe = SceneScrollView(nodeId: id, frame: strip.frame)
+    let clip = RangeProbeClip(frame: probe.bounds)
+    probe.contentView = clip
+    probe.documentView = probe.flippedDoc
+    probe.flippedDoc.frame.size = CGSize(width: clip.bounds.width + 90, height: 10)
+    clip.scroll(to: CGPoint(x: 60, y: 0))
+    host.views[id] = probe
+    host.enqueueMacScroll(probe, allowQuiet: false, interactive: true)
+    guard let first = host.scrollReports.pending[id], first.offset == 60, first.maximum == 90 else {
+      fatalError("missing initial scroll sample \(probe.mainAxis())")
+    }
+    clip.scroll(to: CGPoint(x: 70, y: 0))
+    clip.invalid = true
+    host.enqueueMacScroll(probe, allowQuiet: false, interactive: true)
+    clip.invalid = false
+    let pending = host.scrollReports.pending.removeValue(forKey: id)
+    guard pending?.offset == 60, pending?.maximum == 90 else {
+      fatalError("invalid range replaced queued scroll with \(String(describing: pending))")
+    }
+    host.views[id] = strip
+    checkRowReset(host)
+    print("Checked scroll callbacks, pagination, key repeat, list alignment and element reveal")
   }
 }

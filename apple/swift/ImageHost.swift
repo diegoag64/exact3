@@ -83,10 +83,16 @@ extension SessionView {
       // An unavailable symbol still owns its font. Keep it out of the title.
       ids.remove(at: index)
       guard
-        let symbol = UIImage(
-          systemName: currentImageSource(snapshot, id), compatibleWith: traitCollection)
+        let symbol = symbolImage(currentImageSource(snapshot, id))
       else { return nil }
-      if let tint = imageTint(snapshot.row(id, .imagestyle)) {
+      let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
+      let tint = imageTint(style)
+      if let paint = symbolPaint(style, tint),
+        let configured = symbol.applyingSymbolConfiguration(paint)
+      {
+        return (id, configured)
+      }
+      if let tint {
         return (id, symbol.withTintColor(tint, renderingMode: .alwaysOriginal))
       }
       return (id, symbol)
@@ -95,6 +101,7 @@ extension SessionView {
   }
 
   private func imageTint(_ style: ExactSceneImageStyle?) -> UIColor? {
+    if let ink = symbolForeground(style) { return ink }
     #if COLOUR_SCOPES
       let tint: UIColor? = style.flatMap { style in
         guard style.tint == 1 else { return nil }
@@ -139,7 +146,11 @@ extension SessionView {
     view.setImagePriority(
       lazy ? mountPriority : (mountPriority == .visible ? .visible : .lookahead))
     syncImageLoadSourceHook(self, id, n.generation, row?.kind ?? 0, source)
+    view.preferredSymbolConfiguration = row?.kind == 2 ? symbolPaint(style, tint) : nil
     view.imageEdges = style?.extend ?? 0
+    #if VECTORS
+      view.templateCatalogue = vectorCatalogue
+    #endif
     view.configure(
       source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,
       label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy
@@ -167,6 +178,7 @@ extension SessionView {
         DispatchQueue.main.async { [weak self] in self?.reportImageSizes() }
       }
       if let size, size.width > 0, size.height > 0 {
+        refreshChromeImage(self, id, n.generation)
         notifyImageLoadedHook(self, id, n.generation, view.loadedKind, source, view)
       }
     }
@@ -228,4 +240,11 @@ private func notifyImageLoadedHook<T: UIView>(
   _: T, _: UInt32, _: UInt32, _: UInt32, _: String, _: UIView?
 ) {}
 @MainActor @inline(__always)
+private func refreshChromeImage<T: UIView>(_: T, _: UInt32, _: UInt32) {}
+@MainActor @inline(__always)
 private func resetImageLoadHook<T: UIView>(_: T, _: UInt32) {}
+
+@inline(__always) private func symbolPaint<T>(_ style: T?, _ tint: UIColor?) -> UIImage
+  .SymbolConfiguration?
+{ nil }
+@inline(__always) private func symbolForeground<T>(_ style: T?) -> UIColor? { nil }

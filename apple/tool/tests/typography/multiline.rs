@@ -112,6 +112,7 @@ struct ExactSceneMeasureParagraph {
 enum SceneKernelDirection: UInt32 { case ltr = 0, rtl = 1 }
 enum SceneKernelFontStyle: UInt32 { case normal = 0, italic = 1 }
 enum SceneKernelFontVariantNumeric: UInt32 { case normal = 0, tabularnums = 1 }
+enum SceneKernelHyphens: UInt32 { case none, manual, auto }
 enum SceneKernelWhiteSpace: UInt32 { case normal = 0, prewrap = 1, nowrap = 2, preline = 3, pre = 4 }
 enum SceneKernelTextOverflow: UInt32 { case clip = 0, ellipsis = 1 }
 func textAlignment(_ raw: UInt32) -> NSTextAlignment { .natural }
@@ -125,7 +126,8 @@ enum SceneTable { case textstyle }
 enum SceneKind: UInt32 { case box = 0, text = 1, button = 2, field = 3, select = 4 }
 struct ExactSceneNode { var kind: UInt32 = 0 }
 final class Snapshot {
-  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { nil }
+  var style = ExactSceneTextStyle()
+  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { style as? T }
   func text(_ id: UInt32) -> String { "" }
   func parent(_ id: UInt32) -> Int32 { -1 }
   func parent(_ id: Int32) -> Int32 { -1 }
@@ -138,6 +140,7 @@ final class SessionView: UIView {
   func platformFont(_ id: UInt32) -> UIFont { .systemFont(ofSize: 17) }
 }
 struct ExactSceneTextStyle {
+  var hyphens: UInt32 = 1
   var weight: UInt32 = 0; var slant: UInt32 = 0; var numeric: UInt32 = 0
   var alignment: UInt32 = 0; var line_height_set: UInt32 = 0; var line_height: Float = 0
   var whitespace: UInt32 = 0; var clamp: UInt32 = 0; var overflow: UInt32 = 0
@@ -199,7 +202,7 @@ struct MultilineLineHeightMain {
 
   static func measure(
     _ text: String, fontSize: Float, lineHeight: Float?, width: Float,
-    whitespace: UInt32 = SceneKernelWhiteSpace.normal.rawValue
+    whitespace: UInt32 = SceneKernelWhiteSpace.normal.rawValue, hyphens: SceneKernelHyphens = .manual
   ) -> ExactSceneMetrics {
     let arena = Array(text.utf8)
     var style = ExactSceneResolvedStyle()
@@ -213,6 +216,7 @@ struct MultilineLineHeightMain {
     var p = ExactSceneMeasureParagraph()
     p.strut = style
     p.whitespace = whitespace
+    p.hyphens = hyphens.rawValue
     var out = ExactSceneMetrics()
     arena.withUnsafeBufferPointer { buf in
       measureStyledText(&run, 1, &p, buf.baseAddress, buf.count, width, &out)
@@ -220,7 +224,85 @@ struct MultilineLineHeightMain {
     return out
   }
 
+  static func groupedParagraphs() {
+    let view = SessionView()
+    let label = TypographyLabel()
+    let text = "Guest Anderson photographs extraordinary mountains near Yosemite"
+    for size: Float in [17, 33] {
+      let font = UIFont.systemFont(ofSize: CGFloat(size))
+      label.font = font
+      for setting in [SceneKernelHyphens.manual, .auto, .manual, .auto] {
+        view.snapshot?.style.hyphens = setting.rawValue
+        view.applyTypography(label, 1, text: text)
+        let expected: Float = setting == .auto ? 1 : 0
+        let actual = label.attributedText?.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
+          as? NSParagraphStyle
+        check((actual?.hyphenationFactor ?? 0) == expected, "reused label hyphenation")
+        let reference = UILabel()
+        reference.numberOfLines = 0
+        reference.lineBreakMode = .byWordWrapping
+        reference.font = font
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineBreakStrategy = []
+        paragraph.hyphenationFactor = expected
+        reference.attributedText = NSAttributedString(
+          string: text, attributes: [.font: font, .paragraphStyle: paragraph])
+        for width: Float in [107, 137, 165, 222] {
+          let box = CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude)
+          let measured = measure(text, fontSize: size, lineHeight: nil, width: width, hyphens: setting)
+          let fit = label.sizeThatFits(box)
+          let native = reference.sizeThatFits(box)
+          if setting == .auto {
+            check(fit == native, "native label \(fit) vs \(native)")
+            check(measured.height == Float(native.height),
+              "native height \(native) vs \(measured.height), width \(width), size \(size)")
+          }
+        }
+      }
+    }
+  }
+
+  static func naturalHeights() {
+    let heading = "Landmarks"
+    for size: Float in [17, 33] {
+      let font = UIFont.systemFont(ofSize: CGFloat(size))
+      for text in [heading, "A🧩Z", "Guest Anderson photographs extraordinary mountains near Yosemite"] {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.attributedText = NSAttributedString(string: text, attributes: [.font: font])
+        for width: Float in [137, 2200] {
+          let fit = label.sizeThatFits(CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
+          let measured = measure(text, fontSize: size, lineHeight: nil, width: width)
+          check(measured.height == Float(fit.height),
+            "natural height \(text) size \(size) width \(width) measured \(measured.height) native \(fit.height)")
+        }
+      }
+    }
+
+    // Reuse the same request across display changes, including a return to the first screen.
+    let font = UIFont.systemFont(ofSize: 17)
+    let raw = (heading as NSString).size(withAttributes: [.font: font]).height
+    for scale: CGFloat in [3, 2, 1, 3] {
+      UITraitCollection(displayScale: scale).performAsCurrent {
+        let measured = measure(heading, fontSize: 17, lineHeight: nil, width: 2200)
+        check(measured.height == Float(ceil(raw * scale) / scale), "natural height at scale \(scale)")
+      }
+    }
+  }
+
   static func main() {
+    // Stack a body and caption across many rows. Rounding each box changes the last baseline.
+    for scale: CGFloat in [3, 2, 1, 3] {
+      UITraitCollection(displayScale: scale).performAsCurrent {
+        let body = measure("Body", fontSize: 17, lineHeight: 25.5, width: 320)
+        let caption = measure("Caption", fontSize: 13, lineHeight: 19.125, width: 320)
+        check(8 * (body.height + caption.height) == 357,
+          "fractional rows at scale \(scale) measured \(8 * (body.height + caption.height))")
+      }
+    }
+    naturalHeights()
+    groupedParagraphs()
     let paragraph =
       "Drag the handle or list to move the sheet between three stops. At the top, dragging down lowers the sheet; dragging up expands it before scrolling. Grab it while settling to interrupt."
 
@@ -248,7 +330,7 @@ struct MultilineLineHeightMain {
           label.font = font
           label.attributedText = attrStr
           let fit = label.sizeThatFits(CGSize(width: CGFloat(w), height: .greatestFiniteMagnitude))
-          let expectedH = Float(ceil(fit.height))
+          let expectedH = Float(fit.height)
           let expectedW = Float(ceil(fit.width))
           check(
             metrics.height == expectedH,
@@ -324,6 +406,45 @@ fn multiline_line_height_measurement_matches_rendered_label() {
         stdout.contains("MULTILINE_LINE_HEIGHT_MEASURE_PASSED"),
         "missing pass marker in {stdout}"
     );
+
+    let rounded_boxes = tmt_src.replace("return Float(value) }", "return Float(ceil(value)) }");
+    assert_ne!(rounded_boxes, tmt_src);
+    let boxes = tmp.path().join("rounded_boxes");
+    fs::write(&tmt_path, rounded_boxes).unwrap();
+    compile_swift(
+        &[&tm_path, &tmt_path, &typo_path, &ts_path, &harness_path],
+        &boxes,
+    );
+    let failure = run(&boxes)
+        .expect_err("rounding individual line boxes must move the last row")
+        .to_string();
+    assert!(failure.contains("FAIL: fractional rows"), "{failure}");
+
+    let whole_points = tmt_src.replace("ceil(value * scale) / scale", "ceil(value)");
+    assert_ne!(whole_points, tmt_src);
+    let rounded = tmp.path().join("whole_points");
+    fs::write(&tmt_path, whole_points).unwrap();
+    compile_swift(
+        &[&tm_path, &tmt_path, &typo_path, &ts_path, &harness_path],
+        &rounded,
+    );
+    let failure = run(&rounded)
+        .expect_err("rounding to points must change the natural height")
+        .to_string();
+    assert!(failure.contains("FAIL: natural height"), "{failure}");
+
+    let no_breaks = tmt_src.replace("hyphenate: hyphenate)", "hyphenate: false)");
+    assert_ne!(no_breaks, tmt_src);
+    let without_breaks = tmp.path().join("without_breaks");
+    fs::write(&tmt_path, no_breaks).unwrap();
+    compile_swift(
+        &[&tm_path, &tmt_path, &typo_path, &ts_path, &harness_path],
+        &without_breaks,
+    );
+    let failure = run(&without_breaks)
+        .expect_err("measurement must hyphenate")
+        .to_string();
+    assert!(failure.contains("FAIL: native height"), "{failure}");
 
     // W1 seed: restoring positive baselineOffset in measurement attributes must fail.
     let seed_anchor = "if useBounds, height != nil { built[.baselineOffset] = 0 }";

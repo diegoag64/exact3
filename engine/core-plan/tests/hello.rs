@@ -92,10 +92,26 @@ fn plain_text_accepts_only_inert_selection_and_outline_literals() {
             "text \"Hello\" tabindex=0",
             "text \"Hello\" autofocus=true",
         ] {
-            let missing = admit(&plan(node, "none")).unwrap().missing;
+            let control = plan(node, "none");
+            let mac = exact_core_link::DYNAMIC.admit_appkit(&control).unwrap();
+            assert_eq!(
+                mac.missing.contains_key(&format!("value.style.{key}")),
+                name != "outline-style",
+                "{node} {name}"
+            );
+            let missing = admit(&control).unwrap().missing;
             assert_eq!(missing.get(&format!("value.style.{key}")), Some(&1));
         }
     }
+    let computed = compile(
+        r#"component App:
+  state on = true
+  view:
+    input aria-label="Field" outline-style=(on ? "none" : "solid")
+"#,
+    );
+    let mac = exact_core_link::DYNAMIC.admit_appkit(&computed).unwrap();
+    assert_eq!(mac.missing.get("value.style.outline_style"), Some(&1));
     let dynamic = compile(
         r#"component App:
   state on = true
@@ -372,6 +388,9 @@ fn a_button_box_centres_its_content_and_fits_it() {
     let computed = "component App\n  state to = \"/a\"\n  view\n    column\n      link role=\"link\" href=to\n        text \"Go\"\n";
     assert!(keys(computed).is_empty(), "{:?}", keys(computed));
 }
+
+#[path = "hello/relative_percent_offset.rs"]
+mod relative_percent_offset;
 
 /// An absolutely positioned box is out of flow and placed at its insets in its
 /// containing block: the nearest positioned ancestor's padding box, or the viewport.
@@ -750,6 +769,9 @@ fn display_includes_requires_supported_values_on_both_branches() {
     );
 }
 
+#[path = "hello/bound_display.rs"]
+mod bound_display;
+
 #[test]
 fn display_slot_toggle_has_only_two_possible_keywords() {
     let source = include_str!("fixtures/display-toggle.contract");
@@ -880,6 +902,9 @@ fn layout_depth_boundary_is_admitted_before_boot() {
     }
     assert_eq!(gaps.get("layout.depth"), Some(&1));
 }
+
+#[path = "hello/scroll_overflow.rs"]
+mod scroll_overflow;
 
 #[test]
 fn written_bit_belongs_to_the_winning_color_binding() {
@@ -1143,6 +1168,9 @@ fn numeric_grid_lines_admit_literals_and_closed_choices() {
         }
     }
 }
+
+#[path = "hello/eager_lists.rs"]
+mod eager_lists;
 
 #[path = "hello/grid_columns.rs"]
 mod grid_columns;
@@ -1464,3 +1492,6 @@ fn computed_direction_above_control_still_refuses_control_inheritance() {
         Some(&1)
     );
 }
+
+#[path = "hello/descriptions.rs"]
+mod descriptions;

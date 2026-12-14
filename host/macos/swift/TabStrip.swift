@@ -108,6 +108,9 @@ final class MacTabStrip: NSSegmentedControl {
     setAccessibilityLabel(group.axLabel)
     setAccessibilityIdentifier(group.axIdentifier)
     let row = tabs.first!.frame.union(tabs.last!.frame)
+    // Intrinsic button widths can exceed the row after a pane shrinks.
+    let width = min(row.width, max(0, group.bounds.maxX - row.minX))
+    let scale = width / row.width
     for (i, button) in tabs.enumerated() {
       button.isHidden = true
       if label(forSegment: i) != button.axLabel { setLabel(button.axLabel, forSegment: i) }
@@ -115,12 +118,12 @@ final class MacTabStrip: NSSegmentedControl {
         setToolTip(button.toolTip, forSegment: i)
       }
       setEnabled(!button.isDisabled, forSegment: i)
-      setWidth(button.frame.width, forSegment: i)
+      setWidth(button.frame.width * scale, forSegment: i)
     }
     isEnabled = !group.isDisabled && tabs.contains { !$0.isDisabled }
     if selectedSegment != selection { selectedSegment = selection }
     let height = min(row.height, intrinsicContentSize.height)
-    frame = NSRect(x: row.minX, y: floor(row.midY - height / 2), width: row.width, height: height)
+    frame = NSRect(x: row.minX, y: floor(row.midY - height / 2), width: width, height: height)
   }
 
   override var acceptsFirstResponder: Bool { isEnabled }

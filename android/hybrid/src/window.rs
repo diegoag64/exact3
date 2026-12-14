@@ -156,6 +156,38 @@ impl Session {
         measure: M,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
+        Self::new_in_app_with_kept_and_ibc(
+            app,
+            session_id,
+            is_primary,
+            rooted,
+            initial_url,
+            saved_nav,
+            kept,
+            None,
+            viewport,
+            insets,
+            measure,
+            wake,
+        )
+    }
+
+    /// Boot a multi-window session with optional kept-answers and optional precompiled `app.ibc`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_in_app_with_kept_and_ibc<M: AndroidMeasure>(
+        app: &AndroidApp,
+        session_id: u64,
+        is_primary: bool,
+        rooted: bool,
+        initial_url: &str,
+        saved_nav: Option<&[u8]>,
+        kept: Option<&[u8]>,
+        ibc: Option<Vec<u8>>,
+        viewport: Viewport,
+        insets: SafeAreaInsets,
+        measure: M,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, String> {
         Self::new_in_app_with_hook(
             app,
             session_id,
@@ -164,6 +196,7 @@ impl Session {
             initial_url,
             saved_nav,
             kept.filter(|_| is_primary && !rooted),
+            ibc,
             viewport,
             insets,
             measure,
@@ -201,6 +234,7 @@ impl Session {
             initial_url,
             saved_nav,
             None,
+            None,
             viewport,
             insets,
             measure,
@@ -224,6 +258,7 @@ impl Session {
         initial_url: &str,
         saved_nav: Option<&[u8]>,
         kept: Option<&[u8]>,
+        ibc: Option<Vec<u8>>,
         viewport: Viewport,
         insets: SafeAreaInsets,
         measure: M,
@@ -241,6 +276,7 @@ impl Session {
             initial_url,
             saved_nav,
             kept.filter(|_| is_primary && !rooted),
+            ibc,
             viewport,
             insets,
             measure,
@@ -263,6 +299,7 @@ impl Session {
         initial_url: &str,
         saved_nav: Option<&[u8]>,
         kept: Option<&[u8]>,
+        ibc: Option<Vec<u8>>,
         viewport: Viewport,
         insets: SafeAreaInsets,
         measure: M,
@@ -280,6 +317,10 @@ impl Session {
         )
         .map_err(|r| format!("the session refused the plan: {r}"))?;
         before_open(&mut engine)?;
+        #[cfg(feature = "ibex-carrier")]
+        let carrier = crate::core_engine::open_ibc_carrier(&engine, ibc)?;
+        #[cfg(not(feature = "ibex-carrier"))]
+        crate::core_engine::refuse_unlinked_ibc(&engine, ibc)?;
         let url = if initial_url.is_empty() {
             "/"
         } else {
@@ -308,6 +349,10 @@ impl Session {
             let _ = engine.restore_nav_snapshot(bytes);
         }
         let mut session = Self::from_engine(engine);
+        #[cfg(feature = "ibex-carrier")]
+        {
+            session.ibex = carrier;
+        }
         session.pump_loader(0);
         Ok(session)
     }
@@ -448,7 +493,7 @@ impl Session {
 mod tests {
     use crate::entries_delta::{
         columns_disjoint_for_occlusion, decode_entries_tail, encode_entries_tail,
-        extract_core_entries as extract_entries, predictive_back_enabled, EntryDeltaRow,
+        extract_entries_with as extract_entries, predictive_back_enabled, EntryDeltaRow,
     };
     use exact_core_engine::{CoreEngine, ExactApp, HostInputs};
     use exact_core_plan::StyleColumn;
@@ -741,7 +786,12 @@ component App
         assert_eq!((rects[0].x_px, rects[0].width_px), (0, 400));
         assert_eq!((rects[1].x_px, rects[1].width_px), (432, 400));
 
-        let entries = extract_entries(&snap, &rects, engine.selected_tab_orders());
+        let entries = extract_entries(
+            &snap,
+            &rects,
+            engine.selected_tab_orders(),
+            engine.back_top_visit(),
+        );
         // Roundtrip binary delta tail encoding.
         let mut tail = Vec::new();
         encode_entries_tail(&mut tail, &entries);
@@ -772,8 +822,12 @@ component App
         // Navigating to `/inbox/42` pushes depth 2 -> Predictive Back enables!
         engine.open("/inbox/42").expect("open /inbox/42");
         take_and_apply(&mut engine, &mut snap);
-        let deep_entries =
-            extract_entries(&snap, &engine.column_rects(), engine.selected_tab_orders());
+        let deep_entries = extract_entries(
+            &snap,
+            &engine.column_rects(),
+            engine.selected_tab_orders(),
+            engine.back_top_visit(),
+        );
         assert!(
             predictive_back_enabled(&deep_entries),
             "Predictive Back must enable at depth > 1"
@@ -790,6 +844,7 @@ component App
             &tab_snap,
             &tab_engine.column_rects(),
             tab_engine.selected_tab_orders(),
+            tab_engine.back_top_visit(),
         );
         assert!(
             !predictive_back_enabled(&tab_entries),
@@ -801,10 +856,11 @@ component App
             &tab_snap,
             &tab_engine.column_rects(),
             tab_engine.selected_tab_orders(),
+            tab_engine.back_top_visit(),
         );
         assert!(predictive_back_enabled(&tab_deep));
 
-        // Seeded check: a standalone placeholder entry alone never enables Predictive Back.
+        // Seeded check: a placeholder entry (even if marked is_back_top) never enables Predictive Back.
         let only_root_and_ph = vec![
             EntryDeltaRow {
                 visit: 1,
@@ -818,6 +874,7 @@ component App
                 presentation: 0,
                 selected: true,
                 back_guarded: false,
+                is_back_top: false,
             },
             EntryDeltaRow {
                 visit: PLACEHOLDER_VISIT_BIT | 1,
@@ -831,6 +888,7 @@ component App
                 presentation: 0,
                 selected: true,
                 back_guarded: false,
+                is_back_top: true,
             },
             EntryDeltaRow {
                 visit: 2,
@@ -844,6 +902,7 @@ component App
                 presentation: 0,
                 selected: false,
                 back_guarded: false,
+                is_back_top: false,
             },
         ];
         assert!(!predictive_back_enabled(&only_root_and_ph));

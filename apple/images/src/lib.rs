@@ -392,12 +392,15 @@ unsafe fn scroll_input<const SEED: u8>(
     session: u64,
     target: *const Target,
     offset: f64,
+    maximum: f64,
+    completed: bool,
 ) -> bool {
     let t = *target;
     let header = s.images.producer.snapshot().header;
-    if session != header.session || !offset.is_finite() {
+    if session != header.session || !offset.is_finite() || !maximum.is_finite() || maximum < 0. {
         return s.base.record(Err(
-            "invalid image scroll; report a finite offset from the current session".into(),
+            "invalid image scroll; report a finite offset and valid range from the current session"
+                .into(),
         ));
     }
     if SEED != SKIP_EARLIER_INPUT {
@@ -413,19 +416,15 @@ unsafe fn scroll_input<const SEED: u8>(
         } else {
             s.images.scroll_target::<false>(&e.engine, t)?
         };
-        let value = offset.to_string().into_bytes();
-        let record = Observation {
+        let (record, value) = exact_engine_api::scroll_observation(
             session,
-            generation: header.generation,
-            revision: t.revision,
-            node: t.node,
-            node_generation: t.generation,
-            kind: scene::Observed::Scroll as u32,
-            phase: scene::Phase::Changed as u32,
-            value_count: value.len() as u32,
-            ..Observation::default()
-        };
-        Ok(e.engine.image_scroll(record, value, offset, resolved))
+            header.generation,
+            t,
+            offset,
+            maximum,
+            completed,
+        );
+        Ok(e.engine.image_scroll(record, value, resolved))
     });
     match result {
         Ok(Verdict::Accepted | Verdict::Idle) => s.base.run(),

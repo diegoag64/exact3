@@ -100,13 +100,14 @@ struct WorkspaceRulesTests {
     var hidden = false
     func apply(
       whole: Bool = false, candidates: Set<UInt32> = [], changed: Set<UInt32> = [],
-      removed: [UInt32] = [], reordered: Bool = false, roots: [UInt32] = [0]
+      removed: [UInt32] = [], reordered: Bool = false, roots: [UInt32] = [0],
+      inherits: Bool = true
     ) -> Bool {
       reads.removeAll()
       orderReads = 0
       return projection.update(
         whole: whole, candidates: candidates, changed: changed,
-        removed: removed, reordered: reordered, refreshAll: false, roots: roots,
+        removed: removed, reordered: reordered, refreshAll: false, roots: roots, inherits: inherits,
         parent: { id in roots.contains(id) ? -1 : ([1: 0, 2: 1, 3: 0, 4: 3, 5: 3][id] ?? -1) },
         children: { id in
           orderReads += 1
@@ -131,8 +132,11 @@ struct WorkspaceRulesTests {
     commands[2] = "Save All"
     precondition(apply(candidates: [2], changed: [2]))
     precondition(reads == [2] && orderReads == 0, "single command decoded its siblings")
+    precondition(!apply(changed: [0], inherits: false))
+    precondition(reads.isEmpty && orderReads == 0, "key listeners reread on an ancestor edit")
     siblings.reverse()
-    precondition(apply(changed: [0], reordered: true))
+    precondition(apply(changed: [0], reordered: true, inherits: false))
+    precondition(reads.isEmpty && projection.order == [2, 4], "key listener order")
     precondition(projection.values == ["Save All", "Save As"])
     hidden = true
     precondition(apply(changed: [0]))

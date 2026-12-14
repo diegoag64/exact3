@@ -71,7 +71,7 @@ extension SessionView {
     detached.reserveCapacity(plan.count)
     for (old, new) in plan {
       if hoveredNode == old { hoveredNode = nil }
-      if pendingFocusOutNode == old { pendingFocusOutNode = nil }
+      if fieldFocus?.node == old { fieldFocus = nil }
       guard let view = views.removeValue(forKey: old) else { continue }
       resetRecycledMacView(view, oldId: old, newId: new)
       detached.append((new, view))
@@ -87,10 +87,8 @@ extension SessionView {
   }
 
   private func resetRecycledMacView(_ view: NSView, oldId: UInt32, newId: UInt32) {
-    view.alphaValue = 1
-    view.isHidden = false
-    view.appearance = nil
-    view.setAccessibilityIdentifier("")
+    if view.alphaValue != 1 { view.alphaValue = 1 }
+    if view.isHidden { view.isHidden = false }
     if let box = view as? SceneBoxView {
       box.resetForRecycle(newId: newId)
     } else if let text = view as? SceneTextView {
@@ -105,8 +103,13 @@ extension SessionView {
       resetRecycledMacVideo(view, newId: newId)
     } else if isMacScrollView(view) {
       resetRecycledMacScroll(view, oldId: oldId, newId: newId, host: self)
-    } else if isMacFormControlView(view) {
-      resetRecycledMacFormControl(view, newId: newId)
+    } else {
+      // The typed resets above clear appearance and accessibility on direct reuse too.
+      view.appearance = nil
+      view.setAccessibilityIdentifier("")
+      if isMacFormControlView(view) {
+        resetRecycledMacFormControl(view, newId: newId)
+      }
     }
     retireAppBoxShadow(self, oldId)
   }
@@ -120,28 +123,47 @@ extension SessionView {
     let ink: CGColor
     let size: CGSize
     let scale: CGFloat
+    let space: CGColorSpace
   }
 
-  private var images: [Key: CGImage] = [:]
-  private var order: [Key] = []
-  private var oldest = 0
+  private struct Slot {
+    let key: Key
+    let image: CGImage
+    var reused = false
+  }
+
+  private var indices: [Key: Int] = [:]
+  private var slots: [Slot] = []
+  private var next = 0
 
   func image(
-    _ label: MacLabel, _ ink: CGColor, _ size: CGSize, _ scale: CGFloat, _ draw: () -> CGImage?
+    _ label: MacLabel, _ ink: CGColor, _ size: CGSize, _ scale: CGFloat, _ space: CGColorSpace,
+    _ draw: () -> CGImage?
   ) -> CGImage? {
-    let key = Key(label: label, ink: ink, size: size, scale: scale)
-    if let image = images[key] { return image }
+    let key = Key(label: label, ink: ink, size: size, scale: scale, space: space)
+    if let index = indices[key] {
+      slots[index].reused = true
+      return slots[index].image
+    }
     guard let image = draw() else { return nil }
     // At most 2 MiB per scroll view. Large paragraphs bypass the cache.
     if image.bytesPerRow * image.height <= 65536 {
-      if order.count < 32 {
-        order.append(key)
+      let slot = Slot(key: key, image: image)
+      if slots.count < 32 {
+        indices[key] = slots.count
+        slots.append(slot)
       } else {
-        images.removeValue(forKey: order[oldest])
-        order[oldest] = key
-        oldest = (oldest + 1) % order.count
+        // Give a repeated label one more turn. Clear its bit as we pass
+        // so even a fully reused cache always has a victim within one lap.
+        while slots[next].reused {
+          slots[next].reused = false
+          next = (next + 1) % slots.count
+        }
+        indices.removeValue(forKey: slots[next].key)
+        slots[next] = slot
+        indices[key] = next
+        next = (next + 1) % slots.count
       }
-      images[key] = image
     }
     return image
   }

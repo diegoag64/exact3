@@ -909,3 +909,30 @@ fn catalogue_compiler_observes_the_keyed_loader_path() {
         }
     }
 }
+
+#[test]
+fn catalogue_snapshot_tracks_both_a_symlink_and_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("input");
+    let link = dir.path().join("alias");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let watch = || {
+        let mut snapshot = Snapshot::default();
+        snapshot.watch(&link).unwrap();
+        snapshot.verify().unwrap();
+        snapshot
+    };
+    let dangling = watch();
+    fs::write(&target, b"one").unwrap();
+    assert!(dangling.verify().is_err());
+
+    let live = watch();
+    fs::write(&target, b"longer").unwrap();
+    assert!(live.verify().is_err());
+
+    let same_target = watch();
+    let replacement = dir.path().join("replacement");
+    std::os::unix::fs::symlink(&target, &replacement).unwrap();
+    fs::rename(replacement, &link).unwrap();
+    assert!(same_target.verify().is_err());
+}

@@ -128,7 +128,6 @@ pub(crate) fn diagnostic(
         (_, Some((line, column))) => format!("module {index}:{line}:{column}"),
         _ => format!("module {index}"),
     };
-    // Native inspection displays only the last stderr line.
     let message = error.message.trim();
     let message = message
         .strip_prefix("Shader '' parsing ")
@@ -301,6 +300,7 @@ impl WgpuDevice {
                     format: cv::format(d.format),
                     usage: cv::texture_usage(d.usage),
                     view_formats: &[],
+                    #[cfg(not(all(target_os = "ios", target_env = "sim")))]
                     texture_binding_view_dimension: None,
                 });
                 self.resources.textures.insert(h.index, (t, d.clone()));

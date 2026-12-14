@@ -22,6 +22,74 @@ pub fn admit_collection(compiled: &contract::CompiledCollection) -> Result<(), S
         .map_err(|failure| failure.message())
 }
 
+/// Structured macOS refusal for plans declaring pull-to-refresh (`refresh=` / `refreshing=`),
+/// since macOS has no `UIRefreshControl` presenter (`P11`).
+fn pull_to_refresh_refusal(plan: &Plan) -> Option<MacosAdmissionRefusal> {
+    exact_core_link::plan_uses_refresh(plan).then(|| MacosAdmissionRefusal {
+        key: Some("host.macos.pull-to-refresh".into()),
+        message:
+            "macOS native host does not yet present pull-to-refresh (`refresh=` / `refreshing=`)"
+                .into(),
+        guidance: Some("remove `refresh=`/`refreshing=` on macOS or target iOS".into()),
+    })
+}
+
+/// Build-time refusal for plans declaring pull-to-refresh on macOS (`P11`).
+pub(crate) fn refuse_pull_to_refresh(plan: &Plan) -> Result<(), String> {
+    if let Some(refusal) = pull_to_refresh_refusal(plan) {
+        return Err(format!(
+            "{}; {}",
+            refusal.message,
+            refusal.guidance.unwrap_or_default()
+        ));
+    }
+    Ok(())
+}
+
+/// Returns structured refusals for motion features not yet presented by the macOS AppKit host.
+pub(crate) fn motion_refusals(plan: &Plan) -> Vec<MacosAdmissionRefusal> {
+    let mut out = Vec::new();
+    if exact_core_link::plan_uses_press_feedback(plan) {
+        out.push(MacosAdmissionRefusal {
+            key: Some("host.macos.press-feedback".into()),
+            message:
+                "macOS native host does not yet present tactile press feedback (`Table::PressFeedback`)"
+                    .into(),
+            guidance: Some(
+                "remove press-feedback styles (`-exact-press-opacity` / `:active` scale/opacity/background) or target iOS"
+                    .into(),
+            ),
+        });
+    }
+    if exact_core_link::plan_uses_animations(plan) {
+        out.push(MacosAdmissionRefusal {
+            key: Some("host.macos.keyframe-animations".into()),
+            message:
+                "macOS native host does not yet present CSS keyframe animations (`Table::KeyframeAnim`)"
+                    .into(),
+            guidance: Some(
+                "remove `animation` / `-exact-exit-animation` declarations or target iOS".into(),
+            ),
+        });
+    }
+    out
+}
+
+pub(crate) fn refuse_unsupported_motion(plan: &Plan) -> Result<(), String> {
+    let refusals = motion_refusals(plan);
+    if refusals.is_empty() {
+        return Ok(());
+    }
+    Err(refusals
+        .into_iter()
+        .map(|r| match r.guidance {
+            Some(hint) => format!("{}; fix: {hint}", r.message),
+            None => r.message,
+        })
+        .collect::<Vec<_>>()
+        .join("; "))
+}
+
 /// Checks whether `plan` at `app_dir` is admitted for native macOS without invoking Cargo or Swift.
 pub fn admit_plan(
     plan: &Plan,
@@ -42,15 +110,20 @@ pub fn admit_plan(
             guidance: None,
         }]
     })?;
+    if let Some(refusal) = pull_to_refresh_refusal(plan) {
+        refusals.push(refusal);
+    }
+    let motion = motion_refusals(plan);
+    let has_motion_refusal = !motion.is_empty();
+    refusals.extend(motion);
     if !is_origin {
         let selected = select_for_plan(plan, &config, false);
-        if let Err(err) = exact_core_link::emit_native_with_colours(
+        if let Err(err) = exact_core_link::emit_appkit(
             plan,
             selected.archive_plan.images,
             selected.archive_plan.tier2,
-            selected.native_hints,
+            selected.native_hints || has_motion_refusal,
             selected.scene_admission,
-            true,
         ) {
             let raw = err.to_string();
             let (key, guidance) = format_refusal_guidance(&raw);

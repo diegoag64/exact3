@@ -1326,25 +1326,24 @@ More: docs/contract-for-agents.md, "Bar buttons, glass and the search field"
 ## haptics: a tap the hand feels
 names: haptic, vibrate, vibration, Haptics, impactAsync, selectionAsync, notificationAsync, UIImpactFeedbackGenerator, UISelectionFeedbackGenerator, UINotificationFeedbackGenerator, sensoryFeedback,
 
-`-exact-press-haptic` plays at touch-down on what is pressed, with no round trip:
-`"selection"`, or `"impact-light"`, `-medium`, `-heavy`, `-soft`, `-rigid`. From an action,
-`haptic(kind)` plays one of those or `"success"`, `"warning"` or `"error"`, as when a drag
-crosses a threshold; an outcome is an action's, since a press has none at touch-down. A
-native button (one with `buttonStyle`) plays its haptic from its action.
-iOS uses the feedback generators, the web vibrates where it can, Linux does nothing.
+On the web, `-exact-press-haptic` requests vibration when the primary pointer goes down
+on a control. Use `"selection"`, `"impact-light"`, `"impact-medium"`, `"impact-heavy"`,
+`"impact-soft"` or `"impact-rigid"`. The browser decides whether to vibrate. The button
+runs its action on release.
 
 ```contract
-component App
+component App:
   state n = 0
-  action add
-    let next = n + 1
-    n = next
-    if next == 10
-      haptic("success")
-  view
-    button press=add -exact-press-haptic="impact-light" testId="add"
+  action add:
+    n = n + 1
+  view:
+    button press=add -exact-press-haptic="impact-light" testId="add":
       text `${n}`
 ```
+
+For iOS and Android, call `haptic(kind)` in the action. It plays after the action commits.
+An action can also report an outcome with `"success"`, `"warning"` or `"error"`.
+Use `exact check web`, `exact check ios` or `exact check android` to check the app for its host.
 
 ## status-bar: the phone's status bar icons, and hiding the system bars
 names: status bar, statusbar, setStatusBarStyle, UIStatusBarStyle, preferredStatusBarStyle, system-bars-hidden, statusBarHidden, prefersStatusBarHidden, prefersHomeIndicatorAutoHidden, autoHideHomeIndicator, immersive

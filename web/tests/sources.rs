@@ -171,7 +171,7 @@ component App
   resource result = load() as shape enum<"open","closed">
   view
     column
-      text result testId="answer"
+      text result.toString() testId="answer"
       text (match failure(result) { case some(f) => f.code, case none => "none" }) testId="failure"
 "#;
     let list = r#"type Row = {
@@ -230,6 +230,30 @@ component App
 #[test]
 fn enum_publications_match_native_decoding() {
     assert_eq!(enum_publications().as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn decoded_count_renders_outer_and_inner_scalar_items() {
+    let source = r#"source fetched() -> number:
+  url "https://typed.example/count"
+component App:
+  resource count = fetched() as shape number else empty()
+  view:
+    column testId="pairs":
+      for i in range(count) key=i:
+        column:
+          for flag in [false, true] key=(flag ? "yes" : "no"):
+            text `row ${i}: ${flag}`
+"#;
+    let expected = engine(source, "2", 200, &["pairs".into()]);
+    assert_eq!(
+        expected["pairs"],
+        "row 0: falserow 0: truerow 1: falserow 1: true"
+    );
+    for development in [false, true] {
+        let html = build_mode(source, development);
+        assert_eq!(page(&html, "2")["pairs"], expected["pairs"]);
+    }
 }
 
 fn recipe_publications() -> serde_json::Value {

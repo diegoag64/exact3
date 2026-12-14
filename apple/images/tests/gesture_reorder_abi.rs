@@ -6,15 +6,28 @@ use exact_apple_session::gestures;
 use exact_scene as scene;
 
 struct SyncState {
+    top: f64,
+    height: f64,
+    top_clip: f64,
     queries: Vec<u32>,
     handles: Vec<(u32, bool)>,
 }
 
-extern "C" fn query_list(ctx: *mut c_void, list_node: u32, out7: *mut f64) -> bool {
+extern "C" fn query_list(ctx: *mut c_void, list_node: u32, out9: *mut f64) -> bool {
     let state = unsafe { &mut *ctx.cast::<SyncState>() };
     state.queries.push(list_node);
-    let geom = unsafe { core::slice::from_raw_parts_mut(out7, 7) };
-    geom.copy_from_slice(&[0.0, 100.0, 320.0, 200.0, 0.0, 0.0, 100.0]);
+    let geom = unsafe { core::slice::from_raw_parts_mut(out9, 9) };
+    geom.copy_from_slice(&[
+        44.0,
+        state.top,
+        276.0,
+        state.height,
+        0.0,
+        0.0,
+        100.0,
+        44.0,
+        state.top_clip,
+    ]);
     true
 }
 
@@ -235,6 +248,9 @@ fn image_snapshot_reorder_sync_cross_crate_abi_empty_and_populated() {
             (&empty_rev as *const scene::Revision).cast(),
         ));
         let mut state = SyncState {
+            top: 100.,
+            height: 0.,
+            top_clip: 0.,
             queries: Vec::new(),
             handles: Vec::new(),
         };
@@ -279,6 +295,31 @@ fn image_snapshot_reorder_sync_cross_crate_abi_empty_and_populated() {
         assert_eq!(state.queries, vec![100]);
         assert_eq!(state.handles, vec![(201, false), (202, true)]);
 
+        extern "C" fn row(ctx: *mut c_void, id: u32, out: *mut f64) -> bool {
+            unsafe { core::slice::from_raw_parts_mut(out, 4) }.copy_from_slice(&[
+                44.,
+                unsafe { (*ctx.cast::<SyncState>()).top },
+                320.,
+                50.,
+            ]);
+            id == 101
+        }
+        let refresh = |state: &mut SyncState, time| {
+            gestures::exact_gesture_reorder_refresh(
+                gesture,
+                time,
+                201,
+                (state as *mut SyncState).cast(),
+                Some(query_list),
+            )
+        };
+        assert!(!refresh(&mut state, 0.));
+        state.height = 200.;
+        assert!(
+            refresh(&mut state, 0.),
+            "uncovered list lost its grip before the next snapshot"
+        );
+
         let avail_201 = gestures::exact_gesture_reorder_available_actions(
             gesture,
             201,
@@ -295,39 +336,134 @@ fn image_snapshot_reorder_sync_cross_crate_abi_empty_and_populated() {
         assert_eq!(avail_202, 0, "disabled handle exposes no actions");
 
         let hit = [201u64];
-        let down = gestures::exact_gesture_reorder_step_pointer(
-            gesture,
-            1,
-            0,
-            20.0,
-            125.0,
-            0.0,
-            hit.as_ptr(),
-            hit.len(),
-        );
-        assert_eq!(down, 0b010);
-        let drag = gestures::exact_gesture_reorder_step_pointer(
-            gesture,
-            1,
-            1,
-            20.0,
-            190.0,
-            0.05,
-            core::ptr::null(),
-            0,
-        );
-        assert_eq!(drag & 0b111, 0b111);
-        let _ = gestures::exact_gesture_reorder_step_pointer(
-            gesture,
-            1,
-            2,
-            20.0,
-            190.0,
-            0.10,
-            core::ptr::null(),
-            0,
-        );
+        let start = |time, state: &mut SyncState| {
+            state.top = 100.;
+            assert!(refresh(state, time));
+            let down = gestures::exact_gesture_reorder_step_pointer(
+                gesture,
+                1,
+                0,
+                20.0,
+                125.0,
+                time,
+                hit.as_ptr(),
+                hit.len(),
+                (state as *mut SyncState).cast(),
+                Some(row),
+            );
+            assert_eq!(down, 0b010);
+            state.top = 80.;
+            assert!(refresh(state, time + 0.01));
+            let drag = gestures::exact_gesture_reorder_step_pointer(
+                gesture,
+                1,
+                1,
+                20.0,
+                170.0,
+                time + 0.05,
+                core::ptr::null(),
+                0,
+                core::ptr::null_mut(),
+                None,
+            );
+            assert_eq!(drag & 0b111, 0b111);
+            let mut nodes = [0; 4];
+            let mut values = [0.; 9];
+            assert!(gestures::exact_gesture_reorder_lifted(
+                gesture,
+                time + 0.05,
+                nodes.as_mut_ptr(),
+                values.as_mut_ptr()
+            ));
+            assert_eq!(
+                values[1] + values[5] + 25.,
+                170.,
+                "lost grab point before activation"
+            );
+            assert_eq!(&values[..4], &[44., 100., 320., 50.]);
+        };
+        let release = |time| {
+            gestures::exact_gesture_reorder_step_pointer(
+                gesture,
+                1,
+                2,
+                20.0,
+                190.0,
+                time,
+                core::ptr::null(),
+                0,
+                core::ptr::null_mut(),
+                None,
+            )
+        };
         let mut commits: Vec<(u64, u32, String)> = Vec::new();
+        extern "C" fn invalid(_: *mut c_void, _: u32, out: *mut f64) -> bool {
+            let geom = unsafe { core::slice::from_raw_parts_mut(out, 8) };
+            geom.copy_from_slice(&[0., 100., 320., 200., 0., f64::NAN, 100., 0.]);
+            true
+        }
+        start(0., &mut state);
+        assert!(!gestures::exact_gesture_reorder_refresh(
+            gesture,
+            0.08,
+            201,
+            core::ptr::null_mut(),
+            Some(invalid),
+        ));
+        release(0.10);
+        assert_eq!(
+            gestures::exact_gesture_take_commits(
+                gesture,
+                (&raw mut commits).cast(),
+                Some(collect_commit),
+            ),
+            0,
+            "lost geometry cannot commit the previous gap"
+        );
+        assert_eq!(
+            gestures::exact_gesture_reorder_step_pointer(
+                gesture,
+                1,
+                0,
+                20.,
+                125.,
+                0.105,
+                hit.as_ptr(),
+                hit.len(),
+                core::ptr::null_mut(),
+                None,
+            ),
+            0,
+            "an invalidated viewport must be measured again before lift"
+        );
+        assert!(refresh(&mut state, 0.109));
+        start(0.11, &mut state);
+        state.height = 0.;
+        assert!(
+            !gestures::exact_gesture_reorder_sync_snapshot(
+                gesture,
+                snap,
+                Some(img_snapshot::exact_snapshot_visit_reorders),
+                0.17,
+                (&raw mut state).cast(),
+                Some(query_list),
+                Some(collect_handle),
+            ),
+            "settling must not report contact ownership"
+        );
+        state.height = 200.;
+        assert!(refresh(&mut state, 0.19));
+        start(0.20, &mut state);
+        // A parent now hides 60 points. The row stays at y=80 while the visible
+        // edge moves to 140. Treating the edge as the row would cancel this move.
+        state.top += 60.;
+        state.height -= 60.;
+        state.top_clip = 60.;
+        assert!(refresh(&mut state, 0.29));
+        release(0.30);
+        state.top -= 60.;
+        state.height += 60.;
+        state.top_clip = 0.;
         assert_eq!(
             gestures::exact_gesture_take_commits(
                 gesture,
@@ -340,8 +476,25 @@ fn image_snapshot_reorder_sync_cross_crate_abi_empty_and_populated() {
         assert_eq!(commits[0].1, 17);
         assert_eq!(commits[0].2, r#"["alpha",null,"tasks","tasks"]"#);
 
+        assert_eq!(
+            gestures::exact_gesture_reorder_step_pointer(
+                gesture,
+                2,
+                0,
+                20.,
+                125.,
+                0.32,
+                hit.as_ptr(),
+                hit.len(),
+                core::ptr::null_mut(),
+                None,
+            ),
+            0,
+            "a post-drop hold cannot accept another touch"
+        );
+
         // 3. Clearing reorders via a subsequent empty image snapshot retires prior lists.
-        gestures::exact_gesture_reorder_reject_hold(gesture, 0.15);
+        gestures::exact_gesture_reorder_reject_hold(gesture, 0.35);
         assert!(img_snapshot::exact_snapshot_apply(
             snap,
             (&cleared_rev as *const scene::Revision).cast(),

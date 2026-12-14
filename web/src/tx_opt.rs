@@ -2,7 +2,8 @@
 //! Keeps `mutation.rs` and `region_tx.rs` modular and under the 1,500-line file cap.
 use crate::{active::events, plan::Plan};
 
-/// Unified release single-session optimization predicate.
+/// Drawing arguments participate in binding dependencies. The delivery and
+/// cold patch predicates below still keep the drawing hooks in the runtime.
 pub(crate) fn release_single_session(
     plan: &Plan,
     options: &crate::Build,
@@ -17,7 +18,6 @@ pub(crate) fn release_single_session(
         && !crate::routes::visit_state(plan)
         && !crate::resource::sources::platforms(plan)
         && !crate::window_mode::enabled(plan)
-        && !plan.facts.drawings.enabled()
         && (tx_split || plan.nodes.len() >= 48)
 }
 
@@ -295,7 +295,9 @@ fn strip_adopt_fn(runtime: &mut String) {
 /// Emit `applyWrite` with dead `ended`/`mode` branches pruned when release `tx_split` has
 /// no resources.
 pub(crate) fn apply_write(plan: &Plan, development: bool) -> &'static str {
-    if newest_only_no_resources(plan, development) {
+    if crate::resource::sources::read_only(plan) {
+        "function applyWrite(i,v){const a=read();a[i]=v;restore(a);}"
+    } else if newest_only_no_resources(plan, development) {
         "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;m.active=[];}}"
     } else if no_resources(plan, development) {
         "function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest')m.active=[];}}"
@@ -373,6 +375,7 @@ pub(crate) fn has_virtualized_list(plan: &Plan) -> bool {
 pub(crate) fn cold_patch_eligible(
     plan: &Plan,
     development: bool,
+    restore_readers: bool,
     split_regions: bool,
     focus: bool,
     retire: bool,
@@ -388,8 +391,13 @@ pub(crate) fn cold_patch_eligible(
         || (!split_regions && !crate::routes::visit_state(plan) && plan.nodes.len() >= 48);
     scope_ok
         && !development
+        // Restored readers and queued gestures bind to the original nodes during adoption.
+        && !restore_readers
         && !crate::resource::sources::platforms(plan)
         && !focus
+        // Repeated controls need the runtime instance IDs and references before
+        // a dialog command can address them. Cold adoption skips those writes.
+        && !crate::projection::nodes::scoped_ids(plan)
         && !retire
         && !list_windows
         && !has_virtualized_list(plan)
@@ -518,19 +526,18 @@ pub(crate) fn expr_pure_static(
         let disallowed_op = matches!(
             ins.op,
             Opcode::LoadSlot
-                | Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
                 | Opcode::PendingMutation
                 | Opcode::FailedMutation
                 | Opcode::FailureMutation
-        ) || (!allow_local_item
-            && matches!(
-                ins.op,
-                Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound
-            ));
+        ) || ins
+            .op
+            .operands()
+            .contains(&exact_plan::Operand::Idx("resources"))
+            || (!allow_local_item
+                && matches!(
+                    ins.op,
+                    Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound
+                ));
         let disallowed_call = ins.op == Opcode::Call
             && matches!(
                 Stdlib::from_wire(ins.args[0] as u8),
@@ -1285,26 +1292,29 @@ pub(crate) fn emit_source_tables(
     }
     js.push_str("],resources=[");
     for (i, row) in plan.resources.iter().enumerate() {
-        if crate::resource::sources::platform(plan, row) {
-            js.push_str(&crate::resource::sources::platform_row(plan, row)?);
-            js.push(',');
-            census.record(format!("resource {i}"), "script");
-            continue;
-        }
-        if crate::world::resource(plan, row) {
-            js.push_str(&crate::world::resource_row(plan, row)?);
-            js.push(',');
-            census.record(format!("resource {i}"), "script");
-            continue;
-        }
-        if crate::app_data::esm::resource(plan, row) {
-            js.push_str(&crate::app_data::esm::resource_row(plan, row)?);
+        let special = if let Some(page) = plan.pagination(exact_plan::ResourcesId(i as u32)) {
+            reply_source |= !crate::app_data::esm::resource(plan, row);
+            Some(crate::resource::sources::paginated_row(plan, page)?)
+        } else if crate::resource::sources::platform(plan, row) {
+            Some(crate::resource::sources::platform_row(plan, row)?)
+        } else if crate::world::resource(plan, row) {
+            Some(crate::world::resource_row(plan, row)?)
+        } else if crate::app_data::esm::resource(plan, row) {
+            Some(crate::app_data::esm::resource_row(plan, row)?)
+        } else {
+            None
+        };
+        if let Some(special) = special {
+            js.push_str(&special);
             js.push(',');
             census.record(format!("resource {i}"), "script");
             continue;
         }
         reply_source = true;
-        if crate::resource::sources::keyed(plan) {
+        // Issue scalar and page requests in declaration order before item members.
+        if crate::resource::sources::keyed(plan)
+            && (plan.resource_pages.is_empty() || !row.each.is_empty())
+        {
             js.push_str(&crate::resource::sources::keyed_row(plan, row)?);
             js.push(',');
             census.record(format!("resource {i}"), "script");
@@ -1317,13 +1327,14 @@ pub(crate) fn emit_source_tables(
             .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(row.source))
             .ok_or("mutation refresh needs a declared source")?;
         let args = crate::resource::sources::arguments(plan, row)?;
-        let gates = row
-            .gate
-            .iter()
-            .map(|a| crate::resource::expr(plan, plan.arg(a).expr))
-            .collect::<Result<Vec<_>, _>>()?;
+        let request = if !plan.resource_pages.is_empty() {
+            format!("inputs:()=>[{args}],request:args=>pageRequest({source},args)")
+        } else {
+            format!("request:()=>requestFor({source},[{args}])")
+        };
+        let gates = crate::resource::sources::gates(plan, row)?;
         js.push_str(&format!(
-            "{{value:{},pending:false,failed:false,failure:null,active:null,gate:{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",
+            "{{value:{},pending:false,failed:false,failure:null,active:null,gate:{},{request},decode:v=>{},source:{},origin:{}}},",
             initial,
             crate::mutation::resource_gate(&gates, &initial),
             crate::admission::auth::seen(

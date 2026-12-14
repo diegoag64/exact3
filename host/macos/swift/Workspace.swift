@@ -28,6 +28,7 @@ final class MacWorkspace: NSObject, NSSplitViewDelegate {
   private var paneFrames: [NSRect] = []
   private var pendingResize: (index: Int, value: CGFloat)?
   private var projecting = false
+  var waitingForReview = false
 
   init?(host: SessionView, preferences: UserDefaults? = .standard) {
     guard let json = Bundle.main.object(forInfoDictionaryKey: "ExactWorkspace") as? String,

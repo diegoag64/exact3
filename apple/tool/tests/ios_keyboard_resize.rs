@@ -241,6 +241,17 @@ struct KeyboardResizeMain {
     }
   }
 
+  // A marker after the notification also lets us check that an ignored completion stayed silent.
+  static func finishQueuedWork() {
+    var finished = false
+    DispatchQueue.main.async { finished = true }
+    let deadline = Date().addingTimeInterval(2)
+    while !finished && Date() < deadline {
+      RunLoop.main.run(mode: .default, before: deadline)
+    }
+    check(finished, "keyboard completion queue did not drain")
+  }
+
   static func postKeyboard(_ name: Notification.Name, screenRect: CGRect?) {
     var info: [AnyHashable: Any] = [:]
     if let screenRect {
@@ -249,7 +260,7 @@ struct KeyboardResizeMain {
     NotificationCenter.default.post(name: name, object: nil, userInfo: info)
     if name == UIResponder.keyboardDidHideNotification || name == UIResponder.keyboardDidShowNotification
         || name == UIResponder.keyboardDidChangeFrameNotification {
-      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+      finishQueuedWork()
     }
   }
 
@@ -529,7 +540,7 @@ struct KeyboardResizeMain {
     DispatchQueue.main.async { reported = true }
     NotificationCenter.default.post(name: UIResponder.keyboardDidHideNotification, object: nil)
     check(!reported && session.rested.isEmpty, "synchronous dismissal must wait for the queued viewport")
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    finishQueuedWork()
     check(reported, "viewport update must run")
     check(
       session.lastResize == CGRect(x: 0, y: 59, width: 390, height: 751),
@@ -657,6 +668,7 @@ struct KeyboardResizeMain {
 #[ignore = "runs production and seeded hosts on a dedicated iOS simulator"]
 fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let sdk = sim_sdk();
+    let fold_sdk = exact_apple_tool::build::fold_sdk_source(&sdk).unwrap();
     let triple = sim_target();
     let swift_dir = repo_root().join("apple/swift");
     let app_src = fs::read_to_string(swift_dir.join("App.swift"))
@@ -702,6 +714,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
                 app_path.to_str().unwrap(),
                 kb_path.to_str().unwrap(),
                 fold_path.to_str().unwrap(),
+                fold_sdk.to_str().unwrap(),
                 links_path.to_str().unwrap(),
                 harness_path.to_str().unwrap(),
                 "-o",
@@ -748,6 +761,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             "REFERENCE",
             no_kb_app.to_str().unwrap(),
             no_kb_fold.to_str().unwrap(),
+            fold_sdk.to_str().unwrap(),
             no_kb_harness_path.to_str().unwrap(),
             "-o",
             no_kb_bin.to_str().unwrap(),

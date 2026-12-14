@@ -23,6 +23,27 @@ fn field_fixture_compiles_and_selects_hints() {
         assert!(!exact_apple_tool::selection::native_hints(&plan), "{app}");
     }
 }
+
+#[test]
+fn padding_alone_selects_the_native_field_insets() {
+    let fixture = |padding: &str| {
+        contract::compile(&format!(
+            r#"component App:
+  state query = ""
+  action edit(text: string):
+    query = text
+  view:
+    input appearance="none" value=query input=edit aria-label="Search"{padding}
+"#,
+        ))
+        .unwrap()
+    };
+    assert!(!exact_apple_tool::selection::native_hints(&fixture("")));
+    assert!(exact_apple_tool::selection::native_hints(&fixture(
+        " padding=14"
+    )));
+}
+
 #[test]
 #[ignore = "presents fields and independent UIKit controls on an owned simulator"]
 fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
@@ -40,6 +61,7 @@ fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
         device.install(&product)?;
         for seed in [
             "control",
+            "field-drops-insets",
             "field-placeholder",
             "field-placeholder-colour",
             "field-capitalization",
@@ -57,6 +79,18 @@ fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
             let failures = row["failures"].as_array().ok_or("missing failures")?;
             if seed == "control" {
                 assert!(failures.is_empty(), "{row}");
+            } else if seed == "field-drops-insets" {
+                for stage in [0, 1] {
+                    for kind in ["text", "editing"] {
+                        let prefix = format!("stage {stage} {kind} rect ");
+                        assert!(
+                            failures.iter().any(|failure| failure
+                                .as_str()
+                                .is_some_and(|s| s.starts_with(&prefix))),
+                            "lost insets escaped the {kind} comparison at stage {stage}: {row}"
+                        );
+                    }
+                }
             } else {
                 assert!(!failures.is_empty(), "native seed {seed} escaped: {row}");
             }

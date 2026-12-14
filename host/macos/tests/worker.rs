@@ -5,6 +5,335 @@ use exact_macos::{
 use std::path::Path;
 
 #[test]
+fn pointer_drag_input_is_selected_for_appkit_only() {
+    let config = MacosAppConfig::defaults_for("Divider");
+    for (binding, expected) in [
+        ("", false),
+        (r#"cursor="col-resize""#, true),
+        ("pointerdown=track", true),
+        ("pointermove=track", true),
+        ("pointerup=track", true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state x = 0\n  action track(e: PointerEvent):\n    x = e.clientX\n  view:\n    column width=7 height=100 {binding}\n"
+        )).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.pointer, expected, "{binding}");
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(swift.contains("SceneTable.pointertarget"), expected);
+        if binding.starts_with("pointer") {
+            assert!(selected.native_hints && selected.captured.is_some_and(|c| c.shown));
+            exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission)
+                .unwrap_or_else(|error| panic!("{binding}: {error}"));
+            assert!(exact_core_link::admit_ios(&plan, false).is_err());
+        }
+    }
+}
+
+#[test]
+fn mac_capture_links_for_a_panel_without_field_keydown() {
+    let config = MacosAppConfig::defaults_for("Palette");
+    for (tag, editor) in [
+        (r#"input aria-label="Search""#, true),
+        (r#"textarea aria-label="Notes""#, true),
+        (r#"text "Palette""#, false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state log = \"\"\n  action capture(k: string):\n    log = k\n  view:\n    column keycapture=capture:\n      {tag}\n"
+        )).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(
+            selected.key_capture
+                && selected.field_keys
+                && selected.captured.is_some_and(|c| c.shown)
+        );
+        assert_eq!(selected.editor_keys, editor, "{tag}");
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(swift.contains("SceneFlag.keyCapture"), editor);
+    }
+}
+
+#[test]
+fn editor_keys_link_only_for_fields_with_key_handlers() {
+    let config = MacosAppConfig::defaults_for("Keys");
+    for tag in ["input", "textarea"] {
+        for (handler, expected) in [("", false), ("keydown=onKey", true)] {
+            let plan = contract::compile(&format!(
+                "component App:\n  state log = \"\"\n  action onKey(k: string):\n    log = k\n  view:\n    column keydown=onKey:\n      {tag} aria-label=\"Title\" {handler}\n"
+            )).unwrap();
+            let selected = select_for_plan(&plan, &config, true);
+            let (_, swift) = emit_links(&selected);
+            assert!(selected.field_keys);
+            assert!(!selected.key_capture && !swift.contains("SceneFlag.keyCapture"));
+            assert_eq!(selected.editor_keys, expected, "{tag} {handler}");
+            assert_eq!(
+                swift.contains("host.editorKeys.delivered = event"),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn caret_paint_links_only_for_mac_fields_with_a_scope() {
+    let config = MacosAppConfig::defaults_for("Caret");
+    for (node, expected) in [
+        (r#"input aria-label="Query""#, false),
+        (r#"input aria-label="Query" color-scheme="dark""#, false),
+        (
+            r#"input aria-label="Query" caret-color="AccentColor""#,
+            true,
+        ),
+        (
+            r#"input type="password" aria-label="PIN" caret-color="transparent""#,
+            true,
+        ),
+        (
+            r##"column caret-color="#187c35":
+      textarea aria-label="Draft""##,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    {node}\n")).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(
+            swift.contains("editor.insertionPointColor"),
+            expected,
+            "{node}"
+        );
+        let emitted = exact_core_link::emit_appkit(
+            &plan,
+            false,
+            false,
+            selected.native_hints,
+            selected.scene_admission,
+        )
+        .unwrap_or_else(|error| panic!("{node}: {error}"));
+        assert_eq!(
+            emitted.contains("PaintOp::caret_color("),
+            expected,
+            "{node}"
+        );
+        if expected {
+            assert!(selected.scene_admission);
+            assert!(exact_core_link::admit_ios(&plan, false).is_err());
+        }
+    }
+}
+
+#[test]
+fn idle_editor_preparation_requires_keyboard_focus_and_a_shared_editor() {
+    let config = MacosAppConfig::defaults_for("Keys");
+    for (tag, extra, command, shortcut, expect) in [
+        ("input", "", "focus(\"query\")", true, true),
+        ("input", "", "focus(\"query\")", false, false),
+        ("textarea", "", "focus(\"query\")", true, false),
+        (
+            "input",
+            "type=\"password\"",
+            "focus(\"query\")",
+            true,
+            false,
+        ),
+        ("input", "", "blur()", true, false),
+    ] {
+        let attr = if shortcut {
+            r#"aria-keyshortcuts="Meta+K""#
+        } else {
+            ""
+        };
+        let source = format!(
+            r#"component App:
+  state query = ""
+  action show:
+    {command}
+  view:
+    column:
+      button press=show {attr}:
+        text "Find"
+      {tag} id="query" bind=query aria-label="Find" {extra}
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(swift.contains("class MacEditorWait"), expect, "{source}");
+        assert_eq!(
+            swift.contains("fieldEditor(true, for: nil)"),
+            expect,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn worker_windows_only_buffer_opening_keys_when_the_plan_can_use_them() {
+    for (binding, child, needed) in [
+        ("", "text \"No keys\"", false),
+        ("keydown=record", "text \"List\"", true),
+        (
+            "",
+            "input autofocus=true bind=query aria-label=\"Find\"",
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state rows = range(80)
+  state query = ""
+  action record(key: string):
+    query = key
+  view:
+    column {binding}:
+      {child}
+      list virtualized=true width=320 height=180:
+        for i in rows key=`r${{i}}`:
+          row height=40:
+            text `Row ${{i}}`
+"#
+        ))
+        .unwrap();
+        for worker in [true, false] {
+            let mut config = MacosAppConfig::defaults_for("Keys");
+            config.worker_engine = worker;
+            let selected = select_for_plan(&plan, &config, true);
+            let (_, swift) = emit_links(&selected);
+            assert_eq!(selected.worker_engine, worker);
+            assert_eq!(swift.contains("openingKeys.hold("), worker && needed);
+            assert!(!swift.contains("exact_worker_key_needs_wake"));
+        }
+    }
+}
+
+#[test]
+fn only_authored_mac_focus_rings_select_the_override() {
+    let config = MacosAppConfig::defaults_for("Focus");
+    for (node, expected) in [
+        (r#"text "Hello""#, false),
+        (r#"text "Hello" outline="none""#, false),
+        (r#"input aria-label="Query""#, false),
+        (r#"input aria-label="Query" outline="none""#, true),
+        (
+            r#"button outline-style="none":
+      text "Search""#,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    {node}\n")).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.focus_ring_override, expected, "{node}");
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(
+            swift.contains("SceneFlag.suppressFocusRing"),
+            expected,
+            "{node}"
+        );
+        exact_core_link::emit_appkit(&plan, false, false, selected.native_hints, false)
+            .unwrap_or_else(|error| panic!("{node}: {error}"));
+    }
+}
+
+#[test]
+fn only_grouped_header_candidates_link_appkit_pinning() {
+    for (position, selected) in [
+        ("", false),
+        (r#"position="relative""#, false),
+        (r#"position="sticky""#, true),
+        (r#"position=(pin ? "sticky" : "static")"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state pin = true
+  view:
+    list listStyle="inset-grouped":
+      section:
+        header {position} top=0:
+          text "Title"
+        row:
+          text "Row"
+"#
+        ))
+        .unwrap();
+        let app = select_for_plan(&plan, &MacosAppConfig::defaults_for("Sections"), true);
+        let (_, swift) = emit_links(&app);
+        assert_eq!(
+            swift.contains("SceneFlag.stickyTopHeader"),
+            selected,
+            "{position}"
+        );
+    }
+}
+
+#[test]
+fn element_reveal_only_links_with_a_scroll_command() {
+    for enabled in [false, true] {
+        let action = if enabled {
+            r#"scrollIntoView("end")"#
+        } else {
+            "n = n + 1"
+        };
+        let plan = contract::compile(&format!(
+            r#"component App
+  state n = 0
+  action run
+    {action}
+  view
+    scroll height=80 scroll-padding-top=12
+      column
+        button "Run" press=run
+        text "End" id="end" scroll-margin-bottom=4
+"#
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("Reveal"), true);
+        assert!(selected.scroll);
+        assert_eq!(selected.host_commands, enabled);
+        assert_eq!(selected.reveal, enabled);
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(swift.contains("macRevealOrigin("), enabled);
+        exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
+        assert!(exact_core_link::admit_ios(&plan, false).is_err());
+    }
+}
+
+#[test]
+fn window_commands_link_without_a_field_or_a_sibling() {
+    for (action, window) in [
+        ("focus()", true),
+        ("hideWindow()", true),
+        ("exitFullscreen()", true),
+        ("setWindowOpacity(0.25)", true),
+        (r#"focus("editor")"#, false),
+        ("blur()", false),
+        (r#"setScheme("dark")"#, false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  action run:\n    {action}\n  view:\n    button press=run:\n      text \"Run\"\n"
+        )).unwrap();
+        let config = MacosAppConfig::defaults_for("Commands");
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(selected.host_commands && !selected.no_std, "{action}");
+        assert_eq!(selected.window_commands, window, "{action}");
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(
+            swift.contains("window.toggleFullScreen("),
+            window,
+            "{action}"
+        );
+        assert!(!swift.contains("applicationShouldHandleReopen"), "{action}");
+        if window && action != "focus()" {
+            assert!(
+                exact_core_link::admit_ios(&plan, false).is_err(),
+                "{action} leaked into UIKit"
+            );
+        }
+        exact_core_link::emit_appkit(&plan, false, false, true, false)
+            .unwrap_or_else(|error| panic!("{action}: {error}"));
+    }
+}
+
+#[test]
 fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mail");
     let (plan, _) = compile_app_plan(&app).unwrap();
@@ -20,6 +349,7 @@ fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
     assert!(selected.form_controls);
     assert!(selected.context_menus && selected.dialogs);
     let (_, swift) = emit_links(&selected);
+    assert!(swift.contains("let macOpensStore = true"));
     for kind in [
         "SceneSelectView",
         "SceneCheckboxView",
@@ -56,6 +386,7 @@ fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
     ] {
         let (_, swift) = emit_links(&other);
         assert!(!swift.contains("exact_worker_"));
+        assert!(swift.contains("let macOpensStore = true"));
         assert!(swift.contains("image_sizes"));
         assert!(swift.contains("acknowledge_host_commands"));
         assert!(swift.contains("install_hover_receiver(session)"));
@@ -66,9 +397,12 @@ fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
     assert!(scripted.archive_plan.ibex_carrier && scripted.worker_engine);
     let (header, links) = emit_links(&scripted);
     assert!(links.contains("macDeliveryIbc"));
+    assert!(links.contains("let macOpensStore = false"));
     assert!(links.contains("exact_worker_image_sizes"));
     assert!(!header.contains("exact_clock_shown_image_sizes"));
     assert!(links.contains("exact_worker_mac_calls_pump"));
+    assert!(links.contains("exact_worker_draft_ready(session)"));
+    assert!(links.contains("exact_mac_calls_idle(worker.raw)"));
     assert!(!header.contains("exact_mac_calls_pump("));
     let (_, args) = exact_macos::build::preview_recipe_args(&plan, &script, true).unwrap();
     assert!(args.iter().any(|arg| arg.contains("ibex-carrier")));
@@ -79,6 +413,7 @@ fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
     assert!(fallback.archive_plan.ibex_carrier && !fallback.worker_engine);
     let (header, links) = emit_links(&fallback);
     assert!(header.contains("exact_mac_calls_pump(") && !links.contains("exact_worker_"));
+    assert!(links.contains("exact_mac_calls_idle(worker.raw)"));
     assert!(
         MacosAppConfig::parse_json(r#"{"host":{"macos":{"workerEngine":"yes"}}}"#, "Mail").is_err()
     );
@@ -106,7 +441,27 @@ fn only_virtualized_local_lists_select_the_worker_without_a_store() {
     let (_, links) = emit_links(&selected);
     assert!(links.contains("exact_worker_scrolled"));
     assert!(!links.contains("exact_worker_mac_calls_pump"));
+    assert!(links.contains("exact_worker_draft_ready(session)"));
+    assert!(!links.contains("exact_mac_calls_idle"));
     assert!(!links.contains("exact_worker_take_window_updates"));
+    assert!(!links.contains("exact_worker_font_ref"));
+    let shaped =
+        contract::compile(&source.replace("`Row ${i}`", "`Row ${i}` text-wrap=\"balance\""))
+            .unwrap();
+    for worker in [true, false] {
+        let mut config = MacosAppConfig::defaults_for("ShapedList");
+        config.worker_engine = worker;
+        let shaped = select_for_plan(&shaped, &config, true);
+        assert!(shaped.tier2);
+        assert_eq!(shaped.worker_engine, worker);
+        let (header, swift) = emit_links(&shaped);
+        for source in [header, swift] {
+            assert!(source.contains("list_row_count"));
+            assert_eq!(source.contains("exact_worker_list_row_count"), worker);
+            assert_eq!(source.contains("exact_worker_font_ref"), worker);
+            assert_eq!(source.contains("exact_session_font_ref"), !worker);
+        }
+    }
     for action in ["reachstart", "reachend", "scroll"] {
         let params = if action == "scroll" {
             "(x: number, y: number)"
@@ -200,6 +555,26 @@ fn only_virtualized_local_lists_select_the_worker_without_a_store() {
     assert!(!links.contains("NSWorkspace.shared.open("));
     assert!(!links.contains("MacCustomFontRegistry"));
     assert!(!links.contains("MacFontSeed"));
+    for (weight, needs_faces) in [
+        ("400", false),
+        ("700", false),
+        ("(i == 0 ? 700 : 400)", false),
+        ("(i == 0 ? 700 : (i == 1 ? 500 : 400))", false),
+        ("425", true),
+        ("(400 + i)", true),
+        ("(i == 0 ? 425 : 501)", true),
+    ] {
+        let weighted = source.replace(
+            "text `Row ${i}`",
+            &format!("text `Row ${{i}}` font-weight={weight}"),
+        );
+        let plan = contract::compile(&weighted).unwrap();
+        let selected = select_for_plan(&plan, &opt, true);
+        let (_, links) = emit_links(&selected);
+        assert!(selected.worker_engine && !selected.font_families);
+        assert_eq!(links.contains("MacFontSeed"), needs_faces, "{weight}");
+        assert!(!links.contains("MacCustomFontRegistry"));
+    }
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     std::fs::create_dir(app.join("assets")).unwrap();
@@ -232,7 +607,8 @@ fn only_virtualized_local_lists_select_the_worker_without_a_store() {
         if family == "ui-rounded" {
             for (weight, expected) in [
                 ("425", vec![400, 425, 700]),
-                ("(i == 0 ? 425 : 500)", vec![]),
+                ("(i == 0 ? 425 : 500)", vec![400, 425, 500, 700]),
+                ("(400 + i)", vec![]),
             ] {
                 let styled = window.replace(
                     "font-family=",
@@ -265,7 +641,9 @@ fn only_virtualized_local_lists_select_the_worker_without_a_store() {
         assert!(!links.contains("exact_clock_shown_"));
     }
     let ordinary = contract::compile(&source.replace("virtualized=true ", "")).unwrap();
-    assert!(!select_for_plan(&ordinary, &opt, true).worker_engine);
+    let ordinary = select_for_plan(&ordinary, &opt, true);
+    assert!(!ordinary.worker_engine);
+    assert!(!emit_links(&ordinary).0.contains("list_row_count"));
 }
 
 #[test]
@@ -384,4 +762,111 @@ fn video_list_keeps_the_selected_owner_and_uses_snapshot_media() {
             worker
         );
     }
+}
+
+#[test]
+fn shop_shapes_balanced_titles_on_the_list_worker_in_release() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/shop");
+    let (plan, _) = compile_app_plan(&app).unwrap();
+    let config = MacosAppConfig::load(&app).unwrap();
+    for release in [false, true] {
+        let selected = select_for_plan(&plan, &config, release);
+        assert!(selected.tier2 && selected.transport && selected.archive_plan.images);
+        assert_eq!(selected.worker_engine, release);
+    }
+}
+
+#[test]
+fn fieldbook_workspace_waits_for_engine_and_store_before_discard() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
+    let (plan, _) = compile_app_plan(&app).unwrap();
+    let mut config = MacosAppConfig::load(&app).unwrap();
+    assert!(config.worker_engine);
+    for (release, worker) in [(true, true), (true, false), (false, true)] {
+        config.worker_engine = worker;
+        let selected = select_for_plan(&plan, &config, release);
+        assert!(selected.workspace && selected.scroll && selected.multi_window);
+        assert!(!selected.tier2 && !selected.no_std);
+        assert_eq!(selected.worker_engine, release && worker);
+        let (header, swift) = emit_links(&selected);
+        assert_eq!(
+            header.contains("exact_worker_field_settled"),
+            release && worker
+        );
+        assert!(header.contains("exact_mac_calls_idle"));
+        assert!(swift.contains("exact_mac_calls_idle(worker.raw)"));
+        assert_eq!(
+            swift.contains("exact_worker_mac_calls_pump"),
+            release && worker
+        );
+        assert_eq!(
+            swift.contains("exact_worker_draft_ready"),
+            release && worker
+        );
+        let mut single = selected;
+        single.router = false;
+        single.multi_window = false;
+        single.material = false;
+        single.nav_chrome = false;
+        let (_, swift) = emit_links(&single);
+        assert!(swift.contains("reg.register(win, sessionId:"));
+        assert!(swift.contains("MacWorkspace.review(windows:"));
+    }
+}
+
+#[test]
+fn worker_opens_only_a_literal_cover_root_before_the_first_frame() {
+    let source = include_str!("mail/spring.contract");
+    let root = r#"viewport-fit="cover""#;
+    let mut config = MacosAppConfig::defaults_for("Collections");
+    let entry = "func openingViewportCover(_ session: UnsafeMutableRawPointer) -> Bool";
+    for (value, expected) in [
+        (root, Some(true)),
+        (r#"viewport-fit="auto""#, Some(false)),
+        (r#"viewport-fit="contain""#, Some(false)),
+        (
+            r#"viewport-fit=(opened == 0 ? "auto" : "cover")"#,
+            Some(false),
+        ),
+        ("", None),
+    ] {
+        let plan = contract::compile(&source.replace(root, value)).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(selected.worker_engine);
+        let (_, swift) = emit_links(&selected);
+        if let Some(cover) = expected {
+            assert!(swift.contains(&format!("{entry} {{ {cover} }}")), "{value}");
+            assert!(swift.contains("exact_session_viewport_cover(session)"));
+        } else {
+            assert!(!swift.contains(entry));
+        }
+    }
+    let plain = source.replace(root, "");
+    for other in [
+        plain.replace(
+            "navigationKey=`${e.id}`",
+            "navigationKey=`${e.id}` viewport-fit=\"cover\"",
+        ),
+        plain.replace(
+            "      for e in ",
+            "      column viewport-fit=\"cover\"\n      for e in ",
+        ),
+    ] {
+        let plan = contract::compile(&other).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(selected.worker_engine && selected.viewport);
+        assert!(!selected.opening_cover, "{other}");
+        assert!(emit_links(&selected)
+            .1
+            .contains(&format!("{entry} {{ false }}")));
+    }
+
+    config.worker_engine = false;
+    let plan = contract::compile(source).unwrap();
+    let selected = select_for_plan(&plan, &config, true);
+    assert!(!selected.worker_engine);
+    let (_, swift) = emit_links(&selected);
+    assert!(swift.contains(&format!(
+        "{entry} {{ exact_session_viewport_cover(session) }}"
+    )));
 }

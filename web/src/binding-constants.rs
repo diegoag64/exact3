@@ -116,6 +116,7 @@ fn pure(f: Stdlib) -> bool {
             | First
             | At
             | ReplaceAll
+            | EscapeHtml
             | Split
             | Slice
             | ParseNumber

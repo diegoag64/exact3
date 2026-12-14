@@ -43,6 +43,12 @@ pub(crate) fn fold_js_style_parts(parts: Vec<String>) -> Vec<String> {
     out
 }
 
+/// A split template can remount a row in a document without the original page's class rule.
+pub(crate) fn can_share_class(plan: &Plan, site: NodesId, census: &crate::census::Census) -> bool {
+    census.css_sheet.enabled
+        && !(census.split_regions && crate::active::in_region(plan, plan.node(site)))
+}
+
 /// Whether all style bindings on `site` are compile-time static literals (safe for
 /// 1:1 SSR HTML and JS `row.attrs` class hoisting without dynamic style mismatch).
 pub(crate) fn can_hoist_site(
@@ -533,10 +539,8 @@ impl Sheet {
                 .unwrap_or_default();
             let excluded = dynamic_style_ids(plan, id, tag, &census.pointer);
             let normalized = normalize_css(&prefix_str, &body_str, &excluded);
-            if live_styles.is_empty()
-                && census.css_sheet.enabled
-                && can_hoist_site(plan, id, tag, &census.pointer)
-            {
+            let share = can_share_class(plan, NodesId(id as u32), census);
+            if live_styles.is_empty() && share && can_hoist_site(plan, id, tag, &census.pointer) {
                 if !normalized.is_empty() {
                     attrs.push(
                         census
@@ -546,7 +550,7 @@ impl Sheet {
                 }
             } else if !live_styles.is_empty()
                 && !normalized.is_empty()
-                && census.css_sheet.enabled
+                && share
                 && can_hoist_prefix(plan, id, tag, &census.pointer)
             {
                 let live = fold_js_style_parts(live_styles);

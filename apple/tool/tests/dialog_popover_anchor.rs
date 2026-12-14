@@ -10,6 +10,9 @@
 //!    when no invoker view is available (never `host.bounds`).
 //! 3. Paired W1 negative control seeds restoring `sourceRect = host.bounds` MUST fail.
 
+#[path = "navigation/applier_helpers.rs"]
+mod applier_helpers;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -215,6 +218,8 @@ final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? = nil
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
+  var departingLayers = Set<CALayer>()
+  lazy var dialogues = DialogHost(self)
   func worked(_ name: String, _ id: UInt32) {}
   func refuse(_ msg: String) {}
   @discardableResult func nativeInput(
@@ -425,15 +430,22 @@ struct DialogPopoverAnchorMain {
 
 #[test]
 fn dialog_alert_skips_popover_and_action_sheet_uses_safe_anchor_with_w1_seed() {
+    let applier_src = fs::read_to_string(repo_root().join("apple/swift/Applier.swift")).unwrap();
     let dialogs_src = fs::read_to_string(repo_root().join("apple/swift/Dialogs.swift")).unwrap();
     let tmp = tempfile::tempdir().unwrap();
+    let anim_path = tmp.path().join("AnimHelpers.swift");
     let dialogs_path = tmp.path().join("Dialogs.swift");
     let harness_path = tmp.path().join("Harness.swift");
     let bin = tmp.path().join("dialog_anchor");
 
+    fs::write(
+        &anim_path,
+        applier_helpers::extract_applier_animation_helpers(&applier_src),
+    )
+    .unwrap();
     fs::write(&dialogs_path, &dialogs_src).unwrap();
     fs::write(&harness_path, ALERT_ANCHOR_HARNESS).unwrap();
-    compile_swift(&[&dialogs_path, &harness_path], &bin);
+    compile_swift(&[&anim_path, &dialogs_path, &harness_path], &bin);
 
     // Verify Dialogs.swift never attaches popoverPresentationController to `.alert` (`r.kind == 0`),
     // and never passes `host.bounds` as a popover `sourceRect`.
@@ -459,7 +471,10 @@ fn dialog_alert_skips_popover_and_action_sheet_uses_safe_anchor_with_w1_seed() {
     let sheet_seed_path = tmp.path().join("DialogsSheetSeed.swift");
     let sheet_seed_bin = tmp.path().join("dialog_anchor_sheet_seed");
     fs::write(&sheet_seed_path, &sheet_seed_src).unwrap();
-    compile_swift(&[&sheet_seed_path, &harness_path], &sheet_seed_bin);
+    compile_swift(
+        &[&anim_path, &sheet_seed_path, &harness_path],
+        &sheet_seed_bin,
+    );
 
     // W1 seed 2: bypassing scrolled-off-screen invoker clipping MUST fail the off-screen check.
     let clip_seed_src = dialogs_src.replacen(
@@ -474,7 +489,10 @@ fn dialog_alert_skips_popover_and_action_sheet_uses_safe_anchor_with_w1_seed() {
     let clip_seed_path = tmp.path().join("DialogsClipSeed.swift");
     let clip_seed_bin = tmp.path().join("dialog_anchor_clip_seed");
     fs::write(&clip_seed_path, &clip_seed_src).unwrap();
-    compile_swift(&[&clip_seed_path, &harness_path], &clip_seed_bin);
+    compile_swift(
+        &[&anim_path, &clip_seed_path, &harness_path],
+        &clip_seed_bin,
+    );
 
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");

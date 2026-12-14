@@ -1,0 +1,43 @@
+routes nav:
+  home "/"
+  detail "/detail"
+component App:
+  state value = "Landmark"
+  state received = ""
+  state count = 0
+  action dropText(s: string):
+    received = s
+  action edit(s: string):
+    value = s
+  action previous:
+    nav = back(nav)
+  action navigate(url: string):
+    count = count + 1
+    nav = push(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" navigate=navigate width="100%" height="100%" viewport-fit="cover" interactive-widget="resizes-visual":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto":
+            header:
+              h1 "Places"
+            column padding-top="var(--exact-safe-area-inset-top, 0px)":
+              column padding=16 gap=16:
+                input value=value input=edit aria-label="Source" width="100%" height=54
+                row gap=12:
+                  link href="/detail" springload=false aria-label="Plain" flex=1 height=76:
+                    text "Plain"
+                  link href="/detail" springload=(count == 0) aria-label="Collections" flex=1 height=76:
+                    text "Collections"
+                link href="/detail" draggable=true dataTransfer=DataTransfer(text="Sierra", html="<b>Sierra</b>", type="x-exact/landmark", data="42") aria-label="Card" height=68:
+                  text "Lift this place"
+        if e.name == "detail":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto":
+            header:
+              h2 "Detail"
+              button id="back" press=previous:
+                text "Back"
+            column padding-top="var(--exact-safe-area-inset-top, 0px)":
+              input value=received input=dropText aria-label="Destination" width="100%" height=220
+              text `Opened ${count}`
+              text `Received ${received}`

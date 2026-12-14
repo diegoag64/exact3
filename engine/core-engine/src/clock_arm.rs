@@ -102,6 +102,7 @@ where
 
     /// Drain all currently queued inputs, preserving arrivals and shown capture flags.
     pub fn take_posted(&mut self) -> Result<PostedInputs, Verdict> {
+        self.back_fences.1.clear();
         Ok(PostedInputs(self.queue.drain(..).collect()))
     }
 

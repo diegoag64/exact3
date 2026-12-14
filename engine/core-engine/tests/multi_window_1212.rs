@@ -120,8 +120,36 @@ component App:
     idle.open("/").unwrap();
     take_and_ack(&mut idle);
     assert_eq!(idle.set_window_focus(false), Verdict::Accepted);
+    assert_eq!(idle.set_window_page(false, true, 2), Verdict::Accepted);
     assert!(idle.take_revision().unwrap().is_none());
     assert_eq!(text(&mut idle), "Key");
+
+    // A kept page cannot be key. A new count can be the first update after
+    // a full queue. Replaying that sample must not count a second restore.
+    let observed = app(r#"
+type Page = { visibilityState: string, persisted: bool, restores: number, hasFocus: bool }
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    text(`${page.visibilityState} ${page.persisted ? "kept" : "live"} ${page.restores} ${page.hasFocus ? "key" : "idle"}`, testId="state")
+"#);
+    let mut window = CoreEngine::new(observed.plan(), 4, host(600.0)).unwrap();
+    assert_eq!(window.set_window_page(true, true, 0), Verdict::Accepted);
+    window.open("/").unwrap();
+    take_and_ack(&mut window);
+    assert_eq!(text(&mut window), "hidden kept 0 idle");
+    for (kept, count, expected) in [
+        (false, 1, "visible live 1 key"),
+        (false, 4, "visible live 4 key"),
+        (true, u16::MAX, "hidden kept 65535 idle"),
+        (false, 0, "visible live 0 key"),
+    ] {
+        assert_eq!(window.set_window_page(true, kept, count), Verdict::Accepted);
+        take_and_ack(&mut window);
+        assert_eq!(text(&mut window), expected);
+        assert_eq!(window.set_window_page(true, kept, count), Verdict::Accepted);
+        assert!(window.take_revision().unwrap().is_none());
+    }
 }
 
 const SPLIT_AND_WINDOW_APP: &str = r#"

@@ -222,34 +222,103 @@ pub(super) fn reply_recovery(
     )
 }
 
+pub(super) fn checkpoint(
+    template: &str,
+    late: bool,
+    instances: Option<&crate::routes::InstanceSlots<'_>>,
+) -> Checked<String> {
+    let (save, restore) = if late {
+        ("initialized,", "initialized=saved.initialized;")
+    } else {
+        ("", "")
+    };
+    let (locals, rollback) = match instances {
+        Some(slots) if slots.keeps() => (
+            ",kept:keptBegin(),instances:structuredClone(routeLocals)",
+            "routeLocals=saved.instances;keptFinish(saved.kept,true);",
+        ),
+        Some(_) => (
+            ",instances:structuredClone(routeLocals)",
+            "routeLocals=saved.instances;",
+        ),
+        None => ("", ""),
+    };
+    crate::control_emission::parts(
+        template,
+        &[
+            ("late-save", save),
+            ("late-restore", restore),
+            ("instance-save", locals),
+            ("instance-restore", rollback),
+        ],
+    )
+}
+
+pub(super) fn request_template(source: &str, writes: bool) -> String {
+    crate::routes::select_template(source, "writes", writes)
+}
+
+pub(super) fn local_request_rows(plan: &Plan) -> Checked<()> {
+    let source = plan
+        .fetches
+        .first()
+        .map(|row| plan.sources[row.source.0 as usize].name)
+        .or_else(|| plan.resources.first().map(|row| row.name))
+        .or_else(|| {
+            plan.mutations
+                .first()
+                .map(|row| plan.slots[row.slot.0 as usize].name)
+        });
+    if let Some(name) = source {
+        return Err(format!(
+            "Local continuation omits request delivery for {}; select the request delivery template",
+            plan.str(name)
+        ));
+    }
+    Ok(())
+}
+
 // Local turns omit delivery and scheduling from the same turn template.
 pub(super) const DELIVERY_MARKERS: [&str; 3] = ["/*delivery{*/", "/*}else{*/", "/*}delivery*/"];
 
 #[cfg(test)]
 pub(crate) fn transaction_template(source: &str, local: bool) -> Checked<String> {
+    test_transaction(source, local, true)
+}
+
+#[cfg(test)]
+pub(crate) fn plan_transaction(plan: &Plan) -> String {
+    test_transaction(
+        include_str!("mutation.js"),
+        false,
+        !crate::resource::sources::read_only(plan),
+    )
+    .unwrap()
+}
+
+#[cfg(test)]
+fn test_transaction(source: &str, local: bool, writes: bool) -> Checked<String> {
     transaction_with_requests(
-        &reply_recovery(source, true, false)?,
+        &reply_recovery(&request_template(source, writes), true, false)?,
         local,
         false,
-        None,
-        false,
-        false,
+        crate::routes::requests::Transport {
+            mutations: true,
+            ..Default::default()
+        },
         false,
         false,
         None,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn transaction_with_requests(
     source: &str,
     local: bool,
     launch: bool,
-    startup: Option<crate::routes::requests::Startup>,
+    transport: crate::routes::requests::Transport,
     normalized: bool,
-    keyed: bool,
     keep_headers: bool,
-    app_mutations: bool,
     drawing_runtime: Option<(&str, bool)>,
 ) -> Checked<String> {
     if DELIVERY_MARKERS
@@ -262,11 +331,9 @@ pub(super) fn transaction_with_requests(
     let source = crate::routes::requests::wire_transport(
         &source,
         launch,
-        startup,
+        transport,
         normalized,
-        keyed,
         keep_headers,
-        app_mutations,
     )?;
     let source = if local {
         crate::active::events::replace_once(&source, crate::resource::sources::GATES_END, "")?

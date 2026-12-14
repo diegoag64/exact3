@@ -275,17 +275,41 @@ fn side(t: &Value) -> String {
     let range = text.map(|f| format!("(self.{f}_offset, self.{f}_count)"));
     let (get, set) = range
         .map_or(("(0, 0)".into(), "let _ = at;".into()), |r| (r.clone(), format!("{r} = at;")));
-    let validation = list(&t["fields"]).iter().filter(|f| f[2].is_array()).map(|f| {
-        let (field, low, high) = (s(&f[0]), &f[2][0], &f[2][1]);
-        format!("if !({low}..={high}).contains(&self.{field}) {{ return Err(\"{name}.{field} outside {low}..={high}; publish a valid value\".into()); }}\n")
-    }).collect::<String>();
+    let validation = list(&t["fields"])
+        .iter()
+        .filter_map(|f| {
+            let field = s(&f[0]);
+            if f[2].is_array() {
+                let (low, high) = (&f[2][0], &f[2][1]);
+                Some(format!("if !({low}..={high}).contains(&self.{field}) {{ return Err(\"{name}.{field} outside {low}..={high}; publish a valid value\".into()); }}\n"))
+            } else if f[2].as_str() == Some("finite_nonneg") {
+                Some(format!("if !self.{field}.is_finite() || self.{field} < 0.0 {{ return Err(\"{name}.{field} must be finite and non-negative; publish a valid value\".into()); }}\n"))
+            } else {
+                None
+            }
+        })
+        .collect::<String>();
+    let text_validation = match t["text_codec"].as_str() {
+        Some("exka") => format!(
+            "fn validate_text(&self, text: &str) -> Result<(), String> {{ \
+             let (enter, exit) = crate::motion::decode_base64_wire(text)\
+             .map_err(|e| format!(\"{name}.wire invalid: {{e}}; publish a valid EXKA payload\"))?; \
+             let has_enter = self.flags & crate::motion::anim_flag::HAS_ENTER != 0; \
+             let has_exit = self.flags & crate::motion::anim_flag::HAS_EXIT != 0; \
+             if has_enter != !enter.is_empty() || has_exit != !exit.is_empty() {{ \
+             return Err(\"{name}.flags disagree with EXKA enter/exit counts; publish consistent flags\".into()); }} \
+             Ok(()) }}\n"
+        ),
+        Some(other) => panic!("{name}: unknown text_codec `{other}`"),
+        None => "fn validate_text(&self, _text: &str) -> Result<(), String> { Ok(()) }\n".into(),
+    };
     format!(
         "impl Side for {name} {{\nconst TABLE: Table = Table::{name};\nconst BY_NODE: bool = {};\n\
          #[allow(clippy::unnecessary_cast)]\nfn key(&self) -> u64 {{ self.{key} as u64 }}\nfn text(&self) -> (u32, u32) {{ {get} }}\n\
          fn set_text(&mut self, at: (u32, u32)) {{ {set} }}\n\
          fn rows(r: &Revision) -> &Vec<Self> {{ &r.{plural} }}\nfn rows_mut(r: &mut Revision) -> &mut Vec<Self> {{ &mut r.{plural} }}\n\
          fn of(s: &Sides) -> &Rows<Self> {{ &s.{plural} }}\nfn of_mut(s: &mut Sides) -> &mut Rows<Self> {{ &mut s.{plural} }}\n\
-         fn validate(&self) -> Result<(), String> {{ {validation}Ok(()) }}\n}}",
+         fn validate(&self) -> Result<(), String> {{ {validation}Ok(()) }}\n{text_validation}}}",
         key == "node"
     )
 }
@@ -487,6 +511,7 @@ fn access(table: &Value, rust: &mut String) -> String {
 mod codegen_exgl;
 mod codegen_kotlin;
 mod codegen_layout;
+mod codegen_motion;
 mod codegen_shadow;
 mod native_build;
 mod vector_build;
@@ -520,11 +545,13 @@ fn main() {
         "codegen_exgl.rs",
         "codegen_kotlin.rs",
         "codegen_layout.rs",
+        "codegen_motion.rs",
         "codegen_shadow.rs",
         "native_build.rs",
         "vector_build.rs",
         "src/revision.rs",
         "tables/exgl.json",
+        "tables/motion.json",
         "tables/shadows.json",
         "tables/scene.json",
         "../kernel/tables/schema.json",
@@ -535,6 +562,27 @@ fn main() {
         env::set_current_dir("..").unwrap();
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    if images {
+        let kernel = read_table("../kernel/tables/schema.json");
+        let mut swift = String::new();
+        enumeration(
+            &mut String::new(),
+            &mut swift,
+            "KernelSymbolRendering",
+            list(&kernel["enums"]["SymbolRendering"]["values"]),
+        );
+        swift.push_str(
+            "private func nativeSymbolInk(_ role: UInt32) -> SymbolInk? {\n  switch role {\n",
+        );
+        for (index, row) in list(&kernel["colors"]).iter().enumerate() {
+            if s(&row[0]).starts_with("system-") && row[2] == row[3] {
+                let name = s(&row[2]).strip_suffix("Color").unwrap();
+                w!(swift, "  case {}: return .{name}\n", index + 1);
+            }
+        }
+        swift.push_str("  default: return nil\n  }\n}\n");
+        fs::write(out.join("SymbolInk.swift"), swift).unwrap();
+    }
     let exgl_table = read_table("tables/exgl.json");
     let (exgl_rust, exgl_swift, exgl_kotlin) = codegen_exgl::generate(&exgl_table);
     fs::write(out.join("exgl.rs"), exgl_rust).unwrap();
@@ -545,6 +593,10 @@ fn main() {
     fs::write(out.join("shadow.rs"), shadow_rust).unwrap();
     fs::write(out.join("ShadowWire.swift"), shadow_swift).unwrap();
     fs::write(out.join("ShadowWire.kt"), shadow_kotlin).unwrap();
+    let motion_table = read_table("tables/motion.json");
+    let (motion_rust, motion_swift) = codegen_motion::generate(&motion_table);
+    fs::write(out.join("motion.rs"), motion_rust).unwrap();
+    fs::write(out.join("MotionWire.swift"), motion_swift).unwrap();
     fs::copy("src/revision.rs", out.join("body-images.rs")).unwrap();
     let mut table = read_table("tables/scene.json");
     table["uikit_styles"]["native"] = Value::Array(
@@ -824,7 +876,7 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let mut rust = format!("pub const SCHEMA: u32 = {version};\n");
     let mut c = String::from("#pragma once\n#include <stdint.h>\n");
     let mut swift = format!(
-        "// Generated from scene/tables/scene.json.\nimport CoreGraphics\nimport Foundation\n#if canImport(UIKit)\nimport UIKit\n#elseif canImport(AppKit)\nimport AppKit\n#endif\nlet sceneSchema: UInt32 = {version}\n"
+        "// Generated from scene/tables/scene.json.\n#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\nimport Foundation\n#if canImport(UIKit)\nimport UIKit\n#elseif canImport(AppKit)\nimport AppKit\n#endif\nlet sceneSchema: UInt32 = {version}\n"
     );
     let records = [("Tier", "tiers"), ("Role", "roles"), ("Presentation", "presentations")];
     let tables = [("Host", "hosts"), ("Kind", "kinds"), ("Table", "tables"), ("Phase", "phases")];
@@ -839,8 +891,11 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let paragraphs = list(&table["tables"]).iter().any(|row| {
         row["name"] == "TextStyle" && list(&row["fields"]).iter().any(|field| field[0] == "clamp")
     });
-    let paragraph_enums: &[&str] =
-        if paragraphs { &["WhiteSpace", "TextOverflow", "FontVariantNumeric"] } else { &[] };
+    let paragraph_enums: &[&str] = if paragraphs {
+        &["WhiteSpace", "TextOverflow", "FontVariantNumeric", "Hyphens"]
+    } else {
+        &[]
+    };
     for name in
         ["TextAlign", "FontStyle", "Direction"].into_iter().chain(paragraph_enums.iter().copied())
     {

@@ -143,6 +143,15 @@ test('the fixture as written passes the step and the compiler', () => {
   expect(built.ok).toBe(true);
 }, 120_000);
 
+test('an allowance belongs to the crate that compiles the item', () => {
+  const root = write('different-owner', { 'plain/src/lib.rs': '#![deny(unsafe_code)]\n' });
+  const item = fixtureRules.deny['fixture-denied'][0];
+  const deny = { ...fixtureRules.deny, 'fixture-plain': [item] };
+  expect(checkUnsafe(root, { ...fixtureRules, deny })).toEqual([
+    `denied/src/lib.rs: the listed allowance is gone from fixture-plain: ${item}; restore it or remove it from the list`,
+  ]);
+});
+
 for (const [name, seed] of Object.entries(seeds)) {
   test(`seeded: ${name} is refused`, () => {
     const root = write(name, seed.files);

@@ -10,7 +10,7 @@ use crate::answer::{Answer, Mail, Mailbox, Typed};
 use crate::font;
 use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
-use crate::paint::{field_value, paint, Painted, View};
+use crate::paint::{field_value, paint_with, Painted, View};
 use crate::remote::{nearest, Direction};
 use exact_core_engine::{Capability, CoreEngine, DataPath, HostInputs, TerminalCompanion};
 use exact_core_plan::{Links, StyleColumn};
@@ -457,17 +457,25 @@ where
     /// Paint the session as it stands. The frame takes input once it is presented. The
     /// focus is shown where a key put it; where a pointer put it, only a field shows it.
     pub fn stage(&self) -> Painted {
+        self.stage_with(|_, _, _| false)
+    }
+
+    /// A platform that returns true for a node draws its face over the frame.
+    pub fn stage_with(&self, mut native: impl FnMut(u32, Kind, Rect) -> bool) -> Painted {
         let field = self.focus.filter(|&focus| self.editable(focus));
-        paint(&View {
-            snapshot: &self.snapshot,
-            companion: &self.companion,
-            scroll: &self.scroll,
-            focus: self.focus.filter(|_| self.ring).or(field),
-            caret: field.filter(|_| self.keys == Keys::Keyboard),
-            typed: &self.typed,
-            pictures: &self.given,
-            size: self.size,
-        })
+        paint_with(
+            &View {
+                snapshot: &self.snapshot,
+                companion: &self.companion,
+                scroll: &self.scroll,
+                focus: self.focus.filter(|_| self.ring).or(field),
+                caret: field.filter(|_| self.keys == Keys::Keyboard),
+                typed: &self.typed,
+                pictures: &self.given,
+                size: self.size,
+            },
+            &mut native,
+        )
     }
 
     /// `painted` has been handed to the display: input is aimed at it from now on. The
@@ -577,6 +585,11 @@ where
     pub fn press(&mut self, node: u32) -> Result<(), String> {
         self.engine.post(Event::Press { node });
         self.settle()
+    }
+
+    /// A native editor sees the same outstanding draft as a painted field.
+    pub fn field_text(&self, node: u32) -> &str {
+        field_value(&self.snapshot, &self.companion, &self.typed, node)
     }
 
     /// Give the field `node` the text `text`, as typing it would.

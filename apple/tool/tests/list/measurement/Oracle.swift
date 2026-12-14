@@ -44,7 +44,7 @@ func referenceStyledText(
     label.attributedText = content
     let measured = label.sizeThatFits(
       CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
-    let h = Float(ceil(measured.height))
+    let h = Float(measured.height)
     let b = Float(baseline)
     output.pointee = ExactSceneMetrics(
       width: Float(ceil(measured.width)), height: h,

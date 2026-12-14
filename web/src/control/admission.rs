@@ -392,6 +392,11 @@ impl<'a> ColdS0<'a> {
                         | Opcode::LoadDerive
                         | Opcode::LoadResource
                         | Opcode::PendingResource
+                        | Opcode::HasMoreResource
+                        | Opcode::CappedResource
+                        | Opcode::PendingMoreResource
+                        | Opcode::FailedMoreResource
+                        | Opcode::FailureMoreResource
                         | Opcode::FailedResource
                         | Opcode::FailureResource
                         | Opcode::CurrentResource
@@ -423,6 +428,11 @@ impl<'a> ColdS0<'a> {
                     .unwrap_or(false),
                 Opcode::LoadResource
                 | Opcode::PendingResource
+                | Opcode::HasMoreResource
+                | Opcode::CappedResource
+                | Opcode::PendingMoreResource
+                | Opcode::FailedMoreResource
+                | Opcode::FailureMoreResource
                 | Opcode::FailedResource
                 | Opcode::FailureResource
                 | Opcode::CurrentResource

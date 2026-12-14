@@ -43,6 +43,20 @@ private struct MacMarkdownStyle: Sendable {
   }
 }
 
+func macMarkdownCommand(_ key: String) -> String? {
+  switch key {
+  case "b": return "bold"
+  case "i": return "italic"
+  case "k": return "link"
+  default: return nil
+  }
+}
+
+func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
+  guard let area = editor as? SceneTextAreaView else { return false }
+  return area.isEditable && area.formatting != nil
+}
+
 @MainActor final class MacMarkdownEditor: NSObject, SceneAreaFormatting {
   private weak var area: SceneTextAreaView?
   private var font: NSFont
@@ -61,6 +75,12 @@ private struct MacMarkdownStyle: Sendable {
   static func configure(
     _ area: SceneTextAreaView, _ font: NSFont, _ color: NSColor, enabled: Bool
   ) {
+    // A binding can change the editor mode without moving the first responder.
+    defer {
+      if area.window?.firstResponder === area, let window = area.host?.window as? ExactWindow {
+        syncAppEditorKeys(window)
+      }
+    }
     let current = area.formatting as? MacMarkdownEditor
     if enabled, let current {
       if current.font != font || current.color != color {
@@ -203,12 +223,10 @@ private struct MacMarkdownStyle: Sendable {
   }
 
   func handle(_ event: NSEvent) -> Bool {
-    guard !event.modifierFlags.contains(.shift) else { return false }
-    switch event.charactersIgnoringModifiers?.lowercased() {
-    case "b": return edit("bold")
-    case "i": return edit("italic")
-    default: return false
-    }
+    guard !event.modifierFlags.contains(.shift), let key = event.charactersIgnoringModifiers,
+      let command = macMarkdownCommand(key.lowercased())
+    else { return false }
+    return edit(command)
   }
 
   func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -219,7 +237,8 @@ private struct MacMarkdownStyle: Sendable {
     guard view.isEditable, !view.hasMarkedText() else { return menu }
     let formats = NSMenu(title: "Format")
     for (title, command) in [
-      ("Bold", "bold"), ("Italic", "italic"), ("Strikethrough", "strike"), ("Inline Code", "code"),
+      ("Bold", "bold"), ("Italic", "italic"), ("Toggle Link", "link"), ("Strikethrough", "strike"),
+      ("Inline Code", "code"),
       ("Heading", "heading"), ("Bulleted List", "bullet"), ("Numbered List", "ordered"),
       ("Checklist", "task"), ("Toggle Task", "toggleTask"), ("Quote", "quote"),
       ("Code Block", "codeblock"), ("Indent", "indent"), ("Outdent", "outdent"),

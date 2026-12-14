@@ -635,6 +635,8 @@ where
         // `self.view.generation` stays bound to `self.view.scene`'s immutable consumer generation;
         // `apply_local_fence_reset` mints disjoint VisitIds and fresh mounted node ids.
         self.queue.clear();
+        #[cfg(not(exact_core_no_std))]
+        self.back_fences.1.clear();
         if let Some(reply_epoch) = self.reply_epoch.as_mut() {
             reply_epoch.rotate();
         }
@@ -655,6 +657,11 @@ where
                 });
         }
         true
+    }
+
+    /// Last `ExactApp.auth_epoch` observed by this window (`0` when single-window or before any fence).
+    pub fn seen_auth_epoch(&self) -> u64 {
+        self.window.seen_auth_epoch
     }
 
     /// Export a fenced per-window [`NavSnapshot`] for OS window state restoration (`LLP 1212.000` D4).

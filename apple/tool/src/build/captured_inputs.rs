@@ -33,37 +33,22 @@ impl CapturedInputs {
             || crate::selection::hrefs(plan)
             || crate::selection::native(plan, "Field")
             || exact_core_link::plan_uses_native_views(plan)
+            || exact_core_link::plan_uses_refresh(plan)
             || plan.handlers.iter().any(|h| {
-                matches!(
-                    h.event,
-                    EventKind::Press
-                        | EventKind::Input
-                        | EventKind::Change
-                        | EventKind::Key
-                        | EventKind::Hover
-                        | EventKind::Load
-                        | EventKind::Message
-                        | EventKind::Submit
-                        | EventKind::Swiperight
-                        | EventKind::Swipeleft
-                        | EventKind::Detentrelease
-                        | EventKind::Heightrelease
-                        | EventKind::Transformrelease
-                        | EventKind::Longpress
-                        | EventKind::Dblclick
-                        | EventKind::Panrelease
-                        | EventKind::Reorderdrop
-                )
+                super::swift_hooks::is_gesture_commit(h.event)
+                    || matches!(
+                        h.event,
+                        EventKind::Press
+                            | EventKind::Input
+                            | EventKind::Change
+                            | EventKind::Key
+                            | EventKind::Hover
+                            | EventKind::Load
+                            | EventKind::Message
+                            | EventKind::Submit
+                    )
             });
         (clock || shown || scroll || companion).then_some(Self { clock, shown })
-    }
-
-    pub fn prefix(self) -> &'static str {
-        "exact_clock_shown_"
-    }
-
-    pub fn image_prefix(self) -> &'static str {
-        "exact_images_clock_shown_"
     }
 
     pub fn emit_worlds(self, header: &mut String, swift: &mut String) {
@@ -183,6 +168,12 @@ impl CapturedInputs {
         );
         emit(
             navigation,
+            "update_controller",
+            "int32_t",
+            "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *",
+        );
+        emit(
+            navigation,
             "set_modal_bounds",
             "int32_t",
             "void *, uint32_t, float, float",
@@ -259,7 +250,7 @@ impl CapturedInputs {
             reports,
             "scrolled",
             "bool",
-            "void *, uint64_t, uint32_t, const ExactSceneTarget *, double",
+            "void *, uint64_t, uint32_t, const ExactSceneTarget *, double, double, bool",
         );
         emit(
             reports,
@@ -375,7 +366,7 @@ impl CapturedInputs {
             let prefix = self.image_prefix();
             if reports {
                 *header += &format!(
-                    "bool {prefix}scrolled(void *, uint64_t, const ExactSceneTarget *, double);\n"
+                    "bool {prefix}scrolled(void *, uint64_t, const ExactSceneTarget *, double, double, bool);\n"
                 );
                 *swift += &format!("let exact_images_scrolled = {prefix}scrolled\n");
             }
@@ -1456,6 +1447,7 @@ mod turn_record_selection {
             "exact_session_set_modal_bounds",
             "exact_session_update_owner",
             "exact_session_update_owner_with_keyboard",
+            "exact_session_update_controller",
             "exact_session_scroll_terms",
             "exact_session_scroll_padding",
             "exact_session_scroll_clearance",

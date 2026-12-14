@@ -393,6 +393,24 @@ fn canonical_value(name: &str, value: &str) -> String {
     }
 }
 
+pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
+    let dimension = name
+        .strip_prefix("min-")
+        .or_else(|| name.strip_prefix("max-"))
+        .unwrap_or(name);
+    if matches!(dimension, "width" | "height" | "inline-size" | "block-size") {
+        // Chromium drops the unsupported fallback before the cascade, even
+        // when it is important. Scripted assignments have separate validation.
+        if value.eq_ignore_ascii_case("-moz-available") {
+            return Ok(Vec::new());
+        }
+        if value.eq_ignore_ascii_case("-webkit-fill-available") {
+            return expand(name, "stretch");
+        }
+    }
+    expand(name, value)
+}
+
 pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
     let name = match name.strip_prefix("-webkit-") {
         Some(
@@ -642,6 +660,27 @@ fn alignment(value: &str, position: &str, keywords: &str) -> bool {
     }
 }
 const DISTRIBUTE: &str = "space-around space-evenly space-between";
+pub fn margin_trim(value: &str) -> Result<Option<exact_layout_block::BlockMarginTrim>, String> {
+    use exact_layout_block::BlockMarginTrim::*;
+    match words(value).as_slice() {
+        ["none"] => Ok(None),
+        ["block-start"] => Ok(Some(Start)),
+        ["block-end"] => Ok(Some(End)),
+        ["block"] | ["block-start", "block-end"] | ["block-end", "block-start"] => Ok(Some(Both)),
+        _ => Err("value margin-trim".into()),
+    }
+}
+
+pub fn writing_mode(value: &str) -> Option<exact_layout::WritingMode> {
+    use exact_layout::WritingMode;
+    Some(match value {
+        "horizontal-tb" => WritingMode::HorizontalTb,
+        "vertical-lr" => WritingMode::VerticalLr,
+        "vertical-rl" => WritingMode::VerticalRl,
+        _ => return None,
+    })
+}
+
 fn validate(name: &str, value: &str) -> Result<(), String> {
     let words = words(value);
     let valid = match name {
@@ -649,13 +688,14 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
             value,
             "none block flow-root inline inline-block flex inline-flex grid inline-grid contents",
         ),
-        "position" => one_of(value, "static relative absolute fixed"),
+        "position" => one_of(value, "static relative absolute fixed sticky"),
         "writing-mode" => {
-            if !matches!(value, "horizontal-tb" | "vertical-rl" | "vertical-lr") {
+            if writing_mode(value).is_none() {
                 return Err("writing mode".into());
             }
             true
         }
+        "margin-trim" => margin_trim(value).is_ok(),
         "box-sizing" => one_of(value, "border-box content-box"),
         "direction" => one_of(value, "ltr rtl"),
         "float" => one_of(value, "none left right inline-start inline-end"),
@@ -717,8 +757,11 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         ),
         "grid-auto-rows" | "grid-auto-columns" => words.iter().all(|track| single_track(track)),
         "row-gap" | "column-gap" => value == "normal" || length(value, false, false),
-        "overflow-x" | "overflow-y" => one_of(value, "visible hidden clip auto"),
-        "scrollbar-gutter" => one_of(value, "auto stable"),
+        "overflow-x" | "overflow-y" => one_of(value, "visible hidden clip auto scroll"),
+        "scrollbar-gutter" => matches!(
+            words.as_slice(),
+            ["auto" | "stable"] | ["stable", "both-edges"] | ["both-edges", "stable"]
+        ),
         "scrollbar-width" => one_of(value, "auto thin none"),
         "z-index" => value == "auto" || value.parse::<i32>().is_ok(),
         "font-family" => font_family(value),
@@ -734,6 +777,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         ),
         "overflow-wrap" => one_of(value, "normal anywhere break-word"),
         "text-align" => one_of(value, "start end left right center justify"),
+        "vertical-align" => one_of(value, "baseline top bottom"),
         "background" | "background-color" | "color" => color(value),
         "content" => matches!(value, "''" | "\"\"" | "none" | "normal"),
         "outline" => border(value).is_some(),

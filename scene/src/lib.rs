@@ -3,6 +3,8 @@
 #![cfg_attr(exact_core_no_std, no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
+#[cfg(exact_canvas_images)]
+mod symbol;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 pub(crate) mod no_std_prelude {
@@ -40,11 +42,19 @@ pub mod shadow {
     include!(concat!(env!("OUT_DIR"), "/shadow.rs"));
 }
 
+#[cfg(any(not(exact_core_no_std), exact_native, feature = "native_headers", test))]
+pub mod motion {
+    include!(concat!(env!("OUT_DIR"), "/motion.rs"));
+}
+
 #[cfg(feature = "native_headers")]
 pub const EXGL_SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/ExglWire.swift"));
 
 #[cfg(feature = "native_headers")]
 pub const SHADOW_SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/ShadowWire.swift"));
+
+#[cfg(feature = "native_headers")]
+pub const MOTION_SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/MotionWire.swift"));
 
 #[cfg(not(exact_core_no_std))]
 pub const EXGL_KOTLIN: &str = include_str!(concat!(env!("OUT_DIR"), "/ExglWire.kt"));
@@ -91,10 +101,7 @@ pub(crate) fn populate_images(sides: &mut Sides, node: u32) {
         key,
         (ImageSource { node, kind: 0, ..ImageSource::default() }, format!("img-{node}")),
     );
-    sides.imagery.insert(
-        key,
-        (ImageStyle { node, fit: 1, extend: 0, tint: 0, light: 0, dark: 0 }, String::new()),
-    );
+    sides.imagery.insert(key, (ImageStyle { node, fit: 1, ..Default::default() }, String::new()));
 }
 
 #[cfg(all(test, not(exact_canvas_images)))]

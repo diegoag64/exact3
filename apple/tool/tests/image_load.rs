@@ -3,7 +3,7 @@
 //! Automated iOS Simulator regression and P9 tests for `<image load=...>`.
 //!
 //! Compiles the real production Swift sources (`ImageHost.swift`, `ImageView.swift`,
-//! `ImageLoader.swift`, `ImageLoad.swift`, `ImageDecodeScheduler.swift`, `ImageDiskCache.swift`)
+//! `ImageLoader.swift`, `ImageLoad.swift`, `ImageDecodeScheduler.swift`, `ImageDiskCache.swift`, `ImagePixels.swift`)
 //! for `iphonesimulator` and executes them on an iOS Simulator via `xcrun simctl spawn` to verify:
 //! 1. Successful image loads dispatch `SceneNativeEvent.load` asynchronously after `imageFace`
 //!    and `reportImageSizes` (no re-entrancy inside `apply()`).
@@ -79,6 +79,18 @@ struct ExactSceneImageStyle {
   var tint: UInt32 = 0
   var light: UInt32 = 0
   var dark: UInt32 = 0
+  var symbol_rendering: UInt32 = 0
+  var symbol_ink: UInt32 = 0
+  var palette_count: UInt32 = 0
+  var palette_1_light: UInt32 = 0
+  var palette_1_dark: UInt32 = 0
+  var palette_1_role: UInt32 = 0
+  var palette_2_light: UInt32 = 0
+  var palette_2_dark: UInt32 = 0
+  var palette_2_role: UInt32 = 0
+  var palette_3_light: UInt32 = 0
+  var palette_3_dark: UInt32 = 0
+  var palette_3_role: UInt32 = 0
 }
 
 struct ExactSceneNaturalImageSize {
@@ -317,6 +329,38 @@ struct ImageLoadMain {
     pump()
     check(host.eventLog.count == 1, "unchanged source must not re-fire load event")
 
+    let original = v1.image
+    let gray = (1...255).map { UInt32($0) }.first { nativeSymbolInk($0) == .systemGray }!
+    snap.styles[1] = ExactSceneImageStyle(symbol_ink: gray)
+    host.imageFace(1)
+    check(v1.tintColor == .systemGray, "system symbol ink became transparent")
+    snap.styles[1] = ExactSceneImageStyle(symbol_rendering: SceneKernelSymbolRendering.palette.rawValue,
+      palette_count: 2, palette_1_light: .max, palette_1_dark: .max, palette_2_role: gray)
+    host.imageFace(1)
+    check(v1.preferredSymbolConfiguration != nil, "unchanged source missed palette")
+    var ids: [UInt32] = [100, 1]
+    let configured = host.buttonSymbol(snap, &ids)?.1
+    let initialPaint = v1.preferredSymbolConfiguration
+    snap.styles[1]?.palette_2_role = 0
+    snap.styles[1]?.palette_2_light = 0xff0000ff
+    snap.styles[1]?.palette_2_dark = 0xff0000ff
+    host.imageFace(1)
+    let changedPaint = v1.preferredSymbolConfiguration
+    check(changedPaint != nil && changedPaint != initialPaint, "palette-only update missed")
+    ids = [100, 1]
+    check(host.buttonSymbol(snap, &ids)?.1.configuration != configured?.configuration,
+      "button kept previous palette")
+    snap.styles[1] = nil
+    host.imageFace(1)
+    ids = [100, 1]
+    let plain = host.buttonSymbol(snap, &ids)?.1
+    check(configured != nil && plain != nil && configured?.configuration != plain?.configuration,
+      "button lost its configured symbol")
+    check(v1.image === original && v1.preferredSymbolConfiguration == nil && v1.tintColor != .systemGray,
+      "symbol kept stale paint or reloaded its source")
+    pump()
+    check(host.eventLog.count == 1, "a paint change triggered a second load")
+
     // 2. Source change to another valid symbol -> fires once for the new source.
     snap.setSource(1, kind: 2, source: "heart")
     host.imageFace(1)
@@ -516,6 +560,10 @@ struct ImageLoadMain {
       host.imageFace(12)
       let bg = hero.subviews.compactMap { $0 as? UIBackgroundExtensionView }.first!
       let photo = bg.contentView as! UIImageView
+      hero.preferredSymbolConfiguration = initialPaint
+      check(photo.preferredSymbolConfiguration == initialPaint, "edge image missed paint")
+      hero.preferredSymbolConfiguration = changedPaint
+      check(photo.preferredSymbolConfiguration == changedPaint, "edge image kept old palette")
       for height: CGFloat in [40, 20, 0] {
         owner.additionalSafeAreaInsets = UIEdgeInsets(top: height, left: 10, bottom: 5, right: 17)
         window.layoutIfNeeded()
@@ -541,10 +589,14 @@ struct ImageLoadMain {
         scroll.contentOffset.y = y
         window.layoutIfNeeded()
         let edge = hero.subviews.compactMap { $0 as? UIBackgroundExtensionView }.first!
-        let sharp = edge.contentView!
+        let sharp = edge.contentView as! UIImageView
+        check(sharp.preferredSymbolConfiguration == changedPaint, "edge remount lost palette")
         check(hero.frame == box && hero.convert(sharp.bounds, from: sharp) == hero.bounds, "scroll changed crop")
         check(scroll.safeAreaInsets.top == host.safeAreaInsets.top - 12 && edge.frame.minY == -scroll.safeAreaInsets.top, "scroll changed local band")
       }
+      hero.preferredSymbolConfiguration = nil
+      let moved = hero.subviews.compactMap { $0 as? UIBackgroundExtensionView }.first!
+      check((moved.contentView as! UIImageView).preferredSymbolConfiguration == nil, "edge palette not cleared")
       let container = UIView(frame: host.bounds)
       scroll.addSubview(container)
       container.addSubview(hero)
@@ -585,6 +637,7 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
     let image_loader = root.join("apple/swift/ImageLoader.swift");
     let decode_sched = root.join("apple/image-pipeline/ImageDecodeScheduler.swift");
     let disk_cache = root.join("apple/image-pipeline/ImageDiskCache.swift");
+    let image_pixels = root.join("apple/image-pipeline/ImagePixels.swift");
 
     let tmp = tempfile::tempdir().unwrap();
     let stubs_path = tmp.path().join("Stubs.swift");
@@ -616,6 +669,7 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
             image_loader.to_str().unwrap(),
             decode_sched.to_str().unwrap(),
             disk_cache.to_str().unwrap(),
+            image_pixels.to_str().unwrap(),
         ])
         .output()
         .expect("compile P9 image object");
@@ -657,7 +711,16 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
         let bin_path = dir.join(name);
         fs::write(&host_path, host_src).unwrap();
         fs::write(&load_path, load_src).unwrap();
-        fs::write(&harness_path, IMAGE_LOAD_HARNESS_SWIFT).unwrap();
+        fs::write(
+            &harness_path,
+            format!(
+                "{}\n{}\n{}",
+                exact_scene_images::SYMBOL_INK_SWIFT,
+                include_str!("../../image-pipeline/SymbolPaint.swift"),
+                IMAGE_LOAD_HARNESS_SWIFT
+            ),
+        )
+        .unwrap();
         let out = Command::new("xcrun")
             .args([
                 "swiftc",
@@ -675,6 +738,7 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
                 image_loader.to_str().unwrap(),
                 decode_sched.to_str().unwrap(),
                 disk_cache.to_str().unwrap(),
+                image_pixels.to_str().unwrap(),
                 root.join("apple/image-pipeline/ImageEdges.swift")
                     .to_str()
                     .unwrap(),

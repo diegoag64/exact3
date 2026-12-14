@@ -34,6 +34,8 @@ pub enum AttrTarget {
     /// `metadata=MediaMetadata(…)` on `audio` or `video`: four string props,
     /// one a field (LLP 1098 D1).
     MediaMetadata,
+    /// A draggable link's public and local representations (LLP 1263.003 D1).
+    DataTransfer,
 }
 /// A tag's node type, its fixed rows, and how positional arguments land.
 #[derive(Debug, Clone, PartialEq)]
@@ -469,6 +471,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // the six actions by `setActionHandler`'s names, and the seconds a
         // seek moves when the platform gives none.
         "metadata" => AttrTarget::MediaMetadata,
+        "dataTransfer" => AttrTarget::DataTransfer,
         "decorations" => AttrTarget::Prop(PropId::Decorations),
         // LLP 1045.000 D3: a Markdown node's atom kinds and faces (the
         // lowerer's `bind_atoms` and `bind_atom_faces` read them first).
@@ -754,7 +757,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "keyboardDismissMode" => AttrTarget::Prop(p("keyboardDismissMode")),
         // @ref LLP 1077 D12 — what a discrete symbol effect plays on.
         "symbolEffectValue" => AttrTarget::Prop(p("symbolEffectValue")),
-        "href" | "target" => AttrTarget::Prop(p(name)),
+        "href" | "target" | "springload" | "draggable" => AttrTarget::Prop(p(name)),
         "disabled" => AttrTarget::Prop(p("disabled")),
         "inert" => AttrTarget::Prop(p("inert")),
         "readonly" => AttrTarget::InvertedBoolProp(p("editable")),

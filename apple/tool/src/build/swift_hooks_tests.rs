@@ -104,20 +104,23 @@ fn row_recycle_hooks_are_void_without_lists_and_stub_only_unselected_features() 
     assert!(!list.contains("func resetRecycledHover("));
     assert!(!list.contains("func resetRecycledLabel("));
     assert!(!list.contains("func clearAttributedForTypography("));
-    assert!(!list.contains("Field("), "a field row is never paired");
+    let input_stub = "func resetRecycledInput(_ id: UInt32, _ view: UIView) {}";
+    assert!(list.contains(input_stub));
     assert!(!list.contains("clearImageLoadFailure"));
 
-    let mut list_typo = String::new();
+    let mut list_with_fields_and_typography = String::new();
     SwiftHooks {
         row_recycle: true,
         typography: true,
+        field: true,
         ..SwiftHooks::default()
     }
-    .emit(&mut list_typo);
-    assert!(list_typo.contains(
+    .emit(&mut list_with_fields_and_typography);
+    assert!(!list_with_fields_and_typography.contains("func resetRecycledInput("));
+    assert!(list_with_fields_and_typography.contains(
         "func clearAttributedForTypography(_ view: SessionView, _ label: UILabel) { view.clearAttributedWithoutKernScan(label) }"
     ));
-    assert!(list_typo.contains(
+    assert!(list_with_fields_and_typography.contains(
         "func resetRecycledLabel(_ view: SessionView, _ child: UIView) { view.resetRecycledTypography(child) }"
     ));
 }
@@ -191,10 +194,9 @@ fn ibex_carrier_hooks_are_empty_stubs_until_opted_in() {
         .windows(2)
         .any(|w| w[0] == "--features" && w[1] == "gestures,ibex-carrier"));
 
-    // Gesture C header must match Rust's 5-parameter `exact_gesture_reorder_step_scroll`
-    // and visitor-based `exact_gesture_reorder_sync_snapshot`.
+    // Both snapshot installation and live sampling use the same viewport query.
     assert!(super::GESTURE_BRIDGE_C_HEADER.contains(
-        "bool exact_gesture_reorder_step_scroll(void *, uint64_t, double, double, double);"
+        "bool exact_gesture_reorder_refresh(void *, double, uint64_t, void *, ExactReorderListQuery);"
     ));
     assert!(super::GESTURE_BRIDGE_C_HEADER
         .contains("typedef void (*ExactReorderVisit)(const void *, void *, ExactReorderRowEmit);"));
@@ -296,6 +298,16 @@ fn gesture_bridge_hooks_are_empty_stubs_until_opted_in() {
     assert!(plain.contains("@inline(__always) func syncGestureBridge("));
     assert!(plain.contains("@inline(__always) func detachAllGestureBridges() {}"));
     assert!(!plain.contains("ExactGestureBridge"));
+    assert!(!plain.contains("ScrollPolicyPan"));
+    let mut pans = String::new();
+    SwiftHooks {
+        appearance: true,
+        transform: true,
+        ..Default::default()
+    }
+    .emit(&mut pans);
+    assert!(pans.contains("$0 is ScrollPolicyPan"));
+    assert!(!pans.contains("ExactGestureBridge"));
 
     let mut wired = String::new();
     SwiftHooks {
@@ -305,7 +317,7 @@ fn gesture_bridge_hooks_are_empty_stubs_until_opted_in() {
     }
     .emit(&mut wired);
     assert!(wired.contains("ExactGestureBridge(nodeId: nodeId, dsl: dsl)"));
-    assert!(wired.contains("func hasGestureBridge(_ view: UIView) -> Bool { view.gestureRecognizers?.contains(where: { $0 is ExactGestureBridge || $0 is ExactReorderRecognizer }) == true }"));
+    assert!(wired.contains("func hasGestureBridge(_ view: UIView) -> Bool { view.gestureRecognizers?.contains(where: { $0 is ExactGestureBridge || $0 is ExactReorderRecognizer || $0 is ExactHeightDrag }) == true }"));
     assert!(wired.contains("ExactSceneGesture?"));
     assert!(wired.contains("SceneTable.gesture.rawValue"));
     assert!(wired.contains(
@@ -368,6 +380,28 @@ fn sdui_hooks_are_void_without_surfaces_and_bind_session_bridge_when_selected() 
     assert!(enabled.contains("ExactSduiSessionBridge(sessionId: sessionId"));
     assert!(enabled.contains("viewportHeight: bounds.height"));
     assert!(enabled.contains("func hasSduiBridge() -> Bool { true }"));
+}
+
+#[test]
+fn fold_source_matches_the_selected_sdk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("SDKSettings.json");
+    let select = || crate::build::fold_sdk_source(dir.path().to_str().unwrap());
+    assert!(select().is_err());
+    for (version, file) in [
+        ("26.5", "FoldContinuous.swift"),
+        ("27.0.2", "FoldContinuous.swift"),
+        ("27.1", "FoldHinge.swift"),
+        ("27.10.1", "FoldHinge.swift"),
+        ("28", "FoldHinge.swift"),
+    ] {
+        std::fs::write(&path, format!(r#"{{"Version":"{version}"}}"#)).unwrap();
+        assert!(select().unwrap().ends_with(file), "{version}");
+    }
+    for bad in ["{", "{}", r#"{"Version":"27.x"}"#] {
+        std::fs::write(&path, bad).unwrap();
+        assert!(select().is_err(), "{bad}");
+    }
 }
 
 #[test]
@@ -629,13 +663,87 @@ component App
             attribute.contains("var("),
             "{attribute}"
         );
+        assert!(!out.contains("refreshUnpublishedPadding"), "{attribute}");
         assert_eq!(out.contains("scheduleOwnerReport"), enabled, "{attribute}");
+        assert_eq!(
+            out.contains("view.applyReportedInsets(within: owner)"),
+            enabled,
+            "{attribute}"
+        );
         assert_eq!(
             out.contains("exact_session_scroll_terms"),
             enabled,
             "{attribute}"
         );
         assert_eq!(out.contains("keepsViewportHeight"), keeps, "{attribute}");
+    }
+}
+
+#[test]
+fn window_padding_refreshes_for_viewport_samples_without_a_controller_report() {
+    let plan = contract::compile(include_str!(
+        "../../tests/navigation/window_padding.contract"
+    ))
+    .unwrap();
+    let policy = super::owner_policy(&plan);
+    assert!(policy.inset_padding && !policy.enabled && !policy.dynamic_inset_padding);
+    for (scroll, viewport) in [(true, true), (false, true), (true, false)] {
+        let mut out = String::new();
+        SwiftHooks {
+            owner: policy,
+            viewport,
+            scroll,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        assert_eq!(out.contains("func refreshScrollTerms("), scroll && viewport);
+        assert!(!out.contains("refreshUnpublishedPadding"));
+        assert!(!out.contains("exact_session_scroll_terms"));
+        assert!(!out.contains("scheduleOwnerReport"));
+    }
+}
+
+#[test]
+fn only_dynamic_padding_selects_clearance_without_a_new_scene() {
+    for (attribute, selected) in [
+        (
+            r#"padding-top=(paid ? "env(safe-area-inset-top)" : "50px")"#,
+            true,
+        ),
+        (
+            r#"padding-bottom=(paid ? "max(40px, var(--exact-keyboard-inset-bottom, 0px))" : "40px")"#,
+            true,
+        ),
+        (
+            r#"padding-right=(paid ? "max(10px, var(--exact-safe-area-inset-right, 0px))" : "10px")"#,
+            true,
+        ),
+        (r#"padding-top="env(safe-area-inset-top)""#, false),
+        (
+            r#"padding-left=(paid ? "16px" : "17px") padding-top="env(safe-area-inset-top)""#,
+            false,
+        ),
+        (
+            r#"margin-left=(paid ? "env(safe-area-inset-left)" : "1px")"#,
+            false,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  state paid = false\n  action toggle\n    paid = !paid\n  view\n    scroll height=120 {attribute}\n      button press=toggle\n        text \"Test\"\n"
+        )).unwrap();
+        let mut out = String::new();
+        SwiftHooks {
+            owner: super::owner_policy(&plan),
+            viewport: true,
+            scroll: true,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        assert_eq!(
+            out.contains("refreshUnpublishedPadding"),
+            selected,
+            "{attribute}"
+        );
     }
 }
 
@@ -773,10 +881,11 @@ fn box_shadow_transform_hook_is_emitted_only_when_selected() {
 }
 
 #[test]
-fn only_images_requesting_edges_link_the_native_extension() {
+fn images_select_native_extension_and_symbol_colors_independently() {
     for attr in [
         "",
         " decoding=\"sync\"",
+        " -exact-symbol-rendering=\"multicolor\"",
         " -exact-safe-area-extend=\"top start end\"",
     ] {
         let plan = contract::compile(&format!(
@@ -787,9 +896,14 @@ fn only_images_requesting_edges_link_the_native_extension() {
         SwiftHooks {
             images: true,
             image_edges: crate::build::images::uses_edges(&plan),
+            symbol_paint: crate::build::images::uses_symbol_paint(&plan),
             ..SwiftHooks::default()
         }
         .emit(&mut links);
+        assert_eq!(
+            links.contains("nativeSymbolInk"),
+            attr.contains("symbol-rendering")
+        );
         assert_eq!(
             links.contains("UIBackgroundExtensionView()"),
             attr.contains("extend")
@@ -829,6 +943,74 @@ component App
         "refreshOwnerKeyboards",
     ] {
         assert!(out.contains(hook), "{hook}");
+    }
+}
+
+#[test]
+fn bar_faces_need_both_native_chrome_and_box_paint() {
+    for (chrome, appearance, selected) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let mut hooks = SwiftHooks {
+            appearance,
+            ..Default::default()
+        };
+        let mut sources = vec![];
+        hooks.select_chrome_badges(chrome, &mut sources);
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            sources.iter().any(|p| p.ends_with("ChromeBadge.swift")),
+            selected
+        );
+        for name in ["func projectChromeBadge(", "func refreshChromeBadges("] {
+            assert_eq!(out.contains(name), !selected);
+        }
+    }
+}
+
+#[test]
+fn only_header_candidates_link_pinning() {
+    for (style, selected) in [
+        ("", false),
+        (r#"position="relative" top=0"#, false),
+        (r#"position="sticky" top=0"#, true),
+        (r#"position=(pin ? "sticky" : "static") top=0"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"
+component App:
+  state pin = true
+  view:
+    list listStyle="inset-grouped":
+      section:
+        header {style}:
+          text "Title"
+        row:
+          text "First"
+"#
+        ))
+        .unwrap();
+        let hooks = SwiftHooks {
+            appearance: true,
+            pinned_headers: crate::selection::pinned_headers(&plan),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            out.contains("SceneScrollBase = SectionScroll"),
+            selected,
+            "{style}"
+        );
+        assert_eq!(
+            out.contains("func applySectionHeaders"),
+            !selected,
+            "{style}"
+        );
     }
 }
 
@@ -951,4 +1133,257 @@ component App:
         );
         assert_eq!(hooks.owner.enabled && hooks.owner.owner_keyboard, selected);
     }
+}
+
+#[test]
+fn scroll_indicator_settings_select_the_native_writer() {
+    for attr in [
+        "",
+        r#" scrollbar-width="none""#,
+        r#" scrollbar-width="thin""#,
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    scroll height=140{attr}\n      text \"Title\"\n"
+        ))
+        .unwrap();
+        assert!(crate::selection::style_refusals(&plan).is_empty());
+        let mut out = String::new();
+        SwiftHooks {
+            scroll: true,
+            owner: super::owner_policy(&plan),
+            ..Default::default()
+        }
+        .emit(&mut out);
+        assert_eq!(
+            out.contains("scroll.showsVerticalScrollIndicator"),
+            !attr.is_empty()
+        );
+    }
+}
+
+#[test]
+fn plain_scroll_selects_reports_only_with_a_listener() {
+    for attr in ["", " scroll=moved", " scrollend=settled"] {
+        let plan = contract::compile(&format!(
+            r#"component App
+  state seen = 0
+  action moved(x: number, y: number)
+    seen = y
+  action settled
+    seen = 0
+  view
+    scroll height=100{attr}
+      text "Body"
+"#
+        ))
+        .unwrap();
+        assert_eq!(crate::selection::reports(&plan), !attr.is_empty(), "{attr}");
+        let mut out = String::new();
+        SwiftHooks {
+            row_recycle: crate::selection::reports(&plan),
+            owner: super::owner_policy(&plan),
+            ..Default::default()
+        }
+        .emit(&mut out);
+        assert_eq!(
+            out.contains("typealias PlatformScroll = CompletionScroll"),
+            attr.contains("scrollend")
+        );
+    }
+}
+
+#[test]
+fn draggable_link_is_opt_in() {
+    for (attr, expected) in [
+        ("", false),
+        (
+            r#"draggable=true dataTransfer=DataTransfer(text="Lake")"#,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    link href=\"/items\" {attr}:\n      text \"Items\"\n"
+        ))
+        .unwrap();
+        let hooks = SwiftHooks {
+            hrefs: crate::selection::hrefs(&plan),
+            drag_links: crate::selection::drag_links(&plan),
+            ..Default::default()
+        };
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert_eq!(links.contains("UIDragInteractionDelegate"), expected);
+    }
+}
+
+#[test]
+fn spring_link_behavior_is_opt_in() {
+    for (attr, expected) in [("", false), ("springload=true", true)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    link href=\"/items\" {attr}:\n      text \"Items\"\n"
+        ))
+        .unwrap();
+        let hooks = SwiftHooks {
+            hrefs: crate::selection::hrefs(&plan),
+            spring_links: crate::selection::spring_links(&plan),
+            ..Default::default()
+        };
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert_eq!(
+            links.contains("UISpringLoadedInteractionBehavior"),
+            expected
+        );
+    }
+}
+
+#[test]
+fn reorder_reads_applied_credit_only_with_scroll_padding() {
+    let src = r#"component App
+  state padded = true
+  state cards = ["a", "b"]
+  view
+    main viewport-fit="cover"
+      box height="env(safe-area-inset-top)"
+      list id="cards" virtualized=true estimated-item-height=40 height=200 padding-top="env(safe-area-inset-top)"
+        for card in cards key=card
+          column height=40
+            box reorderFor="cards" width=24 height=24
+            text card
+"#;
+    let fixed = src.replace(
+        r#"padding-top="env(safe-area-inset-top)""#,
+        r#"padding-top="64px""#,
+    );
+    let dynamic = src.replace(
+        r#"padding-top="env(safe-area-inset-top)""#,
+        r#"padding-top=(padded ? "env(safe-area-inset-top)" : "64px")"#,
+    );
+    for (gestures, scroll, viewport, padding, handle, fixture) in [
+        (true, true, true, true, true, src),
+        (true, true, true, true, false, src),
+        (false, true, true, true, false, src),
+        (true, false, true, true, true, src),
+        (true, true, false, true, true, src),
+        (true, true, true, false, true, fixed.as_str()),
+        (true, true, true, true, true, dynamic.as_str()),
+    ] {
+        let mut source = fixture.to_owned();
+        if !handle {
+            source = source.replace(r#"reorderFor="cards""#, "");
+        }
+        let plan = contract::compile(&source).unwrap();
+        let mut out = String::new();
+        SwiftHooks {
+            owner: super::owner_policy(&plan),
+            gestures,
+            scroll,
+            viewport,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        let active = gestures && scroll && viewport && padding && handle;
+        assert_eq!(out.contains("func reorderCredit("), gestures);
+        assert_eq!(out.contains("scrollInsets.applied["), active);
+        assert_eq!(out.contains("let edges: UIEdgeInsets"), active);
+        assert_eq!(out.contains("struct ReorderClearance:"), scroll && viewport);
+    }
+}
+
+#[path = "pan_tests.rs"]
+mod pan;
+
+#[test]
+fn container_automation_hooks_prune_all_uiview_containers_and_support_scroll_only_seed() {
+    let mut plain = String::new();
+    SwiftHooks::default().emit(&mut plain);
+    assert!(!plain.contains("containerAutomationList"));
+    assert!(!plain.contains("viewlessAutomationList"));
+    assert!(!plain.contains("rootAutomationList"));
+    assert!(!plain.contains("automationList"));
+
+    let mut prod = String::new();
+    SwiftHooks {
+        test_identifiers: true,
+        scene_content: true,
+        scroll: true,
+        ..Default::default()
+    }
+    .emit(&mut prod);
+    assert!(prod.contains("extension UIView {\n  func rootAutomationList("));
+    assert!(prod.contains(
+        "@MainActor\n@inline(__always)\nfunc containerAutomationList(_ view: UIView, _ elements: [Any]) -> [Any]"
+    ));
+    assert!(prod.contains("func viewlessAutomationList("));
+    assert!(prod.contains("view is SceneContent"));
+    assert!(
+        !prod.contains("func automationList("),
+        "production builds must not emit unused AutomationScroll.swift"
+    );
+
+    let mut seed_scroll = String::new();
+    SwiftHooks {
+        test_identifiers: true,
+        scene_content: true,
+        scroll: true,
+        scroll_only_automation_seed: true,
+        ..Default::default()
+    }
+    .emit(&mut seed_scroll);
+    assert!(seed_scroll.contains("extension UIView {\n  func rootAutomationList("));
+    assert!(seed_scroll.contains("view is SceneContent"));
+    assert!(seed_scroll.contains(
+        "@available(iOS 17.0, *) @MainActor @inline(__always) func containerAutomationList(_ view: UIView, _ elements: [Any]) -> [Any] { isSceneContentPublisher(view) ? view.automationList(elements) : elements }"
+    ));
+    assert!(!seed_scroll.contains("viewlessAutomationList"));
+    assert!(seed_scroll.contains("func automationList(_ elements: [Any]) -> [Any] {\n"));
+
+    let mut seed_no_scroll = String::new();
+    SwiftHooks {
+        test_identifiers: true,
+        scroll: false,
+        scroll_only_automation_seed: true,
+        ..Default::default()
+    }
+    .emit(&mut seed_no_scroll);
+    assert!(
+        seed_no_scroll.contains("func isSceneContentPublisher(_ view: UIView) -> Bool { false }")
+    );
+    assert!(seed_no_scroll.contains(
+        "@available(iOS 17.0, *) @MainActor @inline(__always) func containerAutomationList(_ view: UIView, _ elements: [Any]) -> [Any] { isSceneContentPublisher(view) ? view.automationList(elements) : elements }"
+    ));
+    assert!(!seed_no_scroll.contains("viewlessAutomationList"));
+    assert!(seed_no_scroll.contains(
+        "@inline(__always) func automationList(_ elements: [Any]) -> [Any] { elements }"
+    ));
+}
+
+#[path = "scroll_hooks_tests.rs"]
+mod scroll;
+
+#[test]
+fn motion_hooks_are_emitted_only_when_selected() {
+    let mut plain = String::new();
+    SwiftHooks::default().emit(&mut plain);
+    assert!(!plain.contains("syncMotionApplyHook"));
+    assert!(!plain.contains("restoreExitOrderHook"));
+    assert!(!plain.contains("MotionHost"));
+    assert!(!plain.contains("CATransform3DIsIdentity"));
+
+    let mut wired = String::new();
+    SwiftHooks {
+        motion: true,
+        ..SwiftHooks::default()
+    }
+    .emit(&mut wired);
+    assert!(wired.contains("func syncMotionApplyHook("));
+    assert!(wired.contains("func restoreExitOrderHook("));
+    assert!(wired.contains("func reapplyMotionTransformsHook("));
+    assert!(wired.contains("func prepareExitMotionHook("));
+    assert!(wired.contains("func retireMotionHook("));
+    assert!(wired.contains("func resetRecycledMotion("));
+    assert!(wired.contains("func resetPooledLayerMotion("));
+    assert!(wired.contains("func refreshMotionAppearanceHook("));
+    assert!(wired.contains("func closeMotionHost("));
+    assert!(wired.contains("CATransform3DIsIdentity(v.layer.transform)"));
 }

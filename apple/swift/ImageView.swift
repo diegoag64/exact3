@@ -17,6 +17,9 @@ final class SceneImageView: UIImageView {
   var imageEdges: UInt32 = 0 {
     didSet { if imageEdges != oldValue { remountEdges() } }
   }
+  override var preferredSymbolConfiguration: UIImage.SymbolConfiguration? {
+    didSet { backdrop?.1.preferredSymbolConfiguration = preferredSymbolConfiguration }
+  }
   override var image: UIImage? {
     get { backdrop?.1.image ?? super.image }
     set {
@@ -35,11 +38,20 @@ final class SceneImageView: UIImageView {
     let bitmap = image
     backdrop?.0.removeFromSuperview()
     backdrop = mountImageEdges(self, imageEdges)
+    backdrop?.1.preferredSymbolConfiguration = preferredSymbolConfiguration
     if backdrop != nil { super.image = nil }
     image = bitmap
     updateMode()
   }
 
+  #if VECTORS
+    weak var templateCatalogue: VectorCatalogue?
+    private func template(_ size: CGSize) -> UIImage? {
+      templateCatalogue?.templateImage(
+        source, points: max(17, size.width, size.height),
+        scale: max(1, traitCollection.displayScale))
+    }
+  #endif
   private weak var loader: ImageLoader?
   private var interest: (URL, UUID)?
   private var assetInterest: (NSString, UUID)?
@@ -91,6 +103,7 @@ final class SceneImageView: UIImageView {
   /// previous source, so the entering item asks as a new view asks. The leaving item's request
   /// and natural-size callback are dropped by identity.
   func resetRecycledImage() {
+    preferredSymbolConfiguration = nil
     imageEdges = 0
     recycledImage = true
     frame = .zero
@@ -134,17 +147,15 @@ final class SceneImageView: UIImageView {
     (deferredLazyLoad, deferredLazySize) = (false, nil)
     (source, image, pixels, natural) = ("", nil, .zero, .zero)
   }
-  #if BACK_GUARDS
-    func retireImage(keepingDisplay: Bool) {
-      if !keepingDisplay {
-        cancelImage()
-        return
-      }
-      cancelImageRequest()
-      loader = nil
-      onNatural = nil
+  func retireImage(keepingDisplay: Bool) {
+    if !keepingDisplay {
+      cancelImage()
+      return
     }
-  #endif
+    cancelImageRequest()
+    loader = nil
+    onNatural = nil
+  }
   private func cancelImageRequest() {
     if !source.isEmpty { notifyImageMountRemoved(cancelled: interest != nil) }
     identity = UUID()
@@ -200,7 +211,11 @@ final class SceneImageView: UIImageView {
       }
       if source.isEmpty { onNatural?(nil) }
       if kind == 2 {
-        image = UIImage(systemName: source)
+        #if VECTORS
+          image = template(initialSize ?? bounds.size) ?? UIImage(systemName: source)
+        #else
+          image = UIImage(systemName: source)
+        #endif
         if image == nil {
           NSLog(
             "Exact refused image: unknown system symbol %@; choose an installed system symbol",
@@ -221,6 +236,9 @@ final class SceneImageView: UIImageView {
   override func layoutSubviews() {
     if backdrop != nil && edgeBinding?.isActive != true { remountEdges() }
     super.layoutSubviews()
+    #if VECTORS
+      if kind == 2, let resized = template(bounds.size), image !== resized { image = resized }
+    #endif
     if kind != 2 { requestIfSized(false, in: bounds.size) }
     updateMode()
   }

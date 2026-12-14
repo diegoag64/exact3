@@ -50,7 +50,7 @@ extension SessionView {
     let alpha = CGFloat(r?.opacity ?? 1)
     if let view = views[id] {
       if view.alpha != alpha { view.alpha = alpha }
-      if !(gated && r == nil) {
+      if !nativeSearchField(view) && !(gated && r == nil) {
         let interactive = r?.interactive != 0
         #if HOVER
           let enabled =

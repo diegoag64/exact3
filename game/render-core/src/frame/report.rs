@@ -19,6 +19,7 @@ pub struct LookReport {
     pub particles: Option<Vec<(usize, crate::report::ParticlePlace)>>,
     /// Owners refused before a draw record was allocated.
     pub rejected: Vec<crate::producer::Rejected>,
+    pub capacities: Vec<crate::Capacity>,
     /// Full-screen effects in the order this view runs them.
     pub effects: Vec<EffectReport>,
     pub totals: Totals,
@@ -161,6 +162,7 @@ impl Renderer {
             seen: Vec::new(),
             particles: None,
             rejected: Vec::new(),
+            capacities: Vec::new(),
             effects: Vec::new(),
             totals: Totals {
                 passes: passes.len() as u64,
@@ -213,6 +215,7 @@ impl Renderer {
                     seen: &mut report.seen,
                     particles: &mut report.particles,
                     rejected: &mut report.rejected,
+                    capacities: &mut report.capacities,
                     effects: &mut report.effects,
                 };
                 let report_math = if slot.registered.passes.as_slice() == ["post.hud"] {

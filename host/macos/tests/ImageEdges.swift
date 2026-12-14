@@ -1,4 +1,202 @@
+extension MacImageLoader {
+  static func checkCancelledStart() {
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    let flight = Flight()
+    flight.cancelled = true
+    let task = session.dataTask(with: URL(fileURLWithPath: "/dev/null"))
+    flight.start(task)
+    precondition(
+      task.state == .canceling || task.state == .completed,
+      "The last waiter left a suspended image task")
+    precondition(flight.task == nil)
+  }
+
+  static func checkRasterFit() throws {
+    let png = try Data(contentsOf: URL(fileURLWithPath: "tests/mail/assets/sender.png"))
+    func check(_ fit: UInt32, _ w: Int, _ h: Int, _ expectedWidth: Int) throws {
+      let image = try decodeCGImage(png, pixels: CGSize(width: w, height: h), fit: fit, scale: 2)
+      precondition(image.natural == CGSize(width: 40, height: 20))
+      precondition(
+        image.cgImage.width == expectedWidth && image.cgImage.height == expectedWidth / 2,
+        "Fit \(fit) in \(w) by \(h) decoded \(image.cgImage.width) by \(image.cgImage.height)")
+    }
+    try check(3, 10, 10, 20)
+    try check(0, 10, 10, 20)
+    try check(1, 10, 10, 20)
+    try check(2, 40, 10, 20)
+    try check(5, 40, 10, 20)
+    try check(4, 10, 10, 40)
+    try check(3, 80, 80, 40)
+  }
+
+  @MainActor static func checkRasterChanges() {
+    let loader = MacImageLoader()
+    let source = "assets/photo.png"
+    let url = URL(fileURLWithPath: "tests/mail/assets/sender.png").absoluteString
+    let view = SceneImageView(nodeId: 2, frame: NSMakeRect(0, 0, 64, 64))
+    let natural = CGSize(width: 512, height: 256)
+    func stage(_ edge: Int, _ fit: UInt32, _ width: Int) {
+      let pixels = CGSize(width: edge, height: edge)
+      let context = CGContext(
+        data: nil, width: width, height: width / 2, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+      context.setFillColor(CGColor(gray: 1, alpha: 1))
+      context.fill(CGRect(x: 0, y: 0, width: width, height: width / 2))
+      let bitmap = MacLoadedImage(cgImage: context.makeImage()!, natural: natural)
+      for key in ["asset:\(source)", url] {
+        loader.remember(bitmap, loader.cacheKey(key, pixels, fit))
+      }
+    }
+    stage(64, 2, 64)
+    stage(64, 3, 128)
+    stage(128, 3, 256)
+    stage(192, 3, 384)
+    stage(64, 4, 512)
+    for kind: UInt32 in [1, 0] {
+      view.resetForRecycle(newId: 3 + kind)
+      view.frame.size = CGSize(width: 96, height: 96)
+      func configure(_ fit: UInt32, _ scale: CGFloat = 1, tint: NSColor? = nil) {
+        view.configure(
+          source: kind == 1 ? source : url, kind: kind, fit: fit, tint: tint, label: "Photo",
+          hintSize: CGSize(width: 64, height: 64), scale: scale, loader: loader, onNatural: nil)
+      }
+      configure(2)
+      precondition(view.currentImage?.width == 64, "Use the incoming size before placement")
+      view.frame.size = CGSize(width: 64, height: 64)
+      let layer = view.layer!.sublayers!.first!
+      func rendered() -> CGImage { layer.contents as! CGImage }
+      view.applyBoxChrome(cornerRadius: 6, backgroundColor: NSColor.white.cgColor)
+      view.layout()
+      configure(2)
+      precondition(rendered() === view.currentImage)
+      precondition(view.layer!.backgroundColor == NSColor.white.cgColor)
+      configure(2, tint: .red)
+      let red = rendered()
+      precondition(red !== view.currentImage)
+      view.applyBoxChrome(
+        cornerRadius: 8, backgroundColor: nil, borderWidth: 1, borderColor: NSColor.red.cgColor)
+      precondition(view.layer!.masksToBounds && view.layer!.borderWidth == 1)
+      precondition(
+        view.layer!.backgroundColor == nil && view.layer!.borderColor == NSColor.red.cgColor)
+      precondition(rendered() === red, "A border change redrew the tinted pixels")
+      view.layout()
+      configure(2, tint: .red)
+      precondition(rendered() === red, "Layout or a repeated tint redrew the same pixels")
+      view.frame.size = CGSize(width: 52, height: 52)
+      view.layout()
+      precondition(rendered() === red && layer.frame == view.bounds)
+      view.frame.size = CGSize(width: 64, height: 64)
+      configure(2, tint: .blue)
+      let blue = rendered()
+      precondition(blue.dataProvider!.data! as Data != red.dataProvider!.data! as Data)
+      view.applyBoxChrome(cornerRadius: 0, backgroundColor: nil)
+      precondition(!view.layer!.masksToBounds && view.layer!.borderWidth == 0)
+      configure(3, tint: .blue)
+      precondition(rendered().width == 128 && rendered() !== view.currentImage)
+      configure(3)
+      precondition(rendered() === view.currentImage && view.layer!.masksToBounds)
+      precondition(view.currentImage?.width == 128, "Cover needs more detail than contain")
+      configure(3, 2)
+      precondition(view.currentImage?.width == 256, "Decode for the new display scale")
+      view.frame.size = CGSize(width: 96, height: 96)
+      view.layout()
+      precondition(view.currentImage?.width == 384, "Frame-only growth needs more pixels")
+      view.frame.size = CGSize(width: 64, height: 64)
+      view.layout()
+      configure(2)
+      precondition(view.currentImage?.width == 384, "Keep a sufficient bitmap on shrink")
+      configure(4)
+      precondition(view.currentImage?.width == 512, "Center the full original")
+      view.configure(
+        source: "", kind: kind, fit: 2, tint: nil, label: "", scale: 1,
+        loader: loader, onNatural: nil)
+      precondition(
+        layer.contents == nil && !view.layer!.masksToBounds,
+        "Empty image retained the previous crop")
+      precondition(!loader.hasPendingLoads)
+    }
+    loader.expectNoNetwork()
+  }
+
+  static func checkDecodedEviction() throws {
+    let source = URL(fileURLWithPath: "tests/mail/assets/sender.png")
+    let size = CGSize(width: 40, height: 20)
+    let image = try decodeCGImage(Data(contentsOf: source), pixels: size, fit: 0, scale: 1)
+    let loader = MacImageLoader(decodedLimit: 2 * image.bytes)
+    let local = loader.cacheKey("asset:sender.png", size, 0)
+    let remote = loader.cacheKey(source.absoluteString, size, 0)
+    let cropped = loader.cacheKey(source.absoluteString, size, 3)
+    loader.remember(image, local)
+    loader.remember(image, remote)
+    loader.loadBundledAsset("sender.png", pixels: size, scale: 1) { result in
+      precondition(try! result.get() === image)
+    }
+    loader.remember(image, cropped)
+    precondition(loader.decoded[local] != nil, "A bundled image hit must keep it in memory")
+    precondition(loader.decoded[remote] == nil)
+    loader.remember(image, remote)
+    loader.loadRemote(source, pixels: size, fit: 3, scale: 1) { result in
+      precondition(try! result.get() === image)
+    }
+    loader.remember(image, local)
+    precondition(loader.decoded[cropped] != nil, "A remote image hit must keep it in memory")
+    precondition(loader.decoded[remote] == nil && !loader.hasPendingLoads)
+    loader.remember(image, local)
+    precondition(loader.decoded.count == 2 && loader.decodedBytes == 2 * image.bytes)
+    loader.expectNoNetwork()
+  }
+
+  func checkFreshDiskHit() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let source = dir.appendingPathComponent("original.png")
+    let png = try Data(contentsOf: URL(fileURLWithPath: "tests/mail/assets/sender.png"))
+    try diskQueue.sync {
+      cacheDir = dir
+      let meta = DiskMeta(
+        url: source.absoluteString, storedAtWallMs: 0, maxAgeMs: 0,
+        noCache: false, mustRevalidate: false, immutable: true)
+      try Self.encodeExic(meta: meta, body: png).write(to: diskFile(for: source))
+    }
+    var received = false
+    let natural = CGSize(width: 40, height: 20)
+    loadRemote(source, pixels: CGSize(width: 10, height: 10), fit: 2, scale: 1) { result in
+      let image = try! result.get()
+      precondition(!image.decodedOnMain && image.natural == natural && image.cgImage.width == 10)
+      // A resize can request a second decode before the first callback returns.
+      DispatchQueue.main.async {
+        precondition(received || self.hasPendingLoads, "Lost the second image request")
+      }
+      self.loadRemote(source, pixels: natural, fit: 2, scale: 1) { next in
+        let larger = try! next.get()
+        precondition(!larger.decodedOnMain && larger.cgImage.width == 40)
+        received = true
+      }
+    }
+    let deadline = Date().addingTimeInterval(5)
+    while !received && Date() < deadline {
+      _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    }
+    precondition(received && !hasPendingLoads)
+    expectNoNetwork()
+  }
+
+  func expectNoNetwork() {
+    diskQueue.sync {
+      precondition(session == nil, "Local images created a network session")
+    }
+  }
+}
+
 MainActor.assumeIsolated {
+  try! MacImageLoader.checkRasterFit()
+  try! MacImageLoader.checkDecodedEviction()
+  MacImageLoader.checkCancelledStart()
+  try! MacImageLoader().checkFreshDiskHit()
+  MacImageLoader.checkRasterChanges()
   guard #available(macOS 26, *) else { return }
   NSApplication.shared.setActivationPolicy(.accessory)
   let frame = NSMakeRect(100, 100, 600, 400)
@@ -14,7 +212,9 @@ MainActor.assumeIsolated {
   view.imageEdges = 9
   let loader = MacImageLoader()
   view.configure(
-    source: "star", kind: 2, fit: 3, tint: nil, label: "Star", loader: loader, onNatural: nil)
+    source: "star", kind: 2, fit: 3, tint: nil, label: "Star", scale: window.backingScaleFactor,
+    loader: loader, onNatural: nil)
+  loader.expectNoNetwork()
   let bg = view.subviews.compactMap { $0 as? NSBackgroundExtensionView }.first!
   let photo = bg.contentView!
   for height: CGFloat in [10, 20, 0] {
@@ -50,8 +250,10 @@ MainActor.assumeIsolated {
   precondition(bg.superview == nil && bitmap.superlayer === view.layer && bitmap.contents != nil)
   precondition(view.layer!.masksToBounds)
   view.configure(
-    source: "assets/next.png", kind: 1, fit: 3, tint: nil, label: "Next", loader: loader,
+    source: "assets/next.png", kind: 1, fit: 3, tint: nil, label: "Next",
+    scale: window.backingScaleFactor, loader: loader,
     onNatural: nil)
+  loader.expectNoNetwork()
   precondition(bitmap.contents == nil, "previous image survived a source change")
   view.imageEdges = 2
   view.resetForRecycle(newId: 2)

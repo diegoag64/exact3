@@ -1,18 +1,27 @@
 use super::*;
 use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
 
-/// A session's complete safe-area sample, and the boxes that read each physical edge
-/// behind the link [`enable`] makes. A session whose plan reads no inset holds neither:
-/// its seam and journal reach the reader sets only through this table of functions, so a
-/// product that never enables the sample links none of them.
-pub(super) struct Insets {
+#[derive(Clone, Copy, Default)]
+pub struct FontCalculation {
+    pub points: f32,
+    pub reads_root: bool,
+    pub reads_parent: bool,
+    pub reads_viewport: bool,
+}
+
+pub type FontResolver = fn(u32, [f32; 2], f32, f32) -> Option<FontCalculation>;
+pub(crate) const FONT_VIEWPORT: u8 = 1 << 4;
+pub(crate) const FONT_ROOT: u8 = 1 << 5;
+
+/// A session’s environment samples and the boxes whose computed styles read them.
+pub(crate) struct Insets {
+    font: Option<(FontResolver, [f32; 2])>,
     pub values: [i32; 4],
     pub env: LayoutEnv,
     readers: Box<dyn Readers>,
 }
 
-/// The boxes subscribed to each physical edge. Only visible readers subscribe; a box
-/// resolves the retained sample when shown.
+/// Hidden boxes skip physical edges until shown. Their fonts can still be inherited.
 trait Readers {
     /// Subscribe a box to the edges its new style reads and unsubscribe it from those it
     /// no longer reads, entered in the turn's journal first.
@@ -31,7 +40,7 @@ trait Readers {
 }
 
 #[derive(Default)]
-struct Subscribed([BTreeSet<SlotId>; 4]);
+struct Subscribed([BTreeSet<SlotId>; 6]);
 
 impl Readers for Subscribed {
     fn mark(
@@ -80,6 +89,34 @@ impl Readers for Subscribed {
 }
 
 impl Insets {
+    pub(crate) fn font(&self, id: u32, root: f32, parent: f32) -> Option<FontCalculation> {
+        let (resolve, viewport) = self.font?;
+        resolve(id, viewport, root, parent)
+    }
+
+    fn update_font_viewport(
+        &mut self,
+        viewport: [f32; 2],
+        j: &mut TxnJournal,
+    ) -> Result<bool, CoreFault> {
+        let Some((_, current)) = &mut self.font else {
+            return Ok(false);
+        };
+        if viewport.iter().any(|v| !v.is_finite() || *v < 0.) {
+            return Err(CoreFault::OutOfBounds);
+        }
+        if *current == viewport {
+            return Ok(false);
+        }
+        j.before_font_viewport(*current)?;
+        *current = viewport;
+        Ok(true)
+    }
+
+    pub(super) fn root_font_readers(&self) -> Result<Vec<SlotId>, CoreFault> {
+        self.readers.reading(FONT_ROOT)
+    }
+
     /// The box's subscriptions for its style before and after a change, through the link.
     pub(super) fn mark(
         &mut self,
@@ -110,12 +147,7 @@ impl LayoutSeam {
         j.before_insets(held.values)?;
         j.before_layout_env(held.env)?;
         held.values = values;
-        held.env.safe_area = [
-            values[0] as f32 / 64.0,
-            values[1] as f32 / 64.0,
-            values[2] as f32 / 64.0,
-            values[3] as f32 / 64.0,
-        ];
+        held.env.safe_area = values.map(|v| v as f32 / 64.0);
         if let Some(driver) = driver.as_deref_mut() {
             driver.set_env(&held.env)?;
         }
@@ -137,12 +169,14 @@ impl LayoutSeam {
         }
         let values = env.safe_area_units().ok_or(CoreFault::OutOfBounds)?;
         let held = self.insets.as_deref_mut().ok_or(CoreFault::InvalidPlan)?;
-        if held.env == env && held.values == values {
+        let font_changed = held.update_font_viewport(env.viewport, j)?;
+        if held.env == env && held.values == values && !font_changed {
             return Ok(());
         }
         let changed = (0..4)
             .filter(|&edge| values[edge] != held.values[edge])
             .fold(0, |edges, edge| edges | 1 << edge);
+        let changed = changed | if font_changed { FONT_VIEWPORT } else { 0 };
         let readers = if changed != 0 {
             held.readers.reading(changed)?
         } else {
@@ -162,6 +196,12 @@ impl LayoutSeam {
             self.restyle(id, j, driver)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn restore_font_viewport(&mut self, previous: [f32; 2]) {
+        if let Some((_, viewport)) = self.insets.as_mut().and_then(|e| e.font.as_mut()) {
+            *viewport = previous;
+        }
     }
 
     pub(crate) fn restore_insets(&mut self, values: [i32; 4]) {
@@ -187,38 +227,56 @@ impl LayoutSeam {
 
 pub fn enable(session: &mut crate::CoreSession, values: [i32; 4]) {
     let env = LayoutEnv {
-        safe_area: [
-            values[0] as f32 / 64.0,
-            values[1] as f32 / 64.0,
-            values[2] as f32 / 64.0,
-            values[3] as f32 / 64.0,
-        ],
+        safe_area: values.map(|v| v as f32 / 64.0),
         ..LayoutEnv::default()
     };
-    session.layout.insets = Some(Box::new(Insets {
-        values,
-        env,
-        readers: Box::new(Subscribed::default()),
-    }));
-    if let Some(driver) = session.layout_links.driver.as_deref_mut() {
-        let _ = driver.set_env(&env);
-    }
+    install(session, env, values);
 }
 
 /// Enable session-owned `LayoutEnv` storage with an initial full environment sample.
 pub fn enable_with_env(session: &mut crate::CoreSession, env: LayoutEnv) {
-    let values = env.safe_area_units().unwrap_or([0; 4]);
+    install(session, env, env.safe_area_units().unwrap_or([0; 4]));
+}
+
+fn install(session: &mut crate::CoreSession, env: LayoutEnv, values: [i32; 4]) {
     session.layout.insets = Some(Box::new(Insets {
         values,
         env,
         readers: Box::new(Subscribed::default()),
+        font: None,
     }));
     if let Some(driver) = session.layout_links.driver.as_deref_mut() {
         let _ = driver.set_env(&env);
     }
 }
 
+impl crate::CoreSession {
+    /// Install the font evaluator selected by this product before mounting its first root.
+    pub fn link_font_calculations(&mut self, resolve: FontResolver, viewport: [f32; 2]) {
+        if let Some(held) = self.layout.insets.as_mut() {
+            held.font = Some((resolve, viewport));
+        }
+    }
+}
+
 impl crate::Turn<'_> {
+    pub fn set_font_viewport(&mut self, viewport: [f32; 2]) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            let Some(held) = s.layout.insets.as_deref_mut() else {
+                return Ok(());
+            };
+            if !held.update_font_viewport(viewport, &mut s.scratch.journal)? {
+                return Ok(());
+            }
+            let readers = held.readers.reading(FONT_VIEWPORT)?;
+            for id in readers {
+                s.layout
+                    .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_safe_area(&mut self, values: [i32; 4]) -> Result<(), CoreFault> {
         self.stage(|s| {
             s.layout

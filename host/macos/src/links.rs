@@ -25,6 +25,33 @@ pub(crate) fn emit_with_updates(
         selected.worker_engine,
         exact_scene::state::VALUED
     ));
+    if selected.worker_engine {
+        header.push_str("int32_t exact_worker_text_scale(void *, float);\n");
+        swift.push_str("let exact_mac_text_scale = exact_worker_text_scale\n");
+        swift.push_str(
+            r#"func workerTextAdvance(_ owner: WorkerCoreTextMeasurer, _ width: CGFloat) -> CGFloat { width }
+func workerLabelText(_ owner: WorkerCoreTextMeasurer, _ text: String, _ whitespace: UInt32) -> String? {
+  normalizeMacWhitespace(text, whitespace: whitespace)
+}
+func workerNeedsTextFrame(_: WorkerCoreTextMeasurer, _ text: String) -> Bool {
+  macNeedsTextFrame(text, tabs: false)
+}
+func workerLineForFit(
+  _: WorkerCoreTextMeasurer, _ text: CFAttributedString, _ width: CGFloat, _ clamp: Int,
+  _ lineHeight: CGFloat?
+) -> MacTextFit {
+  macTextFit(text as NSAttributedString, width: width, clamp: clamp, lineHeight: lineHeight)
+}
+func workerTextFrame(
+  _: WorkerCoreTextMeasurer, _ text: CFAttributedString, _ width: CGFloat, _ clamp: Int
+) -> CTFrame {
+  macTextFrame(text as NSAttributedString, width: width, clamp: clamp).0
+}
+"#,
+        );
+    } else {
+        header.push_str("int32_t exact_mac_text_scale(void *, float);\n");
+    }
     swift.push_str(&updates::hooks(delivery, ibex));
     if selected.origin {
         header.push_str("#include \"Origin.h\"\n");
@@ -44,7 +71,11 @@ pub(crate) fn emit_with_updates(
         }
     }
     if selected.archive_plan.tier2 {
-        header.push_str(TIER2_TEXT_C_HEADER);
+        header.push_str(if selected.worker_engine {
+            "const void *exact_worker_font_ref(void *, uint32_t, uint32_t);\n"
+        } else {
+            TIER2_TEXT_C_HEADER
+        });
     }
     if selected.transport {
         header.push_str("#include \"Carrier.h\"\n");
@@ -66,14 +97,30 @@ pub(crate) fn emit_with_updates(
         swift.push_str(include_str!("../swift/MarkdownImages.swift"));
         swift.push_str(include_str!("../swift/MarkdownPaste.swift"));
         swift.push_str("typealias MacAreaView = MacMarkdownArea\n");
+    } else {
+        if selected.field {
+            swift.push_str("typealias MacAreaView = SceneTextAreaView\n");
+        }
+        swift.push_str(
+            "@inline(__always) func macMarkdownCommand(_ key: String) -> String? { nil }\n\
+             @inline(__always) func macEditsMarkdown(_ editor: NSTextView?) -> Bool { false }\n",
+        );
+    }
+    if selected.field && selected.worker_engine {
+        header.push_str("bool exact_worker_field_settled(void *, uint32_t, uint32_t);\n");
+        swift.push_str(r#"@MainActor func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool {
+  guard let session = host.session else { return false }
+  return exact_worker_field_settled(session, node.node, node.generation)
+}
+"#);
     } else if selected.field {
-        swift.push_str("typealias MacAreaView = SceneTextAreaView\n");
+        swift.push_str("@inline(__always) func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool { true }\n");
     }
     emit_field_and_tier2_links(selected, &mut swift);
     emit_media_and_vector_links(selected, &mut header, &mut swift);
     crate::reader::emit(selected, &mut header, &mut swift);
     emit_font_links(selected, &mut swift);
-    crate::links_optional::emit_optional_host_links(selected, &mut swift);
+    crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
     crate::links_desktop::emit_desktop_links(selected, &mut header, &mut swift);
     (header, swift)
 }
@@ -181,9 +228,11 @@ func acknowledgeAppRevision(_ host: SessionView, _ session: UnsafeMutableRawPoin
         }
         swift.push_str(
             r#"@inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
-@inline(__always) func queryAppScrollQuiet(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ lo: UnsafeMutablePointer<Double>, _ hi: UnsafeMutablePointer<Double>) -> Bool { false }
-func postAppScrolled(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafeMutablePointer<ExactSceneTarget>, _ offset: Double) -> Bool {
-  exact_session_scrolled(session, sessId, pubGen, target, offset)
+@inline(__always) func queryAppScrollQuiet(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ lo: UnsafeMutablePointer<Double>, _ hi: UnsafeMutablePointer<Double>) -> Bool {
+  exact_origin_view_scroll_quiet(session, node, lo, hi)
+}
+func postAppScrolled(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafeMutablePointer<ExactSceneTarget>, _ offset: Double, _ maximum: Double, _ completed: Bool) -> Bool {
+  exact_session_scrolled(session, sessId, pubGen, target, offset, maximum, completed)
 }
 @inline(__always) func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool) {}
 @inline(__always) func postAppFieldSubmit(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool { false }
@@ -389,8 +438,8 @@ func acknowledgeAppRevision(_ host: SessionView, _ session: UnsafeMutableRawPoin
             r#"func queryAppScrollQuiet(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ lo: UnsafeMutablePointer<Double>, _ hi: UnsafeMutablePointer<Double>) -> Bool {
   exact_session_scroll_quiet(session, node, lo, hi)
 }
-func postAppScrolled(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafeMutablePointer<ExactSceneTarget>, _ offset: Double) -> Bool {
-  exact_session_scrolled(session, sessId, pubGen, target, offset)
+func postAppScrolled(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafeMutablePointer<ExactSceneTarget>, _ offset: Double, _ maximum: Double, _ completed: Bool) -> Bool {
+  exact_session_scrolled(session, sessId, pubGen, target, offset, maximum, completed)
 }
 func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool) {
   exact_session_scroll_interactive(session, active)
@@ -400,7 +449,7 @@ func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool)
     } else {
         swift.push_str(
             r#"@inline(__always) func queryAppScrollQuiet(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ lo: UnsafeMutablePointer<Double>, _ hi: UnsafeMutablePointer<Double>) -> Bool { false }
-@inline(__always) func postAppScrolled(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafeMutablePointer<ExactSceneTarget>, _ offset: Double) -> Bool { false }
+@inline(__always) func postAppScrolled(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafeMutablePointer<ExactSceneTarget>, _ offset: Double, _ maximum: Double, _ completed: Bool) -> Bool { false }
 @inline(__always) func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool) {}
 "#,
         );
@@ -481,7 +530,7 @@ func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool)
     swift.push_str(
         "func appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? { openAtCreation ? nil : UnsafeMutableRawPointer(bitPattern: 1) }\n",
     );
-    if selected.worker_engine && selected.font_families {
+    if selected.worker_engine && selected.worker_needs_faces() {
         header.push_str("void *exact_worker_create_mac_fonts(const uint8_t *, size_t, uint64_t, float, float, float, void *, ExactWorkerCtxDrop, ExactWorkerStyledMeasure, void *);\n");
         swift.push_str(include_str!("../swift/WorkerFonts.swift"));
         let custom = if selected.custom_fonts {
@@ -490,10 +539,10 @@ func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool)
             "nil"
         };
         swift.push_str(&format!(r#"func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {{
-  let seed = MacFontSeed(custom: {custom}, weights: {weights:?})
+  let seed = MacFontSeed(custom: {custom}, weights: {weights:?}, families: {families})
   return exact_worker_create_mac_fonts(b, n, id, w, h, font, Unmanaged.passRetained(seed).toOpaque(), dropMacFontSeed, measureMacFontSeed, appLinks(openAtCreation))
 }}
-"#, weights = selected.worker_font_weights));
+"#, weights = selected.worker_font_weights, families = selected.font_families));
     } else if selected.worker_engine {
         swift.push_str(r#"func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {
   exact_worker_create_styled_ctx_inputs(b, n, id, w, h, font, createWorkerCoreTextContext, dropWorkerCoreTextContext, measureWorkerCoreText, appLinks(openAtCreation))
@@ -676,6 +725,7 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
          let macosHasSceneAdmission: Bool = {}\n\
          let macosHasAppearance: Bool = {}\n\
          let macosHasVisualEffects: Bool = {}\n\
+         let macosHasScrollIndicators: Bool = {}\n\
          let macosHasSnap: Bool = {}\n\
          let macosHasScroll: Bool = {}\n\
          let macosHasTestIdentifiers: Bool = {}\n\
@@ -692,6 +742,7 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         selected.scene_admission,
         selected.appearance,
         selected.visual_effects,
+        selected.scroll_indicators,
         selected.snap,
         selected.scroll,
         selected.test_identifiers,
@@ -885,7 +936,11 @@ fn emit_field_and_tier2_links(selected: &SelectedPlan, swift: &mut String) {
     );
     if selected.field && selected.native_hints {
         swift.push_str(
-            r#"func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? {
+            r#"func macFieldInsets(_ snapshot: Snapshot, _ id: UInt32) -> NSEdgeInsets {
+  guard let row: ExactSceneFieldInsets = snapshot.row(id, .fieldinsets) else { return NSEdgeInsets() }
+  return NSEdgeInsets(top: CGFloat(row.top), left: CGFloat(row.left), bottom: CGFloat(row.bottom), right: CGFloat(row.right))
+}
+func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? {
   guard let row: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return nil }
   let placeholder = stringBytes {
     exact_snapshot_side_text(snapshot.raw, SceneTable.fieldhints.rawValue, UInt64(id), $0)
@@ -899,7 +954,7 @@ fn emit_field_and_tier2_links(selected: &SelectedPlan, swift: &mut String) {
         );
     } else {
         swift.push_str(
-            "@inline(__always) func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? { nil }\n",
+            "@inline(__always) func macFieldInsets(_ snapshot: Snapshot, _ id: UInt32) -> NSEdgeInsets { NSEdgeInsets() }\n@inline(__always) func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? { nil }\n",
         );
     }
 
@@ -1005,48 +1060,14 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) {
     // Resolve dark mode against `host.isDarkAppearance` while `field` is still detached during
     // initial configure (`Wave 6a B2`, `Wave 6h Bug #3`).
     let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance
-    if let paint: ExactScenePaint = snapshot.row(id, .paint) {
-      let bgRgba = dark ? paint.background_dark : paint.background_light
-      let hasBg = (bgRgba & 255) != 0
-      let bw = CGFloat(max(paint.top, max(paint.right, max(paint.bottom, paint.left))))
-      let radius = CGFloat(paint.top_left_x)
-      field.isBezeled = false
-      field.isBordered = false
-      field.drawsBackground = false
-      field.wantsLayer = true
-      field.layer?.backgroundColor = hasBg ? packedNSColor(bgRgba).cgColor : nil
-      field.layer?.cornerRadius = radius
-      field.layer?.cornerCurve = .continuous
-      field.layer?.borderWidth = bw
-      let bcRgba = dark ? paint.top_dark : paint.top_light
-      field.layer?.borderColor = (bw > 0 && (bcRgba & 255) != 0) ? packedNSColor(bcRgba).cgColor : nil
-    } else if snapshot.row(id, .textstyle) as ExactSceneTextStyle? != nil && fontSize >= 17 {
-      // A large display/title input with authored typography (e.g. borderless document title field
-      // where `border-width=0` and `background-color="transparent"` emit no `Paint` row) stays
-      // borderless (`B9`), while ordinary form inputs keep their native AppKit bezel (`Wave 6a B1`).
-      field.isBezeled = false
-      field.isBordered = false
-      field.drawsBackground = false
-      field.layer?.backgroundColor = nil
-      field.layer?.cornerRadius = 0
-      field.layer?.borderWidth = 0
-      field.layer?.borderColor = nil
-    } else {
-      field.isBezeled = true
-      field.bezelStyle = .roundedBezel
-      field.drawsBackground = true
-      field.layer?.backgroundColor = nil
-      field.layer?.cornerRadius = 0
-      field.layer?.borderWidth = 0
-      field.layer?.borderColor = nil
-    }
+    applyMacFieldBox(field, node, snapshot, dark)
     if disabled && field.alphaValue == 1 { field.alphaValue = 0.45 }
     if let ink: ExactSceneTextColour = snapshot.row(id, .textcolour) {
       field.textColor = packedNSColor(dark ? ink.dark : ink.light)
     } else {
       field.textColor = .labelColor
     }
-    field.applyControlledValue(snapshot.text(id))
+    if macFieldSettled(host, node) { field.applyControlledValue(snapshot.text(id)) }
     field.fieldHints = snapshotFieldHints(snapshot, id)
     if let hints = field.fieldHints {
       let phColor: NSColor? =
@@ -1071,12 +1092,13 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) {
     let font = resolveMacFont(size: fontSize, weight: ts?.weight ?? 0, slant: 0, numeric: 0)
     if field.font != font { field.font = font }
     let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance
+    applyMacFieldBox(field, node, snapshot, dark)
     if let ink: ExactSceneTextColour = snapshot.row(id, .textcolour) {
       field.textColor = packedNSColor(dark ? ink.dark : ink.light)
     } else {
       field.textColor = .labelColor
     }
-    field.applyControlledValue(snapshot.text(id))
+    if macFieldSettled(host, node) { field.applyControlledValue(snapshot.text(id)) }
     if let hints = snapshotFieldHints(snapshot, id) {
       let phColor: NSColor? =
         hints.coloured != 0 ? packedNSColor(dark ? hints.dark : hints.light) : nil
@@ -1118,33 +1140,10 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) {
             );
         }
         swift.push_str(
-            r#"    if let paint: ExactScenePaint = snapshot.row(id, .paint) {
-      let bgRgba = dark ? paint.background_dark : paint.background_light
-      let hasBg = (bgRgba & 255) != 0
-      let bw = CGFloat(max(paint.top, max(paint.right, max(paint.bottom, paint.left))))
-      let radius = CGFloat(paint.top_left_x)
-      areaScroll.borderType = .noBorder
-      areaScroll.drawsBackground = false
-      areaScroll.wantsLayer = true
-      areaScroll.layer?.backgroundColor = hasBg ? packedNSColor(bgRgba).cgColor : nil
-      areaScroll.layer?.cornerRadius = radius
-      areaScroll.layer?.cornerCurve = .continuous
-      areaScroll.layer?.borderWidth = bw
-      let bcRgba = dark ? paint.top_dark : paint.top_light
-      areaScroll.layer?.borderColor =
-        (bw > 0 && (bcRgba & 255) != 0) ? packedNSColor(bcRgba).cgColor : nil
-    } else {
-      areaScroll.borderType = .bezelBorder
-      areaScroll.drawsBackground = true
-      areaScroll.backgroundColor = .textBackgroundColor
-      areaScroll.layer?.backgroundColor = nil
-      areaScroll.layer?.cornerRadius = 0
-      areaScroll.layer?.borderWidth = 0
-      areaScroll.layer?.borderColor = nil
-    }
-    area.applyControlledValue(snapshot.text(id))
+            r#"    applyMacFieldBox(areaScroll, node, snapshot, dark)
+    if macFieldSettled(host, node) { area.applyControlledValue(snapshot.text(id)) }
     let hints = snapshotFieldHints(snapshot, id)
-    area.applySubstitutionHints(hints)
+    areaScroll.writingSettings = MacWritingSettings(hints)
     if let hints {
       let phColor: NSColor? =
         hints.coloured != 0 ? packedNSColor(dark ? hints.dark : hints.light) : nil
@@ -1189,9 +1188,18 @@ func readGlyphLinesWire(_ snapshot: Snapshot, _ id: UInt32) -> String {
 func addGlyphTextTouched(_ set: inout Set<UInt32>, _ revision: Revision) {
   for row in revision.glyph_lines { set.insert(row.node) }
 }
-func macTier2FontRef(_ session: UnsafeMutableRawPointer, _ face: UInt32, _ sizeBits: UInt32) -> UnsafeRawPointer? {
-  exact_session_font_ref(session, face, sizeBits)
-}
+"#,
+        );
+        let font_ref = if selected.worker_engine {
+            "exact_worker_font_ref"
+        } else {
+            "exact_session_font_ref"
+        };
+        swift.push_str(&format!(
+            "func macTier2FontRef(_ session: UnsafeMutableRawPointer, _ face: UInt32, _ sizeBits: UInt32) -> UnsafeRawPointer? {{ {font_ref}(session, face, sizeBits) }}\n"
+        ));
+        swift.push_str(
+            r#"
 func makeMacGlyphTextView() -> NSView { MacGlyphTextView(frame: .zero) }
 func isMacGlyphTextView(_ view: NSView) -> Bool { view is MacGlyphTextView }
 func configureMacGlyphTextView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?) -> Bool {
@@ -1238,6 +1246,9 @@ func resetRecycledMacGlyphText(_ view: NSView) {
     }
 }
 
+pub(crate) const IMAGE_PIXELS: &str =
+    include_str!("../../../apple/image-pipeline/ImagePixels.swift");
+
 fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
     if selected.archive_plan.images {
         if selected.image_edges {
@@ -1245,7 +1256,13 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
                 "../../../apple/image-pipeline/ImageEdges.swift"
             ));
         }
+        swift.push_str(IMAGE_PIXELS);
         swift.push_str(include_str!("../swift/ImageReports.swift"));
+        let status_image = if selected.status_items {
+            "if let host { refreshMacStatusImage(host, id) }"
+        } else {
+            ""
+        };
         let (size_fn, result, convert) = if selected.worker_engine {
             ("exact_worker_image_sizes_try".to_owned(), "int32_t", "")
         } else {
@@ -1265,6 +1282,10 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
             r#"@inline(__always) func isImageSceneKind(_ kind: UInt32) -> Bool {{ kind == SceneKind.image.rawValue }}
 func makeMacImageView(_ id: UInt32) -> NSView {{ SceneImageView(nodeId: id, frame: .zero) }}
 func isMacImageView(_ view: NSView) -> Bool {{ view is SceneImageView }}
+func macClippedRowImage(_ view: NSView) -> Bool {{
+  guard let image = view as? SceneImageView else {{ return false }}
+  return image.imageEdges == 0 && image.layer?.masksToBounds == true
+}}
 func resetRecycledMacImage(_ view: NSView, newId: UInt32) {{
   (view as? SceneImageView)?.resetForRecycle(newId: newId)
 }}
@@ -1287,9 +1308,9 @@ func configureMacImageView(
     exact_snapshot_side_text(snapshot.raw, SceneTable.imagesource.rawValue, UInt64(id), $0)
   }}
   let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
-  // Resolve dark mode against `host.isDarkAppearance` while `imgView` is detached on first mount
-  // (`Wave 6b Bug #2`), and forward direct `<image>` borders + snapshot `node.frame.size` (`Wave 6b Bug #5`).
-  let dark = imgView.superview != nil ? macViewIsDark(imgView) : host.isDarkAppearance
+  // New rows request images before attachment. Use the same display as recycled rows.
+  let drawing = macViewAppearance(imgView.superview == nil ? host : imgView)
+  let dark = drawing.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
   let tint: NSColor? =
     (style?.tint == 1) ? packedNSColor(dark ? (style?.dark ?? 0) : (style?.light ?? 0)) : nil
   let revision = snapshot.header.revision
@@ -1303,14 +1324,17 @@ func configureMacImageView(
   let borderRgba = paint.map {{ dark ? $0.top_dark : $0.top_light }} ?? 0
   let borderColor: CGColor? = (borderWidth > 0 && (borderRgba & 255) != 0) ? packedNSColor(borderRgba).cgColor : nil
   imgView.axHidden = snapshot.isAccessibilityHidden(id)
+  imgView.symbolPaintConfiguration = symbolPaint(style, tint)
   imgView.imageEdges = style?.extend ?? 0
   imgView.applyBoxChrome(
     cornerRadius: cornerRadius, backgroundColor: bgColor, borderWidth: borderWidth,
     borderColor: borderColor)
   imgView.configure(
-    source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint, dark: dark,
-    label: snapshot.name(id), hintSize: node.frame.size, loader: macWindowImages(host).loader
+    source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint, drawing: drawing, generation: gen,
+    label: snapshot.name(id), hintSize: node.frame.size, scale: host.window?.backingScaleFactor ?? host.textScale,
+    loader: macWindowImages(host).loader
   ) {{ [weak host] size in
+    {status_image}
     guard let host, let size, size.width > 0, size.height > 0 else {{ return }}
     let record = ExactSceneNaturalImageSize(
       session: sessionId, revision: revision, node: id, generation: gen,
@@ -1329,6 +1353,7 @@ func configureMacImageView(
 @inline(__always) func isImageSceneKind(_ kind: UInt32) -> Bool { false }
 @inline(__always) func makeMacImageView(_ id: UInt32) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
 @inline(__always) func isMacImageView(_ view: NSView) -> Bool { false }
+@inline(__always) func macClippedRowImage(_ view: NSView) -> Bool { false }
 @inline(__always) func macImagesPending(_ host: SessionView) -> Bool { false }
 @inline(__always) func resetRecycledMacImage(_ view: NSView, newId: UInt32) {}
 @inline(__always) func configureMacImageView(

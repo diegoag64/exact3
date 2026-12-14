@@ -1,13 +1,16 @@
-//! Seeded defect witness for `outside-process-assistive-tree-android` (`LLP 1207` D7):
-//! builds a real Android hybrid ARM64 APK, installs and launches it on an attached Android
-//! emulator, reads the outside-process accessibility hierarchy via `uiautomator dump`, drives
-//! real taps on checkbox/switch/cover controls at their reported screen bounds, and refuses
-//! seeded outside-process tree regressions.
+//! Seeded defect witness for `outside-process-assistive-tree-android` (`LLP 1207` D7,
+//! `LLP 1209.005` D1/D2): builds a real Android hybrid ARM64 APK, installs and launches it on an
+//! attached Android emulator, reads the outside-process accessibility hierarchy via
+//! `uiautomator dump` and real outside-process `AccessibilityEvent`s via `uiautomator events`,
+//! drives real taps on checkbox/switch/disclosure/cover controls at their reported screen bounds,
+//! and refuses seeded outside-process tree and event regressions.
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,21 +22,49 @@ component App:
   state agreed = false
   state muted = true
   state covered = false
+  state fieldText = "Hidden field value"
+  state visibleDraft = "Draft"
+  state fieldInvalid = false
+  state expanded = false
+  state pct = 42
+  state liveMsg = "Live banner"
+  state emptyAlert = ""
+  action onField(v: string):
+    fieldText = v
+  action onVisibleField(v: string):
+    visibleDraft = v
   action toggleAgree:
     agreed = !agreed
   action toggleMute:
     muted = !muted
+  action triggerWave3:
+    expanded = !expanded
+    fieldInvalid = true
+    pct = 75
+    liveMsg = "Status synced."
   action openCover:
     covered = true
   view:
-    column width="100%" height="100%" background-color="#f8fafc" padding=24 gap=16:
-      text "Accessibility Probe" role="heading" aria-level=1 font-size=22 testId="hdr"
-      button role="checkbox" aria-checked=agreed aria-label="Accept terms" press=toggleAgree width=240 height=56 background-color="#e2e8f0" testId="chk-agree":
+    column width="100%" height="100%" background-color="#f8fafc" padding=16 gap=6:
+      text "Accessibility Probe" role="heading" aria-level=1 font-size=18 testId="hdr"
+      button role="checkbox" aria-checked=agreed aria-label="Accept terms" press=toggleAgree width=240 height=40 background-color="#e2e8f0" testId="chk-agree":
         text "Agree"
-      button role="switch" aria-checked=muted press=toggleMute width=240 height=56 background-color="#e2e8f0" testId="sw-mute":
+      button role="switch" aria-checked=muted press=toggleMute width=240 height=40 background-color="#e2e8f0" testId="sw-mute":
         text "Mute"
       text "Hidden secret" aria-hidden=true testId="hidden-secret"
-      button press=openCover width=240 height=56 background-color="#cbd5e1" testId="open-cover":
+      input value=fieldText input=onField aria-hidden=true width=240 height=32 testId="hidden-field"
+      input value=visibleDraft input=onVisibleField aria-invalid=fieldInvalid aria-label="Draft field" width=240 height=32 testId="vis-field"
+      text emptyAlert role="alert" testId="empty-alert"
+      column aria-live="polite" testId="live-box":
+        text liveMsg
+        text "Muted note" aria-live="off"
+      column role="menu" aria-label="Actions":
+        button role="menuitem" press=toggleAgree width=240 height=32:
+          text "Menu action"
+      progress value=pct max=100 width=240 height=12 testId="prog-det"
+      button aria-expanded=expanded press=triggerWave3 width=240 height=40 background-color="#dbeafe" testId="disc-btn":
+        text "Details"
+      button press=openCover width=240 height=40 background-color="#cbd5e1" testId="open-cover":
         text "Open Cover"
       if covered:
         column position="absolute" inset=0 background-color="#0f172a" padding=32 testId="cover-panel":
@@ -91,7 +122,6 @@ fn pick_available_device() -> String {
         );
         std::process::exit(77);
     }
-    // Prefer a device not currently holding a foreign UiAutomation connection.
     for serial in &online {
         let (ok, dump, _) = adb(serial, &["shell", "dumpsys", "accessibility"]);
         if ok && !dump.contains("Ui Automation[") {
@@ -151,6 +181,9 @@ struct AxNode {
     checked: bool,
     enabled: bool,
     bounds: Option<(i32, i32, i32, i32)>,
+    parent_resource_id: String,
+    parent_class: String,
+    parent_content_desc: String,
 }
 
 impl AxNode {
@@ -161,7 +194,6 @@ impl AxNode {
 }
 
 fn parse_bounds(raw: &str) -> Option<(i32, i32, i32, i32)> {
-    // Format: "[l,t][r,b]"
     let inner = raw.strip_prefix('[')?.strip_suffix(']')?;
     let (lt, rb) = inner.split_once("][")?;
     let (l, t) = lt.split_once(',')?;
@@ -174,15 +206,38 @@ fn parse_bounds(raw: &str) -> Option<(i32, i32, i32, i32)> {
     ))
 }
 
+fn find_tag_end(s: &str) -> Option<usize> {
+    let mut in_quotes = false;
+    for (idx, b) in s.bytes().enumerate() {
+        match b {
+            b'"' => in_quotes = !in_quotes,
+            b'>' if !in_quotes => return Some(idx),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn parse_uiautomator_xml(xml: &str) -> Vec<AxNode> {
     let mut out = Vec::new();
+    let mut stack: Vec<(String, String, String)> = Vec::new();
     let mut rest = xml;
-    while let Some(pos) = rest.find("<node ") {
-        rest = &rest[pos + 6..];
-        let Some(end) = rest.find('>') else {
+    while let Some(open_pos) = rest.find('<') {
+        rest = &rest[open_pos + 1..];
+        let Some(end) = find_tag_end(rest) else {
             break;
         };
-        let attrs_str = &rest[..end];
+        let tag = &rest[..end];
+        rest = &rest[end + 1..];
+        if tag.starts_with("/node") {
+            stack.pop();
+            continue;
+        }
+        let Some(attrs_raw) = tag.strip_prefix("node ") else {
+            continue;
+        };
+        let self_closing = attrs_raw.ends_with('/');
+        let attrs_str = attrs_raw.strip_suffix('/').unwrap_or(attrs_raw);
         let mut attrs: BTreeMap<&str, String> = BTreeMap::new();
         let mut s = attrs_str;
         while let Some(eq) = s.find("=\"") {
@@ -201,17 +256,37 @@ fn parse_uiautomator_xml(xml: &str) -> Vec<AxNode> {
             s = &after_eq[close + 1..];
         }
         let get = |k: &str| attrs.get(k).cloned().unwrap_or_default();
-        out.push(AxNode {
-            resource_id: get("resource-id"),
-            class: get("class"),
-            text: get("text"),
-            content_desc: get("content-desc"),
-            checkable: get("checkable") == "true",
-            checked: get("checked") == "true",
-            enabled: get("enabled") == "true",
-            bounds: parse_bounds(&get("bounds")),
-        });
-        rest = &rest[end + 1..];
+        let own_pkg = get("package") == PKG;
+        let (p_id, p_cls, p_desc) = stack.last().cloned().unwrap_or_default();
+        let resource_id = if own_pkg {
+            get("resource-id")
+        } else {
+            String::new()
+        };
+        let class = if own_pkg { get("class") } else { String::new() };
+        let content_desc = if own_pkg {
+            get("content-desc")
+        } else {
+            String::new()
+        };
+        if own_pkg {
+            out.push(AxNode {
+                resource_id: resource_id.clone(),
+                class: class.clone(),
+                text: get("text"),
+                content_desc: content_desc.clone(),
+                checkable: get("checkable") == "true",
+                checked: get("checked") == "true",
+                enabled: get("enabled") == "true",
+                bounds: parse_bounds(&get("bounds")),
+                parent_resource_id: p_id,
+                parent_class: p_cls,
+                parent_content_desc: p_desc,
+            });
+        }
+        if !self_closing {
+            stack.push((resource_id, class, content_desc));
+        }
     }
     out
 }
@@ -241,7 +316,9 @@ where
         last = nodes;
         thread::sleep(Duration::from_millis(250));
     }
-    panic!("timed out waiting for outside-process accessibility state ({label}); last nodes: {last:#?}");
+    panic!(
+        "timed out waiting for outside-process accessibility state ({label}); last nodes: {last:#?}"
+    );
 }
 
 fn by_id<'a>(nodes: &'a [AxNode], short_id: &str) -> Option<&'a AxNode> {
@@ -249,12 +326,175 @@ fn by_id<'a>(nodes: &'a [AxNode], short_id: &str) -> Option<&'a AxNode> {
     nodes.iter().find(|n| n.resource_id == full)
 }
 
+struct ChildKillGuard(Option<Child>);
+
+impl ChildKillGuard {
+    fn kill_and_wait(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for ChildKillGuard {
+    fn drop(&mut self) {
+        self.kill_and_wait();
+    }
+}
+
+fn has_pkg_content_event(lines: &[String], needle: &str) -> bool {
+    lines.iter().any(|line| {
+        filter_pkg_event_line(line, PKG).is_some()
+            && line.contains("EventType: TYPE_WINDOW_CONTENT_CHANGED")
+            && line.contains(needle)
+    })
+}
+
+fn required_event_checks(api_level: u32) -> Vec<(&'static str, &'static str)> {
+    let mut checks = vec![("Status synced.", "live-region announcement")];
+    if api_level >= 36 {
+        checks.push((
+            "CONTENT_CHANGE_TYPE_EXPANDED",
+            "CONTENT_CHANGE_TYPE_EXPANDED",
+        ));
+    }
+    if api_level >= 34 {
+        checks.push((
+            "CONTENT_CHANGE_TYPE_CONTENT_INVALID",
+            "CONTENT_CHANGE_TYPE_CONTENT_INVALID",
+        ));
+    }
+    if api_level >= 30 {
+        checks.push((
+            "CONTENT_CHANGE_TYPE_STATE_DESCRIPTION",
+            "CONTENT_CHANGE_TYPE_STATE_DESCRIPTION",
+        ));
+    }
+    checks
+}
+
+fn filter_pkg_event_line<'a>(line: &'a str, package: &str) -> Option<&'a str> {
+    // Require a top-level structured `EventType:` line and match its `PackageName:` header field
+    // strictly before free-form `Text:` or `ContentDescription:` fields so multiline continuation
+    // lines and foreign payloads naming `package` are never retained.
+    let event_pos = line.find("EventType:")?;
+    let header_end = ["Text:", "ContentDescription:"]
+        .iter()
+        .filter_map(|marker| line.find(marker))
+        .min()
+        .unwrap_or(line.len());
+    if event_pos >= header_end {
+        return None;
+    }
+    let header = &line[event_pos..header_end];
+    let after = header.split_once("PackageName:")?.1;
+    let field = after.split(';').next()?.trim();
+    if field == package {
+        Some(line)
+    } else {
+        None
+    }
+}
+
+fn capture_events_during_tap(serial: &str, api_level: u32, x: i32, y: i32) -> String {
+    let mut child = Command::new("adb")
+        .args(["-s", serial, "shell", "uiautomator", "events"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn uiautomator events");
+    let stdout = child.stdout.take().expect("uiautomator events stdout");
+    let mut guard = ChildKillGuard(Some(child));
+
+    let (tx, rx) = mpsc::channel::<String>();
+    let reader_handle = thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            let captured = std::mem::take(&mut line);
+            if filter_pkg_event_line(&captured, PKG).is_some() && tx.send(captured).is_err() {
+                break;
+            }
+        }
+    });
+
+    // Wait for UiAutomation service connection to register before tapping.
+    let connect_deadline = Instant::now() + Duration::from_secs(4);
+    let mut connected = false;
+    while Instant::now() < connect_deadline {
+        let (ok, dump, _) = adb(serial, &["shell", "dumpsys", "accessibility"]);
+        if ok && dump.contains("Ui Automation[") {
+            connected = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        connected,
+        "uiautomator events did not attach UiAutomation service on {serial} within 4s"
+    );
+
+    let (tap_ok, _, tap_err) = adb(
+        serial,
+        &["shell", "input", "tap", &x.to_string(), &y.to_string()],
+    );
+    assert!(tap_ok, "tap during uiautomator events failed: {tap_err}");
+
+    let required = required_event_checks(api_level);
+
+    let mut lines = Vec::new();
+    let collect_deadline = Instant::now() + Duration::from_secs(4);
+    let mut drain_until: Option<Instant> = None;
+    while Instant::now() < collect_deadline {
+        let stop_at = drain_until.map_or(collect_deadline, |d| d.min(collect_deadline));
+        let now = Instant::now();
+        if now >= stop_at {
+            break;
+        }
+        let rem = stop_at.saturating_duration_since(now);
+        match rx.recv_timeout(rem.min(Duration::from_millis(100))) {
+            Ok(line) => {
+                lines.push(line);
+                if drain_until.is_none()
+                    && required
+                        .iter()
+                        .all(|(need, _)| has_pkg_content_event(&lines, need))
+                {
+                    // Drain past the 350 ms live-region cadence window to catch duplicate or
+                    // trailing leaked announcements (for example from a nested aria-live="off").
+                    drain_until = Some(Instant::now() + Duration::from_millis(450));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    guard.kill_and_wait();
+    let _ = reader_handle.join();
+
+    // Wait for AccessibilityManagerService to detach UiAutomation cleanly before next dump.
+    let detach_deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < detach_deadline {
+        let (ok, dump, _) = adb(serial, &["shell", "dumpsys", "accessibility"]);
+        if ok && !dump.contains("Ui Automation[") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    lines.concat()
+}
+
 #[derive(Clone)]
 struct TreeJourney {
     initial: Vec<AxNode>,
     after_agree: Vec<AxNode>,
     after_mute: Vec<AxNode>,
+    after_wave3: Vec<AxNode>,
     after_cover: Vec<AxNode>,
+    wave3_events: String,
+    api_level: u32,
 }
 
 fn verify_outside_process_journey(j: &TreeJourney) -> Result<(), String> {
@@ -268,6 +508,61 @@ fn verify_outside_process_journey(j: &TreeJourney) -> Result<(), String> {
         || j.initial.iter().any(|n| n.text.contains("Hidden secret"))
     {
         return Err("aria-hidden node leaked into outside-process accessibility tree".into());
+    }
+    if by_id(&j.initial, "hidden-field").is_some()
+        || j.initial
+            .iter()
+            .any(|n| n.text.contains("Hidden field value"))
+    {
+        return Err("aria-hidden EditText leaked into outside-process accessibility tree".into());
+    }
+    if let Some(empty_alert) = by_id(&j.initial, "empty-alert") {
+        if !empty_alert.content_desc.is_empty() {
+            return Err(format!(
+                "empty-alert leaked testId into content-desc: {empty_alert:?}"
+            ));
+        }
+    }
+    let live_box = by_id(&j.initial, "live-box")
+        .ok_or_else(|| "missing live-box container in initial outside-process tree".to_owned())?;
+    if !live_box.text.is_empty() || !live_box.content_desc.is_empty() {
+        return Err(format!(
+            "live-box container duplicated text or leaked testId into content-desc: {live_box:?}"
+        ));
+    }
+    let live_banner = j
+        .initial
+        .iter()
+        .find(|n| n.text == "Live banner")
+        .ok_or_else(|| "missing Live banner child text inside live-box".to_owned())?;
+    if live_banner.parent_resource_id != format!("{PKG}:id/live-box") {
+        return Err(format!(
+            "Live banner missing virtual parent live-box: {live_banner:?}"
+        ));
+    }
+    if !j
+        .initial
+        .iter()
+        .any(|n| n.class == "android.widget.ListView" && n.content_desc == "Actions")
+    {
+        return Err("missing role=menu ListView container in outside-process tree".into());
+    }
+    let menu_item = j
+        .initial
+        .iter()
+        .find(|n| n.text == "Menu action")
+        .ok_or_else(|| "missing Menu action inside role=menu".to_owned())?;
+    if menu_item.parent_class != "android.widget.ListView"
+        || menu_item.parent_content_desc != "Actions"
+    {
+        return Err(format!(
+            "Menu action missing virtual parent role=menu ListView: {menu_item:?}"
+        ));
+    }
+    let prog = by_id(&j.initial, "prog-det")
+        .ok_or_else(|| "missing prog-det ProgressBar in initial outside-process tree".to_owned())?;
+    if prog.class != "android.widget.ProgressBar" {
+        return Err(format!("prog-det class mismatch: {prog:?}"));
     }
     let chk0 = by_id(&j.initial, "chk-agree")
         .ok_or_else(|| "missing chk-agree in initial outside-process tree".to_owned())?;
@@ -301,6 +596,51 @@ fn verify_outside_process_journey(j: &TreeJourney) -> Result<(), String> {
             "toggled Switch did not report checked=false in outside-process accessibility tree"
                 .into(),
         );
+    }
+
+    if !j.after_wave3.iter().any(|n| n.text == "Status synced.") {
+        return Err("live-box did not update to Status synced. after triggerWave3".into());
+    }
+    let event_lines: Vec<String> = j.wave3_events.lines().map(str::to_owned).collect();
+    let live_events: Vec<&String> = event_lines
+        .iter()
+        .filter(|line| {
+            filter_pkg_event_line(line, PKG).is_some()
+                && line.contains("EventType: TYPE_WINDOW_CONTENT_CHANGED")
+                && line.contains("Status synced.")
+        })
+        .collect();
+    if live_events.is_empty() {
+        return Err(format!(
+            "outside-process accessibility events missed live-region announcement Status synced.; log:\n{}",
+            j.wave3_events
+        ));
+    }
+    if live_events.len() != 1 {
+        return Err(format!(
+            "expected exactly 1 live-region announcement for Status synced., got {}: {live_events:?}",
+            live_events.len()
+        ));
+    }
+    if let Some(leaked) = event_lines.iter().find(|line| {
+        filter_pkg_event_line(line, PKG).is_some()
+            && line.contains("EventType: TYPE_WINDOW_CONTENT_CHANGED")
+            && line.contains("Muted note")
+    }) {
+        return Err(format!(
+            "scoped live-region announcement leaked aria-live=\"off\" child Muted note: {leaked}"
+        ));
+    }
+    for (needle, label) in required_event_checks(j.api_level) {
+        if needle == "Status synced." {
+            continue;
+        }
+        if !has_pkg_content_event(&event_lines, needle) {
+            return Err(format!(
+                "outside-process accessibility events missed {label}; log:\n{}",
+                j.wave3_events
+            ));
+        }
     }
 
     let cover = by_id(&j.after_cover, "cover-label")
@@ -342,9 +682,20 @@ fn build_probe_apk(root: &Path, stage: &Path) -> PathBuf {
 }
 
 #[test]
-#[ignore = "builds and drives an Android hybrid APK on an attached Android emulator and reads its outside-process accessibility tree"]
+#[ignore = "builds and drives an Android hybrid APK on an attached Android emulator and reads its outside-process accessibility tree and events"]
 fn android_outside_process_assistive_tree_and_seeded_regressions() {
     let serial = pick_available_device();
+    let (sdk_ok, sdk_out, sdk_err) = adb(&serial, &["shell", "getprop", "ro.build.version.sdk"]);
+    assert!(
+        sdk_ok,
+        "failed to query ro.build.version.sdk on {serial}: {sdk_err}"
+    );
+    let api_level: u32 = sdk_out.trim().parse().unwrap_or_else(|e| {
+        panic!(
+            "invalid ro.build.version.sdk {:?} on {serial}: {e}",
+            sdk_out
+        )
+    });
     let root = repo_root();
     let stage = TempStage::new("exact-ax-probe");
     let apk_path = build_probe_apk(&root, stage.path());
@@ -356,7 +707,6 @@ fn android_outside_process_assistive_tree_and_seeded_regressions() {
     let (ok, out, err) = adb(&serial, &["install", "-r", apk_path.to_str().unwrap()]);
     assert!(ok, "adb install failed: stdout={out} stderr={err}");
 
-    // Ensure display is awake and unlocked before launching.
     let _ = adb(&serial, &["shell", "input", "keyevent", "KEYCODE_WAKEUP"]);
     let _ = adb(&serial, &["shell", "wm", "dismiss-keyguard"]);
     let component = format!("{PKG}/exact.android.ExactActivity");
@@ -374,6 +724,7 @@ fn android_outside_process_assistive_tree_and_seeded_regressions() {
         |nodes| {
             by_id(nodes, "chk-agree").is_some()
                 && by_id(nodes, "sw-mute").is_some()
+                && by_id(nodes, "disc-btn").is_some()
                 && by_id(nodes, "open-cover").is_some()
         },
     );
@@ -406,8 +757,18 @@ fn android_outside_process_assistive_tree_and_seeded_regressions() {
         |nodes| by_id(nodes, "sw-mute").is_some_and(|n| !n.checked),
     );
 
+    // Tap disc-btn while streaming real outside-process AccessibilityEvents via uiautomator events.
+    let (dx, dy) = by_id(&after_mute, "disc-btn").unwrap().center();
+    let wave3_events = capture_events_during_tap(&serial, api_level, dx, dy);
+    let after_wave3 = wait_for_tree(
+        &serial,
+        Duration::from_secs(10),
+        "wave3 live update",
+        |nodes| nodes.iter().any(|n| n.text == "Status synced."),
+    );
+
     // Tap open-cover to mount an opaque full-screen cover panel hiding the controls beneath it.
-    let (cx, cy) = by_id(&after_mute, "open-cover").unwrap().center();
+    let (cx, cy) = by_id(&after_wave3, "open-cover").unwrap().center();
     let (tap_ok, _, tap_err) = adb(
         &serial,
         &["shell", "input", "tap", &cx.to_string(), &cy.to_string()],
@@ -421,10 +782,13 @@ fn android_outside_process_assistive_tree_and_seeded_regressions() {
         initial,
         after_agree,
         after_mute,
+        after_wave3,
         after_cover,
+        wave3_events,
+        api_level,
     };
     verify_outside_process_journey(&journey).expect(
-        "live Android outside-process accessibility tree must match semantics and occlusion",
+        "live Android outside-process accessibility tree and events must match semantics and occlusion",
     );
 
     // Seed 1: leaking a covered control into the outside-process tree while covered must be refused.
@@ -438,7 +802,7 @@ fn android_outside_process_assistive_tree_and_seeded_regressions() {
         "{diagnostic}"
     );
 
-    // Seed 2: omitting checked=true state transition in the outside-process tree must be refused.
+    // Seed 2: omitting checked=true state transition must be refused.
     let mut dropped_checked = journey.clone();
     for node in &mut dropped_checked.after_agree {
         if node.resource_id == format!("{PKG}:id/chk-agree") {
@@ -451,7 +815,7 @@ fn android_outside_process_assistive_tree_and_seeded_regressions() {
         "{checked_err}"
     );
 
-    // Seed 3: leaking an aria-hidden node into the outside-process tree must be refused.
+    // Seed 3: leaking an aria-hidden canvas node must be refused.
     let mut leaked_hidden = journey.clone();
     leaked_hidden.initial.push(AxNode {
         resource_id: format!("{PKG}:id/hidden-secret"),
@@ -462,6 +826,9 @@ fn android_outside_process_assistive_tree_and_seeded_regressions() {
         checked: false,
         enabled: true,
         bounds: Some((0, 0, 100, 40)),
+        parent_resource_id: String::new(),
+        parent_class: String::new(),
+        parent_content_desc: String::new(),
     });
     let hidden_err = verify_outside_process_journey(&leaked_hidden).unwrap_err();
     assert!(
@@ -469,5 +836,119 @@ fn android_outside_process_assistive_tree_and_seeded_regressions() {
         "{hidden_err}"
     );
 
+    // Seed 4: leaking raw testId into content-desc on a live container or empty alert must be refused.
+    let mut leaked_live_desc = journey.clone();
+    for node in &mut leaked_live_desc.initial {
+        if node.resource_id == format!("{PKG}:id/live-box") {
+            node.content_desc = "live-box".into();
+        }
+    }
+    let live_err = verify_outside_process_journey(&leaked_live_desc).unwrap_err();
+    assert!(live_err.contains("live-box container"), "{live_err}");
+
+    // Seed 5: leaking an aria-hidden EditText must be refused.
+    let mut leaked_field = journey.clone();
+    leaked_field.initial.push(AxNode {
+        resource_id: format!("{PKG}:id/hidden-field"),
+        class: "android.widget.EditText".into(),
+        text: "Hidden field value".into(),
+        content_desc: String::new(),
+        checkable: false,
+        checked: false,
+        enabled: true,
+        bounds: Some((0, 0, 200, 32)),
+        parent_resource_id: String::new(),
+        parent_class: String::new(),
+        parent_content_desc: String::new(),
+    });
+    let field_err = verify_outside_process_journey(&leaked_field).unwrap_err();
+    assert!(field_err.contains("aria-hidden EditText"), "{field_err}");
+
+    // Seed 6: breaking virtual parent linkage for Menu action must be refused.
+    let mut broken_parent = journey.clone();
+    for node in &mut broken_parent.initial {
+        if node.text == "Menu action" {
+            node.parent_class = "android.widget.FrameLayout".into();
+        }
+    }
+    let parent_err = verify_outside_process_journey(&broken_parent).unwrap_err();
+    assert!(parent_err.contains("virtual parent"), "{parent_err}");
+
+    // Seed 7: omitting live-region announcement or API-applicable Wave 3 state change events must be refused.
+    for (needle, expected_err) in required_event_checks(journey.api_level) {
+        let mut stripped = journey.clone();
+        stripped.wave3_events = stripped.wave3_events.replace(needle, "REDACTED");
+        let err = verify_outside_process_journey(&stripped).unwrap_err();
+        assert!(err.contains(expected_err), "seed {needle} produced: {err}");
+    }
+
+    // Seed 8: leaking the nested aria-live="off" child (either inline or in a separate event line)
+    // and duplicate live-region announcements must all be refused.
+    let mut leaked_muted = journey.clone();
+    leaked_muted.wave3_events = leaked_muted
+        .wave3_events
+        .replace("Status synced.", "Status synced. Muted note");
+    let muted_err = verify_outside_process_journey(&leaked_muted).unwrap_err();
+    assert!(
+        muted_err.contains("Muted note"),
+        "seed leaked muted child produced: {muted_err}"
+    );
+
+    let mut separate_muted = journey.clone();
+    separate_muted.wave3_events.push_str(&format!(
+        "\nEventType: TYPE_WINDOW_CONTENT_CHANGED; PackageName: {PKG}; Text: [Muted note]\n"
+    ));
+    let sep_muted_err = verify_outside_process_journey(&separate_muted).unwrap_err();
+    assert!(
+        sep_muted_err.contains("Muted note"),
+        "seed separate muted event produced: {sep_muted_err}"
+    );
+
+    let mut dup_live = journey.clone();
+    dup_live.wave3_events.push_str(&format!(
+        "\nEventType: TYPE_WINDOW_CONTENT_CHANGED; PackageName: {PKG}; Text: [Status synced.]\n"
+    ));
+    let dup_err = verify_outside_process_journey(&dup_live).unwrap_err();
+    assert!(
+        dup_err.contains("expected exactly 1 live-region announcement"),
+        "seed duplicate live event produced: {dup_err}"
+    );
+
     eprintln!("seed refused: android-outside-process-assistive-tree :: {diagnostic}");
+}
+
+#[test]
+fn event_filter_drops_unrelated_packages_and_sentinels() {
+    let foreign = "EventType: TYPE_NOTIFICATION_STATE_CHANGED; PackageName: com.example.chat; Text: [PRIVATE-SENTINEL-991]\n";
+    assert!(
+        filter_pkg_event_line(foreign, PKG).is_none(),
+        "unrelated package event must be filtered before storage or diagnostics"
+    );
+    let spoofed_text = format!(
+        "EventType: TYPE_NOTIFICATION_STATE_CHANGED; PackageName: com.example.chat; Text: [PackageName: {PKG}; PRIVATE-SPOOF-42]\n"
+    );
+    assert!(
+        filter_pkg_event_line(&spoofed_text, PKG).is_none(),
+        "foreign event text containing the package marker must be rejected"
+    );
+    let multiline_continuation = format!("PackageName: {PKG}; PRIVATE-CONTINUATION-7\n");
+    assert!(
+        filter_pkg_event_line(&multiline_continuation, PKG).is_none(),
+        "multiline continuation without EventType header must be rejected"
+    );
+    let own = format!(
+        "EventType: TYPE_WINDOW_CONTENT_CHANGED; PackageName: {PKG}; Text: [Status synced.]\n"
+    );
+    assert_eq!(filter_pkg_event_line(&own, PKG), Some(own.as_str()));
+
+    let foreign_xml = format!(
+        r#"<hierarchy><node package="com.example.chat" text="PRIVATE-XML-SENTINEL" content-desc="Secret" resource-id="com.example.chat:id/msg" class="android.widget.TextView" checkable="false" checked="false" enabled="true" bounds="[0,0][100,40]" /><node package="" text="EMPTY-PKG-SENTINEL" content-desc="" resource-id="" class="android.widget.TextView" checkable="false" checked="false" enabled="true" bounds="[0,0][100,40]" /><node package="{PKG}" text="Own text" content-desc="" resource-id="{PKG}:id/hdr" class="android.widget.TextView" checkable="false" checked="false" enabled="true" bounds="[0,40][100,80]" /></hierarchy>"#
+    );
+    let nodes = parse_uiautomator_xml(&foreign_xml);
+    assert_eq!(
+        nodes.len(),
+        1,
+        "foreign and empty-package XML nodes must be dropped"
+    );
+    assert_eq!(nodes[0].text, "Own text");
 }

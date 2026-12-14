@@ -326,7 +326,11 @@ pub(crate) fn admit(
             "a drawing surface",
             unsupported_surface.map(Source::Node),
         ),
-        (!plan.faces.is_empty(), "an external font", None),
+        (
+            !plan.faces.is_empty() && (census.fragment.is_some() || census.embed.is_some()),
+            "an external font in an embedded document",
+            None,
+        ),
         (
             !plan.keyframes.is_empty() && census.fragment.is_some(),
             "standalone document scope for CSS keyframes",
@@ -411,17 +415,11 @@ pub(crate) fn admit_static(
                 .insert((format!("node:{site}"), d.message.clone(), None), d);
         }
     }
-    for region in &plan.regions {
-        if plan.baked_path(region.parent, region.arm)
-            && [region.subject, region.key]
-                .iter()
-                .any(|code| crate::active::reads_state(plan, *code))
-        {
-            let d = reject("mutable region structure", None, map, app);
-            census
-                .refusals
-                .insert(("plan:region".into(), d.message.clone(), None), d);
-        }
+    if crate::active::changing_regions(plan) {
+        let d = reject("mutable region structure", None, map, app);
+        census
+            .refusals
+            .insert(("plan:region".into(), d.message.clone(), None), d);
     }
     for resource in &plan.resources {
         if crate::active::resource_inputs(plan, resource)

@@ -82,10 +82,8 @@ pub(crate) struct List {
     mounts: generations::Mounts,
     /// Pending native reorder drop for scroll-anchor preservation (`LLP 1215.004`).
     pending_reorder_drop: Option<(String, Option<String>)>,
-    /// Compact overscan flag for discontinuous jumps: mounts compact overscan
-    /// on the first landing turn so jump latency stays < 12 ms, then restores velocity-adaptive
-    /// overscan on continuous scroll (`LLP 1250.001` D4).
-    jump_compact: bool,
+    /// Discontinuous jumps use a smaller buffer until movement resumes (LLP 1250.001 D4).
+    jump_buffer: Option<feedback::JumpBuffer>,
     /// Directional scroll lead multiplier (`[above_mult, below_mult]` in viewport units)
     /// driven by recent scroll delta so steady high-speed flings (48k–96k pt/s) stay ahead
     /// of the leading edge without enlarging trailing overscan (`LLP 1250.001`).
@@ -429,7 +427,7 @@ impl exact_core_regions::template::Kept for Standing<'_> {
         self.visit();
         &self.0.row(index).identity
     }
-    fn unique_len(&self) -> Option<usize> {
+    fn unique_len(&self, _: bool) -> Option<usize> {
         (!self.0.duplicates).then_some(self.0.len())
     }
     fn identity_index(&self, id: &str) -> Option<usize> {
@@ -565,7 +563,7 @@ impl List {
             remeasure: false,
             mounts: Default::default(),
             pending_reorder_drop: None,
-            jump_compact: false,
+            jump_buffer: None,
             lead_mult: [1.0, 1.0],
             #[cfg(test)]
             whole_invalidations: 0,
@@ -826,7 +824,7 @@ impl List {
             let kept = Standing(self, &index, Default::default());
             let found =
                 exact_core_regions::template::window_subject(&self.site.context, scope, |scope| {
-                    (program.links.occurrences)(program.program, p, self.site.region, scope, &kept)
+                    program.occurrences(p, self.site.region, scope, &kept)
                 })?;
             (found, kept.2.get())
         };
@@ -1069,8 +1067,7 @@ impl List {
                     != items.iter().position(|r| r.identity == source)
             });
             if moved {
-                let max_off = (index.total_height() - port).max(0.0);
-                self.offset = self.offset.clamp(0.0, max_off);
+                self.offset = self.offset.clamp(-index.leading(), index.max_offset(port));
             } else {
                 // A deleted key falls back to its next surviving neighbour, then its previous one.
                 let resolve = |old| {
@@ -1124,17 +1121,7 @@ impl List {
         }
         let ranges = match self.port {
             None => vec![0..self.options.initial.min(index.len())],
-            Some((port, ..)) => {
-                let lead = if self.jump_compact {
-                    [port * 0.25, port * 0.35]
-                } else {
-                    [port * self.lead_mult[0], port * self.lead_mult[1]]
-                };
-                index
-                    .window_led(self.offset, port, lead, [None, None])
-                    .map_err(corrupt)?
-                    .segments
-            }
+            Some((port, ..)) => self.row_window(&index, port).map_err(corrupt)?.segments,
         };
         let mut children = vec![];
         let mut cursor = 0;

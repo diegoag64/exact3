@@ -311,6 +311,7 @@ component NotFound
             parent: None,
             tab: true,
             notfound: false,
+            pages: None,
         },
         Declared {
             name: "note",
@@ -318,6 +319,7 @@ component NotFound
             parent: Some(0),
             tab: false,
             notfound: false,
+            pages: None,
         },
         Declared {
             name: "other",
@@ -325,6 +327,7 @@ component NotFound
             parent: Some(0),
             tab: false,
             notfound: false,
+            pages: None,
         },
         Declared {
             name: "browse",
@@ -332,6 +335,7 @@ component NotFound
             parent: None,
             tab: true,
             notfound: false,
+            pages: None,
         },
         Declared {
             name: "secret",
@@ -339,6 +343,7 @@ component NotFound
             parent: Some(3),
             tab: false,
             notfound: false,
+            pages: None,
         },
         Declared {
             name: "login",
@@ -346,6 +351,7 @@ component NotFound
             parent: None,
             tab: false,
             notfound: false,
+            pages: None,
         },
         Declared {
             name: "notfound",
@@ -353,6 +359,7 @@ component NotFound
             parent: None,
             tab: false,
             notfound: true,
+            pages: None,
         },
     ];
     let mode_variants = ["Read", "Edit"];

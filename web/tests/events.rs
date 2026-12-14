@@ -107,6 +107,7 @@ fn seeded_route_landing_hooks_refuse_missing_and_duplicate_anchors() {
     let landing = include_str!("../src/route-focus.js");
     let commit = include_str!("../src/route-commit.js");
     for (source, hook) in [
+        (landing, "/*arrival.cover*/"),
         (landing, "/*arrival.pane*/"),
         (landing, "/*arrival.overlay*/"),
         (commit, "/*route.blur*/"),
@@ -1209,4 +1210,39 @@ fn control_free_apps_keep_current_main_artifacts() {
         actual.len(),
         actual.values().map(|files| files.len()).sum::<usize>()
     );
+}
+
+#[test]
+fn explicit_browser_route_defaults_preserve_the_publication() {
+    let source = r#"routes nav
+  home "/"
+    item "/items/:id"
+component App
+  action follow(url: string)
+    nav = go(nav, url)
+  action next
+    nav = push(nav, "/items/b")
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow
+      column navigationKey=`${top(nav).id}` position="absolute" inset=0
+        text top(nav).url
+        button press=next
+          text "Next"
+"#;
+    let declared = source
+        .replace(
+            "navigate=follow",
+            r#"navigate=follow navigationHistory="back forward""#,
+        )
+        .replace("position=", r#"navigationSplit="none" position="#);
+    let (default_site, default) = build_source(source);
+    let (declared_site, explicit) = build_source(&declared);
+    assert_eq!(default.exit_code, 0, "{:?}", default.findings);
+    assert_eq!(explicit.exit_code, 0, "{:?}", explicit.findings);
+    for path in ["site/index.html", "site/routes/1.html"] {
+        let read = |site: &tempfile::TempDir| std::fs::read(site.path().join(path)).unwrap();
+        assert_eq!(read(&default_site), read(&declared_site), "{path}");
+    }
+    let (_, result) = build_source(&declared.replace("back forward", "back"));
+    assert_ne!(result.exit_code, 0);
 }

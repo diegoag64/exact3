@@ -1,5 +1,61 @@
 use super::*;
 
+pub(super) enum WindowMode {
+    Offscreen,
+    Visible,
+    Live,
+}
+
+pub(super) fn window_plist(
+    shipped: &Path,
+    contents: &Path,
+    root: &Path,
+    name: &str,
+    mode: WindowMode,
+) {
+    let plist = contents.join("Info.plist");
+    fs::copy(shipped.join("Info.plist"), &plist).unwrap();
+    let stamp = |args: [&str; 4]| {
+        assert!(Command::new("/usr/bin/plutil")
+            .args(args)
+            .arg(&plist)
+            .status()
+            .unwrap()
+            .success());
+    };
+    let suite = format!(
+        "test.{name}.{}",
+        root.file_name().unwrap().to_string_lossy().replace('.', "")
+    );
+    stamp(["-replace", "CFBundleIdentifier", "-string", &suite]);
+    // Text input can wait for the login session even with a deferred window.
+    // Live bundles can be staged and launched again in the foreground.
+    if matches!(mode, WindowMode::Offscreen) {
+        stamp(["-insert", "LSBackgroundOnly", "-bool", "YES"]);
+    }
+}
+
+#[test]
+fn only_offscreen_fixtures_are_background_only() {
+    let root = tempfile::tempdir().unwrap();
+    let shipped = root.path();
+    let config = exact_macos::MacosAppConfig::defaults_for("Sample");
+    let info = exact_macos::plist::render_info_plist(&config).unwrap();
+    fs::write(shipped.join("Info.plist"), &info).unwrap();
+    let contents = shipped.join("fixture");
+    fs::create_dir(&contents).unwrap();
+    for mode in [WindowMode::Offscreen, WindowMode::Visible, WindowMode::Live] {
+        let background = matches!(mode, WindowMode::Offscreen);
+        window_plist(shipped, &contents, root.path(), "Sample", mode);
+        let fixture = fs::read_to_string(contents.join("Info.plist")).unwrap();
+        assert_eq!(fixture.contains("LSBackgroundOnly"), background);
+        assert_eq!(
+            fs::read_to_string(shipped.join("Info.plist")).unwrap(),
+            info
+        );
+    }
+}
+
 #[test]
 fn seeded_bundle_damage_preserves_the_previous_release() {
     check_damaged_bundle(false);
@@ -78,4 +134,62 @@ fn dev_host_keeps_build_products_outside_disposable_generations() {
     assert_ne!(first.bundle, next.bundle);
     assert!(first.executable.is_file() && next.executable.is_file());
     assert!(!dir.join("app-gen-2/work").exists());
+}
+
+#[test]
+#[ignore = "runs a signed development host with invalid capture destinations"]
+fn seeded_probe_failures_do_not_claim_a_capture() {
+    let cache = workspace_root().join("target/macos-probe-dev");
+    let host =
+        exact_macos::build::build_or_stamp_dev_host(&workspace_root().join("apps/hello"), &cache)
+            .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let socket = root.join("control");
+    let error = root.join("error");
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(&host.executable);
+        cmd.current_dir(root)
+            .args([
+                "--exact-background",
+                "--exact-exit-after-probe",
+                "--exact-control-socket",
+            ])
+            .arg(&socket)
+            .args(args)
+            .stderr(fs::File::create(&error).unwrap());
+        let status = run_probe_command(&host.executable, &mut cmd);
+        assert!(!socket.exists(), "leaked control socket for {args:?}");
+        (status, fs::read_to_string(&error).unwrap())
+    };
+    let report = root.join("report");
+    fs::write(&report, b"previous").unwrap();
+    let probe = "--exact-probe";
+    let png = "--exact-snapshot-png";
+    let refuse = |args: &[&str], expected: &str| {
+        let (status, diagnostic) = run(args);
+        assert_eq!(status.code(), Some(1), "{args:?}: {diagnostic}");
+        assert!(diagnostic.contains(expected), "{args:?}: {diagnostic}");
+        assert_eq!(fs::read(&report).unwrap(), b"previous");
+    };
+    refuse(&[probe, "report", png, "."], png);
+    refuse(&[probe, "."], probe);
+    refuse(&[probe, "report", png, "./report"], "distinct");
+    std::os::unix::fs::symlink(root, root.join("alias")).unwrap();
+    refuse(&[probe, "new", png, "alias/new"], "distinct");
+    assert!(!root.join("new").exists());
+    if root.join("Report").exists() {
+        refuse(&[probe, "report", png, "Report"], "distinct");
+    }
+    refuse(&[probe, "report", png], png);
+    refuse(&[probe, png, "shot.png"], probe);
+    refuse(&[png, "shot.png"], probe);
+    let (status, diagnostic) = run(&[probe, "report", png, "shot.png"]);
+    assert!(status.success(), "{diagnostic}");
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert!(probe_texts(&json).iter().any(|s| s.contains("Hello world")));
+    assert!(json.get("world_snapshot_captured").is_none());
+    assert!(fs::read(root.join("shot.png"))
+        .unwrap()
+        .starts_with(b"\x89PNG\r\n\x1a\n"));
 }

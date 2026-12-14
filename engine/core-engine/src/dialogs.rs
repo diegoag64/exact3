@@ -10,7 +10,7 @@ pub(super) struct DialogState {
     pending_ids: Vec<(DialogAction, String)>,
     pending: Vec<DialogCommand>,
     in_flight: Option<(Acknowledgement, Vec<DialogCommand>)>,
-    presented: Vec<Node>,
+    pub(super) presented: Vec<Node>,
 }
 
 impl DialogState {
@@ -293,6 +293,20 @@ where
             let commands = core::mem::take(&mut self.view.dialogs.pending);
             self.view.dialogs.in_flight = Some((ack, commands));
         }
+    }
+
+    /// True when an imperative `showModal` command is staged or in flight to the host.
+    pub fn has_pending_dialog_show(&self) -> bool {
+        let (d, s) = (&self.view.dialogs, DialogAction::ShowModal);
+        let fl = d.in_flight.as_ref().map_or(&[][..], |(_, c)| c);
+        d.pending_ids.iter().any(|(a, _)| *a == s)
+            || d.pending.iter().chain(fl).any(|c| c.action == s)
+    }
+
+    /// True when `Event::Back` on the live stack top will intercept through an active back guard.
+    pub fn back_top_is_guarded(&self) -> bool {
+        let on = self.view.dialogs.back || self.view.sites.back_guards;
+        on && self.find_active_back_guard().is_some()
     }
 
     pub(super) fn clear_dialog_flight(&mut self, shown: Acknowledgement) {

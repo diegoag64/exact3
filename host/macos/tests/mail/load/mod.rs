@@ -56,7 +56,7 @@ fn incoming_mail_during_key_repeat() {
         .join("load");
     let app = ws.join("host/macos/tests/mail/load");
     let source = [include_str!("Load.swift"), include_str!("Window.swift")].join("\n");
-    let home = build_window_fixture(&app, &out, "InboxLoad", &source, false);
+    let home = build_window_fixture(&app, &out, "InboxLoad", &source, WindowMode::Offscreen);
     for case in CASES {
         let result = Command::new(home.path().join("InboxLoad.app/Contents/MacOS/InboxLoad"))
             .arg("--exact-background")

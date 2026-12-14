@@ -17,7 +17,7 @@ mod wire;
 
 pub(crate) use owner::substitutes;
 pub use parse::nonnegative_row;
-pub(crate) use parse::{grid, is_env, names_math, refusal, signed};
+pub(crate) use parse::{font_size, grid, is_env, names_math, refusal, signed};
 #[doc(hidden)]
 pub use parse::{parse, Refused};
 
@@ -229,6 +229,10 @@ impl Node {
             Node::Clamp(c) => (&[], c.as_slice()),
         };
         nodes.iter().chain(optional.iter().flatten())
+    }
+
+    fn font_operands(&self) -> bool {
+        !self.any(&|n| matches!(n, Node::Env(_) | Node::Value(_, Unit::Container(_))))
     }
 
     /// Whether a node anywhere in it satisfies `f`.
@@ -597,6 +601,16 @@ impl Comparison {
         row: StyleId,
     ) -> Result<Comparison, crate::error::DecodeError> {
         wire::decode(r, row)
+    }
+
+    pub(crate) fn decode_font(
+        r: &mut crate::wire::codec::Reader<'_>,
+    ) -> Result<Self, crate::DecodeError> {
+        let tree = wire::checked_tree(r)?;
+        if !tree.font_operands() || matches!(tree, Node::Value(_, Unit::Px)) {
+            return Err(crate::DecodeError::InvalidRelativeLength);
+        }
+        Ok(Self::intern(tree))
     }
 
     pub(crate) fn is_length_percentage(&self) -> bool {

@@ -78,7 +78,7 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
                     failures.len()
                 );
                 if expected.is_empty() {
-                    assert_eq!(row["comparisons"], 69, "{row}");
+                    assert_eq!(row["comparisons"], 108, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else {
                     assert!(
@@ -227,6 +227,18 @@ const uint8_t *exact_snapshot_side_text(const void *s, uint32_t t, uint64_t k, s
     let probe_swift = r#"import UIKit
 
 typealias SceneScrollBase = SceneTapScroll
+@MainActor func makePolicyPan(_: UInt32, in host: SessionView, node: UInt32) -> ScrollPolicyPan {
+    ScrollPolicyPan(target: nil, action: nil)
+}
+func syncBoxShadowTransformHook(_: SessionView, _: UInt32, _: CATransform3D) {}
+func reapplyMotionTransformsHook(_: SessionView, _: SceneRevision) {}
+@MainActor func connectPan(_ pan: ScrollPolicyPan, to host: SessionView, node: UInt32) {
+    pan.deliver = { _, _ in }
+}
+
+func nativeSearchField(_ view: UIView?) -> Bool { false }
+func hasGestureBridge(_ view: UIView) -> Bool { false }
+func applyTextAreaGate(_: SessionView, _: UIView, enabled: Bool, node: ExactSceneNode) {}
 
 func isSceneScrollSurface(_ view: UIView) -> Bool {
     view is SceneScroll && !CommandLine.arguments.contains("--scroll-surface-occludes")
@@ -250,6 +262,8 @@ final class Snapshot {
     var childrenMap: [UInt32: [UInt32]] = [:]
     var effects: [UInt32: ExactSceneEffect] = [:]
     var orderList: [UInt32] = []
+    var transform: ExactSceneTransform?
+    func tier(_ node: ExactSceneNode) -> SceneTier { .view }
 
     var all: [UInt32] { orderList }
     var order: [UInt32] { orderList }
@@ -267,6 +281,7 @@ final class Snapshot {
     }
     func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
         if table == .effect { return effects[id] as? T }
+        if table == .transform, id == transform?.node { return transform as? T }
         return nil
     }
     func add(_ id: UInt32, parent: Int64, kind: SceneKind, flags: UInt32, frame: CGRect,
@@ -300,11 +315,29 @@ final class SessionView: UIView {
     var snapshot: Snapshot? = Snapshot()
     var views: [UInt32: UIView] = [:]
     var layers: [UInt32: CALayer] = [:]
+    var paintCache: [ObjectIdentifier: (ExactScenePaint, CGSize, Int)] = [:]
+    var inkCache: [UInt64: UIColor] = [:]
+    var paintOrderNodes = Set<UInt32>()
+    func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }
+    func takePooledLayer() -> CALayer? { nil }
+    func poolRemovedLayer(_ layer: CALayer) { layer.removeFromSuperlayer() }
+    func frameLayer(_ layer: CALayer, _ rect: CGRect) { layer.frame = rect }
+    func placeLayer(_ layer: CALayer, below: CALayer, in parent: CALayer) {
+        parent.insertSublayer(layer, below: below)
+    }
     var navigation: [UInt32: UINavigationController] = [:]
     let dialogues = DialogStub()
     var started = false
 
-    init(frame: CGRect, identity: UInt64, openAtCreation: Bool = true) {
+    func dispose() {}
+    func isWindowAtURL(_ url: String) -> Bool { false }
+    func exportWindowRestorationActivity() -> NSUserActivity? { nil }
+    func syncWindowAuthFence() {}
+    func restoreWindowActivity(_ activity: NSUserActivity) -> Bool { false }
+    func splitColumnNavs() -> [UINavigationController] { [] }
+
+    init(frame: CGRect, identity: UInt64, openAtCreation: Bool = true,
+         exactApp: UnsafeMutableRawPointer?, isPrimary: Bool, rooted: Bool) {
         self.identity = identity
         super.init(frame: frame)
     }
@@ -444,6 +477,87 @@ final class SessionView: UIView {
         return (btn, field, link, underBtn, hoverLabel, blockedBox, restoredBtn)
     }
 
+    private func checkScalePivot(_ s: Snapshot, _ check: (Bool, String) -> Void) {
+        let id: UInt32 = 88
+        let box = UIView(frame: CGRect(x: 0, y: 0, width: 240, height: 80))
+        views[id] = box
+        addSubview(box)
+        defer {
+            retireTransform(id)
+            views.removeValue(forKey: id)
+            s.transform = nil
+            box.removeFromSuperview()
+        }
+        var row = ExactSceneTransform()
+        row.node = id
+        row.transitions = 1 | 32
+        row.scale_timing.duration = 1
+        row.translate_timing.duration = 1
+        let presenter = TransformHost.ensure(on: self)
+        func present(_ scale: Float) {
+            row.scale = scale
+            row.tx = -Float(box.bounds.width) * 0.5 * (1 - scale)
+            s.transform = row
+            presenter.sync(id, on: self)
+            if scale < 1 && box.bounds.width == 240 {
+                check(box.layer.animation(forKey: "exact.transform.scale.x") != nil,
+                      "scale committed one frame before its animation")
+            }
+            CATransaction.flush()
+            presenter.finish(in: self)
+        }
+        present(1)
+        check((box.layer.animationKeys() ?? []).isEmpty, "a new box animated on mount")
+        present(0.5)
+        for (key, start, end) in [("scale.x", 1.0, 0.5), ("scale.y", 1.0, 0.5), ("translation.x", 0.0, -60.0)] {
+            let animation = box.layer.animation(forKey: "exact.transform." + key) as? CABasicAnimation
+            check((animation?.fromValue as? NSNumber)?.doubleValue == start, key + " jumped to its destination")
+            check((animation?.toValue as? NSNumber)?.doubleValue == end, key + " lost the scale origin")
+        }
+        box.layer.removeAllAnimations()
+        box.bounds.size.width = 288
+        present(0.5)
+        check(box.layer.transform.m41 == -72, "scale pivot kept the old width")
+        check(box.layer.animation(forKey: "exact.transform.translation.x") == nil,
+              "resizing started a second scale transition")
+
+        // A rotated layer's diagonal entries include the cosine of the angle.
+        row.transitions = 1
+        row.axis_z = 1
+        row.angle = 90
+        row.tx = 0
+        for value: Float in [1, 0.5] {
+            row.scale = value
+            s.transform = row
+            presenter.sync(id, on: self)
+        }
+        let rotated = box.layer.animation(forKey: "exact.transform.scale.x") as? CABasicAnimation
+        check((rotated?.fromValue as? NSNumber)?.doubleValue == 1 &&
+              (rotated?.toValue as? NSNumber)?.doubleValue == 0.5,
+              "rotation changed the scale endpoints")
+
+        // An action can remove a transition on its very first movement.
+        var node = ExactSceneNode()
+        node.node = id
+        node.generation = 1
+        s.nodesMap[id] = node
+        defer { s.nodesMap.removeValue(forKey: id) }
+        row.touch_action = 4 | 8
+        s.transform = row
+        presenter.sync(id, on: self)
+        let gate = box.gestureRecognizers?.first as? ScrollPolicyPan
+        check(gate?.deliver != nil, "a layout pan failed to attach")
+        row.transitions = 0
+        s.transform = row
+        presenter.sync(id, on: self)
+        check(gate === box.gestureRecognizers?.first, "turning off easing retired a live pan")
+        node.generation = 2
+        s.nodesMap[id] = node
+        presenter.sync(id, on: self)
+        check(gate?.deliver == nil && gate !== box.gestureRecognizers?.first,
+              "a recycled view retained the prior contact")
+    }
+
     private func runHitChecks() {
         var failures: [String] = []
         func check(_ cond: Bool, _ msg: String) { if !cond { failures.append(msg) } }
@@ -453,6 +567,7 @@ final class SessionView: UIView {
             return
         }
 
+        checkScalePivot(s, check)
         checkScrollHits(window, s, check)
 
         // Case 1: Pushed UINavigationController route whose root view is SceneContent.
@@ -605,6 +720,10 @@ final class SessionView: UIView {
                 .display()
                 .to_string(),
             root().join("apple/swift/Href.swift").display().to_string(),
+            root()
+                .join("apple/transform/TransformHost.swift")
+                .display()
+                .to_string(),
             dir.join("Probe.swift").display().to_string(),
             stub_obj.display().to_string(),
             "-o".into(),

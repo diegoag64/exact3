@@ -115,7 +115,11 @@ pub fn project(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {
                 "prefersColorScheme" => Value::str("light"),
                 "colorGamut" => Value::str("srgb"),
                 "dynamicRange" => Value::str("standard"),
-                "displayMode" => Value::str("browser"),
+                "displayMode" => Value::str(if cfg!(target_os = "ios") {
+                    "standalone"
+                } else {
+                    "browser"
+                }),
                 "devicePosture" => Value::str(posture),
                 "horizontalViewportSegments" => Value::Number(f64::from(sample.fold.cols.max(1))),
                 "verticalViewportSegments" => Value::Number(f64::from(sample.fold.rows.max(1))),

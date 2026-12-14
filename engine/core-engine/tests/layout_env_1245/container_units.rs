@@ -293,3 +293,53 @@ component App:
         }
     }
 }
+
+#[test]
+fn scrollbar_width_changes_only_the_native_indicators() {
+    use exact_scene::flag::{SCROLLBARHIDDEN, SCROLLBARTHIN};
+    let plan = compile(
+        r#"
+component App
+  state hide = false
+  action toggle
+    hide = !hide
+  view
+    column
+      button testId="toggle" press=toggle "Toggle"
+      scroll testId="outer" height=240 scrollbar-width=(hide ? "none" : "auto")
+        column testId="hero" height="calc(50cqh - env(safe-area-inset-top) / 2)"
+        list testId="inner" height=100 scrollbar-width="thin"
+          text "Nested"
+      scroll testId="sibling" height=100
+        text "Default"
+"#,
+    );
+    let mut sample = sample_at(400., 800.);
+    sample.safe_area.top = 62.;
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    engine.resize_with_sample(sample);
+    sync_snapshot(&mut engine, &mut scene);
+    let node = node_id(&mut engine, "toggle");
+    let outer = mounted(&mut engine, &scene, "outer");
+    let flags = |scene: &Snapshot, id| scene.item(id).unwrap().node.flags;
+    let initial = flags(&scene, outer.node);
+    let mask = SCROLLBARHIDDEN | SCROLLBARTHIN;
+    assert_eq!(initial & mask, 0);
+    assert_ne!(initial & exact_scene::flag::SCROLLS, 0);
+    for expected in [SCROLLBARHIDDEN, 0, SCROLLBARHIDDEN, 0] {
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(mounted(&mut engine, &scene, "outer"), outer);
+        assert_eq!(flags(&scene, outer.node), initial | expected);
+        assert_eq!(
+            flags(&scene, node_id(&mut engine, "inner")) & mask,
+            SCROLLBARTHIN
+        );
+        assert_eq!(flags(&scene, node_id(&mut engine, "sibling")) & mask, 0);
+        assert_eq!(node_frame(&mut engine, &scene, "hero").3, 369.);
+    }
+}

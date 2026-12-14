@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+#[ignore = "checks incremental placement in a native AppKit window"]
+fn repainting_a_mounted_container_leaves_its_children_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("app.contract"),
+        r##"component Panel:
+  state tinted = false
+  state count = 100
+  action tint:
+    tinted = !tinted
+  action expand:
+    count = 800
+  view:
+    column width=320 height=900:
+      button testId="expand" press=expand:
+        text "More"
+      button testId="tint" press=tint:
+        text (tinted ? "Reset" : "Color")
+      column width=300 height=800 background-color=(tinted ? "#234567" : "#e1e1e1"):
+        for i in range(count) key=i:
+          box width=120 height=1 background-color="#555555"
+"##,
+    )
+    .unwrap();
+    let output = workspace_root().join("target/macos-container-paint");
+    let app = build_app(root, &release_in(output)).unwrap();
+    let mut work = Vec::new();
+    for (script, rows) in [("press:tint", 100), ("press:expand;press:tint", 800)] {
+        let report =
+            run_with_probe_and_script(&app.executable, &root.join("paint.json"), Some(script));
+        assert!(probe_texts(&report).contains(&"Reset"));
+        assert!(report["view_count"].as_u64().unwrap() >= rows);
+        work.push(report["last_apply_placements"].as_u64().unwrap());
+    }
+    assert_eq!(work, [2, 2], "only the button and the panel need placement");
+}
+
+#[test]
 #[ignore = "builds a wrapping row and hit-tests its buttons in AppKit"]
 fn nested_buttons_survive_row_background_changes() {
     let dir = tempfile::tempdir().unwrap();
@@ -35,6 +74,7 @@ fn nested_buttons_survive_row_background_changes() {
     let output = workspace_root().join("target/macos-nested-buttons");
     let app = build_app(root, &release_in(output)).unwrap();
     // Scene text survives a detached view. Hover goes through AppKit hit testing.
+    let mut elapsed = Vec::new();
     for (steps, expected) in [
         ("hover:a", "gray:A"),
         ("press:toggle;hover:b;hover:a", "clear:A"),
@@ -42,10 +82,27 @@ fn nested_buttons_survive_row_background_changes() {
         ("hover:clear;hover:a;hover:b", "clear:B"),
         ("hover:clear;hover:a", "clear:A"),
     ] {
+        let start = Instant::now();
         let probe = run_with_probe_and_script(&app.executable, &root.join("hit.json"), Some(steps));
+        elapsed.push(start.elapsed());
         let texts = probe_texts(&probe);
         assert!(texts.contains(&expected), "{steps}: {texts:?}");
     }
+    // A background launch without a console login could spend ten seconds
+    // waiting for text services before processing a single hover.
+    elapsed.sort_unstable();
+    assert!(
+        elapsed[elapsed.len() / 2] < Duration::from_secs(5),
+        "background reports stalled: {elapsed:?}"
+    );
+    let resized = run_with_probe_and_script(
+        &app.executable,
+        &root.join("resize.json"),
+        Some("resize:811:913;wait:40;hover:a"),
+    );
+    assert_eq!(resized["window_width"], 811);
+    assert_eq!(resized["window_height"], 913);
+    assert!(probe_texts(&resized).contains(&"gray:A"));
 }
 
 #[test]
@@ -99,6 +156,8 @@ fn caption_window(output: &str, routes: &str, root: &str) {
             if !open:
               image "symbol:sf/star.fill" font-size=18
           row gap=12:
+            button appearance="auto" press=toggle testId="activity" aria-label="Hike" width=68 height=46:
+              image "symbol:select-fill" font-size=24 -exact-symbol-rendering="palette" -exact-symbol-palette=(open ? "white -exact-system-indigo" : "white -exact-system-red")
             button press=toggle testId="auto":
               image "symbol:sf/map.fill" font-size=18
               text (open ? "Clear trail" : "Trail") font-size=14
@@ -111,6 +170,7 @@ fn caption_window(output: &str, routes: &str, root: &str) {
               image "symbol:sf/map.fill" font-size=18
               text "Trail" font-size=14
           row:
+            image "symbol:select-fill" testId="standalone" width=40 height=40 -exact-symbol-rendering="palette" -exact-symbol-palette="white light-dark(red, blue)"
             button press=toggle testId="unavailable":
               image (open ? "symbol:sf/exact.unavailable" : "symbol:sf/map.fill") font-size=18
               text "Trail" font-size=14
@@ -151,16 +211,27 @@ fn appkit_symbol_captions_on_worker() {
         r#"component App:
   state open = false
   state rows = range(100)
+  state position = 0
+  state count = 0
+  state resting = 0
+  action moved(x: number, y: number):
+    position = y
+  action settled(visit: number):
+    count = count + visit
+    resting = position
   action toggle:
     open = !open
   view:
     column width="100%":
-      list virtualized=true width="100%" height=180 testId="rows":
+      text `${position}:${resting}:${count}` testId="report"
+      list virtualized=true width="100%" height=180 testId="rows" scroll=moved scrollend=settled(7) scrollbar-width=(open ? "none" : "thin"):
         for i in rows key=`r${i}`:
           row width="100%" height=40:
             button press=toggle testId=`button-${i}`:
               image "symbol:sf/map.fill" font-size=18
               text (open ? "Clear trail" : "Trail") font-size=14
+      scroll height=100 testId="other" scrollend=settled(11):
+        view height=600 flex-shrink=0
 "#,
     )
     .unwrap();
@@ -170,6 +241,80 @@ fn appkit_symbol_captions_on_worker() {
         &out,
         "ListFace",
         include_str!("ListButtonWindow.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "checks two native scroll views across a direct scene acknowledgement"]
+fn direct_jump_survives_another_scrollers_completion() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Jumps","id":"org.example.jumps"},"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        r#"component App:
+  state first = 0
+  state ends = 0
+  action moved(x: number, y: number):
+    first = y
+  action settled:
+    ends = ends + 1
+  view:
+    column width="100%":
+      text `${first}:${ends}` testId="report"
+      scroll height=100 scroll=moved testId="first":
+        view height=600 flex-shrink=0
+      scroll height=100 scrollend=settled testId="second":
+        view height=600 flex-shrink=0
+"#,
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-direct-jumps"),
+        "Jumps",
+        r#"extension ExactMacAppDelegate {
+  @MainActor func exerciseWindow() {
+    applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    guard let window, let host = sessionView, !macCoreOffMain else { fatalError("missing direct session") }
+    window.layoutIfNeeded()
+    func id(_ name: String) -> UInt32 { host.testIds.first(where: { $0.value == name })!.key }
+    let first = host.views[id("first")] as! SceneScrollView
+    let second = host.views[id("second")] as! SceneScrollView
+    let label = id("report")
+    host.flushMacScrollReports()
+    let revision = host.snapshot!.header.revision
+    let center = NotificationCenter.default
+    center.post(name: NSScrollView.willStartLiveScrollNotification, object: second)
+    first.contentView.scrollToPosition(CGPoint(x: 0, y: 64))
+    second.contentView.scrollToPosition(CGPoint(x: 0, y: 135))
+    center.post(name: NSScrollView.didEndLiveScrollNotification, object: second)
+    host.flushMacScrollReports()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    let report = host.snapshot!.text(label)
+    guard host.snapshot!.header.revision > revision, report == "64:1" else {
+      FileHandle.standardError.write(Data("lost jump: \(report), \(host.sessionError())".utf8))
+      exit(1)
+    }
+    center.post(name: NSScrollView.willStartLiveScrollNotification, object: first)
+    center.post(name: NSScrollView.willStartLiveScrollNotification, object: second)
+    first.contentView.scrollToPosition(CGPoint(x: 0, y: 95))
+    second.contentView.scrollToPosition(CGPoint(x: 0, y: 170))
+    center.post(name: NSScrollView.didEndLiveScrollNotification, object: second)
+    host.flushMacScrollReports()
+    let held = host.snapshot!.text(label)
+    guard held == "95:2" else {
+      FileHandle.standardError.write(Data("lost live position: \(held)".utf8))
+      exit(1)
+    }
+    center.post(name: NSScrollView.didEndLiveScrollNotification, object: first)
+  }
+}
+"#,
         false,
     );
 }

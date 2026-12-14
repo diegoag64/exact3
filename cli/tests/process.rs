@@ -246,9 +246,9 @@ fn exact_check_json_piped_into_exact_fix_stdin_repairs_in_one_shot() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Native checks must report the unsaved source and its range even if the saved entry passes.
+/// Each check reads the editor buffer even when the saved entry would pass.
 #[test]
-fn native_check_admits_the_editor_buffer() {
+fn check_admits_the_editor_buffer_for_the_selected_host_or_preview() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("exact_check_buffer_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -256,7 +256,7 @@ fn native_check_admits_the_editor_buffer() {
     std::fs::write(dir.join("app.contract"), saved).unwrap();
     let edit = dir.join("edit");
     std::fs::write(&edit, format!("{saved} filter=\"blur(2px)\"\n")).unwrap();
-    for host in ["ios", "android", "macos"] {
+    for host in ["ios", "android", "macos", "--strict"] {
         let out = Command::new(env!("CARGO_BIN_EXE_exact"))
             .args(["check", host, "--stdin", "--json"])
             .current_dir(&dir)
@@ -268,7 +268,131 @@ fn native_check_admits_the_editor_buffer() {
         assert_eq!(report["findings"][0]["actual"], "style.filter");
         assert_eq!(report["findings"][0]["range"]["line"], 3);
     }
+    // Check the opposite direction too. A valid buffer replaces an inadmissible saved file.
+    std::fs::copy(&edit, dir.join("app.contract")).unwrap();
+    std::fs::write(&edit, saved).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .args(["check", "--strict", "--stdin", "--json"])
+        .current_dir(&dir)
+        .stdin(std::fs::File::open(&edit).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn android_check_uses_the_packagers_collection_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    let collection = include_str!("../../contract/corpus/origin-collection.contract");
+    std::fs::write(dir.path().join("notes.contract"), collection).unwrap();
+    let check = |target: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .args(["check", "--json"])
+            .args(target)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    std::fs::write(&entry, "component App:\n  view:\n    text \"Ready\"\n").unwrap();
+    assert_eq!(check(&["android"])["verdict"], "pass");
+    std::fs::write(
+        &entry,
+        "use Notes from \"./notes.contract\"\ncomponent App:\n  view:\n    Notes()\n",
+    )
+    .unwrap();
+    assert_eq!(check(&[])["verdict"], "pass");
+    let report = check(&["android"]);
+    assert_eq!(report["verdict"], "findings", "{report}");
+    let finding = &report["findings"][0];
+    assert_eq!(finding["actual"], "[lower-collection-port]");
+    let range = &finding["range"];
+    assert_eq!(range["file"], "notes.contract");
+    assert_eq!(
+        &collection
+            [range["start"].as_u64().unwrap() as usize..range["end"].as_u64().unwrap() as usize],
+        "collection"
+    );
+}
+
+#[test]
+fn strict_check_reports_preview_refusals_at_each_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    let source = "component App:\n  view:\n    column:\n      text \"One\" -exact-layout-transition=\"500ms ease-in-out\"\n      text \"Two\" -exact-layout-transition=\"200ms ease\"\n";
+    std::fs::write(entry, source).unwrap();
+    let run = |flags: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .args(["check", "--json"])
+            .args(flags)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(run(&[])["verdict"], "pass");
+    let report = run(&["--strict"]);
+    assert_eq!(report["verdict"], "findings", "{report}");
+    let finding = &report["findings"][0];
+    assert_eq!(finding["actual"], "style.layout_transition");
+    assert_eq!(finding["range"]["line"], 4);
+    assert_eq!(finding["related"][0]["range"]["line"], 5);
+
+    // Startup reports the refused capability in the session diagnostic.
+    let open = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .args(["open", "/", "--json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let startup: serde_json::Value = serde_json::from_slice(&open.stdout).unwrap();
+    assert!(!open.status.success(), "{startup}");
+    let message = startup["findings"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains(finding["actual"].as_str().unwrap()),
+        "{message}"
+    );
+    assert!(
+        message.contains("\"style.layout_transition\": 2"),
+        "{message}"
+    );
+}
+
+#[test]
+fn host_fact_refusals_locate_only_the_incompatible_resources() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"type Valid = { locale: string }
+type Unsupported = { unavailableField: string }
+component App:
+  resource valid = exactTime() as shape Valid
+  resource first = exactTime() as shape Unsupported
+  resource second = exactTime() as shape Unsupported
+  view:
+    column:
+      text valid.locale
+      text first.unavailableField
+      text second.unavailableField
+"#;
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    for host in ["--strict", "ios"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .args(["check", host, "--json"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{report}");
+        let finding = &report["findings"][0];
+        assert_eq!(finding["actual"], "resources.host-fact-fields");
+        assert_eq!(finding["range"]["line"], 5);
+        assert_eq!(finding["related"].as_array().unwrap().len(), 1);
+        assert_eq!(finding["related"][0]["range"]["line"], 6);
+    }
 }
 
 #[test]

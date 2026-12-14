@@ -22,8 +22,8 @@ bool exact_gesture_observe_style(void *, uint64_t, uint32_t, double, double, dou
 bool exact_gesture_sample_transform(void *, uint64_t, double, double *);\n\
 bool exact_gesture_handoff_bounds(void *, uint64_t, double *, double *);\n\
 bool exact_gesture_reorder_sync_snapshot(void *, const void *, ExactReorderVisit, double, void *, ExactReorderListQuery, ExactReorderHandleEmit);\n\
-uint32_t exact_gesture_reorder_step_pointer(void *, uint32_t, uint32_t, double, double, double, const uint64_t *, size_t);\n\
-bool exact_gesture_reorder_step_scroll(void *, uint64_t, double, double, double);\n\
+uint32_t exact_gesture_reorder_step_pointer(void *, uint32_t, uint32_t, double, double, double, const uint64_t *, size_t, void *, ExactReorderListQuery);\n\
+bool exact_gesture_reorder_refresh(void *, double, uint64_t, void *, ExactReorderListQuery);\n\
 void exact_gesture_reorder_reject_hold(void *, double);\n\
 void exact_gesture_reorder_cancel(void *, double);\n\
 bool exact_gesture_reorder_autoscroll(void *, uint64_t *, uint32_t *, double *);\n\
@@ -34,19 +34,41 @@ bool exact_gesture_reorder_step_action(void *, uint64_t, uint32_t, uint64_t, dou
 
 /// Commit handlers need native input even when no other control uses it (LLP 1215.003 D1, LLP 1215.004).
 pub fn plan_uses_gesture_commits(plan: &exact_plan::Plan) -> bool {
+    plan.handlers.iter().any(|h| is_gesture_commit(h.event))
+}
+
+pub fn is_gesture_commit(event: exact_plan::EventKind) -> bool {
     use exact_plan::EventKind;
-    plan.handlers.iter().any(|h| {
-        matches!(
-            h.event,
-            EventKind::Swiperight
-                | EventKind::Swipeleft
-                | EventKind::Detentrelease
-                | EventKind::Heightrelease
-                | EventKind::Transformrelease
-                | EventKind::Longpress
-                | EventKind::Dblclick
-                | EventKind::Panrelease
-                | EventKind::Reorderdrop
-        )
-    })
+    matches!(
+        event,
+        EventKind::Pan
+            | EventKind::Swiperight
+            | EventKind::Swipeleft
+            | EventKind::Detentrelease
+            | EventKind::Heightrelease
+            | EventKind::Transformrelease
+            | EventKind::Transformgeometry
+            | EventKind::Longpress
+            | EventKind::Dblclick
+            | EventKind::Panrelease
+            | EventKind::Reorderdrop
+    )
+}
+
+pub(super) fn emit_pan(out: &mut String, layout_pan: bool) {
+    out.push_str("@MainActor func makePolicyPan(_ policy: UInt32, in host: SessionView, node: UInt32) -> ScrollPolicyPan {\n");
+    if layout_pan {
+        out.push_str(
+            r#"  if policy & 4 != 0, let generation = host.snapshot?.node(node)?.generation {
+    return LayoutPan { [weak host] release, point in
+      guard let host, let target = host.snapshot?.nativeTarget(node),
+            target.target.generation == generation else { return }
+      host.nativeInput(target, release ? .panrelease : .pan,
+                       value: "\(point.x),\(point.y)", reportError: false)
+    }
+  }
+"#,
+        );
+    }
+    out.push_str("  return ScrollPolicyPan(target: nil, action: nil)\n}\n");
 }

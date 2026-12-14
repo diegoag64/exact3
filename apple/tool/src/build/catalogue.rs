@@ -230,7 +230,7 @@ pub(super) fn read(simulator: bool) -> Result<PathBuf> {
     Catalogue::load(simulator)?.read(simulator)
 }
 
-pub(super) fn prepare(simulator: bool) -> Result<PathBuf> {
+pub(crate) fn prepare(simulator: bool) -> Result<PathBuf> {
     let (_, _, resource) = names(simulator);
     let publishes = std::env::var("EXACT_HOURLY_PUBLISHES").ok();
     if declared(resource) || publishes.as_deref().is_some_and(|name| name != resource) {
@@ -1302,7 +1302,7 @@ pub struct HostInputs {
     pub development: PathBuf,
 }
 
-pub(super) fn prepare_host() -> Result<HostInputs> {
+pub fn prepare_host() -> Result<HostInputs> {
     let mut outputs = Vec::new();
     for (cargo, mut args) in host_recipes()? {
         args.insert(cargo_options_end(&args), "--message-format=json".into());
@@ -1342,7 +1342,18 @@ pub(super) fn archive_command(
     // Cargo can reuse a source with a restored timestamp, or ignore a wrapper's contents.
     let build_directory = format!("{directory}/inputs-{key}");
     force_build_directory(args, &build_directory);
-    let mut cargo = tool_command("cargo");
+    // Cargo tracks the SDK and include paths read by native dependencies.
+    // Enter the same SDK environment as a caller launched by xcrun, while
+    // keeping Cargo selected by PATH and the workspace toolchain.
+    let mut cargo = if cfg!(target_os = "macos")
+        && flag(args, "--target").is_some_and(|target| target.ends_with("-apple-darwin"))
+    {
+        let mut command = tool_command("xcrun");
+        command.args(["/usr/bin/env", "cargo"]);
+        command
+    } else {
+        tool_command("cargo")
+    };
     wrapper.configure(&mut cargo, args)?;
     Ok(cargo)
 }

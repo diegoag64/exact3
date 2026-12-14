@@ -6,7 +6,7 @@ import UIKit
 func lineAttributes(
   _ font: UIFont, _ height: CGFloat?, _ alignment: NSTextAlignment,
   _ mode: NSLineBreakMode = .byWordWrapping, _ spacing: CGFloat = 0,
-  _ direction: NSWritingDirection = .natural
+  _ direction: NSWritingDirection = .natural, hyphenate: Bool = false
 ) -> [NSAttributedString.Key: Any] {
   let (p, tab) = (NSMutableParagraphStyle(), (" " as NSString).size(withAttributes: [.font: font]))
   (p.alignment, p.lineBreakMode, p.baseWritingDirection, p.tabStops, p.defaultTabInterval) = (
@@ -20,6 +20,7 @@ func lineAttributes(
     attributes[.baselineOffset] = (height - font.ascender + font.descender) / 2
   }
   p.lineBreakStrategy = []
+  if hyphenate { p.hyphenationFactor = 1 }
   // A zero kern disables the font's own kerning; normal leaves that attribute absent.
   if spacing != 0 { attributes[.kern] = spacing }
   return attributes
@@ -30,7 +31,7 @@ private protocol TypographyApplied: UILabel {
 final class PlainTypographyLabel: UILabel, TypographyApplied {
   fileprivate var applied: (ObjectIdentifier, String, TypographyAttrKey, UInt32)?
 }
-final class TypographyLabel: UILabel, TypographyApplied {
+class TypographyLabel: UILabel, TypographyApplied {
   fileprivate var hadTracking = false, suppressedDraw = false, skipKernScan = false
   private var inSelfDrawingControl = false
   fileprivate var applied: (ObjectIdentifier, String, TypographyAttrKey, UInt32)?
@@ -70,8 +71,8 @@ final class TypographyLabel: UILabel, TypographyApplied {
   // UIKit retains private tracking after removing its public attribute. A projection
   // of the whole current string has no history and keeps the mounted view's identity.
   private func projection(_ label: UILabel, paint: Bool = false) -> UILabel {
-    (label.attributedText, label.numberOfLines) = (attributedText, numberOfLines)
     if paint { label.textColor = textColor.resolvedColor(with: traitCollection) }
+    (label.attributedText, label.numberOfLines) = (attributedText, numberOfLines)
     return label
   }
   override func didMoveToSuperview() {
@@ -192,10 +193,16 @@ extension SessionView {
     let (spacing, dir, dec) = (
       CGFloat(row?.spacing ?? 0), writingDirection(id), row?.decoration ?? 0
     )
+    let hyphenate = row?.hyphens == SceneKernelHyphens.auto.rawValue
+    if let paragraph = inlineParagraph(self, id, label, height, dir, hyphenate, white) {
+      (label as? TypographyApplied)?.applied = nil
+      if label.attributedText?.isEqual(to: paragraph) != true { label.attributedText = paragraph }
+      return
+    }
     let packed =
       UInt64(label.textAlignment.rawValue & 0xff) | (UInt64(mode.rawValue & 0xff) << 8)
       | (UInt64(dir.rawValue & 0xff) << 16) | (UInt64(dec) << 24)
-      | (height != nil ? 1 << 56 : 0)
+      | (height != nil ? 1 << 56 : 0) | (hyphenate ? 1 << 57 : 0)
     let (key, cache) = (
       TypographyAttrKey(
         font: label.font, height: Double(height ?? 0).bitPattern,
@@ -206,7 +213,7 @@ extension SessionView {
       label as? TypographyApplied, label as? TypographyLabel
     )
     if let prev = cached?.applied, prev == next { return }
-    if height == nil && spacing == 0 && dec == 0 && dir == .natural
+    if !hyphenate && height == nil && spacing == 0 && dec == 0 && dir == .natural
       && typo?.hadTracking != true && !text.contains("\t")
       && isCleanParagraph(text, SceneKernelWhiteSpace(rawValue: white)!)
     {
@@ -222,7 +229,8 @@ extension SessionView {
     let attributes =
       cache.attrs[key]
       ?? {
-        var built = lineAttributes(label.font, height, label.textAlignment, mode, spacing, dir)
+        var built = lineAttributes(
+          label.font, height, label.textAlignment, mode, spacing, dir, hyphenate: hyphenate)
         built.merge(textDecoration(dec)) { _, new in new }
         if cache.attrs.count == 128 { cache.attrs.removeAll(keepingCapacity: true) }
         cache.attrs[key] = built
@@ -246,6 +254,13 @@ extension SessionView {
       if let cached = label as? TypographyApplied { cached.applied = nil }
     }
   }
+}
+@inline(__always) private func inlineParagraph<T: UIView>(
+  _: T, _: UInt32, _: UILabel, _: CGFloat?, _: NSWritingDirection, _: Bool, _: UInt32
+)
+  -> NSAttributedString?
+{
+  nil
 }
 func paragraphSettings(_ clamp: UInt32, _ overflow: UInt32, _ whitespace: UInt32) -> (
   Int, NSLineBreakMode

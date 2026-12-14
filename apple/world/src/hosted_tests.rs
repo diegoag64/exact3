@@ -355,6 +355,36 @@ fn seeded_placement_against_the_last_due_tick_is_refused() {
     assert_eq!(tick_of_a_sample(Seed::PlaceFromLastTick), 1);
 }
 
+#[test]
+fn focus_edges_gate_device_samples_in_timestamp_order() {
+    let mut w = world(Seed::None);
+    frame(&mut w, T0);
+    w.admit(down(T0 + MS)).unwrap();
+    w.admit(Input::Focus {
+        at: HostTime(T0 + 2 * MS),
+        focused: false,
+    })
+    .unwrap();
+    w.admit(down(T0 + 3 * MS)).unwrap();
+    w.admit(key("jump", true, T0 + 4 * MS)).unwrap();
+    frame(&mut w, T0 + 17 * MS);
+    let lost = tally(&w.sim);
+    w.admit(Input::Focus {
+        at: HostTime(T0 + 20 * MS),
+        focused: true,
+    })
+    .unwrap();
+    w.admit(down(T0 + 21 * MS)).unwrap();
+    w.admit(key("jump", true, T0 + 22 * MS)).unwrap();
+    frame(&mut w, T0 + 34 * MS);
+    let gained = tally(&w.sim);
+    assert_eq!((lost.taps, lost.cancels, lost.jump_held), (1, 1, false));
+    assert_eq!(
+        (gained.taps, gained.cancels, gained.jump_held),
+        (2, 1, true)
+    );
+}
+
 /// The restored and the live world both release held input on their first
 /// resumed tick, even when the host has no new samples to deliver.
 fn holds_after_suspension(seed: Seed) -> [(bool, u32); 2] {
@@ -517,4 +547,60 @@ fn the_kept_origin_leads_the_record() {
         r#"{"_origin":"wake","a":1}"#
     );
     assert_eq!(with_origin(r#"{"a":1}"#, Origin::App), r#"{"a":1}"#);
+}
+
+#[cfg(exact_game_two_contacts)]
+#[test]
+fn losing_focus_cancels_each_queued_contact_at_its_last_position() {
+    use exact_game_core::ContactSlot::{First, Second};
+    use PointerPhase::{Cancel, Down, Move};
+    let mut w = world(Seed::None);
+    frame(&mut w, T0);
+    let _recording = w.sim.record_inputs();
+    let contact = |time, slot, phase, x| Input::Device {
+        at: HostTime(T0 + time * MS),
+        event: AppleDeviceEvent::Contact {
+            slot,
+            phase,
+            at: [x, 1.],
+        },
+    };
+    for sample in [
+        contact(1, First, Down, 10.),
+        contact(2, Second, Down, 20.),
+        contact(3, First, Move, 30.),
+        contact(4, Second, Move, 40.),
+        Input::Focus {
+            at: HostTime(T0 + 5 * MS),
+            focused: false,
+        },
+        contact(6, Second, Down, 50.),
+    ] {
+        w.admit(sample).unwrap();
+    }
+    frame(&mut w, T0 + 17 * MS);
+    let samples: Vec<_> = w
+        .sim
+        .inputs_queued(0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|(_, e)| {
+            let InputKind::Contact(slot, pointer) = e.kind else {
+                return None;
+            };
+            Some((slot, pointer.phase, pointer.position[0]))
+        })
+        .collect();
+    assert_eq!(
+        samples,
+        [
+            (First, Down, 640),
+            (Second, Down, 1280),
+            (First, Move, 1920),
+            (Second, Move, 2560),
+            (First, Cancel, 1920),
+            (Second, Cancel, 2560),
+        ]
+    );
+    assert!(w.sim.contact_cancellations().is_empty());
 }

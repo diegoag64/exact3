@@ -91,6 +91,7 @@ impl Configuration {
         let field_events = field_change
             || field_submit
             || field_keys
+            || crate::selection::separator_keys(plan)
             || hover
             || image_load
             || field_handles(Blur)

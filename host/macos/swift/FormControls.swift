@@ -258,6 +258,11 @@ final class SceneRangeView: NSView {
   var nodeId: UInt32
   weak var host: SessionView?
   let slider = NSSlider(frame: .zero)
+
+  // Ignoring the cell alone promotes its value indicator into the parent.
+  override func accessibilityChildren() -> [Any]? {
+    slider.cell?.isAccessibilityElement() == false ? [] : super.accessibilityChildren()
+  }
   private var stepValue: Double = 1.0
   private var syncing = false
 

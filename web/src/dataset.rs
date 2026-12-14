@@ -75,6 +75,11 @@ fn dataset_reads_runtime(plan: &Plan, code: Code) -> bool {
             | Opcode::LoadResource
             | Opcode::PendingResource
             | Opcode::CurrentResource
+            | Opcode::HasMoreResource
+            | Opcode::CappedResource
+            | Opcode::PendingMoreResource
+            | Opcode::FailedMoreResource
+            | Opcode::FailureMoreResource
             | Opcode::FailedResource
             | Opcode::FailureResource
             | Opcode::PendingMutation
@@ -465,7 +470,15 @@ fn infallible_status_recovery(plan: &Plan) -> bool {
     !crate::active::walk(plan, inputs).iter().any(|i| {
         matches!(
             i.op,
-            Opcode::PendingResource | Opcode::FailedResource | Opcode::FailureResource
+            Opcode::PendingResource
+                | Opcode::FailedResource
+                | Opcode::FailureResource
+                | Opcode::CurrentResource
+                | Opcode::HasMoreResource
+                | Opcode::CappedResource
+                | Opcode::PendingMoreResource
+                | Opcode::FailedMoreResource
+                | Opcode::FailureMoreResource
         )
     })
 }

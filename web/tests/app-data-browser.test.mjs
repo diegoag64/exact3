@@ -161,7 +161,21 @@ test('app source families settle in key order and discard retired answers', asyn
   try {
     copyFileSync('apps/hello/app.json', join(app, 'app.json'));
     const fixture = readFileSync('apps/web-fixture/src3-items/app.contract', 'utf8');
-    writeFileSync(join(app, 'app.contract'), fixture.slice(fixture.indexOf('component App:')));
+    const source = fixture.slice(fixture.indexOf('component App:'));
+    writeFileSync(join(app, 'app.contract'), source
+      .replace('  view:', `  state block = false
+  action blockResult:
+    block = true
+    refresh answers
+  action recover:
+    block = false
+    retry answers
+  view:`)
+      .replace('text answer testId=',
+        'text answer width=(100 / (answer == "refuse" || (block && !pending(answers)) ? 0 : 1)) testId=')
+      .replace('    column:', `    column:
+      button "Block" press=blockResult testId="block"
+      button "Retry" press=recover testId="retry"`));
     writeFileSync(join(app, 'app.ts'), 'export async function read(id: string) { return id + "!" }');
     const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site]);
     expect(build.exitCode, build.stderr.toString() + build.stdout.toString()).toBe(0);
@@ -199,6 +213,29 @@ test('app source families settle in key order and discard retired answers', asyn
     await page.waitForFunction(() => document.querySelector('[data-testid=failed]').textContent === 'true');
     expect(await page.getByTestId('pending').textContent()).toBe('false');
     expect(await page.getByTestId('answers').textContent()).toBe('new,fresh');
+    await page.getByTestId('refresh').click();
+    await page.waitForFunction(() => window.calls.length === 7);
+    await page.evaluate(() => { window.calls[5].resolve('refuse'); window.calls[6].resolve('next'); });
+    await answers('new,next');
+    expect(await page.getByTestId('pending').textContent()).toBe('false');
+    expect(await page.getByTestId('failed').textContent()).toBe('true');
+    await page.getByTestId('refresh').click();
+    await page.waitForFunction(() => window.calls.length === 9);
+    await page.evaluate(() => { window.calls[7].resolve('retried'); window.calls[8].resolve('done'); });
+    await answers('retried,done');
+    expect(await page.getByTestId('failed').textContent()).toBe('false');
+
+    await page.getByTestId('block').click();
+    await page.waitForFunction(() => window.calls.length === 11);
+    await page.evaluate(async () => {
+      window.calls[9].resolve('kept');
+      window.calls[10].resolve('blocked');
+      await new Promise(requestAnimationFrame);
+    });
+    await answers('kept,done');
+    await page.getByTestId('retry').click();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    expect(await page.evaluate(() => window.calls.slice(11).map(call => call.id))).toEqual(['a', 'b']);
   } finally {
     await page?.close();
     await browser?.close();

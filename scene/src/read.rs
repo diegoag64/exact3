@@ -395,6 +395,21 @@ impl Snapshot {
         Some((x, y, n.width, n.height))
     }
 
+    /// The measured first text baseline from the top of the text box, in points.
+    pub fn text_baseline(&self, node: u32) -> Option<f32> {
+        #[cfg(exact_typography)]
+        {
+            self.row::<Text>(node)?;
+            let baseline = self.row::<TextStyle>(node)?.0.baseline;
+            (baseline > 0.).then_some(baseline)
+        }
+        #[cfg(not(exact_typography))]
+        {
+            let _ = node;
+            None
+        }
+    }
+
     /// The intersected scroll clips of ancestors, in window space at offset zero.
     /// A node clips descendants, never its own paint or a sibling's.
     pub fn scroll_clip(&self, node: u32) -> Option<(f32, f32, f32, f32)> {
@@ -598,7 +613,7 @@ impl Snapshot {
 #[cfg(exact_scene_admission)]
 impl Snapshot {
     /// The deepest active title, with later document order winning a tie.
-    pub fn document_title(&self, order: &[u32]) -> Option<&str> {
+    pub fn document_title<'a>(&self, order: impl FnOnce() -> &'a [u32]) -> Option<&str> {
         let mut deepest = 0;
         let mut winners = Ids::new();
         for (row, _) in self.sides.titles.values() {
@@ -618,7 +633,7 @@ impl Snapshot {
         let id = match winners.len() {
             0 => return None,
             1 => *winners.first()?,
-            _ => *order.iter().rev().find(|id| winners.contains(id))?,
+            _ => *order().iter().rev().find(|id| winners.contains(id))?,
         };
         self.row::<DocumentTitle>(id).map(|(_, title)| title.as_str())
     }
