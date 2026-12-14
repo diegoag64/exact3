@@ -9,7 +9,9 @@
 //! native calls, so this crate holds no unsafe code.
 #![forbid(unsafe_code)]
 
-mod audio;
+mod audio {
+    pub use exact_game_host::{MobileAudioController, INITIAL_AUDIO_BACKOFF, MAX_AUDIO_BACKOFF};
+}
 mod facts;
 mod host;
 mod hosted;

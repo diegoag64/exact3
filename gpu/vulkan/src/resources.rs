@@ -95,13 +95,26 @@ pub(super) struct Shader {
 }
 
 pub(super) enum TextureImage {
+    // The presentation owner keeps this image alive through the final drain.
+    #[cfg(feature = "borrowed-presentation")]
+    Borrowed(vk::Image, Option<ffi::Owned<vk::ImageView>>),
     Allocated(ffi::Image),
     Transient(ffi::transient::TransientImage),
 }
 
 impl TextureImage {
+    pub fn borrowed(&self) -> bool {
+        match self {
+            #[cfg(feature = "borrowed-presentation")]
+            Self::Borrowed(..) => true,
+            _ => false,
+        }
+    }
+
     pub fn raw(&self) -> vk::Image {
         match self {
+            #[cfg(feature = "borrowed-presentation")]
+            Self::Borrowed(image, _) => *image,
             Self::Allocated(image) => image.raw(),
             Self::Transient(image) => image.raw(),
         }
@@ -110,7 +123,9 @@ impl TextureImage {
     pub fn allocated(&self) -> &ffi::Image {
         match self {
             Self::Allocated(image) => image,
-            Self::Transient(_) => unreachable!("transfer on transient attachment"),
+            _ => {
+                unreachable!("transfer on attachment-only image")
+            }
         }
     }
 }
@@ -145,6 +160,14 @@ impl Texture {
         let usage = cv::texture_usage(desc, cx.platform().is_some());
         let format = cv::format(desc.format);
         let samples = cv::samples(desc.samples);
+        // A shared depth map stays an ordinary 2D texture.
+        let mut desc = desc.clone();
+        if cx.view_mask != 0
+            && !cx.shared_target(&desc)
+            && desc.usage.contains(TextureUsage::RENDER_ATTACHMENT)
+        {
+            desc.layers = 2;
+        }
         let layers = desc.layers.max(1);
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -161,11 +184,7 @@ impl Texture {
         } else {
             TextureImage::Allocated(cx.image(&info)?)
         };
-        Ok(Self {
-            raw,
-            desc: desc.clone(),
-            levels,
-        })
+        Ok(Self { raw, desc, levels })
     }
 }
 
@@ -201,7 +220,13 @@ impl View {
     ) -> Result<Self, ffi::Error> {
         let usage = texture.desc.usage;
         let layers = texture.desc.layers;
-        let create = |levels, counters: &mut Counters| {
+        // A shadow shader writes the same depth in both views. Give its
+        // comparison sampler a 2D view of layer zero and attach both layers.
+        let shadow = layers == 2
+            && cx.view_mask != 0
+            && texture.desc.format == Format::Depth32Float
+            && usage.contains(TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING);
+        let create = |levels, layers: u32, counters: &mut Counters| {
             let info = vk::ImageViewCreateInfo::default()
                 .view_type(if layers == 0 {
                     vk::ImageViewType::TYPE_2D
@@ -217,11 +242,11 @@ impl View {
         };
         let sampled = (usage.contains(TextureUsage::TEXTURE_BINDING)
             || usage.contains(TextureUsage::STORAGE_BINDING))
-        .then(|| create(texture.levels, counters))
+        .then(|| create(texture.levels, if shadow { 0 } else { layers }, counters))
         .transpose()?;
         let attachment = (usage.contains(TextureUsage::RENDER_ATTACHMENT)
-            && (sampled.is_none() || texture.levels > 1))
-            .then(|| create(1, counters))
+            && (sampled.is_none() || texture.levels > 1 || shadow))
+            .then(|| create(1, layers, counters))
             .transpose()?;
         let mip_count = texture.levels;
         Ok(Self {
@@ -247,6 +272,10 @@ impl View {
         id: legacy::ViewId,
         counters: &mut Counters,
     ) -> Result<Self, ffi::Error> {
+        if cx.view_mask != 0 && texture.desc.usage.contains(TextureUsage::RENDER_ATTACHMENT) {
+            // Multiview attachments have exactly one level.
+            return Self::new(cx, texture, texture_index, id, counters);
+        }
         let layers = texture.desc.layers;
         let info = vk::ImageViewCreateInfo::default()
             .view_type(if layers == 0 {
@@ -542,6 +571,7 @@ struct Prepared {
     stages: Vec<(vk::ShaderStageFlags, vk::ShaderModule, CString)>,
     layout: vk::PipelineLayout,
     pass: Option<vk::RenderPass>,
+    view_mask: u32,
     /// Whether the device reports how it made each pipeline.
     feedback: bool,
     /// What a probe makes this pipeline's record match of the reference's.
@@ -571,6 +601,7 @@ impl Prepared {
         shader: &Shader,
         layout: vk::PipelineLayout,
         pass: Option<vk::RenderPass>,
+        view_mask: u32,
         feedback: bool,
     ) -> Result<(Self, crate::preflight::Minimums), ffi::Error> {
         let mut entries = Vec::new();
@@ -601,6 +632,7 @@ impl Prepared {
             stages,
             layout,
             pass,
+            view_mask,
             feedback,
             #[cfg(test)]
             matched: crate::model::matched(),
@@ -742,6 +774,7 @@ impl Prepared {
             vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states[..count]);
         let formats: Vec<_> = desc.targets.iter().map(|t| cv::format(t.format)).collect();
         let mut rendering = vk::PipelineRenderingCreateInfo::default()
+            .view_mask(self.view_mask)
             .color_attachment_formats(&formats)
             .depth_attachment_format(
                 desc.depth
@@ -832,6 +865,7 @@ impl<M: Mode> GraphicsQueue<M> {
         &mut self,
         frame: &Frame,
         pass_delta: &mut legacy::Cache,
+        #[cfg(feature = "borrowed-presentation")] direct: Option<ffi::borrowed::Binding>,
     ) -> Result<Objects, Unstaged> {
         let mut passes = legacy::Passes {
             live: &self.passes,
@@ -874,6 +908,39 @@ impl<M: Mode> GraphicsQueue<M> {
                     Object::Buffer(Rc::new(
                         cx.buffer(size, cv::buffer_usage(d), false).map_err(fail)?,
                     ))
+                }
+                #[cfg(feature = "borrowed-presentation")]
+                CreateTexture(h, d) | CreateMipTexture(h, d, 1)
+                    if direct.is_some_and(|binding| binding.texture == h.index) =>
+                {
+                    let mut desc = d.clone();
+                    if cx.view_mask != 0 {
+                        desc.layers = 2;
+                    }
+                    let binding = direct.expect("matched attachment");
+                    let density = binding
+                        .density
+                        .map(|map| {
+                            let info = vk::ImageViewCreateInfo::default()
+                                .image(map)
+                                .format(vk::Format::R8G8_UNORM)
+                                .view_type(vk::ImageViewType::TYPE_2D_ARRAY)
+                                .subresource_range(
+                                    vk::ImageSubresourceRange::default()
+                                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                        .level_count(1)
+                                        .layer_count(2),
+                                );
+                            self.counters.views(1);
+                            cx.view(&info).map_err(ffi::Error::from)
+                        })
+                        .transpose()
+                        .map_err(fail)?;
+                    Object::Texture(Rc::new(Texture {
+                        raw: TextureImage::Borrowed(binding.image, density),
+                        desc,
+                        levels: 1,
+                    }))
                 }
                 CreateTexture(_, d) => {
                     Object::Texture(Rc::new(Texture::new(cx, d, 1).map_err(fail)?))
@@ -943,7 +1010,15 @@ impl<M: Mode> GraphicsQueue<M> {
                         .map_err(ffi::Error::from);
                     let prepared = pass.and_then(|pass| {
                         let shader = r.shader(d.shader.index);
-                        Prepared::new(frame, d, shader, layout.raw.raw, pass, feedback)
+                        Prepared::new(
+                            frame,
+                            d,
+                            shader,
+                            layout.raw.raw,
+                            pass,
+                            cx.pass_mask(d.targets.is_empty()),
+                            feedback,
+                        )
                     });
                     match prepared {
                         Ok((job, minimums)) => pending.push(Pending {

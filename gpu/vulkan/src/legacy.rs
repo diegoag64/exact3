@@ -115,7 +115,13 @@ impl PassKey {
         {
             resolves.clear();
         }
-        cx.render_pass(&attachments, &colors, &resolves, depth)
+        cx.render_pass(
+            &attachments,
+            &colors,
+            &resolves,
+            depth,
+            cx.pass_mask(colors.is_empty()),
+        )
     }
 }
 

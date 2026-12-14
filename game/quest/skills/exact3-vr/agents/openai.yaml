@@ -1,0 +1,4 @@
+interface:
+  display_name: "Exact3 VR"
+  short_description: "Simulate, replay and profile Exact3 VR games"
+  default_prompt: "Use $exact3-vr to develop and verify this Exact3 VR change."

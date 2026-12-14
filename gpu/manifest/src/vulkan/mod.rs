@@ -6,14 +6,28 @@ pub const VULKAN_SHADER_ABI: &str = "vulkan-1.1/spirv-1.3/one-entry-point-module
 
 const MAGIC: u32 = 0x0723_0203;
 const VERSION: u32 = 0x0001_0300;
-/// SPIR-V capability IDs that require `Capabilities::SHADER_F16` (`Float16`,
+/// SPIR-V half-precision capability IDs (`Float16`,
 /// `StorageBuffer16BitAccess`, `UniformAndStorageBuffer16BitAccess`).
 pub const F16_CAPABILITIES: [u32; 3] = [9, 4433, 4434];
 /// The capabilities the bake lets the translator declare.
-const CAPABILITIES: [u32; 8] = [1, 9, 43, 44, 50, 51, 4433, 4434];
+const CAPABILITIES: [u32; 9] = [1, 9, 43, 44, 50, 51, 4433, 4434, 4439];
 
 /// Returns `true` when `words` declares any F16 or 16-bit storage SPIR-V capability.
 pub fn spirv_uses_f16(words: &[u32]) -> bool {
+    has_capability(words, &F16_CAPABILITIES)
+}
+
+/// Storage capabilities still need full ShaderF16 on arithmetic-only devices.
+pub fn spirv_uses_16bit_storage(words: &[u32]) -> bool {
+    has_capability(words, &[4433, 4434])
+}
+
+/// SPIR-V MultiView is only valid on a device opened with that feature.
+pub fn spirv_uses_multiview(words: &[u32]) -> bool {
+    has_capability(words, &[4439])
+}
+
+fn has_capability(words: &[u32], capabilities: &[u32]) -> bool {
     let mut i = 5;
     while i < words.len() {
         let count = (words[i] >> 16) as usize;
@@ -24,7 +38,7 @@ pub fn spirv_uses_f16(words: &[u32]) -> bool {
         if opcode == 17
             && words
                 .get(i + 1)
-                .is_some_and(|cap| F16_CAPABILITIES.contains(cap))
+                .is_some_and(|cap| capabilities.contains(cap))
         {
             return true;
         }

@@ -53,6 +53,7 @@ pub struct Profile {
     pub texture_compression_bc: bool,
     pub texture_compression_etc2: bool,
     pub shader_f16: bool,
+    pub shader_f16_arithmetic: bool,
     pub timestamp_queries: bool,
     pub timestamp_valid_bits: u32,
     pub transient_attachments: bool,
@@ -128,6 +129,8 @@ impl Profile {
             texture_compression_astc: features.core.texture_compression_astc_ldr != vk::FALSE,
             texture_compression_bc: features.core.texture_compression_bc != vk::FALSE,
             texture_compression_etc2: features.core.texture_compression_etc2 != vk::FALSE,
+            shader_f16_arithmetic: (core12 || has(khr::shader_float16_int8::NAME))
+                && features.float16_int8.shader_float16 != vk::FALSE,
             shader_f16: (core12
                 || (has(khr::shader_float16_int8::NAME) && has(khr::_16bit_storage::NAME)))
                 && features.float16_int8.shader_float16 != vk::FALSE
@@ -212,6 +215,7 @@ impl Profile {
             ),
             (TransientAttachments, self.transient_attachments),
             (ShaderF16, self.shader_f16),
+            (ShaderF16Arithmetic, self.shader_f16_arithmetic),
             (TextureCompressionAstc, self.texture_compression_astc),
             (TextureCompressionBc, self.texture_compression_bc),
             (TextureCompressionEtc2, self.texture_compression_etc2),
@@ -236,6 +240,7 @@ impl Profile {
             (MultiDrawIndirectCount, false),
             (TransientAttachments, self.transient_attachments),
             (ShaderF16, self.shader_f16),
+            (ShaderF16Arithmetic, self.shader_f16_arithmetic),
             (TextureCompressionAstc, self.texture_compression_astc),
             (TextureCompressionBc, self.texture_compression_bc),
             (TextureCompressionEtc2, self.texture_compression_etc2),
@@ -408,6 +413,19 @@ mod anisotropy_tests {
         .unwrap();
         assert!(p11_ext.shader_f16);
         assert!(p11_ext.grant(Capabilities::SHADER_F16).is_ok());
+
+        features.storage16.uniform_and_storage_buffer16_bit_access = vk::FALSE;
+        let math = Profile::select::<crate::presentation_mode::Plain>(
+            vk::API_VERSION_1_2,
+            &features,
+            |_| false,
+            &limits,
+            None,
+        )
+        .unwrap();
+        assert!(math.grant(Capabilities::SHADER_F16_ARITHMETIC).is_ok());
+        assert!(math.grant(Capabilities::SHADER_F16).is_err());
+        features.storage16.uniform_and_storage_buffer16_bit_access = vk::TRUE;
 
         // Vulkan 1.2 admits core ShaderF16 without KHR extension strings.
         let p12 = Profile::select::<crate::presentation_mode::Plain>(

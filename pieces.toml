@@ -316,6 +316,9 @@ grow = [
   [1, "Refuse local drop destinations without browser delivery (LLP 1263.003 D1)."],
   [2, "Reject link lift styling until browser drag delivery exists (LLP 1263.003 D1)."],
   [1, "Refuse picture and file delivery in the browser (LLP 1263.003 D1)."],
+  [4, "Include mounted plan node numbers in live inspection sessions (LLP 1172.025)."],
+  [60, "Read row keys and the mounted shared caller from the same browser occurrence path."],
+  [8, "Select the mounted caller reader only for development publications with shared uses."],
 ]
 
 [[piece]]
@@ -901,6 +904,8 @@ grow = [
   [105, "Animate the current native background after UIKit paints. LLP 1172.012 E4."],
   [144, "Paint selected linear backgrounds with the local native appearance. LLP 1263."],
   [41, "Use a native text view for selection and share the component traversal with plan admission. LLP 1263."],
+  [40, "Preserve UIKit field delegate decisions and distinguish sidebar Clear from Cancel. LLP 1263."],
+  [52, "Read display state and mounted search pane visibility for accessibility, adjustments and announcements. LLP 1263."],
 ]
 
 [[piece]]
@@ -943,6 +948,9 @@ grow = [
     [68, "Serve authored HTTP fixtures by URL prefix and method and retain the requests for test assertions."],
     [130, "Read hostless box measurements from one settled scene and apply authored viewport sizes and comparisons."],
     [5, "Name the page resource when a state wait reads its tail status (LLP 1262)."],
+    [48, "Resolve inlined component calls against the mounted plan node and show their public source locations (LLP 1172.025)."],
+    [8, "Use the same mounted plan node for inspection and provenance lookups (LLP 1172.025)."],
+  [20, "Retain the published caller when resolving a browser selection after source edits."],
 ]
 
 [[piece]]
@@ -1315,6 +1323,7 @@ grow = [
   [-18, "Install native changes in a single projection and recover discarded bases on demand (LLP 1250.003 D1)."],
   [17, "Retain unrelated dialogs and install resolved menus on accepted splices (LLP 1250.003 D1)."],
   [-3, "Keep the identity and item of each created node in splice order (LLP 1250.003 D1)."],
+  [3, "Carry the mounted plan node in development inspection replies (LLP 1172.025)."],
   [62, "Move native side tables through publication and check storage reuse on install (LLP 1250.003 D1)."],
   [6, "Admit immediate AppKit pivots while retaining the timed scale refusal (LLP 1252 D3)."],
   [27, "Resolve repeated Mac list declarations once per session plan (LLP 1250.003 D1)."],
@@ -1700,6 +1709,27 @@ grow = [
     [1182, "LLP 1232.001 D1-D5: real capability admission across Metal, Vulkan (incl. F16 SPIR-V and lazily allocated transients), WebGPU ring, and wgpu, plus submission-owned per-pass TimestampQueries on Metal, Vulkan, and opt-in Web."],
     [1543, "LLP 1232.002 D1-D5: cross-executor compute, read-write storage, mip views, ReadBuffer, Metal FILE_VERSION=4 workgroup_size, Vulkan GLCompute/COMPUTE_SHADER hazards/LocalSize preflight, shared binding_kind_compatible, and EXACT_GPU_COMPUTE-gated WebGPU ring compute."],
     [5, "Reconcile LLP 1232.001/1232.002 with LLP 1226.001/1226.002 Vulkan present drawer and zero_compressed_image plus MetalStageSlots workgroup_size in quads manifest."],
+    [99, "LLP 1187.003 D1: optional runtime creation hooks with mandatory Vulkan adapter selection."],
+    [153, "LLP 1187.003 D2: draw shared textures into borrowed color attachments and retire views on completion."],
+    [32, "LLP 1187.003 D3: opt-in GPU timestamps for presentation into a borrowed attachment."],
+    [136, "LLP 1187.003 D4: Vulkan two-view devices, shader admission, layered attachments and readback."],
+    [39, "LLP 1187.003 D4: present both scene layers into a borrowed array image and retain their views."],
+    [28, "LLP 1187.003 D5: limit a private color attachment and its view to one frame."],
+    [131, "LLP 1187.003 D5: submit one color pass into a borrowed Vulkan attachment and retire its view."],
+    [137, "LLP 1187.003 D6: enable stereo fragment density maps and retain the borrowed map view with the direct target."],
+    [7, "LLP 1187.003 D7: allow an in-pass resolve to the borrowed color image with its density map."],
+    [14, "LLP 1187.003 D8: allow a shared light depth pass before direct stereo rendering."],
+    [7, "LLP 1187.003 D6: retire both borrowed attachment owners at the submission serial and test their lifetime."],
+    [52, "LLP 1187.003 D12: support single-view sampled depth passes on multiview queues."],
+    [43, "LLP 1187.003 D13: gate arithmetic-only half precision independently of 16-bit buffer access."],
+    [68, "LLP 1187.003 D13: bake and validate arithmetic-only SPIR-V for mobile GPUs."],
+    [32, "LLP 1187.003 D14: bound multiview instances by the selected adapter."],
+    [110, "LLP 1187.003 D16: resolve directly into flagged borrowed attachments and read back both layers."],
+    [62, "LLP 1187.003 D15: admit saved envelopes on provider-selected adapters and exercise rejection."],
+    [168, "LLP 1187.003 D9: copy validated texture crops into borrowed images alongside direct stereo."],
+    [109, "Select runtime creation and borrowed presentation independently, validate runtime extensions, and allow fence-based completion (LLP 1187.003)."],
+    [7, "Expose the graphics binding to a host that borrows images on an ordinary Vulkan device (LLP 1187.003 D2)."],
+    [-4, "Fill compressed Vulkan uploads by block and remove duplicate swapchain imports."],
 ]
 
 [[piece]]
@@ -1808,6 +1838,40 @@ grow = [
     [123, "Glass Hall lighting, held image comparisons and stable edges for the pool and window grid (LLP 1232.007 D3)."],
     [191, "Glass Hall surface separation, facial features and reflected daylight (LLP 1232.007 D3)."],
     [324, "Glass Hall live material editing, reference views and held visual comparisons (LLP 1232.007 D3)."],
+    [192, "LLP 1187.003 D1: opt-in OpenXR Vulkan graphics binding and session probe."],
+    [382, "LLP 1187.003 D2: stereo swapchain submission, teardown, and opt-in eye marker probe."],
+    [84, "LLP 1187.003 D2: render-core asymmetric frustum and predicted OpenXR eye cameras."],
+    [46, "LLP 1187.003 D2: share OpenXR actions, pose validation and recenter timing across graphics hosts."],
+    [640, "LLP 1187.003 D3: tracked stereo scene, baked shader, local readback and controller checks."],
+    [140, "LLP 1187.003 D1-D2: initialize the standalone Android Vulkan loader and retain its activity until teardown."],
+    [64, "LLP 1187.003 D1: package the pinned Vulkan shader manifest and an EGL-free Quest activity."],
+    [124, "LLP 1187.003 D3: standalone tracking example, launch verification and host tests."],
+    [70, "LLP 1187.003 D3: optional runtime refresh requests and reported display cadence."],
+    [191, "LLP 1187.003 D3: match asynchronous eye timings and report 90 Hz coverage in the standalone example."],
+    [70, "LLP 1187.003 D4: bake the two-camera tracking shader and compare both views offscreen."],
+    [88, "LLP 1187.003 D4: share one OpenXR swapchain and submission across both views."],
+    [48, "LLP 1187.003 D4: run the multiview tracking scene and measure complete stereo submissions."],
+    [54, "LLP 1187.003 D5: bind the acquired OpenXR image and expose its negotiated color format."],
+    [45, "LLP 1187.003 D5: direct tracking example, mode checks and GPU timing coverage."],
+    [237, "LLP 1187.003 D6: request a fixed profile and pair the OpenXR color and density images on Android."],
+    [18, "LLP 1187.003 D6: verify the foveated tracking app and report observed compositor levels."],
+    [65, "LLP 1187.003 D7: resolve the tracked room into direct stereo targets and compare both modes offscreen."],
+    [28, "LLP 1187.003 D7: use transient four-sample attachments and verify the Quest resolve and sample count."],
+    [44, "LLP 1187.003 D8: share floor spaces and haptics and support typed scene textures and optional APK features."],
+    [393, "LLP 1187.003 D10: pool Vulkan compositor images, reuse released crops and submit ordered layers."],
+    [4, "LLP 1187.003 D12: expose shared depth passes before preparation."],
+    [140, "LLP 1187.003 D17: request flagged OpenXR projection images independently of density maps."],
+    [91, "LLP 1187.003 D15: load and replace private Android pipeline caches outside paced frames."],
+    [40, "LLP 1187.003 D11: prepare persistent Vulkan resources before the first paced stereo frame."],
+    [5845, "LLP 1187.003 fork: optional headset hosts, XR input, shared math and local validation"],
+    [26, "LLP 1187.003 fork: runtime-owned timeline feature and startup queue handoff on Windows"],
+    [28, "LLP 1187.003 fork: latch uncertain Vulkan completion throughout the session"],
+    [60, "LLP 1187.003 fork: require observed releases after controller or focus loss"],
+    [35, "LLP 1187.003 fork: check Vulkan closure on early returns and normal session exit"],
+    [23, "LLP 1187.003 fork: distinguish short pose gaps from interrupted controller actions"],
+    [78, "LLP 1187.003 D23: share private recordings and report Vulkan host timing across focus epochs."],
+    [54, "LLP 1187.003 D23: verify physical headset control after unattended tests."],
+    [224, "LLP 1187.003 D25: share scripted stereo checks between offline replay and bounded live qualification with verified handoff."],
     [141, "Copy a seeded Drift map into a UIKit preview through the example’s C header."],
     [271, "Drive one Drift simulation per UIKit scene and draw independent maps in the native picker."],
     [479, "Show live sprite-sheet replacement, cached layers and window resize on the direct Metal executor."],
@@ -1884,6 +1948,7 @@ seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-render-core -
 interface = "game/render-core/src/lib.rs"
 ceiling = 15101
 grow = [
+  [49, "LLP 1187.003 D2: project the two asymmetric headset views."],
   [17, "Share the chunk and entry searches between batch spans and occupied sort key prefixes (LLP 1183 D7)."],
   [3, "Release a pass's pane order when it no longer has a deferred batch (LLP 1183.007 L7)."],
   [13, "Resolve a refused WGSL source to its producer and count its generated lines, including the optional time field."],
@@ -2321,6 +2386,8 @@ grow = [
   [5, "Read parent links directly and check that keyed traversal skips layout output (LLP 1190 C3)."],
   [72, "Reuse a completed keyed style calculation after checking its inputs in one tree walk (LLP 1190 C4)."],
   [18, "Keep the counted order path in the cursor and reuse sibling storage (LLP 1190 C3)."],
+  [22, "Reserve complete keyed rows and borrow plain labels from incoming receipts (LLP 1190 C3)."],
+  [15, "Reuse row positions and rendered counts when editing child orders (LLP 1190 C3)."],
 ]
 
 [[piece]]

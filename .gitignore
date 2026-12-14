@@ -5,3 +5,7 @@ LANE-REPORT.md
 *.log
 .lake/
 .cargo/config.toml
+
+# Private local XR motion recordings
+*.xrt
+/simulator.png

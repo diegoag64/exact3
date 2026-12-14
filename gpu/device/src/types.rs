@@ -114,8 +114,8 @@ macro_rules! flags {
 }
 flags!(BufferUsage { COPY_SRC=1, COPY_DST=2, INDEX=4, VERTEX=8, UNIFORM=16, STORAGE=32, INDIRECT=64 });
 flags!(TextureUsage { COPY_SRC=1, COPY_DST=2, TEXTURE_BINDING=4, RENDER_ATTACHMENT=8, TRANSIENT=16, STORAGE_BINDING=32 });
-flags!(Capabilities { INDIRECT_FIRST_INSTANCE=1, MULTI_DRAW_INDIRECT=2, MULTI_DRAW_INDIRECT_COUNT=4, TRANSIENT_ATTACHMENTS=8, SHADER_F16=16, TEXTURE_COMPRESSION_ASTC=32, TEXTURE_COMPRESSION_BC=64, TEXTURE_COMPRESSION_ETC2=128, TIMESTAMP_QUERIES=256, FRAMEBUFFER_FETCH=512, BASE_INSTANCE=1024, SAMPLE_COUNT_TWO=2048 });
-variants!(Capability { IndirectFirstInstance=0, MultiDrawIndirect=1, MultiDrawIndirectCount=2, TransientAttachments=3, ShaderF16=4, TextureCompressionAstc=5, TextureCompressionBc=6, TextureCompressionEtc2=7, TimestampQueries=8, FramebufferFetch=9, BaseInstance=10, SampleCountTwo=11 });
+flags!(Capabilities { INDIRECT_FIRST_INSTANCE=1, MULTI_DRAW_INDIRECT=2, MULTI_DRAW_INDIRECT_COUNT=4, TRANSIENT_ATTACHMENTS=8, SHADER_F16=16, TEXTURE_COMPRESSION_ASTC=32, TEXTURE_COMPRESSION_BC=64, TEXTURE_COMPRESSION_ETC2=128, TIMESTAMP_QUERIES=256, FRAMEBUFFER_FETCH=512, BASE_INSTANCE=1024, SAMPLE_COUNT_TWO=2048, SHADER_F16_ARITHMETIC=4096 });
+variants!(Capability { IndirectFirstInstance=0, MultiDrawIndirect=1, MultiDrawIndirectCount=2, TransientAttachments=3, ShaderF16=4, TextureCompressionAstc=5, TextureCompressionBc=6, TextureCompressionEtc2=7, TimestampQueries=8, FramebufferFetch=9, BaseInstance=10, SampleCountTwo=11, ShaderF16Arithmetic=12 });
 impl Capabilities {
     pub fn has(self, capability: Capability) -> bool {
         self.0 & (1 << capability as u32) != 0

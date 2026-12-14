@@ -41,7 +41,7 @@ pub(super) fn pass(
                 r.texture(view.texture_index),
                 view.base_mip,
                 1,
-                1,
+                view.desc.layers.max(1),
             )
         });
     let reads = desc.reads.iter().map(|h| {
@@ -67,7 +67,7 @@ pub(super) fn pass(
         access.image(
             texture,
             image,
-            image.range(view.base_mip, 1, 0, 1),
+            image.range(view.base_mip, 1, 0, image.desc.layers.max(1)),
             layout,
             scope,
             true,
@@ -79,10 +79,22 @@ pub(super) fn pass(
             cv::format(image.desc.format),
         )
     };
+    // Direct submission accepts exactly one clearing color attachment and
+    // discards its multisample source. Only the acquired resolve image has
+    // the provider's image-create guarantee. Keep the original depth samples.
+    let implicit = encoder.cx.implicit_resolve
+        && desc.colors.len() == 1
+        && desc.colors[0]
+            .resolve
+            .is_some_and(|h| r.texture(r.view(h.index).texture_index).raw.borrowed());
     let mut colors = Vec::new();
     let mut formats = Vec::new();
     for color in &desc.colors {
-        let view = r.view(color.view.index);
+        let view = if implicit {
+            r.view(color.resolve.expect("direct resolve").index)
+        } else {
+            r.view(color.view.index)
+        };
         let layout = Layout::COLOR_ATTACHMENT_OPTIMAL;
         let (info, format) = attachment(view, view.texture_index, layout, COLOR);
         let mut info = info.store_op(cv::store(color.store));
@@ -97,7 +109,11 @@ pub(super) fn pass(
                     })
             }
         };
-        if let Some(h) = color.resolve {
+        if implicit {
+            info = info
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .resolve_mode(vk::ResolveModeFlags::AVERAGE);
+        } else if let Some(h) = color.resolve {
             let target = r.view(h.index);
             let _ = attachment(target, target.texture_index, layout, COLOR);
             info = info
@@ -219,11 +235,36 @@ pub(super) fn pass(
         )?;
     } else {
         let mut info = vk::RenderingInfo::default()
+            .view_mask(encoder.cx.pass_mask(colors.is_empty()))
             .render_area(area)
             .layer_count(1)
             .color_attachments(&colors);
         if let Some((d, _)) = &depth {
             info = info.depth_attachment(d);
+        }
+        #[cfg(feature = "borrowed-presentation")]
+        let output = || {
+            let resolve = desc.colors.first().and_then(|color| color.resolve);
+            let target = resolve.map_or(first_view, |h| r.view(h.index));
+            &r.texture(target.texture_index).raw
+        };
+        let mut resolve;
+        if implicit {
+            resolve = vk::MultisampledRenderToSingleSampledInfoEXT::default()
+                .multisampled_render_to_single_sampled_enable(true)
+                .rasterization_samples(cv::samples(target.samples));
+            info = info.push_next(&mut resolve);
+        }
+        #[cfg(feature = "borrowed-presentation")]
+        let mut density;
+        #[cfg(feature = "borrowed-presentation")]
+        if encoder.cx.density_texel.is_some()
+            && let crate::resources::TextureImage::Borrowed(_, Some(map)) = output()
+        {
+            density = vk::RenderingFragmentDensityMapAttachmentInfoEXT::default()
+                .image_view(map.raw)
+                .image_layout(vk::ImageLayout::FRAGMENT_DENSITY_MAP_OPTIMAL_EXT);
+            info = info.push_next(&mut density);
         }
         encoder.start_pass(&info);
     }

@@ -20,6 +20,22 @@ export const rules = {
   exempt: ['exact-game-store', 'exact-game-bench', 'exact-game-compare'],
   // An allowed item: its file, then its whole attribute list and header, whitespace collapsed.
   deny: {
+    'exact-game-quest': [
+      'quest/src/lib.rs: #[cfg(target_os = "android")] #[allow(unsafe_code)] mod android',
+      'quest/src/lib.rs: #[cfg(windows)] #[allow(unsafe_code)] pub mod pcvr',
+      'quest/src/lib.rs: #[cfg(any(windows, target_os = "android"))] #[allow(unsafe_code)] mod host',
+      'quest/src/lib.rs: #[cfg(any(windows, target_os = "android"))] #[allow(unsafe_code)] pub mod scene',
+      'quest/src/lib.rs: #[cfg(any(windows, target_os = "android"))] #[allow(unsafe_code)] mod eyes',
+      'quest/src/lib.rs: #[cfg(any(windows, target_os = "android"))] #[allow(unsafe_code)] pub mod multiview',
+      'quest/src/lib.rs: #[cfg(any(windows, target_os = "android"))] #[allow(unsafe_code)] pub mod pages',
+    ],
+    'exact-game-quest-vulkan': [
+      'quest/vulkan/src/stereo.rs: #[allow(unsafe_code)] pub(super) mod foveation',
+      'quest/vulkan/src/lib.rs: #[cfg(target_os = "android")] #[allow(unsafe_code)] pub mod android',
+      'quest/vulkan/src/stereo.rs: #[allow(unsafe_code)] fn draw(&mut self, device: &mut VulkanDevice, id: SubmissionId, frame: &Frame, timing: Option<u32>, crops: &[super::layers::ImageCrop],) -> Result<()>',
+      'quest/vulkan/src/lib.rs: #[allow(unsafe_code)] fn configured(instance: &xr::Instance, system: xr::SystemId, requested: Capabilities, validation: bool, mode: StereoMode, projection: ProjectionOptions, #[cfg(target_os = "android")] activity: Option<android::Activity>,) -> Result<Self, String>',
+      "quest/vulkan/src/lib.rs: #[allow(unsafe_code)] unsafe impl VulkanProvider for Runtime<'_>",
+    ],
     'exact-game-core': [
       'core/src/pose.rs: #[allow(unsafe_code)] pub(crate) fn bind_fallback(store: &mut exact_game_store::Store)',
       'core/src/sim.rs: #[doc(hidden)] #[cfg(debug_assertions)] #[allow(unsafe_code)] pub unsafe fn inject_unsound(&self, fault: Fault)',

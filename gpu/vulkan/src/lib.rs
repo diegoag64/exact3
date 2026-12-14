@@ -24,8 +24,14 @@ mod convert;
 mod encode;
 mod ffi;
 pub use cache::{PIPELINE_CACHE_LIMIT, PipelineCacheReport, read_saved_pipeline_cache};
+#[cfg(any(feature = "runtime-creation", feature = "borrowed-presentation"))]
+pub use ffi::VulkanBinding;
+#[cfg(feature = "borrowed-presentation")]
+pub use ffi::borrowed::ImageCrop;
 #[cfg(target_os = "android")]
 pub use ffi::pacing::{AndroidUpdateSource, AndroidWindow};
+#[cfg(feature = "runtime-creation")]
+pub use ffi::provider::VulkanProvider;
 pub use ffi::{VulkanAdapter, clock::monotonic_ns};
 mod generation;
 mod hazards;
@@ -270,12 +276,16 @@ impl<M: Mode> GraphicsQueue<M> {
         let opened = saved.map(|bytes| cache::open(bytes, adapter.properties()));
         let native = opened.as_ref().and_then(|o| o.as_ref().ok());
         let (mut device, refused) = adapter.open_as::<M>(native.copied().unwrap_or_default())?;
-        device.cache.loaded = native.is_some() && refused.is_none();
-        device.cache.refusal = match refused {
+        device.record_cache(opened, refused);
+        Ok(device)
+    }
+
+    fn record_cache(&mut self, opened: Option<Result<&[u8], String>>, refused: Option<vk::Result>) {
+        self.cache.loaded = matches!(opened, Some(Ok(_))) && refused.is_none();
+        self.cache.refusal = match refused {
             Some(result) => Some(cache::refused_by_driver(result)),
             None => opened.and_then(Result::err),
         };
-        Ok(device)
     }
 
     /// The device's pipeline cache in its envelope, for a later launch. An envelope that
@@ -323,6 +333,16 @@ impl<M: Mode> GraphicsQueue<M> {
         let mut checked: BTreeMap<_, BakedVulkanShader> = BTreeMap::new();
         for artifact in artifacts {
             artifact.verify()?;
+            if self.cx.view_mask == 0
+                && artifact
+                    .modules
+                    .iter()
+                    .any(|m| exact_gpu_manifest::vulkan::spirv_uses_multiview(m))
+            {
+                return Err(
+                    "open a multiview device before registering a view-index shader".into(),
+                );
+            }
             preflight::check_shader_capabilities(&artifact, self.capabilities())?;
             let key = artifact.reflection.key;
             let previous = checked
@@ -434,6 +454,9 @@ impl<M: Mode> GraphicsQueue<M> {
     }
 
     fn replacement(&self) -> Result<Self, String> {
+        if self.cx.view_mask != 0 {
+            return Err("reopen the multiview device with its presentation owner".into());
+        }
         let failed = |e: String| {
             format!("Vulkan recovery failed to open a device ({e}); fix: retry recover_device")
         };
@@ -567,6 +590,10 @@ impl<M: Mode> GraphicsQueue<M> {
         id: SubmissionId,
         frame: &Frame,
         work: encode::Work,
+        #[cfg(feature = "borrowed-presentation")] (target, crops): (
+            Option<ffi::borrowed::Target>,
+            &[ImageCrop],
+        ),
         staged: &Objects,
         pass_delta: &mut legacy::Cache,
     ) -> Result<present::Presentation, (Refusal, bool)> {
@@ -646,6 +673,9 @@ impl<M: Mode> GraphicsQueue<M> {
                 )
             })
             .count();
+        #[cfg(feature = "borrowed-presentation")]
+        let pass_count =
+            pass_count + usize::from(target.as_ref().is_some_and(|t| t.timing.is_some()));
         let mut ts_sub = if pass_count > 0
             && let Some(ts) = &mut self.timestamps
         {
@@ -666,7 +696,11 @@ impl<M: Mode> GraphicsQueue<M> {
             &mut self.belt,
             &mut passes,
             &mut self.present_drawer,
+            #[cfg(feature = "borrowed-presentation")]
+            target.map(|target| (target, &self.formats)),
             ts_sub.as_mut(),
+            #[cfg(feature = "borrowed-presentation")]
+            crops,
             &mut self.counters,
         );
         let encode::Recording {
@@ -748,9 +782,27 @@ impl<M: Mode> GraphicsQueue<M> {
 
     /// Runs one frame. `Err` is the refusal its caller enqueues; `Ok` is a frame whose every
     /// reply is already enqueued.
-    fn run(&mut self, id: SubmissionId, frame: &Frame) -> Result<(), Refusal> {
+    fn run(
+        &mut self,
+        id: SubmissionId,
+        frame: &Frame,
+        #[cfg(feature = "borrowed-presentation")] target: Option<ffi::borrowed::Target>,
+        #[cfg(feature = "borrowed-presentation")] direct: Option<ffi::borrowed::Direct<'_>>,
+    ) -> Result<(), Refusal> {
         self.heed();
         let changes = self.check(frame)?;
+        #[cfg(feature = "borrowed-presentation")]
+        let mut changes = changes;
+        #[cfg(feature = "borrowed-presentation")]
+        let crops = direct.as_ref().map_or(&[][..], |d| d.crops);
+        #[cfg(feature = "borrowed-presentation")]
+        let direct = direct
+            .map(|d| d.bind(&mut changes))
+            .transpose()
+            .map_err(|reason| Refusal {
+                command_index: 0,
+                reason,
+            })?;
         lap!(self.cx, Check);
         #[cfg(debug_assertions)]
         {
@@ -758,7 +810,12 @@ impl<M: Mode> GraphicsQueue<M> {
             self.counters.validation_entries_kept += changes.entries_kept();
         }
         let mut pass_delta = legacy::Cache::default();
-        let staged = match self.stage(frame, &mut pass_delta) {
+        let staged = match self.stage(
+            frame,
+            &mut pass_delta,
+            #[cfg(feature = "borrowed-presentation")]
+            direct,
+        ) {
             Ok(staged) => staged,
             Err(failed) => {
                 // The earliest failure is the frame's answer. Where that failure is itself
@@ -786,7 +843,15 @@ impl<M: Mode> GraphicsQueue<M> {
             shown && (windows_only || self.surfaces.contains_key(&id.0))
         });
         if work != encode::Work::None {
-            match self.submit_work(id, frame, work, &staged, &mut pass_delta) {
+            match self.submit_work(
+                id,
+                frame,
+                work,
+                #[cfg(feature = "borrowed-presentation")]
+                (target, crops),
+                &staged,
+                &mut pass_delta,
+            ) {
                 Ok(b) => batch = b,
                 Err((refusal, submitted)) => {
                     if submitted {
@@ -804,11 +869,38 @@ impl<M: Mode> GraphicsQueue<M> {
                     commands: vec![],
                     bytes: vec![],
                 };
-                self.submit_work(id, &empty, encode::Work::Commands, &staged, &mut pass_delta)
-                    .map_err(|(r, _)| r)?;
+                self.submit_work(
+                    id,
+                    &empty,
+                    encode::Work::Commands,
+                    #[cfg(feature = "borrowed-presentation")]
+                    (None, &[]),
+                    &staged,
+                    &mut pass_delta,
+                )
+                .map_err(|(r, _)| r)?;
             }
         }
         self.passes.commit(pass_delta, self.serial);
+        #[cfg(feature = "borrowed-presentation")]
+        let mut staged = staged;
+        #[cfg(feature = "borrowed-presentation")]
+        if let Some(binding) = direct {
+            let view = staged
+                .remove(&(Kind::TextureView as u32, binding.view))
+                .expect("validated frame view");
+            self.retired.push_back((self.serial, view));
+            let Some(Object::Texture(texture)) =
+                staged.remove(&(Kind::Texture as u32, binding.texture))
+            else {
+                unreachable!("validated frame attachment")
+            };
+            self.hazards.remove_image(binding.texture, &texture);
+            // The borrowed texture owns the optional density view. Its color
+            // view alone does not keep that second attachment alive.
+            self.retired
+                .push_back((self.serial, Object::Texture(texture)));
+        }
         self.objects.extend(staged);
         self.table.commit(changes);
         let mut picture = None;
@@ -884,7 +976,14 @@ impl<M: Mode> Device for GraphicsQueue<M> {
     fn submit(&mut self, submission: SubmissionId, frame: &Frame) {
         #[cfg(test)]
         self.cx.laps.mark();
-        if let Err(refusal) = self.run(submission, frame) {
+        if let Err(refusal) = self.run(
+            submission,
+            frame,
+            #[cfg(feature = "borrowed-presentation")]
+            None,
+            #[cfg(feature = "borrowed-presentation")]
+            None,
+        ) {
             self.reply(submission, ReplyBody::Refused(refusal));
         }
         lap!(self.cx, Commit);

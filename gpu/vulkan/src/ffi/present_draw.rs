@@ -122,6 +122,8 @@ impl Drop for SetLease {
 pub(crate) struct PresentTransient {
     _src_view: Owned<vk::ImageView>,
     _framebuffer: Option<Owned<vk::Framebuffer>>,
+    #[cfg(feature = "borrowed-presentation")]
+    pub(super) destination: Option<Owned<vk::ImageView>>,
     _set_lease: SetLease,
 }
 
@@ -152,6 +154,15 @@ impl Context {
         image: vk::Image,
         format: vk::Format,
     ) -> Result<Owned<vk::ImageView>> {
+        self.color_layer(image, format, 0)
+    }
+
+    pub(crate) fn color_layer(
+        self: &Rc<Self>,
+        image: vk::Image,
+        format: vk::Format,
+        layer: u32,
+    ) -> Result<Owned<vk::ImageView>> {
         let info = vk::ImageViewCreateInfo::default()
             .image(image)
             .view_type(vk::ImageViewType::TYPE_2D)
@@ -160,10 +171,10 @@ impl Context {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 base_mip_level: 0,
                 level_count: 1,
-                base_array_layer: 0,
+                base_array_layer: layer,
                 layer_count: 1,
             });
-        // SAFETY: The image is live and the subresource range covers mip 0 layer 0.
+        // SAFETY: The image is live and the caller selected a layer in its attachment range.
         let view = unsafe { self.raw.create_image_view(&info, None) }?;
         Ok(Owned::new(view, self))
     }
@@ -297,7 +308,7 @@ impl PresentDrawer {
                 attachment: 0,
                 layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
             }];
-            Some(cx.render_pass(&attach, &color_ref, &[], None)?)
+            Some(cx.render_pass(&attach, &color_ref, &[], None, 0)?)
         } else {
             None
         };
@@ -371,16 +382,16 @@ impl PresentDrawer {
         &mut self,
         encoder: &Encoder,
         src_image: vk::Image,
+        src_layer: u32,
         src_format: vk::Format,
         dst_view: vk::ImageView,
         dst_format: vk::Format,
         dst_extent: Size,
         rotation: PresentRotation,
-        held: &mut Vec<PresentTransient>,
-    ) -> Result<()> {
+    ) -> Result<PresentTransient> {
         let cx = &encoder.cx;
         let (legacy_rp, pipeline) = self.ensure_pipeline(cx, dst_format)?;
-        let src_view = cx.color_view(src_image, src_format)?;
+        let src_view = cx.color_layer(src_image, src_format, src_layer)?;
 
         let set = self.acquire_set(cx)?;
         let set_lease = SetLease {
@@ -491,12 +502,13 @@ impl PresentDrawer {
             }
         }
 
-        held.push(PresentTransient {
+        Ok(PresentTransient {
             _src_view: src_view,
             _framebuffer: framebuffer,
+            #[cfg(feature = "borrowed-presentation")]
+            destination: None,
             _set_lease: set_lease,
-        });
-        Ok(())
+        })
     }
 }
 

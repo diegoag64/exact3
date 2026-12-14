@@ -30,6 +30,7 @@ exact-game-hosted = { workspace = true, features = ["dev-observer"] }
 
 # Either build machine: the JVM checks, and the games' Vulkan bundles (`examples/bake_shaders.rs`).
 [dev-dependencies]
+exact-game-render-core.workspace = true
 exact-game-2d = { path = "../2d" }
 exact-game-audio = { path = "../audio" }
 exact-game-audio-player = { path = "../player" }
@@ -39,7 +40,6 @@ exact-game-sound = { path = "../sound" }
 exact-game-drift.workspace = true
 exact-game-greybox = { path = "../fixtures/greybox" }
 exact-game-bake.workspace = true
-exact-game-render-core.workspace = true
 exact-gpu-bake = { path = "../../gpu/bake", features = ["vulkan"] }
 exact-gpu-manifest.workspace = true
 jni = { version = "0.22.4", features = ["invocation"] }

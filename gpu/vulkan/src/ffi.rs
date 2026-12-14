@@ -2,6 +2,10 @@
 #![allow(unsafe_code)]
 
 pub(crate) mod adapter;
+#[cfg(feature = "runtime-creation")]
+pub(super) mod provider;
+#[cfg(feature = "runtime-creation")]
+use provider::VulkanProvider;
 mod buffer;
 pub(super) use buffer::Buffer;
 pub(super) mod clock;
@@ -12,6 +16,8 @@ pub(crate) use commands::DedicatedPools;
 pub(crate) use commands::PoolCache;
 use commands::SharedPool;
 pub(super) use commands::{Encoder, OwnedEncoder};
+#[cfg(feature = "borrowed-presentation")]
+pub(crate) mod borrowed;
 mod copies;
 mod encode;
 #[cfg(test)]
@@ -67,6 +73,8 @@ pub(super) type Result<T> = std::result::Result<T, vk::Result>;
 pub(super) type Diagnostics = Mutex<Vec<String>>;
 
 struct Instance {
+    #[cfg(feature = "runtime-creation")]
+    external: bool,
     api: u32,
     raw: ash::Instance,
     messenger: vk::DebugUtilsMessengerEXT,
@@ -123,6 +131,7 @@ impl Instance {
     fn open(
         validation: bool,
         platform: Option<SurfacePlatform>,
+        #[cfg(feature = "runtime-creation")] provider: Option<&dyn VulkanProvider>,
     ) -> std::result::Result<Self, String> {
         // SAFETY: The platform Vulkan loader stays live through the version query
         // and Instance retains it for its whole lifetime.
@@ -138,17 +147,22 @@ impl Instance {
             return Err("Vulkan 1.1 loader required; fix: update the Vulkan loader".into());
         }
         let api = api.min(vk::make_api_version(0, 1, 3, 4095));
+        #[cfg(feature = "runtime-creation")]
+        let api = provider.map_or(Ok(api), |p| provider::checked_version(p, api))?;
         #[cfg(test)]
         let api = crate::profile_tests::api(api);
         let diagnostics = Arc::new(Diagnostics::default());
         let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
         let mut extensions = Vec::new();
         let mut maintenance = false;
+        let instance_extensions = || {
+            // SAFETY: The live loader returns owned extension properties.
+            unsafe { entry.enumerate_instance_extension_properties(None) }
+                .map_err(|e| format!("enumerate Vulkan instance extensions: {e:?}"))
+        };
         if let Some(platform) = platform {
             extensions.extend(platform.extensions().map(CStr::as_ptr));
-            // SAFETY: This loader query owns the returned extension names until the check ends.
-            let available = unsafe { entry.enumerate_instance_extension_properties(None) }
-                .map_err(|e| format!("enumerate Vulkan surface extensions: {e:?}"))?;
+            let available = instance_extensions()?;
             let has = |name: &CStr| {
                 available
                     .iter()
@@ -166,6 +180,32 @@ impl Instance {
         }
         if validation {
             extensions.push(ext::debug_utils::NAME.as_ptr());
+        }
+        #[cfg(feature = "runtime-creation")]
+        if let Some(provider) = provider {
+            debug_assert!(
+                platform.is_none(),
+                "runtime creation uses an offscreen queue"
+            );
+            let requested = provider.instance_extensions();
+            if !requested.is_empty() {
+                let available = instance_extensions()?;
+                for (index, &name) in requested.iter().enumerate() {
+                    if !available
+                        .iter()
+                        .any(|e| e.extension_name_as_c_str() == Ok(name))
+                    {
+                        return Err(format!(
+                            "runtime requires unavailable Vulkan extension {name:?}"
+                        ));
+                    }
+                    if !(validation && name == ext::debug_utils::NAME)
+                        && !requested[..index].contains(&name)
+                    {
+                        extensions.push(name.as_ptr());
+                    }
+                }
+            }
         }
         // Core checks are on by default; synchronization and best-practice checks are added.
         let on = vk::TRUE;
@@ -221,14 +261,35 @@ impl Instance {
                 .push_next(&mut settings)
                 .push_next(&mut creation_messenger);
         }
-        // SAFETY: Info, names and callback data stay live through creation and instance destruction.
-        let raw = unsafe { entry.create_instance(&info, None) }
-            .map_err(|e| format!("create Vulkan instance: {e:?}; fix: provide a Vulkan 1.1 loader and any requested layer"))?;
+        // SAFETY: The owned entry and callback data outlive the instance.
+        let create = || {
+            unsafe { entry.create_instance(&info, None) }
+            .map_err(|e| format!("create Vulkan instance: {e:?}; fix: provide a Vulkan 1.1 loader and any requested layer"))
+        };
+        #[cfg(feature = "runtime-creation")]
+        let create = || {
+            if let Some(provider) = provider {
+                // SAFETY: The entry and callback data move into Instance. The provider
+                // transfers the instance and uses this entry's dispatch table.
+                unsafe {
+                    let handle = provider.create_instance(&entry, &info)?;
+                    if handle == vk::Instance::null() {
+                        return Err("runtime returned a null Vulkan instance".into());
+                    }
+                    Ok(ash::Instance::load(entry.static_fn(), handle))
+                }
+            } else {
+                create()
+            }
+        };
+        let raw = create()?;
         // Enabling the messenger that collects these diagnostics is itself reported once.
         diagnostics.lock().unwrap().retain(|m| {
             !m.contains("BestPractices-vkCreateInstance-specialuse-extension-debugging")
         });
         let mut instance = Self {
+            #[cfg(feature = "runtime-creation")]
+            external: provider.is_some(),
             api,
             raw,
             messenger: vk::DebugUtilsMessengerEXT::null(),
@@ -251,6 +312,34 @@ impl Instance {
     }
 }
 
+/// Borrowed handles for a runtime graphics binding. Valid only until device
+/// destruction or loss. The backend owns queue submission. Retire objects
+/// created from the binding before recovering or destroying the device.
+#[cfg(any(feature = "runtime-creation", feature = "borrowed-presentation"))]
+pub struct VulkanBinding {
+    pub instance: vk::Instance,
+    pub physical_device: vk::PhysicalDevice,
+    pub device: vk::Device,
+    pub queue_family_index: u32,
+    pub queue_index: u32,
+}
+
+#[cfg(any(feature = "runtime-creation", feature = "borrowed-presentation"))]
+impl crate::VulkanDevice {
+    /// Identify the device and graphics queue on which an external host can lend images.
+    /// Reacquire the binding after device recovery.
+    pub fn binding(&self) -> std::result::Result<VulkanBinding, String> {
+        self.surface_live()?;
+        Ok(VulkanBinding {
+            instance: self.cx.instance.raw.handle(),
+            physical_device: self.cx.physical,
+            device: self.cx.raw.handle(),
+            queue_family_index: self.cx.family,
+            queue_index: 0,
+        })
+    }
+}
+
 pub(super) struct Context {
     raw: ash::Device,
     instance: Rc<Instance>,
@@ -267,6 +356,11 @@ pub(super) struct Context {
     memory: RefCell<Option<MemoryPools>>,
     extensions: Extensions,
     pub profile: Profile,
+    pub view_mask: u32,
+    pub max_multiview_instance_index: u32,
+    pub shared_depth: std::cell::Cell<bool>,
+    pub implicit_resolve: bool,
+    pub density_texel: Option<vk::Extent2D>,
     pub properties: vk::PhysicalDeviceProperties,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
@@ -334,7 +428,12 @@ impl VulkanAdapter {
         requested: Capabilities,
         platform: Option<SurfacePlatform>,
     ) -> std::result::Result<Self, String> {
-        let instance = Rc::new(Instance::open(validation, platform)?);
+        let instance = Rc::new(Instance::open(
+            validation,
+            platform,
+            #[cfg(feature = "runtime-creation")]
+            None,
+        )?);
         let adapter = Adapter::select::<M>(&instance, timeline, requested)?;
         Ok(Self {
             instance,
@@ -367,8 +466,14 @@ impl VulkanAdapter {
         self,
         cache: &[u8],
     ) -> std::result::Result<(crate::GraphicsQueue<M>, Option<vk::Result>), String> {
-        let (cx, refused) =
-            Context::on_adapter::<M>(self.instance, self.adapter, self.requested, cache)?;
+        let (cx, refused) = Context::on_adapter::<M>(
+            self.instance,
+            self.adapter,
+            self.requested,
+            cache,
+            #[cfg(feature = "runtime-creation")]
+            None,
+        )?;
         let device = crate::GraphicsQueue::<M>::from_context(
             cx,
             self.requested,
@@ -380,12 +485,35 @@ impl VulkanAdapter {
 }
 
 impl Context {
+    pub fn pass_mask(&self, depth_only: bool) -> u32 {
+        if depth_only && self.shared_depth.get() {
+            0
+        } else {
+            self.view_mask
+        }
+    }
+
+    pub fn shared_target(&self, desc: &exact_gpu_device::TextureDesc) -> bool {
+        use exact_gpu_device::{Format, SampleCount, TextureUsage};
+        self.shared_depth.get()
+            && desc.format == Format::Depth32Float
+            && desc.samples == SampleCount::One
+            && desc
+                .usage
+                .contains(TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING)
+    }
+
     #[cfg(all(test, feature = "surface-tests"))]
     pub fn walk_context(
         fenced: bool,
         requested: Capabilities,
     ) -> std::result::Result<Rc<Self>, String> {
-        let mut instance = Instance::open(true, Some(SurfacePlatform::Headless))?;
+        let mut instance = Instance::open(
+            true,
+            Some(SurfacePlatform::Headless),
+            #[cfg(feature = "runtime-creation")]
+            None,
+        )?;
         // A fixed FIFO swapchain can pass maintenance fences without requesting a list
         // of switchable modes, even on a headless surface with an empty compatibility list.
         instance.fixed_fifo = fenced;
@@ -408,8 +536,20 @@ impl Context {
         timeline: bool,
         requested: Capabilities,
     ) -> std::result::Result<Rc<Self>, String> {
+        #[cfg(feature = "runtime-creation")]
+        if instance.external {
+            return Err("recreate the runtime session and Vulkan device together".into());
+        }
         let a = Adapter::select::<M>(&instance, timeline, requested)?;
-        Self::on_adapter::<M>(instance, a, requested, &[]).map(|(cx, _)| cx)
+        Self::on_adapter::<M>(
+            instance,
+            a,
+            requested,
+            &[],
+            #[cfg(feature = "runtime-creation")]
+            None,
+        )
+        .map(|(cx, _)| cx)
     }
 
     fn on_adapter<M: crate::Mode>(
@@ -417,9 +557,15 @@ impl Context {
         a: Adapter,
         requested: Capabilities,
         cache: &[u8],
+        #[cfg(feature = "runtime-creation")] provider: Option<&dyn VulkanProvider>,
     ) -> std::result::Result<(Rc<Self>, Option<vk::Result>), String> {
         let platform = instance.platform;
-        let (raw, queue) = a.create::<M>(&instance, requested)?;
+        let (raw, queue) = a.create::<M>(
+            &instance,
+            requested,
+            #[cfg(feature = "runtime-creation")]
+            provider,
+        )?;
         let extensions = Extensions::load(a.profile, &instance.raw, &raw);
         let wsi = platform.map(|_| swapchain::Wsi::new(&instance, &raw, &a));
         let mut device = Self {
@@ -431,6 +577,11 @@ impl Context {
             native_loss: Default::default(),
             physical: a.physical,
             profile: a.profile,
+            view_mask: a.view_mask,
+            max_multiview_instance_index: a.max_multiview_instance_index,
+            shared_depth: Default::default(),
+            implicit_resolve: a.implicit_resolve,
+            density_texel: a.density_texel,
             properties: a.properties,
             max_buffer_size: a.max_buffer_size,
             #[cfg(all(test, feature = "corpus"))]
@@ -439,7 +590,7 @@ impl Context {
             trace: Default::default(),
             #[cfg(test)]
             laps: Default::default(),
-            compiler: Arc::new(Compiler::new(raw.clone(), vk::PipelineCache::null())),
+            compiler: Arc::new(Compiler::new(raw.clone(), vk::PipelineCache::null(), false)),
             raw,
             family: a.family,
             commands: RefCell::new(SharedPool::new(vk::CommandPool::null())),
@@ -451,7 +602,11 @@ impl Context {
         let refused = device
             .prepare::<M>(cache)
             .map_err(|e| format!("initialize Vulkan queue: {e:?}"))?;
-        device.compiler = Arc::new(Compiler::new(device.raw.clone(), device.cache));
+        device.compiler = Arc::new(Compiler::new(
+            device.raw.clone(),
+            device.cache,
+            device.density_texel.is_some(),
+        ));
         let allocator = || {
             Allocator::new(&AllocatorCreateDesc {
                 instance: device.instance.raw.clone(),

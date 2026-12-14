@@ -18,6 +18,16 @@ pub(super) struct Recording<'a> {
     pub present_held: Vec<ffi::PresentTransient>,
 }
 
+fn drawer_for<'a>(
+    encoder: &ffi::Encoder,
+    slot: &'a mut Option<ffi::PresentDrawer>,
+) -> ffi::Result<&'a mut ffi::PresentDrawer> {
+    if slot.is_none() {
+        *slot = Some(ffi::PresentDrawer::new(&encoder.cx)?);
+    }
+    Ok(slot.as_mut().unwrap())
+}
+
 impl<'a> Recording<'a> {
     pub fn new(hazards: &'a Hazards, pictures: &'a BTreeMap<u32, present::Picture>) -> Self {
         Self {
@@ -37,7 +47,12 @@ impl<'a> Recording<'a> {
         belt: &mut Belt,
         passes: &mut legacy::Passes<'_>,
         present_drawer: &mut Option<ffi::PresentDrawer>,
+        #[cfg(feature = "borrowed-presentation")] mut borrowed: Option<(
+            ffi::borrowed::Target,
+            &preflight::Formats,
+        )>,
         mut timestamps: Option<&mut timestamps::Submission>,
+        #[cfg(feature = "borrowed-presentation")] crops: &[ImageCrop],
         count: &mut Counters,
     ) -> Result<(), (u32, ffi::Error)> {
         use Command::*;
@@ -53,7 +68,9 @@ impl<'a> Recording<'a> {
                 }
                 CreateTexture(h, _) | CreateMipTexture(h, ..) => {
                     let texture = r.texture(h.index);
-                    if texture.desc.usage.contains(TextureUsage::TRANSIENT) {
+                    if texture.desc.usage.contains(TextureUsage::TRANSIENT)
+                        || texture.raw.borrowed()
+                    {
                         self.access.initialize_transient_image(h.index, texture);
                     } else {
                         self.access
@@ -178,12 +195,13 @@ impl<'a> Recording<'a> {
                 }
                 ReadTexture { texture: h, into } => {
                     let texture = r.texture(h.index);
-                    self.access
-                        .define(encoder, count, h.index, texture, texture.range(0, 1, 0, 1));
+                    let layers = texture.desc.layers.max(1);
+                    let range = texture.range(0, 1, 0, layers);
+                    self.access.define(encoder, count, h.index, texture, range);
                     let size = texture.desc.size;
                     let format = texture.desc.format;
                     let pixel = format.bytes_per_pixel() as usize;
-                    let len = size.width as usize * size.height as usize * pixel;
+                    let len = size.width as usize * size.height as usize * pixel * layers as usize;
                     let span = self
                         .transfers
                         .reserve(&encoder.cx, belt, len, pixel.max(4), count)
@@ -198,17 +216,19 @@ impl<'a> Recording<'a> {
                     self.access.image(
                         h.index,
                         texture,
-                        texture.range(0, 1, 0, 1),
+                        range,
                         Layout::TRANSFER_SRC_OPTIMAL,
                         TRANSFER_READ,
                         false,
                     );
                     self.access.flush(encoder, count);
-                    encoder.read_image(
-                        texture.raw.raw(),
-                        self.transfers.buffer(span),
-                        copy(texture, span.offset, &area, 0, 0),
-                    );
+                    let mut region = copy(texture, span.offset, &area, 0, 0);
+                    region.image_subresource.layer_count = layers;
+                    encoder.read_image(texture.raw.raw(), self.transfers.buffer(span), region);
+                    let size = Size {
+                        height: size.height * layers,
+                        ..size
+                    };
                     self.transfers.reads.push(Read::Texture {
                         slice: span,
                         id: *into,
@@ -300,28 +320,21 @@ impl<'a> Recording<'a> {
                                 true,
                             );
                             self.access.flush(encoder, count);
-                            let drawer = match present_drawer {
-                                Some(d) => d,
-                                None => {
-                                    *present_drawer = Some(
-                                        ffi::PresentDrawer::new(&encoder.cx)
-                                            .map_err(|e| fail(e.into()))?,
-                                    );
-                                    present_drawer.as_mut().unwrap()
-                                }
-                            };
-                            drawer
+                            let drawer =
+                                drawer_for(encoder, present_drawer).map_err(|e| fail(e.into()))?;
+                            let lease = drawer
                                 .draw(
                                     encoder,
                                     src.raw.raw(),
+                                    0,
                                     crate::convert::format(src.desc.format),
                                     dst_view,
                                     crate::convert::format(picture.format),
                                     picture.extent,
                                     picture.rotation,
-                                    &mut self.present_held,
                                 )
                                 .map_err(|e| fail(e.into()))?;
+                            self.present_held.push(lease);
                         } else {
                             self.access.image(
                                 texture.index,
@@ -366,7 +379,7 @@ impl<'a> Recording<'a> {
                     target: PresentTarget::SharedTexture(h),
                 } => {
                     let image = r.texture(h.index);
-                    let range = image.range(0, image.levels, 0, 1);
+                    let range = image.range(0, image.levels, 0, image.desc.layers.max(1));
                     self.access.define(encoder, count, h.index, image, range);
                     self.access.image(
                         h.index,
@@ -377,10 +390,115 @@ impl<'a> Recording<'a> {
                         false,
                     );
                     self.access.flush(encoder, count);
+                    #[cfg(feature = "borrowed-presentation")]
+                    if let Some((target, formats)) = borrowed.take() {
+                        let format = crate::convert::format(image.desc.format);
+                        if !formats
+                            .optimal(format)
+                            .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
+                        {
+                            return Err(fail(ffi::Error::from(String::from(
+                                "borrowed presentation requires a filterable source; fix: use RGBA8",
+                            ))));
+                        }
+                        let drawer =
+                            drawer_for(encoder, present_drawer).map_err(|e| fail(e.into()))?;
+                        let slot = target
+                            .timing
+                            .and_then(|pass| timestamps.as_deref_mut()?.begin_pass(encoder, pass));
+                        let barriers = target
+                            .draw(
+                                encoder,
+                                drawer,
+                                image.raw.raw(),
+                                format,
+                                &mut self.present_held,
+                            )
+                            .map_err(|e| fail(e.into()))?;
+                        if let Some(ts) = timestamps.as_deref() {
+                            ts.end_pass(encoder, slot);
+                        }
+                        count.barrier_calls(barriers);
+                    }
                 }
                 _ => {}
             }
             i += 1;
+        }
+        #[cfg(feature = "borrowed-presentation")]
+        for crop in crops {
+            let id = crop.source.index;
+            let fail = |s: &str| (i as u32, ffi::Error::from(s.to_string()));
+            let Some(Object::Texture(source)) = r.get(Kind::Texture, id) else {
+                return Err(fail("missing crop source"));
+            };
+            let d = &source.desc;
+            let area = &crop.region;
+            if d.format != Format::Rgba8UnormSrgb
+                || d.samples != SampleCount::One
+                || d.layers > 1
+                || !d.usage.contains(TextureUsage::COPY_SRC)
+                || area.width == 0
+                || area.height == 0
+                || area
+                    .x
+                    .checked_add(area.width)
+                    .is_none_or(|x| x > d.size.width)
+                || area
+                    .y
+                    .checked_add(area.height)
+                    .is_none_or(|y| y > d.size.height)
+            {
+                return Err(fail("invalid borrowed crop"));
+            }
+            let range = source.range(0, 1, 0, 1);
+            self.access.define(encoder, count, id, source, range);
+            self.access.image(
+                id,
+                source,
+                range,
+                Layout::TRANSFER_SRC_OPTIMAL,
+                TRANSFER_READ,
+                false,
+            );
+            self.access.image_barrier(
+                crop.destination,
+                range,
+                Layout::UNDEFINED,
+                Layout::TRANSFER_DST_OPTIMAL,
+                Scope(Stage::ALL_COMMANDS, Access::NONE),
+                TRANSFER_WRITE,
+            );
+            self.access.flush(encoder, count);
+            let layers = vk::ImageSubresourceLayers::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .layer_count(1);
+            encoder.copy_image(
+                source.raw.raw(),
+                crop.destination,
+                vk::ImageCopy::default()
+                    .src_subresource(layers)
+                    .dst_subresource(layers)
+                    .src_offset(vk::Offset3D {
+                        x: area.x as i32,
+                        y: area.y as i32,
+                        z: 0,
+                    })
+                    .extent(vk::Extent3D {
+                        width: area.width,
+                        height: area.height,
+                        depth: 1,
+                    }),
+            );
+            self.access.image_barrier(
+                crop.destination,
+                range,
+                Layout::TRANSFER_DST_OPTIMAL,
+                Layout::COLOR_ATTACHMENT_OPTIMAL,
+                TRANSFER_WRITE,
+                COLOR,
+            );
+            self.access.flush(encoder, count);
         }
         for (&id, picture) in self.pictures {
             if let Some((into, size, format)) = picture.readback {
@@ -456,9 +574,7 @@ impl<'a> Recording<'a> {
             let span = self
                 .transfers
                 .reserve(&encoder.cx, belt, len, align, count)?;
-            for dst in self.transfers.write(span).chunks_exact_mut(16) {
-                dst.copy_from_slice(block);
-            }
+            self.transfers.write(span).as_chunks_mut().0.fill(*block);
             self.transfers.prepare(span, encoder, count);
             let area = Rect {
                 x: 0,

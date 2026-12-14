@@ -221,6 +221,59 @@ impl ViewMath {
         ViewMath::new::<0>(camera, None, pixels, 1.0)
     }
 
+    /// Perspective from signed plane slopes [left, right, down, up] at unit
+    /// distance. The optical center and angular aspect come from the lens,
+    /// independently of the texture size. Depth is near / distance.
+    pub fn frustum(
+        pose: exact_game_core::math::Pose,
+        slopes: [f32; 4],
+        near: f32,
+        pixels: [u32; 2],
+    ) -> Option<Self> {
+        let [l, r, b, t] = slopes;
+        let q = pose.rotation;
+        if pixels.contains(&0)
+            || !near.is_finite()
+            || near <= 0.0
+            || !slopes.iter().all(|s| s.is_finite())
+            || l >= r
+            || b >= t
+            || !q.dot(q).is_finite()
+            || (q.dot(q) - 1.0).abs() >= 0.01
+        {
+            return None;
+        }
+        let q = q.normalize();
+        let w = -q.rotate(Vec3::Z);
+        let x = (q.rotate(Vec3::X) * 2.0 - w * (r + l)) / (r - l);
+        let y = (q.rotate(Vec3::Y) * 2.0 - w * (t + b)) / (t - b);
+        let p = pose.translation;
+        let matrix = [
+            x.x,
+            y.x,
+            0.,
+            w.x,
+            x.y,
+            y.y,
+            0.,
+            w.y,
+            x.z,
+            y.z,
+            0.,
+            w.z,
+            -x.dot(p),
+            -y.dot(p),
+            near,
+            -w.dot(p),
+        ];
+        matrix.iter().all(|v| v.is_finite()).then_some(Self {
+            matrix,
+            pixels,
+            phase: 1.0,
+            pixel: None,
+        })
+    }
+
     /// Logical-point screen-space projection for `"post.hud"` reporting (`LLP 1232.005 D2`).
     pub(crate) fn screen(pixels: [u32; 2], scale: f32, phase: f32) -> ViewMath {
         ViewMath {
