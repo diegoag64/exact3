@@ -7,7 +7,7 @@ use exact_apple_tool::{
 use std::{fs, time::Instant};
 
 #[test]
-#[ignore = "drives gesture commits, two-way sync and a spring-loaded drop on iOS Simulator through XCTest"]
+#[ignore = "drives gesture commits, two-way sync and a spring-loaded drop and map panning on iOS Simulator through XCTest"]
 fn apple_gestures_commit_and_two_way_sync_in_uikit() -> Result<()> {
     let tests = root().join("apple/tool/tests");
     let fixture = tests.join("gestures");
@@ -39,15 +39,33 @@ fn apple_gestures_commit_and_two_way_sync_in_uikit() -> Result<()> {
         )?);
     }
 
-    products.push(build::build_app_core_from(
-        Options {
-            simulator: true,
-            development: false,
-            reference: false,
-        },
-        "spring-links",
-        &fixture.join("spring-links/app.contract"),
-    )?);
+    for name in ["spring-links", "map-overlay"] {
+        let mut source = fixture.join(name).join("app.contract");
+        let photo = include_bytes!("list/row_recycle/assets/card.png");
+        if name == "spring-links" {
+            let app = scratch.join(name);
+            fs::create_dir_all(app.join("assets")).map_err(|e| e.to_string())?;
+            fs::copy(&source, app.join("app.contract")).map_err(|e| e.to_string())?;
+            fs::write(app.join("assets/card.png"), photo).map_err(|e| e.to_string())?;
+            source = app.join("app.contract");
+        }
+        let product = build::build_app_core_from(
+            Options {
+                simulator: true,
+                development: false,
+                reference: false,
+            },
+            name,
+            &source,
+        )?;
+        if name == "spring-links" {
+            assert_eq!(
+                fs::read(product.bundle.join("assets/card.png")).unwrap(),
+                photo
+            );
+        }
+        products.push(product);
+    }
 
     let started = Instant::now();
     let mut device =

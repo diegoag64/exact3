@@ -183,6 +183,9 @@ final class Snapshot {
 }
 
 final class SessionView: UIView {
+  func symbolImage(_ key: String) -> UIImage? {
+    UIImage(systemName: key, compatibleWith: traitCollection)
+  }
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
@@ -573,6 +576,18 @@ struct ImageLoadMain {
         check(top >= height && left >= 10, "owner safe area")
         check(bg.frame == CGRect(x: -left, y: -top, width: 320 + left, height: 160 + top), "edge bands \(bg.frame)")
         check(photo.image === bitmap && hero.image === bitmap, "replaced decoded bitmap")
+        let shared = renderSharePicture(hero)
+        check(shared.size == box.size && shared.scale == hero.traitCollection.displayScale,
+          "share the sharp box at display scale")
+        let thumbnail = sharePreview(shared)
+        check(thumbnail.cgImage?.width == 192 && thumbnail.cgImage?.height == 96,
+          "preview preserves the crop without a full-size transfer")
+        let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        sample.draw(shared.cgImage!, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let pixel = sample.data!.assumingMemoryBound(to: UInt8.self)
+        check(pixel[0] > 240 && pixel[1] < 15 && pixel[2] < 15 && pixel[3] > 240,
+          "shared photo is blank or includes extended bands")
         check(photo.contentMode == .scaleAspectFill && photo.clipsToBounds && !hero.clipsToBounds, "crop")
         check(!bg.isUserInteractionEnabled && bg.accessibilityElementsHidden && hero.accessibilityLabel == "Photo", "extra target")
       }
@@ -739,6 +754,10 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
                 decode_sched.to_str().unwrap(),
                 disk_cache.to_str().unwrap(),
                 image_pixels.to_str().unwrap(),
+                root.join("apple/swift/Share.swift").to_str().unwrap(),
+                root.join("apple/swift/ShareRequest.swift")
+                    .to_str()
+                    .unwrap(),
                 root.join("apple/image-pipeline/ImageEdges.swift")
                     .to_str()
                     .unwrap(),

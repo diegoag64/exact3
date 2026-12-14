@@ -31,6 +31,20 @@ fn pointer_drag_input_is_selected_for_appkit_only() {
 }
 
 #[test]
+fn layout_pan_selects_captured_input_without_pointer_handlers() {
+    let config = MacosAppConfig::defaults_for("Pan");
+    for release in ["", "panrelease=move"] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state x = 0\n  action move(dx: number, dy: number):\n    x = dx + dy\n  view:\n    column width=70 height=100 pan=move {release}\n"
+        )).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(selected.pointer && selected.native_hints);
+        assert!(selected.captured.is_some_and(|inputs| inputs.shown));
+        exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
+    }
+}
+
+#[test]
 fn mac_capture_links_for_a_panel_without_field_keydown() {
     let config = MacosAppConfig::defaults_for("Palette");
     for (tag, editor) in [
@@ -169,12 +183,51 @@ fn idle_editor_preparation_requires_keyboard_focus_and_a_shared_editor() {
 
 #[test]
 fn worker_windows_only_buffer_opening_keys_when_the_plan_can_use_them() {
-    for (binding, child, needed) in [
-        ("", "text \"No keys\"", false),
-        ("keydown=record", "text \"List\"", true),
+    for (binding, child, needed, ordered) in [
+        ("", "text \"No keys\"", false, false),
+        ("keydown=record", "text \"List\"", true, false),
+        ("keydown=record", r#"input bind=query aria-label="Find""#, true, false),
         (
             "",
-            "input autofocus=true bind=query aria-label=\"Find\"",
+            "button press=clear aria-keyshortcuts=\"Meta+K\":\n        text \"Clear\"\n      input bind=query aria-label=\"Find\"",
+            true,
+            true,
+        ),
+        ("", "row keydown=record:\n        text \"List\"", true, false),
+        (
+            "",
+            "for n in rows key=n:\n        column:\n          row keydown=record:\n            text \"Row\"",
+            true,
+            true,
+        ),
+        (
+            "",
+            r#"input autofocus=true bind=query aria-label="Find""#,
+            true,
+            false,
+        ),
+        (
+            "",
+            r#"input bind=query keydown=record aria-label="Find""#,
+            true,
+            true,
+        ),
+        (
+            "keycapture=record",
+            r#"input bind=query aria-label="Find""#,
+            true,
+            true,
+        ),
+        (
+            "keydown=record",
+            "row keydown=record:\n        text \"Second\"",
+            true,
+            true,
+        ),
+        (
+            "keydown=record",
+            "button press=clear aria-keyshortcuts=\"Meta+K\":\n        text \"Choose\"",
+            true,
             true,
         ),
     ] {
@@ -184,6 +237,8 @@ fn worker_windows_only_buffer_opening_keys_when_the_plan_can_use_them() {
   state query = ""
   action record(key: string):
     query = key
+  action clear:
+    query = ""
   view:
     column {binding}:
       {child}
@@ -201,7 +256,16 @@ fn worker_windows_only_buffer_opening_keys_when_the_plan_can_use_them() {
             let (_, swift) = emit_links(&selected);
             assert_eq!(selected.worker_engine, worker);
             assert_eq!(swift.contains("openingKeys.hold("), worker && needed);
-            assert!(!swift.contains("exact_worker_key_needs_wake"));
+            assert_eq!(
+                swift.contains("override func performKeyEquivalent("),
+                worker && needed && selected.field
+            );
+            assert_eq!(
+                swift.contains("exact_worker_key_needs_wake"),
+                worker && ordered,
+                "{binding} {child}"
+            );
+            assert!(!selected.prepare_editor);
         }
     }
 }

@@ -1,5 +1,35 @@
 import AppKit
 
+/// All assignments, including native writes, pass through these setters.
+/// A plain control in a list can then reset and rebind without asking
+/// AppKit for selection and value on every scroll.
+class MacChoiceBox: SceneBoxView {
+  private var selected = false
+  private var number: NSNumber?
+  private var otherValue = false
+
+  override func setAccessibilitySelected(_ value: Bool) {
+    selected = value
+    super.setAccessibilitySelected(value)
+  }
+
+  override func setAccessibilityValue(_ value: Any?) {
+    number = value as? NSNumber
+    otherValue = value != nil && number == nil
+    super.setAccessibilityValue(value)
+  }
+
+  func applyChoice(selected next: Bool, value: NSNumber?) {
+    if selected != next { setAccessibilitySelected(next) }
+    if otherValue || number != value { setAccessibilityValue(value) }
+  }
+
+  override func resetForRecycle(newId: UInt32) {
+    super.resetForRecycle(newId: newId)
+    applyChoice(selected: false, value: nil)
+  }
+}
+
 /// A false value is meaningful for a radio button. An ordinary push button
 /// has no value. Clear both properties when a view takes on another role.
 @MainActor func syncMacChoice(_ view: SceneControlView, _ snapshot: Snapshot) {
@@ -8,9 +38,7 @@ import AppKit
   let on = ((authored?.state ?? 0) & macChoiceMask) != 0
   let role = snapshot.role(id)
   let hasValue = on || role == .radio || role == .checkbox || role == .tab
-  if view.isAccessibilitySelected() != on { view.setAccessibilitySelected(on) }
-  let next = hasValue ? NSNumber(value: on) : nil
-  if (view.accessibilityValue() as? NSNumber) != next { view.setAccessibilityValue(next) }
+  view.applyChoice(selected: on, value: hasValue ? NSNumber(value: on) : nil)
 }
 
 /// Only the default bezel uses this indication. The thicker edge distinguishes

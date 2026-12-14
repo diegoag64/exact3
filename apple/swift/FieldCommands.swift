@@ -18,20 +18,29 @@ extension SessionView {
       }
       return takeFieldCommands(owner, buffer, receive)
     }
+    var sharing = shareCommands(self)
     var explicit = false
     for (kind, argument) in commands {
       guard session == owner else { return true }
-      switch kind {
-      case 2:
+      if kind == 2 || kind == 3 {
         explicit = true
-        focusEditor(argument)
-      case 3:
-        explicit = true
-        endEditing(false)
-      default:
-        break
+        applyEditorCommand(kind, argument)
+      } else {
+        sharing.apply(self, kind, argument)
       }
     }
     return explicit
   }
+}
+
+private struct NoShareCommands {
+  @inline(__always) func apply(_: SessionView, _: UInt32, _: UInt32) {}
+}
+
+@inline(__always) private func shareCommands<T: UIView>(_: T) -> NoShareCommands {
+  NoShareCommands()
+}
+
+extension SessionView {
+  @inline(__always) private func applyEditorCommand<T>(_: T, _: UInt32) {}
 }

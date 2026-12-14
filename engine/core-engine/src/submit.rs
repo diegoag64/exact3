@@ -138,12 +138,27 @@ fn is_literal(plan: &Plan, code: &[u8]) -> bool {
 }
 
 #[cfg(exact_native)]
+pub(super) fn text_record<const SELECT: u32>(
+    sites: &publication::Sites<SELECT>,
+    site: exact_core_plan::Site,
+    mut text: Text,
+) -> Text {
+    if site.node_type == NodeType::Text as u8 && site.declaration != exact_core_plan::lists::VIEW {
+        text.selectable =
+            exact_core_plan::selectable_text::<SELECT>(&sites.plan, NodesId(site.declaration))
+                as u32;
+    }
+    text
+}
+
+#[cfg(exact_native)]
 pub(super) fn native_flags<const SELECT: u32>(
     sites: &publication::Sites<SELECT>,
     site: exact_core_plan::Site,
     props: &exact_core::scene_delta::Properties,
     mut flags: u32,
-) -> u32 {
+) -> (u32, [u32; 3]) {
+    let mut preview = [0; 3];
     if sites.field_policy && flags & flag::EDITABLE != 0 {
         flags |= field_flags(&sites.plan, site, props, sites.submit);
     }
@@ -162,6 +177,9 @@ pub(super) fn native_flags<const SELECT: u32>(
                     flags |= flag::PRESSABLE | flag::FOCUSABLE;
                 }
                 EventKind::Hover if sites.hover => flags |= flag::NATIVEHOVER,
+                EventKind::Dragenter => preview[0] = 1,
+                EventKind::Dragover => preview[1] = 1,
+                EventKind::Dragleave => preview[2] = 1,
                 #[cfg(exact_host_appkit)]
                 EventKind::Contextmenu => flags |= flag::NATIVECONTEXTMENU,
                 #[cfg(exact_host_appkit)]
@@ -173,7 +191,7 @@ pub(super) fn native_flags<const SELECT: u32>(
             }
         }
     }
-    flags
+    (flags, preview)
 }
 
 #[cfg(exact_native)]
@@ -637,6 +655,13 @@ where
                         | exact_scene::NativeEvent::PanRelease
                         | exact_scene::NativeEvent::ReorderDrop
                         | exact_scene::NativeEvent::Contextmenu
+                        | exact_scene::NativeEvent::DragStart
+                        | exact_scene::NativeEvent::DragEnd
+                        | exact_scene::NativeEvent::LocalDrop
+                        | exact_scene::NativeEvent::LocalDropPreviewed
+                        | exact_scene::NativeEvent::LocalEnter
+                        | exact_scene::NativeEvent::LocalOver
+                        | exact_scene::NativeEvent::LocalLeave
                         | exact_scene::NativeEvent::ControlInput
                         | exact_scene::NativeEvent::ControlChange
                         | exact_scene::NativeEvent::Load
@@ -644,14 +669,28 @@ where
                         | exact_scene::NativeEvent::Submit
                         | exact_scene::NativeEvent::Refresh
                 ) || field_event(kind);
-                if revision != target.revision
-                    || generation != target.generation
-                    || self.navigable(target, kind).is_none()
-                    || !allowed
-                {
+                if revision != target.revision || generation != target.generation || !allowed {
                     return Err(Verdict::Dropped);
                 }
-                Ok(*input)
+                if self.navigable(target, kind).is_some() {
+                    return Ok(*input);
+                }
+                // A worker may have disabled a previewed target since release.
+                // Admit only its cleanup, even if it becomes enabled again.
+                let leave = exact_scene::NativeEvent::LocalLeave;
+                if kind == exact_scene::NativeEvent::LocalDropPreviewed
+                    && self.navigable(target, leave).is_some()
+                {
+                    if let Event::Native { request, value, .. } = *input {
+                        return Ok(Event::Native {
+                            target,
+                            kind: leave,
+                            request,
+                            value,
+                        });
+                    }
+                }
+                Err(Verdict::Dropped)
             }
             _ => Ok(Event::Shown {
                 revision,

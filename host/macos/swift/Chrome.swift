@@ -6,7 +6,7 @@ import Foundation
 
 /// Native macOS toolbar delegate minting fresh `NSToolbarItem` instances per toolbar so multi-window
 /// apps never collide on shared toolbar items (`Exact2 Trap 29`).
-final class MacToolbarHost: NSObject, NSToolbarDelegate {
+final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation {
   struct ItemSpec: Equatable {
     let identifier: String
     let title: String
@@ -29,6 +29,43 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
   private(set) var toolbar: NSToolbar
   private var items: [ItemSpec] = []
   private var showBackButton = false
+  var confirmingField: (id: UInt32, generation: UInt32)?
+  var back: (id: UInt32, enabled: Bool)? {
+    didSet {
+      if oldValue?.enabled != back?.enabled, let item = toolbar.items.first,
+        item.itemIdentifier == Self.backId
+      {
+        item.isEnabled = validateToolbarItem(item)
+      }
+    }
+  }
+
+  // The native header covers the authored button. Only its own cover
+  // is expected. Keep the disabled and inert checks on the route to it.
+  func bindBack(_ chrome: ExactSceneChrome, in snapshot: Snapshot, dialogOpen: Bool) {
+    let id = chrome.back
+    var at = Int64(id)
+    var enabled = !dialogOpen
+    while let key = UInt32(exactly: at), let node = snapshot.node(key) {
+      if node.flags & SceneFlag.authoredInert != 0 { enabled = false }
+      if key == id {
+        let flags = SceneFlag.pressable | SceneFlag.disabled
+        enabled = enabled && node.flags & flags == SceneFlag.pressable
+      }
+      if key == chrome.header {
+        let parent = UInt32(exactly: snapshot.parent(key))
+        back = (id, enabled && parent.map { !snapshot.inert($0) } == true)
+        return
+      }
+      if key == chrome.node { break }
+      at = snapshot.parent(key)
+    }
+    back = nil
+  }
+
+  func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+    item.itemIdentifier == Self.backId ? (back?.enabled ?? true) : item.isEnabled
+  }
 
   init(identifier: String, host: SessionView) {
     self.host = host
@@ -45,11 +82,12 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
     guard newItems != items || showBack != showBackButton else { return }
     items = newItems
     showBackButton = showBack
-    while !toolbar.items.isEmpty {
-      toolbar.removeItem(at: 0)
+    let keepBack = showBack && toolbar.items.first?.itemIdentifier == Self.backId
+    var insertAt = keepBack ? 1 : 0
+    while toolbar.items.count > insertAt {
+      toolbar.removeItem(at: insertAt)
     }
-    var insertAt = 0
-    if showBack {
+    if showBack && !keepBack {
       toolbar.insertItem(withItemIdentifier: Self.backId, at: insertAt)
       insertAt += 1
     }
@@ -80,6 +118,7 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate {
       item.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")
       item.target = self
       item.action = #selector(handleBack(_:))
+      item.isEnabled = validateToolbarItem(item)
       return item
     }
     guard let spec = items.first(where: { $0.identifier == itemIdentifier.rawValue }) else {

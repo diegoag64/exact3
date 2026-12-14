@@ -3,6 +3,12 @@ component App:
   state pane = 280
   state origin = 0
   state holding = false
+  state inside = false
+  state exits = 0
+  action hoverDivider(entered: bool):
+    inside = entered
+    if !entered:
+      exits = exits + 1
   state starts = 0
   state ends = 0
   state moves = 0
@@ -11,6 +17,19 @@ component App:
   state clicks = 0
   state edges = ""
   state replaced = false
+  state panX = 0
+  state panY = 0
+  state motionLog = ""
+  state velocity = ""
+  action shift(dx: number, dy: number):
+    panX = panX + dx
+    panY = panY + dy
+    motionLog = motionLog + "M"
+  action lift(vx: number, vy: number):
+    velocity = vx.toString() + "/" + vy.toString()
+    motionLog = motionLog + "R"
+  action tapped:
+    motionLog = motionLog + "C"
   action click:
     clicks = clicks + 1
   action edge(name: string):
@@ -36,7 +55,7 @@ component App:
       row height=120 width="100%":
         column width=pane height=120 testId="left":
           button "Inbox" pointerdown=edge("B") pointerup=edge("E") press=edge("P") width=140 height=120 testId="inbox"
-        column width=7 height=120 pointerdown=start pointermove=move pointerup=finish cursor="col-resize" touch-action="none" testId="divider"
+        column width=7 height=120 hover=hoverDivider pointerdown=start pointermove=move pointerup=finish cursor="col-resize" touch-action="none" testId="divider"
         column width=200 height=120:
           text "Messages"
       text(sample, testId="sample")
@@ -45,8 +64,14 @@ component App:
       if replaced:
         button "Other" pointerup=edge("O") press=click width=140 height=36 testId="other"
       else:
-        button "Drag" pointerdown=edge("D") pointermove=edge("M") pointerup=edge("U") press=click width=140 height=36 testId="drag"
+        button "Drag" pan=shift panrelease=lift pointerdown=edge("D") pointermove=edge("M") pointerup=edge("U") press=click width=140 height=36 testId="drag"
       button "Replace" press=replace testId="replace"
+      text ((inside ? "in/" : "out/") + exits.toString()) testId="hover"
+      row width=420 height=40:
+        column width=(40 + panX) height=40
+        column pan=shift panrelease=lift width=50 height=40 testId="thumb"
+        button "Slide" press=tapped pan=shift panrelease=lift touch-action="pan-y" width=120 height=40 testId="slider"
+      text ((panX.toString() + "/" + panY.toString()) + "/" + motionLog + "/" + velocity) testId="pan-state"
       list virtualized=true listStyle="none" width=320 height=180 estimated-item-height=40:
         for i in rows key=`m${i}`:
           row height=40:

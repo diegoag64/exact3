@@ -1,7 +1,7 @@
 use std::fs;
 
 #[test]
-fn macos_refuses_press_feedback_and_keyframes_even_with_opacity_and_box_shadow() {
+fn macos_refuses_press_feedback_and_unsupported_keyframes_even_with_opacity_and_box_shadow() {
     let press_src = r#"component App:
   view:
     column opacity=0.9 box-shadow="0 2px 6px rgba(0, 0, 0, 0.12)":
@@ -9,7 +9,7 @@ fn macos_refuses_press_feedback_and_keyframes_even_with_opacity_and_box_shadow()
         text "Tap"
 "#;
     let anim_src = r#"keyframes fadeIn:
-  from opacity=0
+  from scale=0.5
   to opacity=1
 
 component App:
@@ -80,4 +80,43 @@ component App:
     }
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn macos_plays_opacity_keyframes_only_when_selected() {
+    use exact_macos::{
+        build::{emit_links, select_for_plan},
+        MacosAppConfig,
+    };
+    let source = r#"keyframes appear:
+  from opacity=0
+keyframes vanish:
+  to opacity=0
+component App:
+  state returning = ["park"]
+  view:
+    column animation=(returning.includes("park") ? "appear 200ms ease both" : "none") -exact-exit-animation="vanish 350ms ease both":
+      text "Card"
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let config = MacosAppConfig::defaults_for("Favorites");
+    for (src, expected) in [
+        (source, true),
+        (
+            "component App:\n  view:\n    view animation=\"none\"\n",
+            false,
+        ),
+    ] {
+        let plan = contract::compile(src).unwrap();
+        exact_macos::admit::admit_plan(&plan, dir.path(), false).unwrap();
+        let (_, swift) = emit_links(&select_for_plan(&plan, &config, true));
+        assert_eq!(swift.contains("enum MotionWire"), expected);
+        assert_eq!(swift.contains("CAKeyframeAnimation"), expected);
+    }
+    let bad =
+        contract::compile(&source.replace("from opacity=0", "from opacity=0 scale=0.5")).unwrap();
+    let errors = exact_macos::admit::admit_plan(&bad, dir.path(), false).unwrap_err();
+    assert!(errors
+        .iter()
+        .any(|r| r.key.as_deref() == Some("host.macos.keyframe-animations")));
 }

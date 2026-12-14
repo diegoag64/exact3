@@ -257,6 +257,10 @@ fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
     main keyboardgeometrychange=settled:
       list height=120 scrollend=settled:
         text receipt
+      link href="/detail" draggable=true dragstart=settled dragend=settled dataTransfer=DataTransfer(text=label, type="x-exact/thread", data=label):
+        text label
+      row dropAccept="x-exact/thread" dragenter=settled dragover=settled dragleave=settled drop=settled:
+        text "Move here"
       column overflow="hidden":
         column id="photo" width="100%" height="100%" box-sizing="border-box":
           column transformDragFor="photo" transformgeometry=measured transformrelease=released
@@ -272,6 +276,12 @@ fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
         "handlers.event.scrollend",
         "handlers.event.keyboardgeometrychange",
         "handlers.event.transformgeometry",
+        "handlers.event.dragstart",
+        "handlers.event.dragend",
+        "handlers.event.dragenter",
+        "handlers.event.dragover",
+        "handlers.event.dragleave",
+        "handlers.event.drop",
     ] {
         assert_eq!(transfer.used.get(key), Some(&1), "{key}");
         keys.insert(key.into());
@@ -425,14 +435,7 @@ component App:
             .filter(|f| exact_core_eval::calls::handler(*f).is_some())
             .map(|f| format!("stdlib.{}", f.name())),
     );
-    // Both transition styles have paint slots. Only UIKit uses the layout one.
-    assert!(positive.remove("style.layout_transition"));
-    let ios_keys = [
-        "handlers.event.pan",
-        "style.layout_transition",
-        "style.rotate",
-        "style.rotate_axis",
-    ];
+    let ios_keys = ["handlers.event.pan", "style.rotate", "style.rotate_axis"];
     keys.extend(ios_keys.map(String::from));
     for host in [
         AdmissionHost::AppKit,
@@ -457,8 +460,20 @@ component App:
                 Some(Lower::Paint(_))
             ));
         } else {
-            assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
-            assert!(lookup("style.layout_transition").is_none());
+            if host == AdmissionHost::AppKit {
+                expected.insert("handlers.event.pan".into());
+                assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
+                assert!(matches!(
+                    lookup("style.layout_transition"),
+                    Some(Lower::Paint(_))
+                ));
+            } else {
+                assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
+                assert!(expected.remove("style.background_image"));
+                assert!(lookup("style.background_image").is_none());
+                assert!(expected.remove("style.layout_transition"));
+                assert!(lookup("style.layout_transition").is_none());
+            }
             assert!(expected.remove("style.press_haptic"));
             assert!(expected.remove("style.filter"));
         }

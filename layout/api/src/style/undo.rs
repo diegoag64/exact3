@@ -263,8 +263,7 @@ impl SimpleTree {
         let style = computed(style);
         let deps = style.dependencies(&self.calc);
         let mut hints = Self::style_hints(&style, &self.calc, &deps);
-        hints.node_flags =
-            Self::compute_node_flags(&style, &self.plain_text, false, &self.calc, &deps);
+        hints.node_flags = Self::compute_node_flags(&style, &self.plain_text, &self.calc, &deps);
         let refusal = style.admission(&self.plain_text, None);
         let unsupported_boxes = u32::from(refusal.is_some());
         let n = TreeNode {
@@ -335,7 +334,7 @@ impl SimpleTree {
         crossed: &mut Vec<NodeKey>,
     ) -> StyleChangeKind {
         let style = computed(style);
-        let old = self.style(k).dependencies(&self.calc);
+        let old = self.previous_box_deps(k);
         let new = style.dependencies(&self.calc);
         if old == new {
             if let Some(p) = self.parent(k) {
@@ -414,7 +413,7 @@ impl SimpleTree {
             }
         }
         self.adjust_crossed(Some(k), old, new, old_h, new_h, crossed);
-        self.refresh_node_flags(k);
+        self.refresh_node_flags(k, Some(new));
         self.touch_local(k);
         let stay_local = self_only && visible == new_visible && keywords == new_keywords;
         if !stay_local {
@@ -462,7 +461,7 @@ impl SimpleTree {
         }
         let new_h = self.own_hints(k);
         self.adjust_crossed(Some(k), old, new, old_h, new_h, crossed);
-        self.refresh_node_flags(k);
+        self.refresh_node_flags(k, None);
         self.touch_local(k);
         self.bump_natural_gen();
     }
@@ -647,7 +646,7 @@ impl SimpleTree {
         node.epoch = snap.epoch;
         node.style_epoch = snap.style_epoch;
         node.has_leaf = snap.has_leaf;
-        self.refresh_node_flags(k);
+        self.refresh_node_flags(k, None);
         let new_own_deps = self.own_deps(k);
         let new_own_hints = self.own_hints(k);
         let new_vert = self.unsupported_boxes(k);
@@ -705,7 +704,6 @@ impl SimpleTree {
     pub(crate) fn compute_node_flags(
         s: &BoxStyle,
         text_style: &TextStyle,
-        has_leaf: bool,
         calc: &CalcTable,
         box_deps: &SubtreeDeps,
     ) -> u8 {
@@ -714,7 +712,6 @@ impl SimpleTree {
                 && s.position != Position::Sticky
                 && s.writing.mode == WritingMode::HorizontalTb
                 && !s.establishes_columns()
-                && !has_leaf
                 && matches!(
                     s.leaf_sizing,
                     crate::LeafSizing::Intrinsic | crate::LeafSizing::BlockText
@@ -735,11 +732,25 @@ impl SimpleTree {
             | (u8::from(fixed_px_inline) * SubtreeHints::NODE_FIXED_PX_INLINE)
     }
 
-    pub(crate) fn refresh_node_flags(&mut self, k: NodeKey) {
-        let flags = {
-            let n = self.node(k);
-            let bd = n.style.dependencies(&self.calc);
-            Self::compute_node_flags(&n.style, &n.text_style, n.has_leaf, &self.calc, &bd)
+    /// Read before a style edit, while the subtree totals still describe the old box.
+    pub(super) fn previous_box_deps(&self, k: NodeKey) -> SubtreeDeps {
+        let n = self.node(k);
+        if n.children.is_empty() && alloc::rc::Rc::ptr_eq(&n.text_style, &self.plain_text) {
+            // A measured leaf contributes one block read. Plain text contributes none.
+            let mut deps = n.deps;
+            deps.available_block -= u64::from(n.has_leaf);
+            return deps;
+        }
+        n.style.dependencies(&self.calc)
+    }
+
+    pub(crate) fn refresh_node_flags(&mut self, k: NodeKey, known: Option<SubtreeDeps>) {
+        let n = self.node(k);
+        let flags = if n.has_leaf {
+            0
+        } else {
+            let deps = known.unwrap_or_else(|| n.style.dependencies(&self.calc));
+            Self::compute_node_flags(&n.style, &n.text_style, &self.calc, &deps)
         };
         self.node_mut(k).hints.node_flags = flags;
     }

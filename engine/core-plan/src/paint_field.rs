@@ -9,6 +9,7 @@ pub enum PaintField {
     SymbolPalette,
     Tint,
     Shadows,
+    Gradient,
     ZIndex,
     Opacity,
     PressHaptic,
@@ -66,6 +67,8 @@ pub fn field(name: &str) -> Option<PaintField> {
     const CORNERS: [&str; 4] = ["top_left", "top_right", "bottom_right", "bottom_left"];
     if name == "background_color" {
         Some(PaintField::Background)
+    } else if name == "background_image" {
+        Some(PaintField::Gradient)
     } else if name == "box_shadow" {
         Some(PaintField::Shadows)
     } else if name == "tint_color" {

@@ -145,26 +145,50 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
 /// Whether a selection or outline declaration already matches a plain native label.
 /// Other styles have their own admission rules.
 pub fn plain_text_style(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> Option<bool> {
-    use crate::vocab::{NodeType, PropId};
     if b.kind != BindingKind::Style || !support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id)
     {
         return None;
     }
-    Some(
-        node.node_type == NodeType::Text as u8
-            && node.handlers.len == 0
-            && literal_none(p, b)
-            && !node.bindings.iter().any(|id| {
-                let prop = p.binding(id);
-                prop.kind == BindingKind::Prop
-                    && matches!(
-                        PropId::from_wire(prop.id),
-                        Some(
-                            PropId::TabIndex | PropId::Href | PropId::Focusable | PropId::Autofocus
-                        )
-                    )
-            }),
-    )
+    Some(literal_none(p, b) && plain_label(p, node))
+}
+
+fn plain_label(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+    use crate::vocab::{NodeType, PropId};
+    node.node_type == NodeType::Text as u8
+        && node.handlers.len == 0
+        && !node.bindings.iter().any(|id| {
+            let prop = p.binding(id);
+            prop.kind == BindingKind::Prop
+                && matches!(
+                    PropId::from_wire(prop.id),
+                    Some(PropId::TabIndex | PropId::Href | PropId::Focusable | PropId::Autofocus)
+                )
+        })
+}
+
+pub fn selection_binding(p: &Plan, b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Style
+        && b.id == crate::vocab::StyleId::UserSelect as u16
+        && crate::direct(p.code(b.expr), exact_plan::Opcode::Str)
+            .is_some_and(|id| p.str(exact_plan::StrId(id)) == "text")
+}
+
+pub fn uses_text_selection(p: &Plan) -> bool {
+    p.bindings.iter().any(|b| selection_binding(p, &b))
+}
+
+/// Whether a native text row should present a read-only selectable paragraph.
+pub fn selectable_text<const SELECT: u32>(p: &Plan, id: exact_plan::NodesId) -> bool {
+    if const { SELECT & support::PLAIN_TEXT_NONE == 0 } {
+        return false;
+    }
+    let node = p.node(id);
+    node.node_type == crate::vocab::NodeType::Text as u8
+        && node
+            .bindings
+            .iter()
+            .any(|id| selection_binding(p, &p.binding(id)))
+        && plain_label(p, &node)
 }
 
 fn literal_none(p: &Plan, b: &BindingsRow) -> bool {

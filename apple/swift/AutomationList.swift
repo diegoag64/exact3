@@ -1,5 +1,9 @@
 import UIKit
 
+@inline(__always)
+private func nativeViewAutomation<T: UIView>(_: T, _ elements: [Any], candidates _: [Any]) -> [Any]
+{ elements }
+
 @available(iOS 17.0, *)
 extension UIView {
   func rootAutomationList(_ elements: [Any], entered: Bool = false) -> [Any] {
@@ -60,7 +64,7 @@ extension UIView {
       return path
     }
 
-    return elements.filter { element in
+    let exposed = elements.filter { element in
       if let view = element as? UIView, let parent = view.superview {
         return !descent(through: parent).includes(view)
       }
@@ -72,6 +76,7 @@ extension UIView {
       case .outside, .subviews: return true
       }
     }
+    return nativeViewAutomation(self, exposed, candidates: elements)
   }
 
   fileprivate func isTraversedBySubviews(

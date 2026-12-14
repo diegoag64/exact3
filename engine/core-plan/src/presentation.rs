@@ -1,4 +1,4 @@
-//! UIKit timings are resolved once per plan and gated per mounted row. Dynamic scale, opacity and
+//! Apple timings are resolved once per plan and gated per mounted row. Dynamic scale, opacity and
 //! dimensions continue to come from the mounted row, including in keyed lists.
 use crate::sites::{enclosing, literal_prop};
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
@@ -23,6 +23,8 @@ pub struct Presentation {
     pub timing: [TransitionTiming; 4],
     /// Bit 4 governs the box independently of CSS property transitions.
     pub layout: TransitionTiming,
+    /// Bit 6 animates the native layer that paints the background.
+    pub background: TransitionTiming,
     /// A handle carries the distance to its ancestor, never a global id.
     pub depth: u32,
     pub photo: bool,
@@ -131,6 +133,11 @@ impl Presentation {
                 TransitionProperty::Property(Property::Opacity) => 1,
                 TransitionProperty::Property(Property::Translate) => 2,
                 TransitionProperty::Property(Property::Height) => 3,
+                TransitionProperty::Property(Property::BackgroundColor) => {
+                    self.background = Self::timing(row)?;
+                    self.transitions |= 64;
+                    continue;
+                }
                 _ => return None,
             };
             // As in Transitions::matching, the last declaration for a property wins.
@@ -206,6 +213,12 @@ pub fn carries(plan: &Plan, binding: &BindingsRow) -> bool {
     binding.kind == BindingKind::Style
         && (binding.id == StyleId::Scale as u16
             || (selects(binding) && Presentation::default().style(plan, binding).is_some()))
+}
+
+/// AppKit plays layout, scale, opacity, translation and background color on native layers.
+pub(crate) fn appkit_transition(plan: &Plan, binding: &BindingsRow) -> bool {
+    let mut policy = Presentation::default();
+    policy.style(plan, binding).is_some() && policy.transitions & !(64 | 16 | 0b111) == 0
 }
 
 /// A gesture node uses its gesture row for transforms. Its affine matrix has no x or y axis rotation.

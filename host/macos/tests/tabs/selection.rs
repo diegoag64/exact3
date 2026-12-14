@@ -17,7 +17,16 @@ fn only_plans_with_selectable_plain_tabs_or_radios_link_a_strip() {
     let selects_segments = |source: &str| {
         let plan = contract::compile(source).unwrap();
         let selected = select_for_plan(&plan, &cfg, true);
-        emit_links(&selected).1.contains("MacTabStrip")
+        let links = emit_links(&selected).1;
+        assert_eq!(
+            links.contains("class MacChoiceBox:"),
+            selected.choice_states
+        );
+        assert_eq!(
+            links.contains("typealias MacChoiceBox = SceneBoxView"),
+            !selected.choice_states
+        );
+        links.contains("MacTabStrip")
     };
     assert!(!selects_segments(
         "component App:\n  view:\n    text \"Hello\"\n"

@@ -39,12 +39,16 @@ fn lines<T>(items: impl IntoIterator<Item = T>, f: impl Fn(T) -> String) -> Stri
 }
 
 /// The stored fields of a declared one: a `str` or a `list` is an offset and a count.
-fn stored(field: &Value) -> Vec<(String, &str)> {
+fn stored(field: &Value) -> Vec<(String, &str, usize)> {
     match (s(&field[0]), s(&field[1])) {
         (name, "str" | "list") => {
-            ["offset", "count"].map(|p| (format!("{name}_{p}"), "u32")).into()
+            ["offset", "count"].map(|p| (format!("{name}_{p}"), "u32", 1)).into()
         }
-        (name, ty) => vec![(name.to_string(), ty)],
+        (name, ty) => {
+            let count = field[2].get("repeat").and_then(Value::as_u64).unwrap_or(1);
+            assert!((1..=32).contains(&count));
+            vec![(name.to_string(), ty, count as usize)]
+        }
     }
 }
 
@@ -97,16 +101,25 @@ fn enumeration_numbered(
     w!(swift, "enum Scene{name}: UInt32 {{\n{cases}}}\n");
 }
 
+fn rust_type(ty: &str, count: usize) -> String {
+    if count == 1 {
+        ty.into()
+    } else {
+        format!("[{ty}; {count}]")
+    }
+}
+
 /// A record in Rust and C (which Swift imports), with a constructor of its plain fields.
 fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value], extra: &[Value]) {
-    let all: Vec<(String, &str)> = fields.iter().chain(extra).flat_map(stored).collect();
-    let declared = fields.iter().map(|f| (s(&f[0]), s(&f[1])));
-    let plain: Vec<_> = declared.filter(|f| !matches!(f.1, "str" | "list")).collect();
-    let params = plain.iter().map(|(f, t)| format!("{f}: {t}, ")).collect::<String>();
-    let names = plain.iter().map(|(f, _)| format!("{f}, ")).collect::<String>();
+    let all: Vec<_> = fields.iter().chain(extra).flat_map(stored).collect();
+    let plain: Vec<_> =
+        fields.iter().filter(|f| !matches!(s(&f[1]), "str" | "list")).flat_map(stored).collect();
+    let params =
+        plain.iter().map(|(f, t, n)| format!("{f}: {}, ", rust_type(t, *n))).collect::<String>();
+    let names = plain.iter().map(|(f, ..)| format!("{f}, ")).collect::<String>();
     let rest = if plain.len() < all.len() { "..Self::default()" } else { "" };
     let derive = "Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize";
-    let pub_fields = lines(&all, |(f, ty)| format!("pub {f}: {ty},"));
+    let pub_fields = lines(&all, |(f, ty, n)| format!("pub {f}: {},", rust_type(ty, *n)));
     w!(
         rust,
         "#[derive({derive})]\n\
@@ -123,7 +136,13 @@ fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value], extra
         "u32" => "uint32_t".into(),
         name => format!("ExactScene{name}"),
     };
-    let fields = lines(&all, |(f, ty)| format!("{} {f};", c_type(ty)));
+    let fields = lines(&all, |(f, ty, n)| {
+        if *n == 1 {
+            format!("{} {f};", c_type(ty))
+        } else {
+            format!("{} {f}[{n}];", c_type(ty))
+        }
+    });
     w!(c, "typedef struct ExactScene{name} {{\n{fields}}} ExactScene{name};\n");
 }
 
@@ -257,7 +276,7 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
             w!(held, "if self.{rows}.contains_key(&u64::from(node)) {{ let r = match host {{ {tier} }}; if r as u32 > t as u32 {{ t = r; }} }}\n");
         }
         w!(named, "n.extend(self.{rows}.iter().map(|r| r.node));\nn.extend(self.removals.iter().filter(|x| x.table == Table::{name} as u32).map(|x| x.key as u32));\n");
-        w!(uikit, "if has(.{low}) && t.rawValue < SceneTier.{up}.rawValue {{ t = .{up} }}\n");
+        w!(uikit, "if t.rawValue < SceneTier.{up}.rawValue && has(.{low}) {{ t = .{up} }}\n");
         w!(scope, "{rows}.map {{ $0.node }} + removals.filter {{ $0.table == SceneTable.{low}.rawValue }}.map {{ UInt32(truncatingIfNeeded: $0.key) }} + ");
     }
     w!(rust, "impl Sides {{\n/// The node's tier on `host`: `own`, raised by the node's rows.\npub fn tier(&self, node: u32, host: Host, own: Tier) -> Tier {{\nlet mut t = own;\n{held}t\n}}\n}}\n\
@@ -1092,10 +1111,10 @@ extension ExactSceneNode {
         .map(|row| format!("Kind::{}", s(row)))
         .collect::<Vec<_>>();
     let drawn = if drawers.is_empty() {
-        "false".into()
+        "|_| false".into()
     } else {
         format!(
-            "matches!(host, Host::Uikit | Host::Appkit) && matches!(k, {})",
+            "|k| matches!(host, Host::Uikit | Host::Appkit) && matches!(k, {})",
             drawers.join(" | ")
         )
     };
@@ -1106,20 +1125,7 @@ extension ExactSceneNode {
 impl Revision {{
     /// Check a revision for a UIKit catalogue whose plan's canvases all have 2D drawers.
     pub fn presentable_with_canvas(&self, host: Host) -> Refusal {{
-        let kinds = self.nodes.iter().map(|n| {{
-            (Kind::of(n.kind).map(|k| {{
-                let drawn = {drawn};
-                (k.presented(host) || drawn, k.name())
-            }}), n.node)
-        }});
-        let roles = self.roles.iter().map(|r| (Role::of(r.role).map(|v| (v.presented(host), v.name())), r.node));
-        match kinds.chain(roles).find(|(r, _)| !matches!(r, Some((true, _)))) {{
-            None => Ok(()),
-            Some((r, node)) => Err(format!(
-                "{{}} does not present {{}} (node {{node}}); see scene/tables/scene.json",
-                host.name(), r.map_or("a value outside the scene's table", |r| r.1)
-            )),
-        }}
+        self.check_presentation(host, {drawn})
     }}
 }}
 "#

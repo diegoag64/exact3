@@ -33,14 +33,11 @@ pub(crate) fn emit_with_updates(
 func workerLabelText(_ owner: WorkerCoreTextMeasurer, _ text: String, _ whitespace: UInt32) -> String? {
   normalizeMacWhitespace(text, whitespace: whitespace)
 }
-func workerNeedsTextFrame(_: WorkerCoreTextMeasurer, _ text: String) -> Bool {
-  macNeedsTextFrame(text, tabs: false)
-}
-func workerLineForFit(
-  _: WorkerCoreTextMeasurer, _ text: CFAttributedString, _ width: CGFloat, _ clamp: Int,
-  _ lineHeight: CGFloat?
-) -> MacTextFit {
-  macTextFit(text as NSAttributedString, width: width, clamp: clamp, lineHeight: lineHeight)
+func workerSingleLabel(
+  _: WorkerCoreTextMeasurer, _ text: String, _ font: CTFont, _ spacing: Float,
+  _ width: CGFloat, _ clamp: Int, _ lineHeight: CGFloat?
+) -> ExactSceneMetrics? {
+  measureMacLabel(text, font: font, spacing: spacing, width: width, clamp: clamp, lineHeight: lineHeight)
 }
 func workerTextFrame(
   _: WorkerCoreTextMeasurer, _ text: CFAttributedString, _ width: CGFloat, _ clamp: Int
@@ -808,6 +805,9 @@ func macWhitespaceIsPreLine(_ raw: UInt32) -> Bool {
 func macWhitespaceIsNowrap(_ raw: UInt32) -> Bool {
   raw == SceneKernelWhiteSpace.nowrap.rawValue
 }
+func macWhitespaceWraps(_ raw: UInt32) -> Bool {
+  !macWhitespaceIsNowrap(raw) && raw != SceneKernelWhiteSpace.pre.rawValue
+}
 "#,
         );
     } else {
@@ -821,6 +821,7 @@ func macWhitespaceIsNowrap(_ raw: UInt32) -> Bool {
 @inline(__always) func macWhitespaceIsPre(_ raw: UInt32) -> Bool { false }
 @inline(__always) func macWhitespaceIsPreLine(_ raw: UInt32) -> Bool { false }
 @inline(__always) func macWhitespaceIsNowrap(_ raw: UInt32) -> Bool { false }
+@inline(__always) func macWhitespaceWraps(_ raw: UInt32) -> Bool { true }
 "#,
         );
     }
@@ -866,38 +867,11 @@ func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {
         );
     }
     if selected.snap && selected.scroll {
-        swift.push_str(
-            r#"func snapshotSnapPortRow(_ snapshot: Snapshot, _ id: UInt32) -> ExactSceneSnapPort? { snapshot.row(id, .snapport) }
-func snapMacScrollTarget(_ host: SessionView, _ id: UInt32, _ scrollView: NSView, _ proposed: CGPoint) -> CGPoint {
-  guard let scroll = scrollView as? SceneScrollView, let s = host.snapshot,
-    let port: ExactSceneSnapPort = s.row(id, .snapport)
-  else {
-    return proposed
-  }
-  let areas: [ExactSceneSnapArea] = s.all.compactMap { s.row($0, .snaparea) }.filter { $0.owner == id }
-  func snapAxis(_ vertical: Bool, _ projected: CGFloat) -> CGFloat {
-    let bit: UInt32 = vertical ? 2 : 1
-    guard port.axes & bit != 0 else { return projected }
-    let range = scroll.contentView.scrollRange
-    let maximum = vertical ? range.height : range.width
-    let positions = areas.filter { $0.axes & bit != 0 }.map { a -> CGFloat in
-      let from = max(0, min(maximum, CGFloat(vertical ? a.y_from : a.x_from)))
-      let to = max(from, min(maximum, CGFloat(vertical ? a.y_to : a.x_to)))
-      return min(to, max(from, projected))
-    }
-    guard let nearest = positions.min(by: { a, b in
-      abs(a - projected) == abs(b - projected) ? a < b : abs(a - projected) < abs(b - projected)
-    }) else { return projected }
-    let length = CGFloat(vertical ? port.height : port.width)
-    return port.mandatory != 0 || abs(nearest - projected) <= length / 3 ? nearest : projected
-  }
-  return CGPoint(x: snapAxis(false, proposed.x), y: snapAxis(true, proposed.y))
-}
-"#,
-        );
+        swift.push_str(include_str!("../swift/Snap.swift"));
     } else {
         swift.push_str(
-            "struct StubSnapPort { let axes: UInt32 = 0; let mandatory: UInt32 = 0 }\n\
+            "struct MacSnapAreas { @inline(__always) func apply(_ revision: Revision) {} }\n\
+             struct StubSnapPort { let axes: UInt32 = 0; let mandatory: UInt32 = 0 }\n\
              @inline(__always) func snapshotSnapPortRow(_ snapshot: Snapshot, _ id: UInt32) -> StubSnapPort? { nil }\n\
              @inline(__always) func snapMacScrollTarget(_ host: SessionView, _ id: UInt32, _ scrollView: NSView, _ proposed: CGPoint) -> CGPoint { proposed }\n",
         );
@@ -960,23 +934,19 @@ func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? {
 
     if selected.field {
         swift.push_str(
-            r#"func makeMacFieldView(_ id: UInt32, multiline: Bool, hints: MacFieldHints?, host: SessionView) -> NSView {
-  if multiline {
-    let area = SceneTextAreaScroll(nodeId: id, frame: .zero)
-    area.textArea.host = host
-    return area
-  }
+            r#"func makeMacFieldView(_ id: UInt32, multiline: Bool, hints: MacFieldHints?, host: SessionView) -> (NSView, Bool) {
+  if multiline { return SceneTextAreaScroll.mount(id, in: host) }
   if hints?.secure == 1 {
     let field = SceneSecureTextField(nodeId: id, frame: .zero)
     field.host = host
-    return field
+    return (field, false)
   }
 "#,
         );
         if selected.recipient_fields {
             swift.push_str(
                 r#"  if hints?.multiple == 1 {
-    return SceneRecipientField(nodeId: id, host: host)
+    return SceneRecipientField.mount(id, in: host)
   }
 "#,
             );
@@ -984,7 +954,7 @@ func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? {
         swift.push_str(
             r#"  let field = SceneTextField(nodeId: id, frame: .zero)
   field.host = host
-  return field
+  return (field, false)
 }
 func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?) -> Bool {
   if multiline { return view is SceneTextAreaScroll }
@@ -1012,7 +982,7 @@ func macFieldNodeId(_ view: NSView) -> UInt32? {
             r#"  if let f = view as? SceneTextField { return f.nodeId }
   if let f = view as? SceneSecureTextField { return f.nodeId }
   if let a = view as? SceneTextAreaView { return a.nodeId }
-  if let s = view as? SceneTextAreaScroll { return s.textArea.nodeId }
+  if let s = view as? SceneTextAreaScroll { return (s.documentView as? SceneTextAreaView)?.nodeId }
   return nil
 }
 func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
@@ -1031,15 +1001,46 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) {
     && (!hasPolicy
       || (node.flags & (SceneFlag.fieldEditable | SceneFlag.fieldInput | SceneFlag.fieldChange)) != 0)
   let changeOnly = hasPolicy && (node.flags & SceneFlag.fieldInput) == 0 && (node.flags & SceneFlag.fieldChange) != 0
+  func configureLine(_ field: NSTextField) -> MacFieldHints? {
+    field.isEnabled = !disabled && !inert
+    field.isEditable = permitsEdit
+    if disabled && field.alphaValue == 1 { field.alphaValue = 0.45 }
+    let fontSize = CGFloat(snapshot.font(id) ?? Float(NSFont.systemFontSize))
+    let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
+    let font = resolveMacFont(size: fontSize, weight: ts?.weight ?? 0, slant: 0, numeric: 0)
+    if field.font != font { field.font = font }
+    if let input = field as? SceneTextField {
+      let alignRaw = ts?.alignment ?? 0
+      input.applyAlignmentSafely(alignRaw == 0 ? .natural : textAlignment(alignRaw - 1))
+    }
+    let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance
+    applyMacFieldBox(field, node, snapshot, dark)
+    if let ink: ExactSceneTextColour = snapshot.row(id, .textcolour) {
+      field.textColor = packedNSColor(dark ? ink.dark : ink.light)
+    } else {
+      field.textColor = .labelColor
+    }
+    let hints = snapshotFieldHints(snapshot, id)
+    if let hints {
+      let phColor: NSColor? =
+        hints.coloured != 0 ? packedNSColor(dark ? hints.dark : hints.light) : nil
+      field.applyPlaceholder(hints.placeholder, colour: phColor, dark: dark)
+    } else {
+      field.applyPlaceholder("", colour: nil)
+    }
+    let name = snapshot.name(id)
+    field.setAccessibilityLabel(name.isEmpty ? nil : name)
+    field.setAccessibilityIdentifier(testId ?? "")
+    return hints
+  }
 "#,
         );
         if selected.recipient_fields {
             swift.push_str(
                 r#"  if let field = view as? SceneRecipientField {
-    field.isEnabled = !disabled && !inert
-    field.isEditable = permitsEdit
     field.changeOnly = changeOnly
-    field.configure(snapshot, testId: testId)
+    field.configure(snapshot, hints: configureLine(field))
+    if macFieldSettled(host, node) { field.applyControlledValue(snapshot.text(id)) }
     return true
   }
 "#,
@@ -1048,67 +1049,16 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) {
         swift.push_str(
             r#"  if let field = view as? SceneTextField {
     field.host = host
-    field.isEnabled = !disabled && !inert
-    field.isEditable = permitsEdit
     field.changeOnly = changeOnly
-    let fontSize = CGFloat(snapshot.font(id) ?? Float(NSFont.systemFontSize))
-    let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
-    let font = resolveMacFont(size: fontSize, weight: ts?.weight ?? 0, slant: 0, numeric: 0)
-    if field.font != font { field.font = font }
-    let alignRaw = ts?.alignment ?? 0
-    field.applyAlignmentSafely(alignRaw == 0 ? .natural : textAlignment(alignRaw - 1))
-    // Resolve dark mode against `host.isDarkAppearance` while `field` is still detached during
-    // initial configure (`Wave 6a B2`, `Wave 6h Bug #3`).
-    let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance
-    applyMacFieldBox(field, node, snapshot, dark)
-    if disabled && field.alphaValue == 1 { field.alphaValue = 0.45 }
-    if let ink: ExactSceneTextColour = snapshot.row(id, .textcolour) {
-      field.textColor = packedNSColor(dark ? ink.dark : ink.light)
-    } else {
-      field.textColor = .labelColor
-    }
+    field.fieldHints = configureLine(field)
     if macFieldSettled(host, node) { field.applyControlledValue(snapshot.text(id)) }
-    field.fieldHints = snapshotFieldHints(snapshot, id)
-    if let hints = field.fieldHints {
-      let phColor: NSColor? =
-        hints.coloured != 0 ? packedNSColor(dark ? hints.dark : hints.light) : nil
-      field.applyPlaceholder(hints.placeholder, colour: phColor)
-    } else {
-      field.applyPlaceholder("", colour: nil)
-    }
-    let name = snapshot.name(id)
-    field.setAccessibilityLabel(name.isEmpty ? nil : name)
-    field.setAccessibilityIdentifier(testId ?? "")
     return true
   }
   if let field = view as? SceneSecureTextField {
     field.host = host
-    field.isEnabled = !disabled && !inert
-    field.isEditable = permitsEdit
     field.changeOnly = changeOnly
-    if disabled && field.alphaValue == 1 { field.alphaValue = 0.45 }
-    let fontSize = CGFloat(snapshot.font(id) ?? Float(NSFont.systemFontSize))
-    let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
-    let font = resolveMacFont(size: fontSize, weight: ts?.weight ?? 0, slant: 0, numeric: 0)
-    if field.font != font { field.font = font }
-    let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance
-    applyMacFieldBox(field, node, snapshot, dark)
-    if let ink: ExactSceneTextColour = snapshot.row(id, .textcolour) {
-      field.textColor = packedNSColor(dark ? ink.dark : ink.light)
-    } else {
-      field.textColor = .labelColor
-    }
+    _ = configureLine(field)
     if macFieldSettled(host, node) { field.applyControlledValue(snapshot.text(id)) }
-    if let hints = snapshotFieldHints(snapshot, id) {
-      let phColor: NSColor? =
-        hints.coloured != 0 ? packedNSColor(dark ? hints.dark : hints.light) : nil
-      field.applyPlaceholder(hints.placeholder, colour: phColor)
-    } else {
-      field.applyPlaceholder("", colour: nil)
-    }
-    let name = snapshot.name(id)
-    field.setAccessibilityLabel(name.isEmpty ? nil : name)
-    field.setAccessibilityIdentifier(testId ?? "")
     return true
   }
   if let areaScroll = view as? SceneTextAreaScroll {
@@ -1162,7 +1112,7 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) {
         );
     } else {
         swift.push_str(
-            r#"@inline(__always) func makeMacFieldView(_ id: UInt32, multiline: Bool, hints: MacFieldHints?, host: SessionView) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
+            r#"@inline(__always) func makeMacFieldView(_ id: UInt32, multiline: Bool, hints: MacFieldHints?, host: SessionView) -> (NSView, Bool) { (SceneBoxView(nodeId: id, frame: .zero), false) }
 @inline(__always) func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?) -> Bool { false }
 @inline(__always) func macFieldNodeId(_ view: NSView) -> UInt32? { nil }
 @inline(__always) func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {}
@@ -1282,6 +1232,10 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
             r#"@inline(__always) func isImageSceneKind(_ kind: UInt32) -> Bool {{ kind == SceneKind.image.rawValue }}
 func makeMacImageView(_ id: UInt32) -> NSView {{ SceneImageView(nodeId: id, frame: .zero) }}
 func isMacImageView(_ view: NSView) -> Bool {{ view is SceneImageView }}
+func macPictureReady(_ view: NSView) -> Bool {{
+  guard let image = view as? SceneImageView else {{ return true }}
+  return image.currentImage != nil
+}}
 func macClippedRowImage(_ view: NSView) -> Bool {{
   guard let image = view as? SceneImageView else {{ return false }}
   return image.imageEdges == 0 && image.layer?.masksToBounds == true
@@ -1341,7 +1295,7 @@ func configureMacImageView(
       width: Float(size.width), height: Float(size.height), source_offset: 0, source_count: 0)
     macWindowImages(host).report(record, source: source, to: host)
   }}
-  imgView.setAccessibilityIdentifier(testId ?? "")
+  imgView.syncMacIdentifier(testId ?? "")
   return true
 }}
 "#
@@ -1353,6 +1307,7 @@ func configureMacImageView(
 @inline(__always) func isImageSceneKind(_ kind: UInt32) -> Bool { false }
 @inline(__always) func makeMacImageView(_ id: UInt32) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
 @inline(__always) func isMacImageView(_ view: NSView) -> Bool { false }
+@inline(__always) func macPictureReady(_ view: NSView) -> Bool { true }
 @inline(__always) func macClippedRowImage(_ view: NSView) -> Bool { false }
 @inline(__always) func macImagesPending(_ host: SessionView) -> Bool { false }
 @inline(__always) func resetRecycledMacImage(_ view: NSView, newId: UInt32) {}

@@ -67,7 +67,7 @@ An eager list can use `0%` for a corner radius when every alternative is `0%` or
 
 The node and property matrix draws 13,810 compiled list cases per catalogue. The default catalogue has 2,268 exact cases and 7,504 within a unit. The native typography catalogue has 2,250 exact cases and 7,522 within a unit. Both refuse 4,038 and have zero differing list cases.
 
-At 100, 10,000 and 1,000,000 logical rows of 24 px, a 96 px port mounts 16 at bootstrap and 12 in the middle. One row of travel creates one row, removes one, compares three structural keys and revalidates one layout node with 15 child questions and 122 solver steps; under the instruction counter on E18's virtualized Rows list (`engine/core-cost/tests/laws.rs`), one 24 px exchange step in the middle reads 1,049,746, 1,060,366 and 1,066,570 instructions at 100, 1,000 and 10,000 rows (1.016-fold overall, meeting the 1.25-fold flat law). Prepending one moves the anchor and extent by 24 px. Appending 1,000 grows the extent by 24,000 px. Both keep every mounted identity and render no rows, with one revalidated node, 14 child questions and 91 solver steps. Replacing a complete input detects pure end appends, prepends and end trims without rebuilding membership or renumbering the size index (via a shifted `SumTree`, wrapping position origin and staged end buffers). Authored append and prepend use list concatenation, which constructs a complete replacement and charges one evaluation step per result item. A result larger than 65,536 items refuses before the index changes. At one million rows a one-row append or prepend supplied as a complete action argument commits with O(log N) index entries (524 and 520) and O(changed + mounted) allocation: 45,498 and 63,590 bytes in development, 45,178 and 63,270 in release (down from 520,540,663 and 451,068,169 bytes). For a row-body write at one million items the index journal covers only visited entries and the mounted rows. The column comparison rebuilds the mounted box tree from scratch after each keyed edit, change of row height and scroll measurement. It compares every published rectangle and baseline and each accepted child sizing answer. A column containing the list in a static row resumes at its first changed child, as does a column beside the list. A list mounted directly as a positioned child makes the column ineligible for resume.
+At 100, 10,000 and 1,000,000 logical rows of 24 px, a 96 px port mounts 16 at bootstrap and 12 in the middle. One row of travel creates one row, removes one, compares two structural keys and revalidates one layout node within 15 child questions and 122 solver steps. Under the instruction counter on E18's virtualized Rows list (`engine/core-cost/tests/laws.rs`), one 24 px exchange step in the middle reads 1,049,746, 1,060,366 and 1,066,570 instructions at 100, 1,000 and 10,000 rows (1.016-fold overall, meeting the 1.25-fold flat law). Prepending one moves the anchor and extent by 24 px. Appending 1,000 grows the extent by 24,000 px. Both keep every mounted identity and render no rows, with one revalidated node, 14 child questions and 91 solver steps. Replacing a complete input detects pure end appends, prepends and end trims without rebuilding membership or renumbering the size index (via a shifted `SumTree`, wrapping position origin and staged end buffers). Authored append and prepend use list concatenation, which constructs a complete replacement and charges one evaluation step per result item. A result larger than 65,536 items refuses before the index changes. At one million rows a one-row append or prepend supplied as a complete action argument commits with O(log N) index entries (524 and 520) and O(changed + mounted) allocation: 45,498 and 63,590 bytes in development, 45,178 and 63,270 in release (down from 520,540,663 and 451,068,169 bytes). For a row-body write at one million items the index journal covers only visited entries and the mounted rows. The column comparison rebuilds the mounted box tree from scratch after each keyed edit, change of row height and scroll measurement. It compares every published rectangle and baseline and each accepted child sizing answer. A column containing the list in a static row resumes at its first changed child, as does a column beside the list. A list mounted directly as a positioned child makes the column ineligible for resume.
 
 The work table also reverses the keys, moves the visible key, filters out half the keys, removes the anchor and inserts before it. These inputs replace membership. At each of 100, 10,000 and 1,000,000 rows the bound is 96 layout measurements, 32 rendered rows, at most N + 256 compared keys, 64N + 16,384 index entries and 1,024N + 1,048,576 allocated bytes. A width change uses the same bounds with N = 0. A removed anchor keeps its intra-row offset on the first surviving successor.
 
@@ -164,6 +164,50 @@ When the last live reader leaves a derive, retire its reverse subscriptions and 
 
 The keyed collection link unit maintains a **fixed-fanout counted order tree**, with fanout 32, over stable occurrence slots. Each internal entry carries logical occurrence count and rendered-child count. Leaves include zero-width filtered or conditional occurrences and the rendered widths of contributions that produce multiple children. Each rendered parent accounts for all its child contributions, including static and conditional siblings. A slot resolves to a leaf and its path by bounded-width parent references. Splitting or merging a node repairs at most one fixed-width block per level. The turn journal retains the committed orders once. Each shared directory node and block is copied on its first write. Further edits to that path use its private storage. A refusal restores the journaled collection and mixed child order together. A standalone order edit retains its own root until all reservations succeed. A single leaf finds a slot among its at most 32 entries. The first split installs locators and gives each half its own entry buffer. The first directory node lives in the order’s shared arena. Further nodes use pages of one, two, four and up to 64 slots. A radix directory allocates only the branches that lead to those pages. Releasing the last node returns the page and its empty directory branches. Discarding a prepared extension restores the directory’s prior allocation even when the original order already spans several pages. An insertion descends once, recording each block and the widths before the row: while no block splits, each block above the leaf counts the row under the child it holds, and the row's rank is the width the descent read. A slot that has a locator is refused where its locator would be placed, with nothing changed, so an insertion into an order of several blocks reads the slot's place once. A whole reconcile whose wanted rows repeat the parent's keys in order compares each row with the one at its place and indexes no key, and an empty parent takes every row as an insertion. That comparison is one pass, which reads each held row once through the collection's counted accessor and charges each comparison where it is made, the pairs before a mismatch included: 1,000 rows whose last key alone changed count 2,999 comparisons to the mismatch and 3,000 for the matching by key that follows, and each row read twice. The parent of a declared tree keeps no index of its keys, which a receipt's matcher asks only of a source's rows. A turn's insertions that each begin where the one before ends are coalesced as one span of the parent's order.
 
+The order cursor carries its path and remaining logical count. The
+root can be small. Each lower block has at least 16 entries, so nine
+levels suffice for a 32-bit count. Iteration allocates nothing, including
+across split blocks and rows with no rendered width. A reconciliation
+reuses one buffer of child slots across the sibling groups it visits.
+
+Check the requested index against the corresponding logical or rendered
+count before descending. Selection returns the handle and offset from
+the leaf it reaches. Removal uses one walk to find the entry and its
+rank in each order. Every collection row contributes one child, so its
+rendered rank also gives its logical position. A mixed child order can
+contain zero-width markers. Within a single leaf, insert at the logical
+index and subtract the trailing widths from the old rendered count.
+
+Reserve the five text fields and, for a declared row, its declaration
+and kind in one allocation. During insertion or update, borrow a plain
+label from the incoming receipt while scene and layout take their
+copies. A position renderer owns its result. A label read from a held
+row must outlive any intervening edit to the collection.
+
+A list window shares one pending stack across its subtree walks. Visit
+children in preorder and assign their mount generations before the
+wrapper's. Assign spacers after the rows. Retire the departed slots
+in the same order used to drop their instances, after assigning all
+new mounts. A scroll through nested rows must preserve the order of a
+recursive walk without allocating a separate stack per row.
+
+A repeated row resolves its declaration through its current layout
+parent. Declaration lookup, document order and retirement read the
+generation-checked parent link alone. Document order distinguishes a
+root from a stale slot. The retirement check moves a child in a branch
+of 81 nodes, refuses an edit and then removes the branch. Reading the
+declaration and order and retiring the branch must request zero layout
+outputs. Reading the position and style together requests one.
+
+When a declared row leaves with its subtree, visit its mounted children
+in their current order without matching keys against an empty list.
+Record removals in tree order and unmount each child before its parent.
+A departing parent clears its rendered children in one splice against
+the order left by earlier edits. A static sibling leaves that order but
+keeps its own slot. An edit under a surviving parent still checks the
+individual handle. A refusal restores the declared and rendered orders
+together.
+
 Rank, select and anchor lookup take O(log N). Inserting or deleting an occurrence updates its path. A move edit supplies its destination index **after** removal of the moved span (including handles that exist only in the unsent suffix), removing and reinserting the same handle at that post-removal index. Prefix sums of **rendered** counts yield the exact LLP 1185.000 D2 `(parent, index, remove_count, inserted_slice)` at each step. Hidden occurrences can change logical order without emitting a child splice. No operation walks predecessors or shifts a suffix of stored ranks. The cost of materializing the inserted slice, notifying real position readers or returning changed geometry is counted separately from index lookup.
 
 A collection text binding receives its selected text field, local count and position. A binding that reads position is run again for the affected ranks. A receipt binds the collection, source version, base sequence identity, typed fields, stable occurrence handles and edits. Validate the base, types, live handles, parentage and anchors before applying it. A stale source base requires a validated replacement value or returns `Err(StaleBase)`. Source versions and acknowledged scene epochs are separate domains.
@@ -186,6 +230,29 @@ the cached advance. When the scale changes, refresh the mounted measured
 text, field and control leaves in one layout turn. Publish a whole scene
 so unchanged box edges also snap to the new grid (LLP 1252). Repeating
 the same scale does no work.
+
+On a keyed node, publish consecutive style and border bindings as one
+declaration block. Check each changed operand and journal its write in
+source order. If any inline value changed, compute the cascade and
+propagate inheritance once before the next kind of field or the first
+child. An unchanged block needs no cascade. A bad operand refuses the
+turn, including the earlier declarations. The pending block belongs
+only to the turn and the slot being published.
+
+A keyed tree walk keeps the last published slot in each of sixteen
+buckets indexed by declaration. A changed block may reuse that slot's
+computed style only if both slots are live and their layout kind,
+style program, selector state, inline operands and inherited inputs
+match. The slots must share a parent or their parents must share the
+same computed style. A collision can cost a miss. Each box still
+updates its own subscriptions, descendants, geometry and undo record.
+The walk discards the slot references when it ends.
+
+The repeated row test changes one height and then restores it. At
+both 12 and 120 rows, the first row, each height change and the last
+child need four cascades in total. Distinct widths need one per row.
+Separate checks cover stale slots, different programs, inherited
+colors, hover and rollback.
 
 First touch appends a slot to a turn-local list for its column. Settlement compares the final node, text, style, geometry or membership with its committed value and emits only net changes. A geometry receipt can add a record without an authored-field write. The producer takes these records directly through `exact-scene`. There is one revision in flight. An O(1) pending flag distinguishes publishable output, an empty take and a take blocked on acknowledgement. An empty or blocked take visits zero rows post-ingestion (streaming body comparisons remain accounted inside C9's ingestion subphase), publishes zero bytes and issues zero wakes. Presenter refusal after publication requests a whole snapshot under the existing host contract.
 
@@ -357,6 +424,10 @@ With a 240 px child in a 100 px port, scrolling to the end and moving by −25 a
 
 A regional row records the paint choice within its own binding. The paint reader uses that binding’s slice of the operation table. A grid-column operand names a typed template in the session's layout driver. Plans with grid templates or safe-area operands enter through session boot, which supplies those layout resources. The product generator emits the templates from authored declarations and supplies their table when it selects the grid layout link. A safe-area operand carries one physical edge and a signed adjustment in layout units. The optional viewport link accepts all four edges as one sample, and each edge has an index of the boxes whose winning declarations read it. The scene's extended layout byte uses bit 2 for typography and bit 3 for pointer events, after border and scroll bounds. Typography is two little-endian words for letter spacing and line clamp followed by bytes for white space, overflow and the node’s authored decoration. Pointer events is one boolean byte.
 
+Component expansion can leave a template with only text, literal strings and finite numbers. The compiler joins these once, spelling numbers as the evaluator does. An expression with a live input still runs at evaluation. Each literal minimum in `repeat(auto-fill, minmax(…px, 1fr))` thus selects a fixed template. The solver chooses the column count from the available content width after padding, including any local safe-area padding.
+
+The layout driver reads `justify-items` from the computed container. It shares the standard `align-self` keywords except `auto`. A change of alignment alone can move a capped card within its track. The check `adaptive_grid_uses_available_width_and_centers_capped_cards` varies alignment and insets independently in both the generated and dynamic engines.
+
 A `grid-template-columns` choice selects one of two distinct literal templates directly or through a settled derive. The guard reads a Boolean slot or compares a string slot with a literal for equality or inequality. Each node must be able to read the slot in its own scope. A slot fill that reads local state must have a single caller. A component that owns that state needs a frame at every use. The guard cannot branch around the two templates. A settled derive must read a root slot initialized before derives run, and both templates must fit its type. A component can override an at-read derive, so its body cannot prove which template the grid uses. The driver installs both templates before mount. The offset of the string operand in the loaded plan identifies each template. A change to the guard selects a template without parsing the string again. The mounted table uses the same guard and display proofs as the binder, including for static siblings between regions. A design token edit preserves the offsets, so the grid keeps its selected template.
 
 The choice requires automatic placement throughout the plan. A node cannot combine a computed column template with another column template. Host controls preserve these placement, scope and duplicate checks. The product selects the grid guard reader from all bindings, including those outside the node ranges. Literal templates alone leave the reader out. An explicit grid line or span can leave holes, so the number of children alone cannot bound the rows in that case. For automatic placement, admission bounds the rows by the smaller column count. With 4,097 children, two or three columns fit the 4,096-row limit, but a choice that includes one column exceeds it (`grid_column_choices_bound_rows_by_the_fewest_columns`).
@@ -380,7 +451,11 @@ The panel and its direct children stay in normal flow. They may omit `position` 
 
 The format-6 style link lowers each proved alternative through the current binding bridge and its kernel style parser before mount. The generated link supplies the typed answers for that plan. The session retains paint and parsed constants together only when its plan needs them. A mounting or settlement turn borrows the constants while it publishes its fields. A computed binding selects its evaluator at link time and its declaration on each edit. An invalid alternative clears the row and records its diagnostic in the successful turn. Admission refuses an open domain or a parsed operand the scene cannot represent.
 
+A `display` guard can convert a value to a string when building a lookup key. For example, a card ID and a numeric visit ID together identify the lifted copy of a card. The conversion belongs to the condition. It cannot supply a display keyword (`display_membership_keeps_the_same_card_on_another_visit`).
+
 A `display` guard may test a string’s prefix with `startsWith`, its suffix with `endsWith`, or a substring or list member with `includes`. It may also compare the result of `indexOf` with a number. The first match gives a zero-based UTF-16 offset in a string or an element index in a list. A miss gives −1. These calls read only their arguments. Admission checks every possible display keyword before the guard runs. The product must link both the guard and its evaluator body.
+
+An `animation` or `-exact-exit-animation` guard may use `includes` to test membership. A returning favorite can select an entrance while the other rows stay still. Both choices must pass the same track checks as a literal animation (`macos_plays_opacity_keyframes_only_when_selected`).
 
 A direct `display` binding can read a root string slot that an action toggles between literal keywords. The action compares that slot with a string and assigns one of two strings to the same slot. Admission checks both jump targets, the initial value and every writer. A product selects this check only for a binding that needs it. In `display_slot_toggle_selects_the_conditional_store_proof`, the button below a 24-point panel moves from 24 to 0 and back to 24 points over two presses. Removing the selection bit refuses the plan.
 
@@ -709,6 +784,8 @@ A dropped scroll is compared as a taken one is: `compare_scroll` requires an abs
 #### Engine adapter
 
 `exact-core-engine` holds a validated format-6 plan and implements `Engine`. The engine, its plan session and its publication sites share the plan by reference count (`exact_core_plan::IntoPlan`): a caller that hands its plan over or shares it is not copied, a caller that lends its plan keeps it and the engine holds a copy, and no borrow outlives the engine, so a host keeps its engine across calls from plan bytes it was only lent. A site holds its literal control type as the plan's string id and reads it from the plan it was made from. The build can supply generated `Links`. A delivered plan can use the dynamic reader. The current engine implements the same interface in `engine/interim`. Admission is the same for both constructors. The engine's session runs the product's router link and, beside that link's own check, the location table's check of the visit a written router selects: a turn commits a router both admit. A router value enters a session at its first open, by a navigation, by an action's write and by the continuation of a reply, and a restored session is a boot at the location it held: each is admitted by that one check before the value is installed, so a first open at a URL the product's check refuses boots nothing (`cargo test -p exact-core-plan --test routes every_entry_of_a_router_value_passes_the_products_check`). A turn that writes a URL the table refuses (a repeated query parameter, a path parameter that encodes a separator, a fragment) is a refused turn, as on the current engine, whose router makes the same check in each commit; the hostless session makes no such check. The check reads the router the turn commits: an action that assigns the router twice is judged by its last assignment, after each assignment's type check. The engine publishes the table's canonical URL for the committed top visit, so `/notes/%31` written by an action is published as `/notes/1` (`cargo test -p exact-core-engine --test comparison calls::router`). Core node slots are exposed as nonzero scene ids. Each construction issues its own document generation, so a receipt, observation or wrapped input from another construction is refused. The scene producer encodes the core's tree and the host applies it with `Snapshot`. The adapter visits the scene's side tables through the scene's own `each_side`, which holds the tables the scene generates for the target, so it builds for iOS, whose scene has no colour-role table (`cargo test -p exact-core-engine --test targets -- --ignored`). The plan session offers the adapter three operations on its core: constraining the roots, freezing a taken revision and settling its receipt. It does not lend the core itself.
+
+AppKit admits a layout `pan` without a gesture program or pointer handler. The transform row carries the scroll axis and listener bits. Use the native two-number intake for movement and release (LLP 1215.003 D3).
 
 AppKit admits `pointerdown`, `pointermove` and `pointerup` on the native input path. Validate the shown slot, generation and listener for each event. Decode seven finite numbers in at most 256 bytes and reject invalid button transitions, pressure outside 0 through 1 and modifier masks outside four bits. The primary mouse has pointer id 1. Its button is 0 on down and up and −1 on motion. Supply the typed `PointerEvent` only when the resolved handler has a parameter after its bound arguments.
 

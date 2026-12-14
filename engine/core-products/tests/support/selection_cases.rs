@@ -23,6 +23,28 @@ component App:
         "true",
     ),
     (
+        "photo-pull",
+        r#"component App
+  state pull = 0
+  state visible = false
+  action reveal
+    visible = true
+  action stretch
+    pull = 17.375
+  action extend
+    pull = 190
+  view
+    column width=320
+      button testId="show" press=reveal "Show"
+      button testId="pull" press=stretch "Stretch"
+      button testId="extend" press=extend "Extend"
+      if visible
+        column testId="photo" height=`calc(50cqh - env(safe-area-inset-top) / 2 + ${pull}px)` width=`calc(25% + 25cqw - env(safe-area-inset-left) - ${pull}px)`
+"#,
+        "${pull}",
+        "0",
+    ),
+    (
         "responsive-font",
         r#"component App
   view
@@ -217,6 +239,31 @@ component App:
     ),
     ("flex", "component App\n  view\n    view display=\"flex\" width=80\n      view height=4\n", "flex", "block"),
     ("grid", "component App\n  view\n    view display=\"grid\" width=80\n      view height=4\n", "grid", "block"),
+    (
+        "adaptive-grid",
+        r#"component App
+  state centered = true
+  action toggle
+    centered = !centered
+  view
+    column padding-left="env(safe-area-inset-left)"
+      Cards(min=160, id="large", center=centered)
+      Cards(min=140, id="small", center=centered)
+      button "Toggle" testId="toggle" press=toggle
+
+component Cards
+  props
+    min: number
+    id: string
+    center: bool
+  view
+    view display="grid" grid-template-columns=`repeat(auto-fill, minmax(${min}px, 1fr))` gap=14 justify-items=(center ? "center" : "start")
+      view width="100%" max-width=320 aspect-ratio=1 testId=id
+      view width="100%" max-width=320 aspect-ratio=1
+"#,
+        r#"justify-items=(center ? "center" : "start")"#,
+        "",
+    ),
     (
         "grid-choice-only",
         "component App:\n  state wide = false\n  view:\n    view display=\"grid\" grid-template-columns=(wide ? \"1fr 1fr\" : \"1fr\"):\n      view height=4\n",

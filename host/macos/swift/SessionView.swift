@@ -19,7 +19,7 @@ final class SessionView: NSView {
   var currentCursor: NSCursor = .arrow
   let pointerInput = MacPointerInput()
   var scrollReportsStorage: AnyObject?
-  var recipientHistoryStorage: AnyObject?
+  var fieldStorage: AnyObject?
   var transportStorage: AnyObject?
   var callsStorage: AnyObject?
   private(set) var retired = false
@@ -33,6 +33,7 @@ final class SessionView: NSView {
   var menuHostStorage: AnyObject?
   var popoverHostStorage: AnyObject?
   var dialogHostStorage: AnyObject?
+  var glassBackdrops = MacGlassBackdrops()
   let routeRoots = AppRouteRoots()
   var windowUpdates = AppWindowUpdates()
   var openingKeys = AppOpeningKeys()
@@ -58,6 +59,7 @@ final class SessionView: NSView {
         openingKeys.cancel()
         shortcutInput.cancel()
         pointerInput.end(self)
+        leavePointer()
       }
       if isWindowKey && !oldValue { prepareMacShortcutEditor(self) }
       if oldValue != isWindowKey { publishWindowPage(self) }
@@ -75,6 +77,8 @@ final class SessionView: NSView {
 
   private var rootTrackingArea: NSTrackingArea?
   private var viewport = AppViewport()
+  private enum ViewportLayout { case ready, applying, pending }
+  private var viewportLayout = ViewportLayout.ready
   private let planData: Data
   private let startURL: String
 
@@ -119,7 +123,8 @@ final class SessionView: NSView {
     pointerInput.cancel()
     retireMacStatusItems(self)
     cancelAppScrollReports(self)
-    recipientHistoryStorage = nil
+    fieldStorage = nil
+    glassBackdrops = MacGlassBackdrops()
     cancelAppClock(self)
     callsStorage = nil
     closeAppTransport(self)
@@ -165,15 +170,21 @@ final class SessionView: NSView {
   }
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-    validateAppDrag(self, sender)
+    draggingUpdated(sender)
   }
 
   override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-    validateAppDrag(self, sender)
+    if let accepted = localLinkDrop(sender, commit: false) { return accepted ? .copy : [] }
+    return validateAppDrag(self, sender)
+  }
+
+  override func draggingExited(_ sender: NSDraggingInfo?) {
+    exitLocalDrag(sender)
+    super.draggingExited(sender)
   }
 
   override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-    performAppDrop(self, sender)
+    localLinkDrop(sender, commit: true) ?? performAppDrop(self, sender)
   }
 
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -291,6 +302,12 @@ final class SessionView: NSView {
   }
 
   private func resizeViewport(_ session: UnsafeMutableRawPointer) {
+    // Installing a toolbar can lay out the content view inside apply().
+    // A direct session cannot take the new frame until this one is acknowledged.
+    guard viewportLayout == .ready else {
+      viewportLayout = .pending
+      return
+    }
     let result = viewport.resize(self, session)
     if result < 0 { presentRefusal(sessionError()) }
     if result > 0 { take() }
@@ -302,6 +319,10 @@ final class SessionView: NSView {
   }
 
   private(set) var textScale: CGFloat = 1
+  let sharing = MacShare()
+  let fades = MacFades()
+  var layoutViewport = MacLayoutViewport()
+  var placementScale: CGFloat = 1
 
   private func updateWindowTextScale() {
     guard let window else { return }
@@ -367,6 +388,17 @@ final class SessionView: NSView {
       revision: revision.header.revision,
       generation: revision.header.generation)
     do {
+      // Caption measurements and hover can take another scene synchronously
+      // after acknowledgement. Only the outer call owns the pending layout.
+      let outermost = viewportLayout == .ready
+      if outermost { viewportLayout = .applying }
+      defer {
+        if outermost {
+          let pending = viewportLayout == .pending
+          viewportLayout = .ready
+          if pending && !retired { needsLayout = true }
+        }
+      }
       try apply(revision)
       _ = acknowledgeAppRevision(self, session, &ack)
       settleMacAccessory(self)
@@ -429,6 +461,8 @@ final class SessionView: NSView {
       window?.appearance = nextAp
       self.appearance = nextAp
       refreshAllAppearances()
+    case 10...15, 53:
+      sharing.apply(self, kind, arg)
     case 16...52, Float.leastNormalMagnitude.bitPattern...:
       reveal.apply(self, arg, kind)
     case 2:

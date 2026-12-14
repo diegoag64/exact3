@@ -52,6 +52,7 @@ pub(super) struct Selected {
     gestures: bool,
     ibex_carrier: bool,
     worker_haptics: bool,
+    pub(super) bar_menus: bool,
     links: Option<String>,
 }
 
@@ -170,6 +171,7 @@ impl Selected {
             gestures: false,
             ibex_carrier: false,
             worker_haptics: false,
+            bar_menus: false,
             links: None,
         }
     }
@@ -406,6 +408,7 @@ impl Selected {
             host_requires_std,
             ibex_carrier: self.ibex_carrier,
             worker_haptics: self.worker_haptics,
+            bar_menus: self.bar_menus,
             mac_store: None,
             mac_store_sources: Vec::new(),
         }
@@ -638,6 +641,9 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     }
     if let Some(links) = links {
         flags.extend(["--cfg", SELECTS]);
+        if plan.bar_menus {
+            flags.extend(["--cfg", "exact_bar_menus"]);
+        }
         if plan.uses_no_std() {
             flags.extend(["--cfg", NO_STD]);
         }
@@ -663,6 +669,8 @@ fn dynamic_recipe(directory: &str, target: &str, catalogue: &str, piece: &str) -
         SELECTS,
         "--cfg",
         DYNAMIC,
+        "--cfg",
+        "exact_bar_menus",
     ];
     let base_catalogue = catalogue.strip_suffix("-images").unwrap_or(catalogue);
     if base_catalogue == "rust-typography" {
@@ -748,6 +756,7 @@ pub struct CoreArchivePlan {
     pub host_requires_std: bool,
     pub ibex_carrier: bool,
     pub worker_haptics: bool,
+    pub bar_menus: bool,
     pub mac_store: Option<PathBuf>,
     /// Names of app calls routed to the native store.
     pub mac_store_sources: Vec<String>,

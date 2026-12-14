@@ -91,12 +91,13 @@ impl StylePropId {
     pub const SCROLLBAR_WIDTH: Self = Self(75);
     pub const SCROLL_PADDING: [Self; 4] = [Self(76), Self(77), Self(78), Self(79)];
     pub const SCROLL_MARGIN: [Self; 4] = [Self(80), Self(81), Self(82), Self(83)];
-    const LAST: Self = Self::SCROLL_MARGIN[3];
+    pub const JUSTIFY_ITEMS: Self = Self(84);
+    const LAST: Self = Self::JUSTIFY_ITEMS;
     pub fn scroll_spacing(self) -> bool {
-        (Self::SCROLL_PADDING[0]..=Self::LAST).contains(&self)
+        (Self::SCROLL_PADDING[0]..=Self::SCROLL_MARGIN[3]).contains(&self)
     }
     pub fn scroll_margin(self) -> bool {
-        (Self::SCROLL_MARGIN[0]..=Self::LAST).contains(&self)
+        (Self::SCROLL_MARGIN[0]..=Self::SCROLL_MARGIN[3]).contains(&self)
     }
     pub fn margin_side(self) -> Option<usize> {
         self.side(Self::MARGIN_TOP)
@@ -127,12 +128,8 @@ impl StylePropId {
         self.side(Self::PAD_TOP)
     }
     pub fn admission_gap(self, value: StyleValue, control: bool) -> Option<&'static str> {
-        match (self, value) {
-            (Self::APPEARANCE, StyleValue::Keyword(1)) if control => {
-                Some("layout.native-control-size")
-            }
-            _ => None,
-        }
+        (control && self == Self::APPEARANCE && value == StyleValue::Keyword(1))
+            .then_some("layout.native-control-size")
     }
     pub fn custom(token: u16) -> Result<Self, CoreFault> {
         if token >= 0x8000 {
@@ -162,6 +159,11 @@ impl StylePropId {
     }
     fn accepts(self, v: StyleValue) -> bool {
         use StyleValue::*;
+        if let MathPx(id, bits) = v {
+            return matches!(self, Self::WIDTH | Self::HEIGHT)
+                && id != 0
+                && f64::from_le_bytes(bits).is_finite();
+        }
         if let LengthRamp(id) = v {
             return self.font_relative_length() && named::valid_length(id);
         }
@@ -313,6 +315,7 @@ impl StylePropId {
             }
             p if p.border_style_side().is_some() => matches!(v, Keyword(0..=5)),
             Self::ALIGN_SELF => matches!(v, Keyword(0..=8)),
+            Self::JUSTIFY_ITEMS => matches!(v, Keyword(1..=8)),
             Self::OVERFLOW_X | Self::OVERFLOW_Y => matches!(v, Keyword(0..=4)),
             Self::WRAP => matches!(v, Keyword(0..=2)),
             Self::ALIGN => matches!(v, Align(_)),
@@ -410,6 +413,8 @@ pub enum StyleValue {
     AutoRatio([u32; 2]),
     /// A host-interned CSS math or environment expression (`min()`, `max()`, `clamp()`, `env()`).
     Math(u32),
+    /// A linked size calculation plus a finite offset in px (little-endian f64).
+    MathPx(u16, [u8; 8]),
     /// Root-font-relative length (`rem`), stored as `f32` bits.
     Rem(u32),
     /// Index into the schema's lengths at each body size.
@@ -1176,6 +1181,7 @@ impl ComputedStyle {
             && self.flex_basis == other.flex_basis
             && self.extension(StylePropId::SAFE_AREA) == other.extension(StylePropId::SAFE_AREA)
             && self.grid_columns() == other.grid_columns()
+            && self.justify_items() == other.justify_items()
             && self.grid_column() == other.grid_column()
             && self.grid_row() == other.grid_row()
             && self.grid_rem().to_bits() == other.grid_rem().to_bits()
@@ -1226,34 +1232,6 @@ impl ComputedStyle {
                 (true, Some([f32::from_bits(w), f32::from_bits(h)]))
             }
             _ => (true, None),
-        }
-    }
-
-    pub fn grid_columns(&self) -> Option<u32> {
-        match self.extension(StylePropId::GRID_COLUMNS) {
-            Some(StyleValue::GridColumns(id)) => Some(id),
-            _ => None,
-        }
-    }
-
-    pub fn grid_column(&self) -> Option<[u32; 2]> {
-        match self.extension(StylePropId::GRID_COLUMN) {
-            Some(StyleValue::GridPlacement(pair)) => Some(pair),
-            _ => None,
-        }
-    }
-
-    pub fn grid_row(&self) -> Option<[u32; 2]> {
-        match self.extension(StylePropId::GRID_ROW) {
-            Some(StyleValue::GridPlacement(pair)) => Some(pair),
-            _ => None,
-        }
-    }
-
-    pub fn grid_rem(&self) -> f32 {
-        match self.extension(GRID_REM) {
-            Some(StyleValue::Points(bits)) => f32::from_bits(bits),
-            _ => 16.,
         }
     }
 
@@ -1446,6 +1424,7 @@ impl ComputedStyle {
             }
             (
                 P::GRID_COLUMNS
+                | P::JUSTIFY_ITEMS
                 | P::GRID_COLUMN
                 | P::GRID_ROW
                 | P::LETTER_SPACING

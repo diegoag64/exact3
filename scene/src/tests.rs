@@ -162,6 +162,31 @@ fn an_acknowledgement_of_a_replaced_revision_is_refused_by_name() {
 }
 
 #[test]
+fn presentation_reports_the_first_kind_before_roles_even_with_a_drawer() {
+    let mut revision = Revision {
+        nodes: vec![
+            Node { kind: Kind::Canvas as u32, node: 9, ..Node::default() },
+            Node { kind: u32::MAX, node: 7, ..Node::default() },
+        ],
+        roles: vec![Authored::new(9, u32::MAX, 0, 0)],
+        ..Revision::default()
+    };
+    let check = |result: Refusal, name: &str, node: u32| {
+        assert_eq!(
+            result.unwrap_err(),
+            format!("appkit does not present {name} (node {node}); see scene/tables/scene.json")
+        );
+    };
+    let unknown = "a value outside the scene's table";
+    check(revision.presentable(Host::Appkit), "Canvas", 9);
+    check(revision.presentable_with_canvas(Host::Appkit), unknown, 7);
+    revision.nodes.pop();
+    check(revision.presentable_with_canvas(Host::Appkit), unknown, 9);
+    revision.nodes[0].kind = Kind::Text as u32;
+    check(revision.presentable(Host::Appkit), unknown, 9);
+}
+
+#[test]
 fn only_uikit_with_a_canvas_drawer_admits_a_canvas() {
     let mut fixture = Revision {
         nodes: vec![Node { kind: Kind::Canvas as u32, node: 4, ..Node::default() }],
@@ -195,8 +220,9 @@ fn appkit_host_inherits_uikit_and_presents_desktop_controls_while_uikit_refuses(
     assert!(Role::Checkbox.presented(Host::Appkit) && !Role::Checkbox.presented(Host::Uikit));
     assert!(Role::Switch.presented(Host::Appkit) && !Role::Switch.presented(Host::Uikit));
     assert!(Role::Slider.presented(Host::Appkit) && !Role::Slider.presented(Host::Uikit));
-    assert!(Role::Menu.presented(Host::Appkit) && !Role::Menu.presented(Host::Uikit));
-    assert!(Role::Menuitem.presented(Host::Appkit) && !Role::Menuitem.presented(Host::Uikit));
+    assert!(Role::Dialog.presented(Host::Appkit) && !Role::Dialog.presented(Host::Uikit));
+    assert!(Role::Menu.presented(Host::Appkit) && Role::Menu.presented(Host::Uikit));
+    assert!(Role::Menuitem.presented(Host::Appkit) && Role::Menuitem.presented(Host::Uikit));
     // Tiers match UIKit 1:1 (preventing Rust/Swift drift).
     for kind in [Kind::Box, Kind::Text, Kind::Button, Kind::Checkbox, Kind::Switch, Kind::Range] {
         assert_eq!(kind.tier(Host::Appkit, 0), kind.tier(Host::Uikit, 0));
@@ -309,6 +335,76 @@ fn field_multiline_flag_projects_for_textarea_only_and_refuses_seed() {
     // W1 negative control: stripping FIELDMULTILINE fails the invariant.
     let stripped: Vec<u32> = fields.iter().map(|&f| f & !flag::FIELDMULTILINE).collect();
     assert!(!check_distinct(&stripped));
+}
+
+fn projected_change(producer: &mut Producer, base: &mut Box<Tables>, value: &str) -> Revision {
+    let before = producer.snapshot().tables();
+    producer
+        .publish_projected_delta(
+            base,
+            (),
+            |_| (vec![], text(value).sides, vec![]),
+            |held, _| assert_eq!(held.as_ref(), &before),
+            |projection, (), rows, removed| {
+                assert!(removed.is_empty());
+                projection.sides = rows;
+                Ok(())
+            },
+        )
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn the_projected_base_survives_an_effect_and_a_return_to_whole_comparison() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut base = Box::new(text("a"));
+    producer.walked(text("a")).unwrap();
+    producer.acknowledge(&ack(1)).unwrap();
+    let bad = Item { node: Node { node: 2, generation: 2, ..Node::default() }, children: vec![] };
+    let refused = producer.publish_projected_delta(
+        &mut base,
+        bad,
+        |bad| (vec![bad], Sides::default(), vec![]),
+        |_, _| {},
+        |_, _, _, _| panic!("installed a refused change"),
+    );
+    assert!(refused.is_err());
+    assert_eq!(producer.snapshot().tables(), text("a"));
+    assert_eq!(projected_change(&mut producer, &mut base, "b").header.base, 1);
+    producer.acknowledge(&ack(2)).unwrap();
+    assert!(producer.acknowledged_tables().is_none());
+    assert_eq!(producer.effect_revision().unwrap().header.base, 2);
+    producer.acknowledge(&ack(3)).unwrap();
+    assert!(producer.walked(text("c")).is_err());
+    assert!(producer.walked_from(Some(&base), text("b")).unwrap().is_none());
+    let next = producer.walked_from(Some(&base), text("c")).unwrap().unwrap();
+    assert_eq!((next.header.base, next.header.revision), (3, 4));
+    assert_eq!(producer.snapshot().tables(), text("c"));
+    producer.acknowledge(&ack(4)).unwrap();
+    *base = text("c");
+    assert_eq!(projected_change(&mut producer, &mut base, "d").header.base, 4);
+    producer.refused();
+    let whole = producer.walked_from(Some(&base), text("d")).unwrap().unwrap();
+    assert_eq!((whole.header.base, whole.header.whole), (0, 1));
+}
+
+#[test]
+fn queued_walks_coalesce_against_the_projected_revision_in_flight() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut consumer = Snapshot::default();
+    let mut base = Box::new(text("a"));
+    consumer.apply(&producer.walked(text("a")).unwrap().unwrap()).unwrap();
+    producer.acknowledge(&ack(1)).unwrap();
+    consumer.apply(&projected_change(&mut producer, &mut base, "b")).unwrap();
+    assert!(producer.next(text("c")).unwrap().is_none());
+    assert!(producer.next(text("d")).unwrap().is_none());
+    producer.acknowledge(&ack(2)).unwrap();
+    let change = producer.take().unwrap();
+    assert_eq!((change.header.base, change.header.revision), (2, 3));
+    consumer.apply(&change).unwrap();
+    assert_eq!(consumer.tables(), text("d"));
+    assert!(producer.take().is_none());
 }
 
 #[test]
@@ -568,25 +664,35 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     assert_eq!(pos("WebViewSource"), 48);
     assert_eq!(pos("AdvisoryTitle"), 49);
     assert_eq!(pos("PointerTarget"), 50);
-    assert_eq!(pos("ScrollEdge"), 51);
-    assert_eq!(pos("Refresh"), 52);
-    assert_eq!(pos("PressFeedback"), 53);
-    assert_eq!(pos("KeyframeAnim"), 54);
-    assert_eq!(pos("ColourRoles"), 55);
+    assert_eq!(pos("DragOffer"), 51);
+    assert_eq!(pos("DropTarget"), 52);
+    assert_eq!(pos("PressCue"), 53);
+    assert_eq!(pos("ForegroundBlur"), 54);
+    assert_eq!(pos("ScrollEdge"), 55);
+    assert_eq!(pos("Refresh"), 56);
+    assert_eq!(pos("PressFeedback"), 57);
+    assert_eq!(pos("KeyframeAnim"), 58);
+    assert_eq!(pos("LinearGradient"), 59);
+    assert_eq!(pos("ColourRoles"), 60);
     assert_eq!(tables[pos("KeyframeAnim")]["text_codec"].as_str(), Some("exka"));
 
-    // Verify generated Swift enums across admission + vectors catalogues keep base discriminants.
-    let admission_swift = include_str!(concat!(env!("OUT_DIR"), "/Scene-images-admission.swift"));
-    assert!(admission_swift.contains("case `documenttitle` = 42\n"));
-    assert!(admission_swift.contains("case `colourscope` = 43\n"));
-    assert!(admission_swift.contains("case `pressfeedback` = 51\n"));
-    assert!(admission_swift.contains("case `keyframeanim` = 52\n"));
-
-    let vectors_admission_swift =
-        include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-admission.swift"));
-    assert!(vectors_admission_swift.contains("case `documenttitle` = 42\n"));
-    assert!(vectors_admission_swift.contains("case `colourscope` = 43\n"));
-    assert!(vectors_admission_swift.contains("case `vectorpaint` = 44\n"));
-    assert!(vectors_admission_swift.contains("case `pressfeedback` = 52\n"));
-    assert!(vectors_admission_swift.contains("case `keyframeanim` = 53\n"));
+    // The runtime catalogue includes the selected tables. The vectors header always
+    // includes VectorPaint and omits GlyphLines.
+    let admission = include_str!(concat!(env!("OUT_DIR"), "/Scene-images-admission.swift"));
+    let vectors = include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-admission.swift"));
+    for (swift, paint, glyphs) in
+        [(admission, cfg!(exact_vectors), cfg!(exact_tier2_text)), (vectors, true, false)]
+    {
+        let mut number = 42;
+        for row in &tables[42..=59] {
+            let name = row["name"].as_str().unwrap().to_ascii_lowercase();
+            let prefix = format!("case `{name}` = ");
+            if (name == "vectorpaint" && !paint) || (name == "glyphlines" && !glyphs) {
+                assert!(!swift.contains(&prefix), "{name}");
+                continue;
+            }
+            assert!(swift.contains(&format!("{prefix}{number}\n")), "{name} at {number}");
+            number += 1;
+        }
+    }
 }

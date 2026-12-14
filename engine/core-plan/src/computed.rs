@@ -18,6 +18,7 @@ pub enum Declaration {
     EmptyShadow,
     Palette(crate::paint::Palette),
     Shadows(crate::paint::ShadowList),
+    Gradient(Option<crate::paint::Gradient>),
     EmptyAnim(bool),
     KeyframeAnims(crate::paint::AnimList),
     Paint(crate::paint::PaintOp),
@@ -211,6 +212,7 @@ pub fn open_style_supported(p: exact_core::style_ir::StylePropId) -> bool {
                 | P::WRAP
                 | P::ALIGN
                 | P::ALIGN_SELF
+                | P::JUSTIFY_ITEMS
                 | P::ALIGN_CONTENT
                 | P::JUSTIFY
                 | P::POSITION
@@ -341,6 +343,15 @@ pub(crate) fn parse_translate_parts_open(text: &str) -> Option<([f32; 2], [f32; 
         return None;
     }
     Some(([x, y], [px, py], z))
+}
+
+/// Read just the last px term of a linked size, leaving all host inputs live.
+pub fn math_px(value: &Value, prefix: &str, subtract: bool) -> Option<[u8; 8]> {
+    let word = value.as_str()?.strip_prefix(prefix)?.strip_suffix("px)")?;
+    let px = parse_css_number_open(word)?;
+    let offset = if subtract { -px } else { px };
+    // Both spellings of zero must compare equal in the retained style.
+    Some((offset + 0.).to_le_bytes())
 }
 
 /// Scalar-only parser for open style/paint bindings in generated products (`#![no_std]` safe).
@@ -656,6 +667,7 @@ impl Declaration {
             Declaration::Paint(_)
             | Declaration::PlaceholderColour(_)
             | Declaration::Palette(_)
+            | Declaration::Gradient(_)
             | Declaration::Shadows(_)
             | Declaration::EmptyShadow
             | Declaration::KeyframeAnims(_)

@@ -123,14 +123,15 @@ pub enum Placed<V> {
     Update { id: SlotId, node: Node<V> },
 }
 fn take_fields<V>(node: &mut Node<V>, text: fn(&V) -> &str) -> Vec<Scalar> {
-    let mut row = Row {
+    Row {
         key: core::mem::take(&mut node.row.key),
         text: node.row.text.take(),
         test_id: node.row.test_id.take(),
     }
-    .fields(text);
-    row.extend([Scalar::U32(node.declaration), Scalar::U32(node.kind as u32)]);
-    row
+    .fields(
+        text,
+        [Scalar::U32(node.declaration), Scalar::U32(node.kind as u32)],
+    )
 }
 fn scalars<V>(mut node: Node<V>, text: fn(&V) -> &str) -> (Vec<Scalar>, Fields<V>, Vec<Node<V>>) {
     (take_fields(&mut node, text), node.fields, node.children)
@@ -260,19 +261,47 @@ pub fn publish_fields<V: Clone>(
     same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<(), CoreFault> {
+    publish_from(turn, id, None, fields, previous, next, same, publish)
+}
+
+fn publish_from<V: Clone>(
+    turn: &mut Turn<'_>,
+    id: SlotId,
+    peer: Option<SlotId>,
+    fields: Fields<V>,
+    previous: &Instances<V>,
+    next: &mut Instances<V>,
+    same: Same<V>,
+    publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
+) -> Result<(), CoreFault> {
     let old = Some(previous.fields(id)).filter(|f| !f.is_empty());
-    for (i, (field, value)) in fields.iter().enumerate() {
-        let held = old.and_then(|old| old.get(i)).is_some_and(|(f, v)| {
-            f == field
-                && match (v, value) {
-                    (Some(v), Some(value)) => same(v, value),
-                    (None, None) => true,
-                    _ => false,
+    let style = |field: Field| matches!(field, Field::Style(..) | Field::Border { .. });
+    let mut start = 0;
+    for run in fields.chunk_by(|a, b| style(a.0) && style(b.0)) {
+        let apply = |turn: &mut Turn<'_>| {
+            for (i, (field, value)) in run.iter().enumerate() {
+                let held = old
+                    .and_then(|old| old.get(start + i))
+                    .is_some_and(|(f, v)| {
+                        f == field
+                            && match (v, value) {
+                                (Some(v), Some(value)) => same(v, value),
+                                (None, None) => true,
+                                _ => false,
+                            }
+                    });
+                if !held {
+                    publish(*field, turn, id, value.as_ref())?;
                 }
-        });
-        if !held {
-            publish(*field, turn, id, value.as_ref())?;
+            }
+            Ok(())
+        };
+        if run.len() > 1 {
+            turn.with_style_run(id, peer, apply)?;
+        } else {
+            apply(turn)?;
         }
+        start += run.len();
     }
     if !fields.is_empty() {
         next.set_fields(id, fields);
@@ -364,6 +393,9 @@ fn descend<V: Clone>(
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
     mut owned: Option<impl FnMut(&str, SlotId) -> bool>,
 ) -> Result<(), CoreFault> {
+    // One recent slot per bucket for this walk only. A collision costs a miss.
+    let mut peers = [None; 16];
+    let mut ids = Vec::new();
     while let Some((parent, mut nodes)) = pending.pop() {
         if Some(parent) == region {
             turn.table_work()
@@ -381,16 +413,22 @@ fn descend<V: Clone>(
             let rows = nodes.iter_mut().map(take).collect();
             turn.replace_order(parent, rows)?;
         }
-        let ids: Vec<_> = turn
-            .collection(parent)
-            .ok_or(CoreFault::InvalidPlan)?
-            .iter()
-            .collect();
-        for (id, node) in ids.into_iter().zip(nodes) {
+        ids.clear();
+        ids.extend(
+            turn.collection(parent)
+                .ok_or(CoreFault::InvalidPlan)?
+                .iter(),
+        );
+        for (&id, node) in ids.iter().zip(nodes) {
             let Node {
-                fields, children, ..
+                declaration,
+                fields,
+                children,
+                ..
             } = node;
-            publish_fields(turn, id, fields, previous, next, same, publish)?;
+            let at = declaration as usize % peers.len();
+            publish_from(turn, id, peers[at], fields, previous, next, same, publish)?;
+            peers[at] = Some(id);
             if let Some(owned) = &mut owned {
                 if owns(turn, parent, id, owned)? {
                     continue;
@@ -424,7 +462,7 @@ impl Turn<'_> {
 
 impl CoreSession {
     pub fn repeated_row(&self, id: SlotId) -> Option<&KeyedRow> {
-        let parent = self.layout.output(id)?.parent?;
+        let parent = self.layout.parent(id).ok().flatten()?;
         self.collection(parent)?.row(id)
     }
     pub fn declaration(&self, id: SlotId) -> Option<u32> {

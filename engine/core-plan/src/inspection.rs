@@ -467,6 +467,13 @@ pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
         {
             mapped(format!("value.{key}"), 1);
         }
+        #[cfg(not(exact_core_no_std))]
+        if host == AdmissionHost::AppKit
+            && matches!(key.as_str(), "style.transition" | "style.layout_transition")
+            && !presentation::appkit_transition(p, &b)
+        {
+            mapped(format!("value.{key}"), 1);
+        }
         let style = rule.and_then(Lower::style);
         // A style row nothing lowers asks no style link of its product.
         let unread = matches!(rule, Some(Lower::Metadata));
@@ -789,6 +796,7 @@ pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
         regions::in_forest(p, *span, n)
     };
     let mut horizontal_ports = None;
+    let mut glyph_sites = None;
     let mut offsets = styles
         .filter(|_| SELECT & BOUND_STYLE != 0)
         .and_then(|s| Some((s.offsets?, s.parse, Default::default())));
@@ -921,6 +929,14 @@ pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
             mapped("layout.control-metrics".into(), 1);
         }
         for h in n.handlers.iter().map(|id| p.handler(id)) {
+            if h.event == exact_plan::EventKind::Drop
+                && !n.bindings.iter().map(|id| p.binding(id)).any(|b| {
+                    b.kind == BindingKind::Prop
+                        && catalog::name(catalog::PROPS, b.id) == Some("dropAccept")
+                })
+            {
+                mapped("handlers.drop-target".into(), 1);
+            }
             if h.event == exact_plan::EventKind::Submit
                 && lookup("handlers.event.submit").is_some()
                 && name != Some("NativeView")
@@ -1006,10 +1022,19 @@ pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
         for id in n.bindings.iter() {
             let b = p.binding(id);
             let location = AdmissionSite::NodeBinding(exact_plan::NodesId(i as u32), id);
+            if name != Some("View")
+                && b.kind == BindingKind::Style
+                && b.id == exact_schema::StyleId::BackgroundImage as u16
+            {
+                let key = String::from("value.style.background_image");
+                site(location, &key);
+                mapped(key, 1);
+            }
             #[cfg(not(exact_core_no_std))]
             if b.kind == BindingKind::Style && b.id == exact_schema::StyleId::TransformOrigin as u16
             {
-                if !native_tables::uikit_scene(host, links.style_column)
+                if !(host == AdmissionHost::AppKit
+                    || native_tables::uikit_scene(host, links.style_column))
                     || !presentation::scale_origin(p, &n, &b)
                 {
                     let key = String::from("value.style.transform_origin");
@@ -1077,6 +1102,12 @@ pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
                 && bindings[id.0 as usize].rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
                 && !(host == AdmissionHost::AppKit && style_selection::outline_none(p, &b))
+                && !((host == AdmissionHost::AppKit
+                    || native_tables::uikit_scene(host, links.style_column))
+                    && selection_binding(p, &b)
+                    && selectable_text::<SELECT>(p, exact_plan::NodesId(i as u32))
+                    && children[i] == 0
+                    && sites::native_paragraph(p, exact_plan::NodesId(i as u32), &mut glyph_sites))
             {
                 let key = format!("value.{}", bindings[id.0 as usize].name);
                 site(location, &key);

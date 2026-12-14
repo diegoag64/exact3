@@ -85,6 +85,34 @@ fn check_target(
 }
 
 impl VulkanDevice {
+    /// Before submitting work, opt into view-independent depth-only passes.
+    /// These passes must use a sampled, single-sample Depth32Float target
+    /// and a view-independent camera. Color passes keep stereo depth.
+    pub fn share_depth_passes(&mut self) -> Result<(), String> {
+        if self.cx.view_mask == 0 || self.serial != 0 || !self.objects.is_empty() {
+            return Err("shared depth requires an unused multiview queue".into());
+        }
+        self.cx.shared_depth.set(true);
+        Ok(())
+    }
+
+    /// Open a dedicated two-view offscreen queue. Attachment sizes are per
+    /// view. ReadTexture returns both layers vertically, left above right.
+    /// Only direct draws, single-level targets and shared presentation are
+    /// supported. Sampled assets stay ordinary textures. A sampled
+    /// single-sample depth attachment reads layer zero. Render it with a
+    /// view-independent light camera for a shared shadow map.
+    pub fn new_multiview(
+        requested: exact_gpu_device::Capabilities,
+        validation: bool,
+    ) -> Result<Self, String> {
+        let mut selected = super::VulkanAdapter::configured::<crate::presentation_mode::Plain>(
+            validation, true, requested, None,
+        )?;
+        selected.adapter.enable_stereo(&selected.instance)?;
+        selected.open()
+    }
+
     /// Render or resolve one clearing pass into an acquired attachment.
     /// Declare its single-sample texture and sole view afresh on each call.
     /// Store the color directly or discard the multisample source after the
@@ -247,8 +275,8 @@ impl VulkanDevice {
     /// exactly this size and format. Mip and layer zero must be exclusively
     /// acquired for the graphics queue, with prior contents discardable.
     /// Synchronize subsequent access with that queue. Keep the image alive
-    /// through drain_images, including on error. On success the final layout
-    /// is COLOR_ATTACHMENT_OPTIMAL.
+    /// until [Self::drain_images] succeeds, including after a failed submission.
+    /// On success the final layout is COLOR_ATTACHMENT_OPTIMAL.
     pub unsafe fn submit_to_image(
         &mut self,
         id: SubmissionId,
@@ -334,15 +362,7 @@ impl VulkanDevice {
         {
             return Err("provide a nonempty RGBA8 or BGRA8 sRGB color attachment".into());
         }
-        let mut targets = frame.commands.iter().filter_map(|c| match c {
-            Command::Present { target } => Some(target),
-            _ => None,
-        });
-        if !matches!(targets.next(), Some(PresentTarget::SharedTexture(_)))
-            || targets.next().is_some()
-        {
-            return Err("present exactly one shared texture to the borrowed image".into());
-        }
+        check_presentation(frame)?;
         let serial = self.serial;
         self.run(
             id,
@@ -366,6 +386,7 @@ impl VulkanDevice {
     /// Finish work a runtime submitted on the shared queue before the first
     /// application image. Use only between runtime calls with exclusive queue
     /// access. A timeout ends this generation. Never use for frame pacing.
+    #[cfg(feature = "runtime-creation")]
     pub fn wait_runtime_queue(&mut self) -> Result<(), String> {
         self.surface_live()?;
         if !self.cx.instance.external {
@@ -398,6 +419,17 @@ impl VulkanDevice {
     }
 }
 
+fn check_presentation(frame: &Frame) -> Result<(), String> {
+    let mut targets = frame.commands.iter().filter_map(|c| match c {
+        Command::Present { target } => Some(target),
+        _ => None,
+    });
+    match (targets.next(), targets.next()) {
+        (Some(PresentTarget::SharedTexture(_)), None) => Ok(()),
+        _ => Err("present exactly one shared texture to the borrowed image".into()),
+    }
+}
+
 impl Target {
     pub(crate) fn draw(
         self,
@@ -426,7 +458,7 @@ impl Target {
         let barriers = encoder.barrier(&[], &[attachment]);
         for layer in 0..layers {
             let view = encoder.cx.color_layer(self.image, self.format, layer)?;
-            drawer.draw(
+            let mut lease = drawer.draw(
                 encoder,
                 src,
                 layer,
@@ -435,11 +467,9 @@ impl Target {
                 self.format,
                 self.size,
                 PresentRotation::Deg0,
-                held,
             )?;
-            held.last_mut()
-                .expect("draw retains one descriptor lease")
-                .destination = Some(view);
+            lease.destination = Some(view);
+            held.push(lease);
         }
         Ok(barriers)
     }

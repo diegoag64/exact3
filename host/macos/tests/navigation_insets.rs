@@ -7,8 +7,14 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
+    // On a logged-in Mac the native wheel implementation can start a
+    // tracking loop that needs real input before it returns.
+    let scroll = include_str!("../swift/Scroll.swift").replace(
+        "final class SceneScrollView: NSScrollView",
+        "final class SceneScrollView: RecordingScrollView",
+    );
     run_appkit(&[
-        include_str!("../swift/Scroll.swift"),
+        &scroll,
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),
         include_str!("ScrollInsets.swift"),
@@ -109,6 +115,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
         &source,
         concat!(
             include_str!("../../../apple/image-pipeline/ImagePixels.swift"),
+            include_str!("../swift/IdentifiedView.swift"),
             include_str!("../swift/Images.swift"),
             include_str!("../../../apple/image-pipeline/ImageEdges.swift"),
             include_str!("ImageEdges.swift"),

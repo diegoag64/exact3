@@ -547,8 +547,8 @@ impl super::NodeMeta {
 }
 
 impl super::CoreLayoutDriver {
-    pub(crate) fn keeps_line_lengths(&self, kind: LayoutKind) -> bool {
-        !self.is_tier2_text(kind)
+    pub(crate) fn keeps_line_lengths(&self, kind: LayoutKind, style: &ComputedStyle) -> bool {
+        !self.is_tier2_text(kind, style)
             && matches!(kind, LayoutKind::Text | LayoutKind::AbsentText)
             && self.measurer.borrow().uses_default_grid()
     }
@@ -633,7 +633,7 @@ impl super::CoreLayoutDriver {
                 let key = meta.key?;
                 let kind = meta.kind;
                 if meta.is_caption
-                    || !self.uses_measured_leaf(kind)
+                    || !self.uses_measured_leaf(kind, &meta.style)
                     || !(kind.is_text() || kind.is_form_control() || kind == LayoutKind::Button)
                 {
                     return None;
@@ -717,7 +717,7 @@ impl super::CoreLayoutDriver {
             }
         }
         if let Some(key) = key {
-            if self.is_tier2_text(kind) {
+            if self.is_tier2_text(kind, &meta.style) {
                 self.sync_inline_text_runs(id, key, kind, &meta.style.clone(), &meta.text.clone());
             } else {
                 self.refresh_leaf(id, key);
@@ -772,7 +772,7 @@ impl super::CoreLayoutDriver {
             }
         }
         if let Some(key) = key {
-            if !self.is_tier2_text(kind) {
+            if !self.is_tier2_text(kind, &meta.style) {
                 self.refresh_leaf(id, key);
             }
         }
@@ -875,12 +875,13 @@ impl super::CoreLayoutDriver {
     ) -> Result<(), CoreFault> {
         let meta = self.nodes.find(&super::slot_key(id)).unwrap();
         let fixed_text = self.is_fixed_text(meta, &changed, had_runs);
-        let leaf = if !meta.is_caption && self.uses_measured_leaf(meta.kind) && !fixed_text {
-            let key = meta.key.ok_or(CoreFault::StaleSlot)?;
-            Some((key, self.make_leaf(id, meta.kind, &meta.style, &changed)))
-        } else {
-            None
-        };
+        let leaf =
+            if !meta.is_caption && self.uses_measured_leaf(meta.kind, &meta.style) && !fixed_text {
+                let key = meta.key.ok_or(CoreFault::StaleSlot)?;
+                Some((key, self.make_leaf(id, meta.kind, &meta.style, &changed)))
+            } else {
+                None
+            };
         if meta.is_caption {
             self.mark_button_dirty(id);
         }
@@ -908,7 +909,10 @@ impl super::CoreLayoutDriver {
             let Some(meta) = self.nodes.find(&super::slot_key(slot)) else {
                 continue;
             };
-            if !meta.leaf_stale || meta.is_caption || !self.uses_measured_leaf(meta.kind) {
+            if !meta.leaf_stale
+                || meta.is_caption
+                || !self.uses_measured_leaf(meta.kind, &meta.style)
+            {
                 continue;
             }
             self.refresh_leaf(slot, child);

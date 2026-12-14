@@ -2,16 +2,7 @@
 
 use super::*;
 
-fn omitted_style_rows(
-    attr: &Attr,
-) -> impl Iterator<Item = (exact_kernel_style::StyleId, Span, String)> + '_ {
-    let Expr::Str(name, _) = &attr.value else {
-        unreachable!("an omitted style reads a literal token name")
-    };
-    tags::rows(attr)
-        .into_iter()
-        .map(move |row| (row, attr.span, name.clone()))
-}
+use crate::class::omitted_style_rows;
 
 pub(super) struct ElementStep<'n> {
     pub(super) id: NodesId,
@@ -110,16 +101,24 @@ impl Lowerer<'_> {
             )
             .collect();
         let styles = |name: &str| self.styles.get(name).map(Vec::as_slice);
-        let covering_list = tag == "list" && grouped::covers_viewport(&self.root.view);
+        let primary = tag == "scroll" && self.nav_place.primary_scroll(attrs);
+        let cover = (tag == "list" || primary) && grouped::covers_viewport(&self.root.view);
         let mut class_choices = std::collections::BTreeMap::new();
         let (class_label, mut expanded) = crate::class::rows_mapped(
             attrs,
             &styles,
             &unwritten,
-            covering_list.then_some(&*self),
+            cover.then_some((&*self, tag.as_str())),
             self.sites.is_some().then_some(&mut class_choices),
         )?
         .unzip();
+        if primary && cover {
+            sheet.extend(crate::class::scroll_sheet(
+                attrs,
+                expanded.as_deref().unwrap_or_default(),
+                *span,
+            ));
+        }
         if let (Some(rows), Some(card)) = (&mut expanded, shadow_part) {
             grouped::shadow::class_rows(rows, card);
         }
@@ -340,7 +339,7 @@ impl Lowerer<'_> {
         let children: &[Node] = face.as_deref().unwrap_or(authored_children.as_slice());
         controls::check_nesting(tag, parent_tag, *span)?;
         controls::check_search_results(tag, parent_tag, expanded)?;
-        controls::check_link_interactions(tag, expanded)?;
+        controls::check_link_interactions(tag, t.node_type, expanded)?;
         crate::tables::check(tag, parent_tag, self.in_dl_group, expanded, children, *span)?;
         controls::check_progress(tag, expanded, children)?;
         crate::live_time::check(tag, expanded, *span)?;
@@ -358,7 +357,7 @@ impl Lowerer<'_> {
         let mut sections = None;
         let (expanded, children) = match grouped {
             Some(style) => {
-                let defaults = grouped::list_rows(style, *span, covering_list, expanded);
+                let defaults = grouped::list_rows(style, *span, cover, expanded);
                 listed = [defaults, expanded.to_vec()].concat();
                 sections = Some(grouped::sections(
                     style,
@@ -1400,7 +1399,7 @@ impl Lowerer<'_> {
             debug_assert_eq!(sites.nodes.len(), id.0 as usize);
             let mut site = sites::node_site(
                 *span,
-                self.components.active_instance.unwrap_or(*instance),
+                self.components.active_instance.unwrap_or(0) + *instance,
                 parent.map(|p| p.0).or(self.site_parent),
                 button,
                 &bindings,

@@ -61,11 +61,23 @@ pub enum ScopeColor {
 /// The linked declaration owns the storage, shared by repeated mounts.
 pub type Palette = alloc::sync::Arc<[[u32; 3]]>;
 
+/// Baked direction components as binary32 and the two resolved stop lists.
+/// A repeated mount shares both lists with its declaration.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LinearFill {
+    pub axis: [u32; 2],
+    pub corner: bool,
+    pub ramps: [alloc::boxed::Box<[[u32; 2]]>; 2],
+}
+
+pub type Gradient = alloc::sync::Arc<LinearFill>;
+
 #[derive(Default)]
 pub struct PaintInputs<'a> {
     pub shadows: &'a [ShadowLayer],
     pub owned_shadows: Option<ShadowList>,
     pub background: [u32; 2],
+    pub gradient: Option<Gradient>,
     /// One plus the schema colour role of the background and each physical side.
     pub roles: [u8; 5],
     pub borders: [Option<[u32; 2]>; 4],
@@ -473,6 +485,7 @@ impl PaintOp {
 enum Op {
     Scalar(Scalar),
     Shadows(ShadowList),
+    Gradient(Option<Gradient>),
     Palette(Palette),
     Anims(AnimList),
     ClearAnims(bool),
@@ -577,6 +590,7 @@ impl Op {
                 }))
             }
             Declaration::Palette(p) => Some(Self::Palette(p)),
+            Declaration::Gradient(g) => Some(Self::Gradient(g)),
             Declaration::Shadows(s) => Some(Self::Shadows(s)),
             Declaration::KeyframeAnims(a) => Some(Self::Anims(a)),
             Declaration::EmptyAnim(is_exit) => Some(Self::ClearAnims(is_exit)),
@@ -911,6 +925,7 @@ fn read<'a, const BOUND: bool>(
                         (op.apply)(&mut out, op.value, op.index, Basis { size, row });
                     }
                     Some(Op::Palette(p)) => out.symbol_palette = Some(p.clone()),
+                    Some(Op::Gradient(g)) => out.gradient = g.clone(),
                     Some(Op::Shadows(s)) => {
                         let s = s.clone();
                         drop(ops);
@@ -974,6 +989,7 @@ fn read<'a, const BOUND: bool>(
         match op {
             Op::Scalar(op) => (op.apply)(&mut out, op.value, op.index, Basis { size, row }),
             Op::Palette(p) => out.symbol_palette = Some(p.clone()),
+            Op::Gradient(g) => out.gradient = g.clone(),
             Op::Shadows(s) => (s.read)(s, &mut out),
             Op::Anims(a) => (a.read)(a, &mut out),
             Op::ClearAnims(exit) => {
@@ -1123,6 +1139,7 @@ fn choices<const ROWS: u32>(
             d,
             Declaration::Paint(_)
                 | Declaration::Palette(_)
+                | Declaration::Gradient(_)
                 | Declaration::Shadows(_)
                 | Declaration::EmptyShadow
                 | Declaration::KeyframeAnims(_)

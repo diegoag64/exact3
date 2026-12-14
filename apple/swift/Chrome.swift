@@ -14,7 +14,42 @@ private struct ChromeBarItemKey: Equatable {
 
 private struct ChromeBackKey: Equatable {
   let id: UInt32
-  let testId: String
+  let testId: String?
+  let disabled: Bool
+}
+
+private final class BoundBackItem: UIBarButtonItem {
+  var guardAction: UIAction?
+}
+
+extension UINavigationItem {
+  // UIKit synthesizes another Back button if backAction stays set while a
+  // custom item hides the system button. Keep the guard on the visible item.
+  var routeBackAction: UIAction? {
+    get { (leftBarButtonItem as? BoundBackItem)?.guardAction ?? backAction }
+    set {
+      if let bound = leftBarButtonItem as? BoundBackItem {
+        bound.guardAction = newValue
+      } else {
+        backAction = newValue
+      }
+    }
+  }
+
+  fileprivate func installLeadingItems(_ items: [UIBarButtonItem]) {
+    let previous = leftBarButtonItem as? BoundBackItem
+    let bound = items.first as? BoundBackItem
+    let action = routeBackAction
+    if let bound {
+      bound.guardAction = action
+      if backAction != nil { backAction = nil }
+    }
+    hidesBackButton = bound != nil
+    leftItemsSupplementBackButton = bound == nil && !items.isEmpty
+    leftBarButtonItems = items.isEmpty ? nil : items
+    if previous != nil && bound == nil { backAction = action }
+    previous?.guardAction = nil
+  }
 }
 
 private struct ChromeBarSignature: Equatable {
@@ -37,6 +72,23 @@ private final class ChromeBarCache {
   var itemsByNode: [UInt32: UIBarButtonItem] = [:]
   var routeOfItem: [UInt32: UInt32] = [:]
   var backByNode: [UInt32: BackBinding] = [:]
+
+  func sharingButton(_ id: UInt32, window: UIWindow) -> (UIViewController, UIBarButtonItem)? {
+    guard let item = itemsByNode[id] else { return nil }
+    for entry in entries.values {
+      guard let controller = entry.controller, controller.viewIfLoaded?.window === window,
+        let nav = controller.navigationController, nav.topViewController === controller,
+        !nav.isNavigationBarHidden
+      else { continue }
+      let bar = controller.navigationItem
+      if bar.leftBarButtonItems?.contains(item) == true
+        || bar.rightBarButtonItems?.contains(item) == true
+      {
+        return (controller, item)
+      }
+    }
+    return nil
+  }
 
   func signature(for controller: UIViewController) -> ChromeBarSignature? {
     guard let entry = entries[ObjectIdentifier(controller)], entry.controller === controller else {
@@ -144,7 +196,7 @@ extension SessionView {
   private func syncChromeBackBindings(for entries: [ExactSceneEntry]) -> Bool {
     let hidden =
       entries.last.flatMap { chrome($0.node) }.map { $0.bar == 2 } ?? (entries.count <= 1)
-    #if TEST_IDENTIFIERS
+    #if TEST_IDENTIFIERS || BACK_GUARDS
       let cache = ChromeBarCache.ensure(on: self)
       var active = Set<UInt32>()
       if !hidden {
@@ -155,17 +207,24 @@ extension SessionView {
           active.insert(row.back)
           cache.backByNode[row.back] = ChromeBarCache.BackBinding(
             controller: c, routeNode: entry.node)
-          views[row.back]?.accessibilityIdentifier = nil
+          #if TEST_IDENTIFIERS
+            views[row.back]?.accessibilityIdentifier = nil
+          #endif
         }
       }
       let routes = Set(entries.map(\.node))
       for (id, binding) in cache.backByNode
       where routes.contains(binding.routeNode) && !active.contains(id) {
         cache.backByNode.removeValue(forKey: id)
-        views[id]?.accessibilityIdentifier = testIdentifier(id)
+        #if TEST_IDENTIFIERS
+          views[id]?.accessibilityIdentifier = testIdentifier(id)
+        #endif
       }
     #endif
     return hidden
+  }
+  func sharingBarItem(_ id: UInt32, in window: UIWindow) -> (UIViewController, UIBarButtonItem)? {
+    ChromeBarCache.attached(to: self)?.sharingButton(id, window: window)
   }
   var projectedBarItems: [UInt32: UIBarButtonItem] {
     ChromeBarCache.attached(to: self)?.itemsByNode ?? [:]
@@ -186,11 +245,19 @@ extension SessionView {
   ) {
     let cache = ChromeBarCache.ensure(on: self)
     let backKey: ChromeBackKey?
-    #if TEST_IDENTIFIERS
+    #if TEST_IDENTIFIERS || BACK_GUARDS
       if let backNode = chrome?.back, cache.backByNode[backNode]?.controller === controller,
-        let raw = testIdentifier(backNode), !raw.isEmpty
+        let node = s.node(backNode)
       {
-        backKey = ChromeBackKey(id: backNode, testId: raw)
+        #if TEST_IDENTIFIERS
+          let identifier = testIdentifier(backNode).flatMap { $0.isEmpty ? nil : $0 }
+        #else
+          let identifier: String? = nil
+        #endif
+        let disabled = node.flags & SceneFlag.disabled != 0
+        backKey =
+          disabled || identifier != nil
+          ? ChromeBackKey(id: backNode, testId: identifier, disabled: disabled) : nil
       } else {
         backKey = nil
       }
@@ -207,14 +274,11 @@ extension SessionView {
           }
         }
       }
-      if controller.navigationItem.hidesBackButton {
-        controller.navigationItem.hidesBackButton = false
-      }
-      if controller.navigationItem.leftItemsSupplementBackButton {
-        controller.navigationItem.leftItemsSupplementBackButton = false
-      }
-      if controller.navigationItem.leftBarButtonItems != nil {
-        controller.navigationItem.leftBarButtonItems = nil
+      let item = controller.navigationItem
+      if item.hidesBackButton || item.leftItemsSupplementBackButton
+        || item.leftBarButtonItems != nil
+      {
+        item.installLeadingItems([])
       }
       if controller.navigationItem.rightBarButtonItems != nil {
         controller.navigationItem.rightBarButtonItems = nil
@@ -279,6 +343,12 @@ extension SessionView {
         self.dispatchPress(node.node, generation: node.generation, snapshot: snap)
       }
       let barButton = UIBarButtonItem(primaryAction: action)
+      if let menu = barMenu(self, id, barButton) {
+        barButton.primaryAction = nil
+        barButton.title = image == nil ? title : nil
+        barButton.image = image
+        barButton.menu = menu
+      }
       if image == nil && title.isEmpty && !label.isEmpty {
         barButton.title = label
       }
@@ -297,27 +367,27 @@ extension SessionView {
     }
     var leftItems: [UIBarButtonItem] = []
     if let back = sig.back {
-      let action = UIAction(title: "", image: UIImage(systemName: "chevron.backward")) {
-        [weak controller, weak cache] _ in
-        guard let controller, cache?.signature(for: controller)?.back == back,
+      let backButton = BoundBackItem()
+      backButton.primaryAction = UIAction(title: "", image: UIImage(systemName: "chevron.backward"))
+      {
+        [weak controller, weak backButton] _ in
+        guard let controller, let backButton, backButton.isEnabled,
+          controller.navigationItem.leftBarButtonItem === backButton,
           controller.navigationController?.topViewController === controller
         else { return }
-        if let backAction = controller.navigationItem.backAction {
+        if let backAction = backButton.guardAction {
           backAction.performWithSender(nil, target: nil)
         } else {
           controller.navigationController?.popViewController(animated: true)
         }
       }
-      let backButton = UIBarButtonItem(primaryAction: action)
+      backButton.isEnabled = !back.disabled
       backButton.accessibilityLabel = "Back"
       backButton.accessibilityIdentifier = back.testId
       leftItems.append(backButton)
     }
     leftItems.append(contentsOf: sig.leading.map { makeBarItem($0) })
-    controller.navigationItem.hidesBackButton = sig.back != nil
-    controller.navigationItem.leftItemsSupplementBackButton =
-      sig.back == nil && !sig.leading.isEmpty
-    controller.navigationItem.leftBarButtonItems = leftItems.isEmpty ? nil : leftItems
+    controller.navigationItem.installLeadingItems(leftItems)
     // UIKit places rightBarButtonItems right-to-left (index 0 at the trailing edge),
     // so reverse authored left-to-right trailing order to preserve visual order.
     controller.navigationItem.rightBarButtonItems =
@@ -364,8 +434,22 @@ extension SessionView {
     nav.setNavigationBarHidden(hidden, animated: false)
     nav.view.layoutIfNeeded()
   }
-  func applyNavigationChrome(changed: Bool, coverage: Set<UInt32>, itemRoutes: Set<UInt32> = []) {
+  func applyNavigationChrome(
+    changed: Bool, coverage: Set<UInt32>, itemRoutes: Set<UInt32> = [], gates: Set<UInt32> = [],
+    nodesRemoved: Bool = false
+  ) {
     guard let s = snapshot else { return }
+    if !changed, !gates.isEmpty, let cache = ChromeBarCache.attached(to: self),
+      !cache.backByNode.isEmpty
+    {
+      for node in gates {
+        guard let binding = cache.backByNode[node], !itemRoutes.contains(binding.routeNode),
+          let controller = binding.controller
+        else { continue }
+        applyChromeBarItems(
+          controller, routeNode: binding.routeNode, chrome: chrome(binding.routeNode), in: s)
+      }
+    }
     for (outlet, group) in changed ? entryGroups() : [:] {
       var byColumn: [UInt32: [ExactSceneEntry]] = [:]
       for entry in group { byColumn[entry.column, default: []].append(entry) }
@@ -431,7 +515,7 @@ extension SessionView {
       let hidden = row?.whole == 1
       if view.isHidden != hidden { view.isHidden = hidden }
     }
-    if let cache = ChromeBarCache.attached(to: self) {
+    if changed || nodesRemoved, let cache = ChromeBarCache.attached(to: self) {
       cache.prune(
         liveControllers: Set(controllers.values.map(ObjectIdentifier.init)),
         isLiveNode: { s.node($0) != nil })

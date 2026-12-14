@@ -13,12 +13,7 @@ extension ExactMacAppDelegate {
       guard let id = find(name) else { return "" }
       return host.snapshot?.text(id) ?? ""
     }
-    func backdrop(_ id: String) -> NSView? {
-      guard let node = find(id), let backdrop = host.views[node]?.subviews.first,
-        isAppBackdropSubview(backdrop)
-      else { return nil }
-      return backdrop.subviews.first
-    }
+    var materials = MailMaterials()
     func expect(_ name: String, _ value: String) {
       if text(name) != value {
         fatalError("\(name) expected \(value), got \(text(name))")
@@ -48,6 +43,7 @@ extension ExactMacAppDelegate {
     precondition(processStart > 0)
     let launch =
       (CFAbsoluteTimeGetCurrent() + kCFAbsoluteTimeIntervalSince1970 - processStart) * 1000
+    if !visible { materials.checkHelp(host, find, open: false, deferred: true) }
     let rows = host.testIds.values.filter { $0.hasPrefix("thread-") }.count
     precondition((1..<200).contains(rows), "expected a virtualized window, got \(rows)")
     let list = find("rows")!
@@ -65,7 +61,10 @@ extension ExactMacAppDelegate {
     var richTransfer = false
     var samples = [String: [Double]]()
     var counts = [String: [String: Int]]()
-    func measure(_ label: String, _ action: () -> Void) {
+    func measure(
+      _ label: String, awaitRow: Int? = nil, expecting: (String, String)? = nil,
+      _ action: () -> Void
+    ) {
       var labels = [label]
       if label == "escape" {
         labels.append("escape_" + text("mode"))
@@ -80,11 +79,18 @@ extension ExactMacAppDelegate {
       let start = DispatchTime.now().uptimeNanoseconds
       action()
       let dispatched = DispatchTime.now().uptimeNanoseconds
+      if let row = awaitRow {
+        until("\(label) row \(row)") {
+          text("cursor") == "Thread \(row)" && text("count") == "200 loaded"
+            && selectionVisible(row)
+        }
+      }
       let isScroll = ["scroll", "flick", "sweep"].contains(label)
       if macCoreOffMain && !isScroll && label != "f13" && !label.hasSuffix("_focus") {
         until(label) {
           // A pending focus or selection change can publish first.
           guard host.snapshot?.header.revision != previous else { return false }
+          if let (field, value) = expecting { return text(field) == value }
           switch label {
           case "first_j", "j": return text("cursor") == "Thread 1"
           case "first_k", "k": return text("cursor") == "Thread 0"
@@ -128,26 +134,21 @@ extension ExactMacAppDelegate {
     }
     func key(
       _ label: String, _ value: String, _ code: UInt16, command: Bool = false,
-      repeated: Bool = false, awaitRow: Int? = nil
+      repeated: Bool = false, awaitRow: Int? = nil, expecting: (String, String)? = nil
     ) {
       let event = NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: command ? .command : [],
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
         context: nil, characters: value, charactersIgnoringModifiers: value, isARepeat: repeated,
         keyCode: code)!
-      measure(label) {
+      measure(label, awaitRow: awaitRow, expecting: expecting) {
         if command {
           precondition(host.performKeyEquivalent(with: event), "shortcut not delivered")
         } else {
           host.keyDown(with: event)
         }
-        if let row = awaitRow {
-          until("\(label) row \(row)") {
-            text("cursor") == "Thread \(row)" && text("count") == "200 loaded"
-              && selectionVisible(row)
-          }
-        }
       }
+      if let (field, value) = expecting { expect(field, value) }
       // A changed cursor alone cannot prove that recycled views show the new mailbox.
       if label == "tab_rows" || label == "first_tab", let first = awaitRow {
         for index in first..<(first + required) {
@@ -184,6 +185,10 @@ extension ExactMacAppDelegate {
     let menuStart = ProcessInfo.processInfo.systemUptime
     RunLoop.main.run(until: Date().addingTimeInterval(0.2))
     let settleTime = (ProcessInfo.processInfo.systemUptime - menuStart) * 1000
+    if !visible {
+      until("idle field editor") { window.fieldEditor(false, for: nil) != nil }
+      materials.checkHelp(host, find, open: false)
+    }
     func labelImage(_ row: Int, _ column: Int) -> AnyObject {
       let child = host.snapshot!.children(find("thread-\(row)")!)[column]
       let label = host.views[child] as! SceneTextView
@@ -200,29 +205,23 @@ extension ExactMacAppDelegate {
     key("first_tab", "\t", 48, awaitRow: 50_000)
     key("first_tab", "\t", 48, awaitRow: 0)
     for cycle in 0..<24 {
-      key("x", "x", 7)
-      expect("checked", "1 selected")
+      key("x", "x", 7, expecting: ("checked", "1 selected"))
       if cycle == 0 && macCoreOffMain {
         precondition(labelImage(0, 0) !== labelImage(1, 0), "stale checkmark")
       }
       key("j", "j", 38)
       expect("cursor", "Thread 1")
-      key("x", "x", 7)
-      expect("checked", "2 selected")
-      key("e", "e", 14)
-      expect("done", "2 done")
+      key("x", "x", 7, expecting: ("checked", "2 selected"))
+      key("e", "e", 14, expecting: ("done", "2 done"))
       expect("count", "198 loaded")
       expect("cursor", "Thread 3")
-      key("z", "z", 6)
-      expect("done", "0 done")
+      key("z", "z", 6, expecting: ("done", "0 done"))
       expect("count", "200 loaded")
       expect("cursor", "Thread 1")
-      key("x", "x", 7)
-      expect("checked", "1 selected")
+      key("x", "x", 7, expecting: ("checked", "1 selected"))
       key("k", "k", 40)
       expect("cursor", "Thread 0")
-      key("x", "x", 7)
-      expect("checked", "0 selected")
+      key("x", "x", 7, expecting: ("checked", "0 selected"))
       key("f13", "\u{f710}", 105)
       expect("cursor", "Thread 0")
       key("tab_rows", "\t", 48, awaitRow: 50_000)
@@ -278,27 +277,12 @@ extension ExactMacAppDelegate {
           expect("filter-value", "i")
         }
         if mode == "search" { precondition(text("count") != "200 loaded") }
-        if cycle == 0 {
-          if mode == "search" {
-            let sidebar = backdrop("command-bar") as? NSVisualEffectView
-            precondition(sidebar?.material == .sidebar)
-          } else if #available(macOS 26.0, *) {
-            guard let face = backdrop("commands") as? NSGlassEffectView
-            else { fatalError("missing glass on the Commands button") }
-            guard let panel = backdrop("command-bar") as? NSGlassEffectView
-            else { fatalError("missing glass on the palette") }
-            precondition(face.style == .clear && face.tintColor == NSColor.controlAccentColor)
-            precondition(panel.style == .regular && panel.cornerRadius == 14)
-            #if compiler(>=6.4)
-              if #available(macOS 27.0, *) {
-                precondition(face.effectIsInteractive && !panel.effectIsInteractive)
-              }
-            #endif
-          }
+        if cycle < 2 {
+          materials.check(mode, cycle, host, find)
         }
         escape()
-        if cycle == 0 {
-          precondition(backdrop("commands") == nil, "a closed command retained its glass")
+        if cycle < 2 {
+          materials.dismissed(host, find)
         }
       }
       key("compose", "c", 8)
@@ -506,12 +490,16 @@ extension ExactMacAppDelegate {
         if pasteboard.clearContents() > 0 {
           let html = """
             <p>Meet <strong>海🌊</strong> &amp; <em>review</em><br><a href="https://example.test/a">Plan</a></p>
+            <table><tr><th>Time</th><th>Place</th></tr><tr><td>9</td><td>Bay</td></tr></table>
+            <ul><li>Bring<ul><li>Map</li></ul></li></ul>
             """
           precondition(pasteboard.setString("plain alternative", forType: .string))
           precondition(pasteboard.setString(html, forType: .html))
           editor.setSelectedRange(NSRange(location: 1, length: 3))
           precondition(editor.readSelection(from: pasteboard))
-          let expected = "aMeet **海🌊** & *review*\n[Plan](https://example.test/a)"
+          let expected =
+            "aMeet **海🌊** & *review*\n[Plan](https://example.test/a)"
+            + "\n\n| Time | Place |\n| --- | --- |\n| 9 | Bay |\n\n- Bring\n  - Map"
           guard editor.string == expected else {
             fatalError("rich paste produced \(editor.string)")
           }
@@ -730,6 +718,7 @@ extension ExactMacAppDelegate {
       until("acknowledged showModal") { appOpenDialogsCount(host) == 1 }
       let panel = host.views[find("shortcuts")!]!.window as! NSPanel
       precondition(panel.title == "Keyboard Shortcuts" && panel.canBecomeKey)
+      materials.checkHelp(host, find, open: true)
       if visible { until("attached help panel") { panel.sheetParent === window } }
       return panel
     }
@@ -746,6 +735,7 @@ extension ExactMacAppDelegate {
     guard helpKey("\u{1B}", code: 53) else { fatalError("dialog missed Escape") }
     until("preventDefault") { text("hint") == "Press Escape to dismiss" }
     precondition(appOpenDialogsCount(host) == 1 && macInputWindow(host) === help)
+    materials.checkHelp(host, find, open: true)
     help.cancelOperation(nil)
     until("close without a cancel edit") {
       appOpenDialogsCount(host) == 0 && text("help-closes") == "Closed 1"
@@ -763,6 +753,7 @@ extension ExactMacAppDelegate {
     until("acknowledged close") {
       appOpenDialogsCount(host) == 0 && text("help-closes") == "Closed 2"
     }
+    materials.checkHelp(host, find, open: false)
     print("Checked dialog commands, cancel veto, dismissal and reopen on the mail window")
     // A layout may produce different characters at the same physical key position.
     // Check this after the cold shortcut measurement to avoid initializing keyboard services.
@@ -1142,27 +1133,28 @@ extension ExactMacAppDelegate {
       checkProfile(.displayP3)
       checkProfile(.sRGB)
       window.colorSpace = original
-      // Fill one complete turn of the cache and check both ends after eviction.
+      // Use small images to reach the entry limit before the pixel budget.
+      sample.setFrameSize(NSSize(width: 32, height: 14))
       scroll.rowImages = nil
       let oldest = bitmap(text: "0")
       let second = bitmap(text: "1")
-      for n in 2...32 { _ = bitmap(text: String(n)) }
+      for n in 2...128 { _ = bitmap(text: String(n)) }
       precondition(bitmap(text: "1") === second)
       precondition(bitmap(text: "0") !== oldest)
       // One-off subjects must not displace a frequently drawn sender.
       let sender = bitmap(text: "Sender")
-      for n in 0..<96 {
+      for n in 0..<384 {
         _ = bitmap(text: "Subject \(n)")
         if n % 5 == 4 {
           precondition(bitmap(text: "Sender") === sender, "redrew a recurring sender")
         }
       }
       // A label that stops recurring must lose its second chance.
-      for n in 0..<64 { _ = bitmap(text: "New \(n)") }
+      for n in 0..<256 { _ = bitmap(text: "New \(n)") }
       precondition(bitmap(text: "Sender") !== sender, "held a stale sender indefinitely")
       // Hit every slot, then force a replacement with no cold slot left.
       scroll.rowImages = nil
-      let full = (0..<32).map { bitmap(text: "Full \($0)") }
+      let full = (0..<128).map { bitmap(text: "Full \($0)") }
       for n in full.indices { precondition(bitmap(text: "Full \(n)") === full[n]) }
       _ = bitmap(text: "Another")
       precondition(bitmap(text: "Full 1") === full[1])
@@ -1172,7 +1164,11 @@ extension ExactMacAppDelegate {
         _ = bitmap(text: "other")
         precondition(bitmap(text: text) !== image)
       }
-      checkBypass(String(repeating: "a", count: 33))
+      let preview = String(repeating: "é", count: 32)
+      let saved = bitmap(text: preview)
+      _ = bitmap(text: "other")
+      precondition(bitmap(text: preview) === saved)
+      checkBypass(preview + "a")
       sample.setFrameSize(NSSize(width: 750, height: 32))
       let compact = bitmap(text: "Status #42")
       let fullWidth = Int(ceil(sample.bounds.width * sample.layer!.contentsScale))

@@ -6,6 +6,18 @@ component App:
   state taps = ""
   action tap(name: string):
     taps = taps + name
+  state draft = ""
+  action compose(value: string):
+    draft = value
+    editing = value == "海"
+  state paused = false
+  action pause:
+    paused = !paused
+  state editing = false
+  action edit:
+    editing = !editing
+  action previous:
+    nav = back(nav)
   state covered = false
   state fixed = false
   state minimum = false
@@ -49,11 +61,21 @@ component App:
             text taps testId="taps" pointer-events="none" position="absolute" left=8 top=80
         if e.name == "detail":
           column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto" navigationScroll="conversation" testId="detail":
-            header:
+            header inert=paused testId="detail-header":
+              button id="back" press=previous disabled=editing testId="previous":
+                text "Inbox"
               h1 "Conversation"
+              if editing:
+                button press=edit testId="done":
+                  text "Done"
             scroll id="conversation" testId="contents" width=320 height=200 padding-top=(fixed ? "32px" : minimum ? "max(140px, env(safe-area-inset-top))" : "env(safe-area-inset-top)"):
               column height=600:
                 text "Message body" testId="body"
+                textarea(value=draft, input=compose, aria-label="Draft", testId="draft", width=220, height=50)
+                button press=pause testId="pause":
+                  text "Pause"
+                button press=edit testId="edit":
+                  text (editing ? "Done" : "Edit")
                 button press=toggle testId="toggle":
                   text "Change padding"
                 button press=hold testId="hold":

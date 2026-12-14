@@ -40,6 +40,7 @@ pub(super) fn select(
     }
     let motion = !canvas && (resident || dynamic_core || uses_motion);
     if motion {
+        sources.push(crate::root().join("apple/motion/KeyframeTracks.swift"));
         sources.push(crate::root().join("apple/motion/MotionHost.swift"));
         sources.push(crate::root().join("apple/motion/MotionKeyframes.swift"));
     }

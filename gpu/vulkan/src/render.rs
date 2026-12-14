@@ -84,12 +84,9 @@ pub(super) fn pass(
     // the provider's image-create guarantee. Keep the original depth samples.
     let implicit = encoder.cx.implicit_resolve
         && desc.colors.len() == 1
-        && desc.colors[0].resolve.is_some_and(|h| {
-            matches!(
-                r.texture(r.view(h.index).texture_index).raw,
-                resources::TextureImage::Borrowed(..)
-            )
-        });
+        && desc.colors[0]
+            .resolve
+            .is_some_and(|h| r.texture(r.view(h.index).texture_index).raw.borrowed());
     let mut colors = Vec::new();
     let mut formats = Vec::new();
     for color in &desc.colors {
@@ -245,6 +242,7 @@ pub(super) fn pass(
         if let Some((d, _)) = &depth {
             info = info.depth_attachment(d);
         }
+        #[cfg(feature = "borrowed-presentation")]
         let output = || {
             let resolve = desc.colors.first().and_then(|color| color.resolve);
             let target = resolve.map_or(first_view, |h| r.view(h.index));
@@ -257,7 +255,9 @@ pub(super) fn pass(
                 .rasterization_samples(cv::samples(target.samples));
             info = info.push_next(&mut resolve);
         }
+        #[cfg(feature = "borrowed-presentation")]
         let mut density;
+        #[cfg(feature = "borrowed-presentation")]
         if encoder.cx.density_texel.is_some()
             && let crate::resources::TextureImage::Borrowed(_, Some(map)) = output()
         {

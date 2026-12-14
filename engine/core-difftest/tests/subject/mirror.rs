@@ -154,7 +154,8 @@ impl Mirror {
                             if which == 0 || which >> 4 > 2 {
                                 return Err("malformed layout extension".into());
                             }
-                            for (bit, size) in [49, 20, 11, 1].into_iter().enumerate() {
+                            // Four bounds and three overflow measurements, each 32 bits.
+                            for (bit, size) in [49, 7 * 4, 11, 1].into_iter().enumerate() {
                                 if which & (1 << bit) != 0 {
                                     r.take(size)?;
                                 }

@@ -20,9 +20,6 @@ const foveated = process.argv.includes("--foveated");
 const upstream = process.argv.includes("--upstream");
 if (upstream && (profile || multiview || direct || foveated || msaa4))
   throw Error("--upstream supports separate eyes without profiling, direct rendering or MSAA.");
-const features = upstream
-  ? ["exact-gpu-vulkan/runtime-creation", "exact-gpu-vulkan/borrowed-presentation"]
-  : [];
 const samples = msaa4 ? ["--msaa4"] : [];
 if (foveated && !(android && direct && multiview))
   throw Error("Fixed foveation needs --quest --multiview --direct.");
@@ -39,7 +36,7 @@ const bundle = join(examples, "tracking.vk");
 const executable = join(examples, "vk_session.exe");
 const cargo = [
   "--locked", "-j4", "--target-dir", target, "-p", "exact-game-quest-vulkan",
-  ...(upstream ? ["--no-default-features", "--features", features.join(",")] : []),
+  ...(upstream ? ["--no-default-features"] : []),
   "--example",
 ];
 
@@ -91,7 +88,6 @@ if (android) {
     examplePackage: "exact-game-quest-vulkan",
     vulkanManifest: bundle,
     defaultFeatures: !upstream,
-    cargoFeatures: features,
     run: launch,
   });
   if (launch) await verifyTracking(id, { profile, multiview, direct, foveated, msaa4 });

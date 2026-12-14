@@ -194,6 +194,9 @@ fn exercise_scroll_actions(worker: bool) {
   state position = "-"
   state page = "-"
   state selected = 50
+  state stage = 0
+  action advance
+    stage = stage + 1
   action step(keyName: string)
     let next = selected + (keyName == "j" ? 1 : -1)
     selected = next
@@ -243,6 +246,21 @@ fn exercise_scroll_actions(worker: bool) {
         button "Earlier" press=seek("r50", 4) testId="earlier"
         button "Missing" press=seek("absent", 2) testId="missing"
         button "Reveal" press=reveal testId="reveal"
+      button "Change targets" press=advance testId="advance"
+      text `${stage}` testId="stage"
+      scroll width=200 height=40 overflow-x="auto" overflow-y="hidden" scroll-snap-type=(stage == 3 ? "x proximity" : "x mandatory") testId="pages"
+        row width=800 height=40 flex-shrink=0
+          column width=200 height=40 scroll-snap-align="start"
+          column width=200 height=40 scroll-snap-align=(stage == 0 ? "start" : "none")
+          if stage < 2
+            column width=200 height=40 scroll-snap-align="start"
+          else
+            column width=200 height=40
+          column width=200 height=40 scroll-snap-align="start"
+      scroll width=200 height=40 overflow-x="auto" overflow-y="hidden" scroll-snap-type="x mandatory" testId="other-pages"
+        row width=800 height=40 flex-shrink=0
+          column width=(stage == 0 ? 180 : 190) height=40
+          column width=(stage == 3 ? 370 : 200) height=40 scroll-snap-align="start"
 "#,
     ).unwrap();
     fs::write(
@@ -373,6 +391,47 @@ fn exercise_keys(worker: bool) {
         include_str!("keys.contract"),
         include_str!("KeysWindow.swift"),
     );
+    // A key handler can remove the focused editor without requesting focus or blur.
+    exercise_list_fixture(
+        worker,
+        "Dismiss",
+        r#"component App:
+  state rows = range(80)
+  state open = true
+  state query = ""
+  state keys = ""
+  state log = ""
+  state palette = false
+  action edit(k: string):
+    keys = keys + k
+    if k == "Escape":
+      open = false
+  action listKey(k: string):
+    if k == "p":
+      palette = true
+    else:
+      log = log + k
+  action paletteKey(k: string):
+    log = log + "P" + k
+    palette = false
+  view:
+    column:
+      if open:
+        input(bind=query, keydown=edit, testId="field", aria-label="Find", width=180, height=30)
+      if palette:
+        row keydown=paletteKey:
+          text "Choose"
+      column keydown=listKey:
+        text(log, testId="log")
+        text(query, testId="query")
+        text(keys, testId="keys")
+        list virtualized=true width=320 height=180:
+          for i in rows key=i:
+            row height=40:
+              text `Row ${i}`
+"#,
+        include_str!("DismissWindow.swift"),
+    );
 }
 
 #[test]
@@ -484,6 +543,14 @@ fn exercise_list_fixture(
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
     fs::write(dir.join("app.contract"), contract).unwrap();
+    if case == "Spring" || case == "Share" {
+        fs::create_dir(dir.join("assets")).unwrap();
+        fs::write(
+            dir.join("assets/sender.png"),
+            include_bytes!("assets/sender.png"),
+        )
+        .unwrap();
+    }
     if case == "Video" {
         fs::create_dir(dir.join("assets")).unwrap();
         fs::write(dir.join("assets/clip.mp4"), include_bytes!("clip.mp4")).unwrap();
@@ -555,7 +622,11 @@ fn exercise_mail(ibex: bool) {
         &app,
         &out,
         "MailBench",
-        include_str!("MailWindow.swift"),
+        concat!(
+            include_str!("MailMaterials.swift"),
+            "\n",
+            include_str!("MailWindow.swift")
+        ),
         visible,
     );
     // Each step depends on the preceding local turn, including the app reply to Tab.
@@ -798,5 +869,142 @@ fn exercise_spring_drop(worker: bool) {
         "Spring",
         include_str!("spring.contract"),
         include_str!("SpringWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "exercises the native clip view in a covering window"]
+fn collection_sides_on_appkit() {
+    exercise_collection_sides(true);
+}
+
+#[test]
+#[ignore = "exercises the native clip view on the main thread"]
+fn collection_sides_on_main() {
+    exercise_collection_sides(false);
+}
+
+fn exercise_collection_sides(worker: bool) {
+    exercise_list_fixture(
+        worker,
+        "Collection",
+        r#"
+keyframes appear:
+  from opacity=0
+keyframes vanish:
+  to opacity=0
+
+routes nav:
+  home "/" split width=280 minWidth=800:
+    detail "/detail"
+  index "/index"
+component App:
+  state rows = range(80)
+  action open:
+    nav = push(nav, "/detail")
+  view:
+    main navigationBack="back" navigationKey=`${top(nav).id}` viewport-fit="cover" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "index":
+          column navigationKey=`${e.id}` position="absolute" inset=0:
+            list virtualized=true listStyle="none" width=280 height=240 estimated-item-height=48:
+              for i in rows key=i:
+                row height=48:
+                  text `Collection ${i}`
+        if e.name == "detail":
+          column navigationKey=`${e.id}` position="absolute" inset=0 scale=0.5 testId="detail" background-color="purple":
+            text "Detail"
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationScroll="photos" position="absolute" inset=0 navigationBar="auto":
+            header:
+              h1 "Collection"
+            scroll id="photos" testId="port" flex=1 min-height=0:
+              column padding-left=26 padding-right=26:
+                Cards(min=160)
+                button "Open" press=open testId="open"
+                view height=1200
+
+component Cards:
+  props:
+    min: number
+  state step = 0
+  state still = false
+  state wide = false
+  state swapped = false
+  state visible = false
+  action fade:
+    visible = !visible
+  action reorder:
+    swapped = !swapped
+  action resize:
+    wide = true
+  action toggle:
+    step = (step + 1) % 4
+  action reverse:
+    step = 0
+  action stop:
+    still = true
+    wide = false
+  view:
+    view display="grid" grid-template-columns=`repeat(auto-fill, minmax(${min}px, 1fr))` gap=14 justify-items="center":
+      view position="relative" width="100%" max-width=320 aspect-ratio=1 background-color="blue" testId="first":
+        view position="absolute" inset=0 scale=(step == 0 ? 0.5 : step == 1 ? 1 : step == 2 ? -0.5 : 0) transform-origin="0 0" transition=(still ? "none" : "scale 350ms ease") testId="cover" background-color="green":
+          button "Cover" width="100%" height="100%" press=toggle testId="tile" background-color="orange"
+      button "Toggle" press=toggle width="100%" max-width=320 aspect-ratio=1 background-color="red" testId="second"
+      button "Reverse" press=reverse width="100%" max-width=320 aspect-ratio=1 background-color="green" testId="third"
+      view width=(wide ? 240 : 120) height=100 background-color="blue" testId="pivot" scale=(step == 1 ? 1 : 0.5) opacity=(step == 1 ? 1 : 0.25) transform-origin="100% 100%" transition=(still ? "none" : "scale 350ms ease, opacity 350ms ease")
+      view width=80 height=40 background-color="red" testId="slide" scale=(step == 1 ? 1 : 0.5) translate=(step == 1 ? "60px 0px" : "0px 0px") transition=(still ? "none" : "scale 350ms ease, translate 700ms linear")
+      view width=60 height=40 testId="color" background-color=(step == 1 ? "blue" : "red") transition=(still ? "none" : "background-color 350ms linear")
+      view width=64 height=80 testId="shade" background-color="white" background-image=(step == 1 ? "none" : "linear-gradient(to top, rgba(0,0,0,0.8) 0%, transparent 50%)")
+      text (step == 1 ? "Two lakes" : "One mountain") width=140 height=48 user-select="text" white-space="pre-line" line-height=1.294 testId="reader"
+      text "A long line followed by several more words" width=80 height=64 user-select="text" line-clamp=1 text-overflow="ellipsis" pointer-events="none" testId="clamped-reader"
+      button "Stop" press=stop testId="stop"
+      button "Resize" press=resize testId="resize"
+      button "Reorder" press=reorder testId="reorder"
+      view width="100%" height=60 background-color="gray" testId="fluid" -exact-layout-transition="300ms ease"
+      view width=160 height=70 background-color="gray" testId="tray":
+        column width=60 height=25 margin-left=(wide ? 40 : 0):
+          view width=50 height=25 background-color="blue" testId="nested" -exact-layout-transition="300ms ease"
+        view width=(wide ? 100 : 50) height=25 background-color="blue" testId="percent"
+          translate=(wide ? "50% 0px" : "0% 0px") transition="translate 300ms linear"
+          -exact-layout-transition="300ms linear"
+        view width=(wide ? 100 : 50) height=15 background-color="red" testId="immediate"
+          translate=(wide ? "50% 0px" : "0% 0px") transition="translate 300ms linear"
+          -exact-layout-transition=(wide ? "none" : "300ms linear")
+        if visible:
+          view position="absolute" left=5 top=3 width=90 height=40 background-color="green" opacity=0.8 testId="badge":
+            animation=(still ? "none" : "appear 200ms ease both")
+            -exact-exit-animation=(still ? "none" : "vanish 350ms ease both")
+            view position="absolute" top=0 right=0 width=30 height=14 background-color="red" testId="stripe"
+            button "Remove" press=fade testId="removeBadge" width=40 height=35
+      button "Fade" testId="fade" press=fade
+      row width=160 height=55:
+        for name in (swapped ? ["lake", "park"] : ["park", "lake"]) key=name:
+          view testId=name width=(wide ? 75 : 60) height=(wide ? 50 : 40) background-color="blue"
+            scale=(name == "lake" && swapped ? 0.5 : 1) transition="scale 350ms ease"
+            -exact-layout-transition=(still ? "none" : "-exact-spring(438.6, 41.9, 1)")
+"#,
+        include_str!("CollectionWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "checks native sharing after a worker scene acknowledgement"]
+fn list_share_on_appkit() {
+    exercise_list_share(true);
+}
+
+#[test]
+#[ignore = "checks native sharing on a direct AppKit session"]
+fn list_share_on_main() {
+    exercise_list_share(false);
+}
+
+fn exercise_list_share(worker: bool) {
+    exercise_list_fixture(
+        worker,
+        "Share",
+        include_str!("share.contract"),
+        include_str!("ShareWindow.swift"),
     );
 }

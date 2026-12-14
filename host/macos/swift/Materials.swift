@@ -5,7 +5,7 @@ private enum MacMaterial {
 }
 
 private final class MacMaterialView: NSView {
-  private var effect: NSView?
+  fileprivate private(set) var effect: NSView?
   private var tint: (UInt32, UInt32)?
   private var accent = false
 
@@ -27,13 +27,15 @@ private final class MacMaterialView: NSView {
     case .glass(let clear, let prominent):
       if #available(macOS 26.0, *) {
         let glass = use(NSGlassEffectView.self) { NSGlassEffectView(frame: bounds) }
-        glass.style = clear ? .clear : .regular
-        glass.cornerRadius = radius
+        let style: NSGlassEffectView.Style = clear ? .clear : .regular
+        if glass.style != style { glass.style = style }
+        if glass.cornerRadius != radius { glass.cornerRadius = radius }
         tint = row.tinted != 0 ? (row.tint_light, row.tint_dark) : nil
         accent = prominent
         #if compiler(>=6.4)
           if #available(macOS 27.0, *) {
-            glass.effectIsInteractive = row.interactive == 2 || (row.interactive == 0 && active)
+            let interactive = row.interactive == 2 || (row.interactive == 0 && active)
+            if glass.effectIsInteractive != interactive { glass.effectIsInteractive = interactive }
           }
         #endif
         updateTint()
@@ -66,11 +68,10 @@ private final class MacMaterialView: NSView {
 
   func updateTint() {
     if #available(macOS 26.0, *), let glass = effect as? NSGlassEffectView {
-      if let tint {
-        glass.tintColor = packedNSColor(macViewIsDark(self) ? tint.1 : tint.0)
-      } else {
-        glass.tintColor = accent ? .controlAccentColor : nil
-      }
+      let color =
+        tint.map { packedNSColor(macViewIsDark(self) ? $0.1 : $0.0) }
+        ?? (accent ? NSColor.controlAccentColor : nil)
+      if glass.tintColor != color { glass.tintColor = color }
     }
   }
 }
@@ -100,15 +101,56 @@ func isAppBackdropSubview(_ view: NSView) -> Bool {
   return view is MacMaterialView
 }
 
-func removeAppMaterialFromBox(_ box: SceneBoxView) {
-  if let backdrop = box.subviews.first, isAppBackdropSubview(backdrop) {
-    backdrop.removeFromSuperview()
+// Reopening a panel usually creates new scene IDs. Keep only the two
+// decorative glass styles. Group containers own content and cannot be reused.
+struct MacGlassBackdrops {
+  fileprivate var regular: MacMaterialView?
+  fileprivate var clear: MacMaterialView?
+  fileprivate weak var deferredDialog: SceneBoxView?
+
+  fileprivate mutating func take(_ material: MacMaterial) -> MacMaterialView? {
+    guard case .glass(let transparent, _) = material else { return nil }
+    if transparent {
+      defer { clear = nil }
+      return clear
+    }
+    defer { regular = nil }
+    return regular
   }
 }
 
-func applyAppMaterialOnBox(_ box: SceneBoxView, _ id: UInt32, _ snapshot: Snapshot) {
+extension SessionView {
+  // A show command can arrive before the window goes idle, without a new scene.
+  func prepareDialogGlass(_ opening: UInt32? = nil) {
+    guard let box = glassBackdrops.deferredDialog, opening == nil || opening == box.nodeId else {
+      return
+    }
+    glassBackdrops.deferredDialog = nil
+    let id = box.nodeId
+    guard views[id] === box, let snapshot, opening != nil || isClosedAppDialog(self, id, snapshot)
+    else { return }
+    applyAppMaterialOnBox(box, id, snapshot, self, closed: false)
+  }
+}
+
+@MainActor func removeAppMaterialFromBox(_ box: SceneBoxView, savingFor host: SessionView? = nil) {
+  guard let backdrop = box.subviews.first, isAppBackdropSubview(backdrop) else { return }
+  backdrop.removeFromSuperview()
+  guard #available(macOS 26.0, *), let host, let background = backdrop as? MacMaterialView,
+    let glass = background.effect as? NSGlassEffectView
+  else { return }
+  if glass.style == .clear {
+    host.glassBackdrops.clear = background
+  } else {
+    host.glassBackdrops.regular = background
+  }
+}
+
+@MainActor func applyAppMaterialOnBox(
+  _ box: SceneBoxView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, closed: Bool
+) {
   guard let row: ExactSceneMaterial = snapshot.row(id, .material) else {
-    removeAppMaterialFromBox(box)
+    removeAppMaterialFromBox(box, savingFor: host)
     return
   }
   if #available(macOS 26.0, *), row.group != 0 {
@@ -129,16 +171,32 @@ func applyAppMaterialOnBox(_ box: SceneBoxView, _ id: UInt32, _ snapshot: Snapsh
     return
   }
   guard let material = macBackdrop(row) else {
-    removeAppMaterialFromBox(box)
+    removeAppMaterialFromBox(box, savingFor: host)
     return
+  }
+  // Only the first closed glass dialog can use the editor's existing idle turn.
+  if #available(macOS 26.0, *), closed, AppEditorIdle.enabled, case .glass = material {
+    if host.firstFrameTime == nil && host.glassBackdrops.deferredDialog == nil {
+      host.glassBackdrops.deferredDialog = box
+    }
+    if host.glassBackdrops.deferredDialog === box,
+      box.subviews.first.map(isAppBackdropSubview) != true
+    {
+      return
+    }
   }
   let background: MacMaterialView
   if let mounted = box.subviews.first as? MacMaterialView {
     background = mounted
   } else {
     removeAppMaterialFromBox(box)
-    background = MacMaterialView(frame: box.bounds)
-    background.autoresizingMask = [.width, .height]
+    if let reused = host.glassBackdrops.take(material) {
+      background = reused
+      background.frame = box.bounds
+    } else {
+      background = MacMaterialView(frame: box.bounds)
+      background.autoresizingMask = [.width, .height]
+    }
     box.addSubview(background, positioned: .below, relativeTo: box.subviews.first)
   }
   let radius = CGFloat(box.paint?.top_left_x ?? (row.button_style == 0 ? 0 : 8))

@@ -15,7 +15,7 @@ exact-game-core.workspace = true
 exact-game-xr = { path = "../../xr" }
 exact-game-render-core.workspace = true
 exact-gpu-device.workspace = true
-exact-gpu-vulkan = { path = "../../../gpu/vulkan" }
+exact-gpu-vulkan = { path = "../../../gpu/vulkan", features = ["runtime-creation", "borrowed-presentation"] }
 openxr = { version = "0.22", default-features = false, features = ["loaded"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

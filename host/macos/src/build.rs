@@ -30,6 +30,19 @@ use std::{
     process::Command,
 };
 
+/// Swift files linked into every app, development host and signed window exercise.
+pub const HOST_SOURCES: &[&str] = &[
+    "App.swift",
+    "Snapshot.swift",
+    "SessionView.swift",
+    "Applier.swift",
+    "Text.swift",
+    "IdentifiedView.swift",
+    "Controls.swift",
+    "Input.swift",
+    "WindowHit.swift",
+];
+
 /// Compile `app_dir/app.contract`, returning either an ordinary plan or a local-first Origin
 /// collection envelope (`apps/notebook`, `LLP 1172.026.006`).
 pub fn compile_app_or_origin(app_dir: &Path) -> Result<(Plan, Vec<u8>, Option<Vec<u8>>), String> {
@@ -40,7 +53,7 @@ pub fn compile_app_or_origin(app_dir: &Path) -> Result<(Plan, Vec<u8>, Option<Ve
             entry.display()
         ));
     }
-    match contract::compile_path_ported_for_target(&entry, "ios")
+    match contract::compile_path_ported_for_target(&entry, "macos")
         .map_err(|errs| format!("compile {}: {errs:?}", entry.display()))?
     {
         contract::PortCompiled::Ordinary(plan, _) => {
@@ -496,19 +509,7 @@ fn build_compiled(
 
     let stage_exec = macos_dir.join(&exec_name);
     let swift_dir = ws.join("host/macos/swift");
-    let mut swift_sources: Vec<PathBuf> = [
-        "App.swift",
-        "Snapshot.swift",
-        "SessionView.swift",
-        "Applier.swift",
-        "Text.swift",
-        "Controls.swift",
-        "Input.swift",
-        "WindowHit.swift",
-    ]
-    .iter()
-    .map(|f| swift_dir.join(f))
-    .collect();
+    let mut swift_sources: Vec<PathBuf> = HOST_SOURCES.iter().map(|f| swift_dir.join(f)).collect();
     if selected.workspace
         || selected.field
         || selected.field_keys
@@ -1070,41 +1071,34 @@ pub fn build_or_stamp_dev_host_generation(
         fs::create_dir_all(&stage_macos).map_err(|e| e.to_string())?;
         fs::create_dir_all(&stage_res).map_err(|e| e.to_string())?;
         let stage_exec = stage_macos.join("ExactDevHost");
-        let mut sources: Vec<PathBuf> = [
-            "App.swift",
-            "Snapshot.swift",
-            "SessionView.swift",
-            "Applier.swift",
-            "Text.swift",
-            "Controls.swift",
-            "FormControls.swift",
-            "TabStrip.swift",
-            "BoxShadow.swift",
-            "Scroll.swift",
-            "RowRecycle.swift",
-            "Router.swift",
-            "Menus.swift",
-            "Dialogs.swift",
-            "Chrome.swift",
-            "Workspace.swift",
-            "WorkspaceRules.swift",
-            "Documents.swift",
-            "DragDrop.swift",
-            "Field.swift",
-            "Recipients.swift",
-            "Images.swift",
-            "Vectors.swift",
-            "TransportHost.swift",
-            "Wake.swift",
-            "Fonts.swift",
-            "VideoView.swift",
-            "ControlServer.swift",
-            "Input.swift",
-            "WindowHit.swift",
-        ]
-        .iter()
-        .map(|f| swift_dir.join(f))
-        .collect();
+        let mut sources: Vec<PathBuf> = HOST_SOURCES
+            .iter()
+            .chain(&[
+                "FormControls.swift",
+                "TabStrip.swift",
+                "BoxShadow.swift",
+                "Scroll.swift",
+                "RowRecycle.swift",
+                "Router.swift",
+                "Menus.swift",
+                "Dialogs.swift",
+                "Chrome.swift",
+                "Workspace.swift",
+                "WorkspaceRules.swift",
+                "Documents.swift",
+                "DragDrop.swift",
+                "Field.swift",
+                "Recipients.swift",
+                "Images.swift",
+                "Vectors.swift",
+                "TransportHost.swift",
+                "Wake.swift",
+                "Fonts.swift",
+                "VideoView.swift",
+                "ControlServer.swift",
+            ])
+            .map(|f| swift_dir.join(f))
+            .collect();
         sources.push(ws.join("apple/vectors/swift/VectorRecord.swift"));
         sources.push(ws.join("apple/transport/Carrier.swift"));
         sources.push(work_dir.join("ShadowWire.swift"));

@@ -86,21 +86,35 @@ extension SessionView {
     }
     for e in entries where e.node != 0 {
       guard let view = views[e.node] else { continue }
-      let hide = !active.contains(e.node)
+      let transform = macRouteTransform(snapshot, e.node, view.bounds.width)
+      let hide = !active.contains(e.node) || transform.hidden
       if view.isHidden != hide {
         view.isHidden = hide
       }
-      if !hide, let colX = colOffsets[e.node], abs(view.frame.origin.x - colX) > 0.5 {
-        var f = view.frame
-        f.origin.x = colX
-        view.frame = f
+      if !hide, let colX = colOffsets[e.node] {
+        let x = colX + transform.x
+        if abs(view.frame.origin.x - x) > 0.5 {
+          view.setFrameOrigin(NSPoint(x: x, y: view.frame.origin.y))
+        }
       }
     }
   }
 
   func performNavigationBack() -> Bool {
     guard let session else { return false }
+    let button = appToolbarBack(self)
+    let generation = button.flatMap { snapshot?.node($0.id)?.generation }
     flushPendingFocusOut()
+    guard self.session == session else { return false }
+    if let button {
+      guard let generation, let current = appToolbarBack(self), current.id == button.id,
+        current.enabled, snapshot?.node(button.id)?.generation == generation
+      else { return false }
+      // Confirming marked text can disable or remove Back. A worker may
+      // publish that change later, so this invocation only confirms the edit.
+      guard prepareAppBackEdit(self) else { return false }
+      if finishAppFieldComposition(self) { return true }
+    }
     guard postAppBack(session) else { return false }
     take()
     return true

@@ -115,7 +115,7 @@ case	corpus/components	"corpus/components/slot-in-rows.contract: fills per row"	
 case	corpus/components	"corpus/components/state-fn.contract: state values leave function calls intact"	equal
 case	corpus/components	"corpus/components/tab-eligibility.contract: literal panels defer across components and fills, stopping at a route"	equal
 case	corpus/components	"corpus/components/tab-eligibility.contract: literal panels defer across components and fills, stopping at a route (prerendered)"	unverified	launch.prerendered
-case	corpus/components	"corpus/components/tab-list.contract: a virtualized panel keeps its for as its state owner"	differs	line 55: core Some("view \"report-1\" -"), reference Some("text \"bump\"")
+case	corpus/components	"corpus/components/tab-list.contract: a virtualized panel keeps its for as its state owner"	differs	line 41: core Some("view \"report-1\" -"), reference Some("text \"bump\"")
 case	corpus/components	"corpus/components/tab-list.contract: a virtualized panel keeps its for as its state owner (prerendered)"	unverified	launch.prerendered
 case	corpus/components	"corpus/components/tab-order.contract: tab order finds the route and a held route beats aria-selected"	equal
 case	corpus/components	"corpus/components/tab-order.contract: tab order finds the route and a held route beats aria-selected (prerendered)"	unverified	launch.prerendered

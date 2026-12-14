@@ -18,7 +18,17 @@ pub(super) struct BoxedEnv {
 /// Ordered host command delivered after revision apply (`LLP 1258.001` D3).
 /// A field name becomes a node only after the turn has projected its scene.
 #[cfg(not(exact_core_no_std))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareRequest<Id> {
+    pub origin: Option<u32>,
+    pub title: String,
+    pub text: String,
+    pub url: Option<String>,
+    pub pictures: Vec<Id>,
+}
+
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCommand<Id = u32, Target = u32> {
     SetScheme(u8),
     Focus(Id),
@@ -30,6 +40,8 @@ pub enum HostCommand<Id = u32, Target = u32> {
     /// Top, right, bottom and left in layout units for the following aligned reveal.
     RevealInsets(Target, [i32; 4]),
     Reveal(Target, RevealPosition),
+    /// A refused request still occupies its place in the ordered drain.
+    Share(Option<Box<ShareRequest<Id>>>),
 }
 
 #[cfg(not(exact_core_no_std))]

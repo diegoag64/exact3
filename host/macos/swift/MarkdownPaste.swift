@@ -93,12 +93,48 @@ import libxml2
     return String(cString: value)
   }
 
-  private static func contents(_ parent: xmlNodePtr, depth: Int, verbatim: Bool) -> String? {
+  // Only row groups and rows share this collector. A nested table starts its own.
+  private final class Table {
+    var rows: [[String]] = []
+    var spans = false
+
+    func render(layout: Bool) -> String {
+      guard rows.contains(where: { row in row.contains(where: { !$0.isEmpty }) }) else { return "" }
+      guard let width = rows.first?.count, width > 1, rows.count > 1, !layout, !spans,
+        rows.allSatisfy({ $0.count == width && !$0.contains(where: { $0.contains("\n") }) })
+      else {
+        return rows.map { $0.joined(separator: "\t") }.joined(separator: "\n")
+      }
+      var lines = rows.map { row in
+        let cells = row.map { $0.replacingOccurrences(of: "|", with: "\\|") }
+        return "| " + cells.joined(separator: " | ") + " |"
+      }
+      lines.insert("|" + String(repeating: " --- |", count: width), at: 1)
+      return lines.joined(separator: "\n")
+    }
+  }
+
+  private static func contents(
+    _ parent: xmlNodePtr, depth: Int, verbatim: Bool, enclosingTable: Table? = nil
+  ) -> String? {
     guard depth < 64 else { return nil }
     var result = ""
     var pendingBreak = 0
-    let ordered = String(cString: parent.pointee.name) == "ol"
-    var ordinal = ordered ? (Int(attribute(parent, "start") ?? "") ?? 1) : 1
+    let tag = String(cString: parent.pointee.name)
+    let table = tag == "table" && !verbatim ? Table() : enclosingTable
+    var cells: [String] = []
+    let ordered = tag == "ol"
+    let reversed = ordered && xmlHasProp(parent, "reversed") != nil
+    let start = ordered ? attribute(parent, "start").flatMap(Int.init) : nil
+    var ordinal = start ?? 1
+    if reversed, start == nil {
+      ordinal = 0
+      var child = xmlFirstElementChild(parent)
+      while let item = child {
+        if String(cString: item.pointee.name) == "li" { ordinal += 1 }
+        child = xmlNextElementSibling(item)
+      }
+    }
     func append(_ text: String, block: Int = 0) {
       let lines = max(pendingBreak, block)
       var value = text[...]
@@ -120,6 +156,7 @@ import libxml2
       next = node.pointee.next
       if node.pointee.type == XML_TEXT_NODE, let bytes = node.pointee.content {
         let raw = String(cString: bytes)
+        if (table != nil || ordered || tag == "ul") && raw.allSatisfy(\.isWhitespace) { continue }
         append(verbatim ? raw : literal(raw, collapse: true))
         continue
       }
@@ -143,7 +180,8 @@ import libxml2
       }
       guard
         let inner = contents(
-          node, depth: depth + 1, verbatim: verbatim || name == "code" || name == "pre")
+          node, depth: depth + 1, verbatim: verbatim || name == "code" || name == "pre",
+          enclosingTable: ["thead", "tbody", "tfoot", "tr"].contains(name) ? table : nil)
       else { return nil }
       if verbatim {
         append(inner)
@@ -161,13 +199,27 @@ import libxml2
       let href = name == "a" ? attribute(node, "href") : nil
       let body = styled(inner, bold: bold, italic: italic, strike: strike, href: href)
       switch name {
-      case "ul", "ol", "div", "section", "article", "tr":
+      case "td", "th":
+        if let table, tag == "tr" {
+          if ["rowspan", "colspan"].contains(where: { (attribute(node, $0) ?? "1") != "1" }) {
+            table.spans = true
+          }
+          cells.append(body.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else {
+          append(body, block: 1)
+        }
+      case "table": append(body, block: 2)
+      case "ul", "ol", "div", "section", "article", "tr", "caption":
         append(body, block: 1)
       case "p": append(body, block: 2)
       case "li":
+        if ordered, let value = attribute(node, "value").flatMap(Int.init) { ordinal = value }
         let prefix = ordered ? "\(ordinal). " : "- "
-        if ordinal < Int.max { ordinal += 1 }
-        append(prefix + body, block: 1)
+        let (next, overflow) = ordinal.addingReportingOverflow(reversed ? -1 : 1)
+        if !overflow { ordinal = next }
+        // The editor uses two spaces per list level, including numbered items.
+        let item = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        append(prefix + item.replacingOccurrences(of: "\n", with: "\n  "), block: 1)
       case "blockquote":
         append("> " + body.replacingOccurrences(of: "\n", with: "\n> "), block: 1)
       case "h1", "h2", "h3", "h4", "h5", "h6":
@@ -190,6 +242,12 @@ import libxml2
       default:
         append(body)
       }
+    }
+    if !cells.isEmpty { table?.rows.append(cells) }
+    if tag == "table", let table {
+      let role = attribute(parent, "role")?.lowercased()
+      let layout = role == "presentation" || role == "none"
+      append(table.render(layout: layout), block: 1)
     }
     return result
   }

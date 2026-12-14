@@ -590,6 +590,10 @@ impl LayoutRow {
 const KEPT: usize = 8;
 #[derive(Default)]
 pub struct LayoutSeam {
+    #[cfg(test)]
+    output_reads: core::cell::Cell<usize>,
+    #[cfg(test)]
+    recomputed: usize,
     token_work: crate::style_ir::TokenWork,
     /// The session's column of the kernel's text-style table, by its index.
     column: u8,
@@ -719,7 +723,12 @@ impl LayoutSeam {
             Default::default()
         }
     }
+    pub(crate) fn parent(&self, id: SlotId) -> Result<Option<SlotId>, CoreFault> {
+        Ok(self.row(id)?.parent)
+    }
     pub fn output(&self, id: SlotId) -> Option<LayoutOutput> {
+        #[cfg(test)]
+        self.output_reads.set(self.output_reads.get() + 1);
         self.rows.get(id).map(LayoutRow::output)
     }
     pub fn extended(&self, id: SlotId) -> Option<Extended> {
@@ -1294,6 +1303,15 @@ impl LayoutSeam {
         j: &mut TxnJournal,
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
+        self.restyle_from(id, None, j, driver)
+    }
+    fn restyle_from(
+        &mut self,
+        id: SlotId,
+        mut ready: Option<Shared>,
+        j: &mut TxnJournal,
+        driver: &mut Option<Box<dyn LayoutDriver>>,
+    ) -> Result<(), CoreFault> {
         self.clear_mount_memo();
         let mut next = Some(id);
         let mut todo: Vec<SlotId> = Vec::new();
@@ -1302,20 +1320,30 @@ impl LayoutSeam {
             {
                 self.counters.restyle_visits += 1;
             }
+            let shared = ready.take();
+            #[cfg(test)]
+            if shared.is_none() {
+                self.recomputed += 1;
+            }
             let row = self.row(id)?;
-            let new = row.site.compute(
-                &row.state,
-                &row.inline,
-                row.parent.and_then(|p| self.style(p)).as_deref(),
-                self.column(),
-                row.kind,
-                self.body,
-                &self.token_work,
-                self.insets.as_deref(),
-            )?;
+            let borrowed = shared.as_ref().map(Shared::get);
+            let mut fresh = None;
+            let new = match borrowed.as_deref() {
+                Some(style) => style,
+                None => fresh.insert(row.site.compute(
+                    &row.state,
+                    &row.inline,
+                    row.parent.and_then(|p| self.style(p)).as_deref(),
+                    self.column(),
+                    row.kind,
+                    self.body,
+                    &self.token_work,
+                    self.insets.as_deref(),
+                )?),
+            };
             let (changes, was, relayout) = {
                 let old = row.style.get();
-                if new == *old {
+                if new == &*old {
                     continue;
                 }
                 let relayout = !new.layout_equal(&old);
@@ -1330,11 +1358,15 @@ impl LayoutSeam {
             }
             if let Some(insets) = &mut self.insets {
                 let old = self.rows.get(id).ok_or(CoreFault::StaleSlot)?.style.get();
-                insets.mark(id, Some(&old), Some(&new), j)?;
+                insets.mark(id, Some(&old), Some(new), j)?;
             }
             self.subscribe(id, was.0, new.inherits, j)?;
             self.depends(id, was.1, new.named, j)?;
-            let new = self.shared(new, None, j)?;
+            drop(borrowed);
+            let new = match shared {
+                Some(style) => style,
+                None => self.shared(fresh.unwrap(), None, j)?,
+            };
             self.edit(id, j)?.style = new;
             if relayout {
                 if let Some(d) = driver.as_mut() {

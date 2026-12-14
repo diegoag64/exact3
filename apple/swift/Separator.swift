@@ -6,7 +6,9 @@ import UIKit
 @MainActor
 private final class SeparatorAdjustment {
   static let token = NSObject()
-  static var key: UnsafeRawPointer { UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque()) }
+  static func key() -> UnsafeRawPointer {
+    UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
+  }
 
   weak var session: SessionView?
   weak var view: UIView?
@@ -27,8 +29,8 @@ private final class SeparatorAdjustment {
       !view.isHidden, view.isAccessibilityElement,
       node.flags & (SceneFlag.fieldKey | SceneFlag.focusable | SceneFlag.disabled)
         == (SceneFlag.fieldKey | SceneFlag.focusable),
-      session.accessState(id) & (SceneState.valued | SceneState.hidden | SceneState.displayNone)
-        == SceneState.valued,
+      session.accessState(id) & SceneState.valued != 0,
+      !session.accessPathHidden(id, in: snap, covered: coveredSearchRoots(session)),
       let target = snap.nativeTarget(id)
     else { return }
     let vertical = session.accessState(id) & SceneState.vertical != 0
@@ -43,7 +45,7 @@ private final class SeparatorAdjustment {
 // binding at dispatch so reuse and reset cannot leave a captured target behind.
 private final class SeparatorBox: PlatformBox {
   private var binding: SeparatorAdjustment? {
-    objc_getAssociatedObject(self, SeparatorAdjustment.key) as? SeparatorAdjustment
+    objc_getAssociatedObject(self, SeparatorAdjustment.key()) as? SeparatorAdjustment
   }
   override func accessibilityIncrement() { binding?.step(true) }
   override func accessibilityDecrement() { binding?.step(false) }
@@ -59,7 +61,7 @@ func separatorViewType(_ session: SessionView, _ id: UInt32, _ type: UIView.Type
 
 @MainActor
 func syncSeparatorHook(_ session: SessionView, _ view: UIView, _ id: UInt32, _ reset: Bool) {
-  let key = SeparatorAdjustment.key
+  let key = SeparatorAdjustment.key()
   let previous = objc_getAssociatedObject(view, key) as? SeparatorAdjustment
   guard !reset, let scene = session.snapshot, scene.role(id) == .separator,
     let node = scene.node(id),

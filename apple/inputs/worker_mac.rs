@@ -173,6 +173,7 @@ pub(super) fn apply_window(
             core.apply_pending_fixtures();
             core.advance_loader_clock();
             let result = core.loaded.engine.resize_with_insets(viewport, insets);
+            core.requests.geometry(result);
             let now = core.loaded.now();
             core.loaded.settle(now);
             core.refresh_meta();
@@ -180,6 +181,8 @@ pub(super) fn apply_window(
         }
         WindowEvent::TextScale(scale) => {
             let result = core.loaded.engine.set_text_scale(scale);
+            #[cfg(exact_native)]
+            core.requests.geometry(result);
             let now = core.loaded.now();
             core.loaded.settle(now);
             core.refresh_meta();
@@ -257,8 +260,16 @@ pub(super) enum WindowUpdate {
 }
 
 #[cfg(all(exact_native, exact_host_appkit))]
+impl WindowRequests {
+    pub(super) fn geometry(&mut self, verdict: Verdict) {
+        self.resized |= verdict == Verdict::Accepted;
+    }
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
 #[derive(Default)]
 pub(super) struct WindowRequests {
+    resized: bool,
     last_close: u64,
     aiming: Option<u64>,
     menu: Option<u64>,
@@ -340,6 +351,9 @@ impl WorkerCore {
         if self.requests.in_flight {
             return;
         }
+        // No older frame is holding up publication. A resize without
+        // a visual delta must not suppress the next authored transition.
+        self.requests.resized = false;
         self.refresh_scroll_clearance();
         let host = self.loaded.engine.take_host_commands();
         if !host.is_empty() {
@@ -746,6 +760,8 @@ pub(super) struct Projection {
 
 #[derive(Clone, Default)]
 pub(super) struct Frame {
+    #[cfg(all(exact_host_appkit, exact_native))]
+    resized: bool,
     #[cfg(exact_host_appkit)]
     list_counts: BTreeMap<u32, usize>,
     #[cfg(all(exact_core_product, exact_tier2_text))]
@@ -761,7 +777,72 @@ pub(super) struct Frame {
     #[cfg(exact_mac_reader)]
     readers: Readers,
     stamp: Option<(u64, u64)>,
-    rows: Vec<(u32, u32, Box<str>)>,
+    rows: Option<Arc<IdentifierRows>>,
+}
+
+#[derive(Default)]
+struct IdentifierRows {
+    entries: Vec<(u32, u32, usize)>,
+    text: String,
+}
+
+impl IdentifierRows {
+    fn end(&self, count: usize) -> usize {
+        self.entries[..count].last().map_or(0, |row| row.2)
+    }
+
+    fn get(&self, index: usize) -> Option<(u32, u32, &str)> {
+        let &(slot, id, end) = self.entries.get(index)?;
+        Some((slot, id, &self.text[self.end(index)..end]))
+    }
+
+    fn prefix(&self, count: usize) -> Self {
+        let mut rows = Self {
+            entries: Vec::with_capacity(self.entries.len()),
+            text: String::with_capacity(self.text.len()),
+        };
+        rows.entries.extend_from_slice(&self.entries[..count]);
+        rows.text.push_str(&self.text[..self.end(count)]);
+        rows
+    }
+}
+
+impl Frame {
+    // A display update can advance the reader epoch without changing any names.
+    // Hold the last naming epoch so a current cursor can skip the entire table.
+    fn project_identifiers(&mut self, engine: &CoreEngine, visible: Option<&Self>) {
+        let held = visible.and_then(|frame| frame.rows.as_ref());
+        let empty = IdentifierRows::default();
+        let old = held.map_or(&empty, Arc::as_ref);
+        let mut matching = 0;
+        let mut changed = None;
+        self.stamp = engine.test_identifiers(None, |slot, id, name| {
+            if changed.is_none() && old.get(matching) == Some((slot, id, name)) {
+                matching += 1;
+                return;
+            }
+            let rows = changed.get_or_insert_with(|| old.prefix(matching));
+            rows.text.push_str(name);
+            rows.entries.push((slot, id, rows.text.len()));
+        });
+        self.rows = if let Some(rows) = changed {
+            Some(Arc::new(rows))
+        } else if matching != old.entries.len() {
+            (matching != 0).then(|| Arc::new(old.prefix(matching)))
+        } else {
+            let previous = visible.and_then(|frame| frame.stamp);
+            if self.stamp.map(|s| s.0) == previous.map(|s| s.0) {
+                self.stamp = previous;
+            }
+            held.cloned()
+        };
+    }
+
+    #[cfg(test)]
+    pub(super) fn shares_identifiers(&self, other: &Self) -> bool {
+        self.stamp == other.stamp
+            && Arc::ptr_eq(self.rows.as_ref().unwrap(), other.rows.as_ref().unwrap())
+    }
 }
 
 /// # Safety
@@ -813,6 +894,8 @@ impl WorkerCore {
             Recovery::Ready
         };
         let mut names = Frame {
+            #[cfg(all(exact_host_appkit, exact_native))]
+            resized: std::mem::take(&mut self.requests.resized),
             shown: Some(self.loaded.engine.shown_identity()),
             quiet: self.quiet_intervals(),
             #[cfg(exact_host_appkit)]
@@ -830,21 +913,19 @@ impl WorkerCore {
             clearance: self.loaded.engine.navigation_scroll_clearances(),
             ..Frame::default()
         };
+        let visible = self.meta.0.lock().unwrap().appkit.visible.clone();
         #[cfg(all(exact_core_product, exact_tier2_text))]
         {
-            if let Some(frame) = &self.meta.0.lock().unwrap().appkit.visible {
+            if let Some(frame) = &visible {
                 names.fonts = frame.fonts.clone();
             }
             names.fonts.project(&self.loaded.engine, revision);
         }
         #[cfg(exact_mac_reader)]
         {
-            let visible = self.meta.0.lock().unwrap().appkit.visible.clone();
             names.readers = Readers::project(&self.loaded.engine, visible.as_deref(), revision);
         }
-        names.stamp = self.loaded.engine.test_identifiers(None, |slot, id, text| {
-            names.rows.push((slot, id, text.into()))
-        });
+        names.project_identifiers(&self.loaded.engine, visible.as_deref());
         self.meta.0.lock().unwrap().appkit.pending = Some(Arc::new(names));
     }
 
@@ -884,8 +965,12 @@ pub unsafe extern "C" fn exact_worker_identifiers(
             if since == names.stamp {
                 return None;
             }
-            for (slot, id, name) in &names.rows {
-                visit(*slot, *id, name)
+            if let Some(rows) = &names.rows {
+                let mut start = 0;
+                for &(slot, id, end) in &rows.entries {
+                    visit(slot, id, &rows.text[start..end]);
+                    start = end;
+                }
             }
             names.stamp
         },
@@ -1071,6 +1156,22 @@ pub unsafe extern "C" fn exact_worker_viewport_cover(raw: *mut c_void) -> bool {
         .visible
         .as_ref()
         .is_some_and(|frame| frame.cover)
+}
+
+/// The geometry flag belongs to the frame being placed. AppKit may
+/// already have queued a newer window size or safe area.
+///
+/// # Safety
+/// The caller owns this live worker session on the main thread.
+#[cfg(all(exact_host_appkit, exact_native))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_frame_resized(raw: *mut c_void) -> bool {
+    let session = &*raw.cast::<WorkerSession>();
+    let meta = session.meta.0.lock().unwrap();
+    meta.appkit
+        .visible
+        .as_ref()
+        .is_some_and(|frame| frame.resized)
 }
 
 /// # Safety

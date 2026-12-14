@@ -256,6 +256,7 @@
     {
       "name": "dialog",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
@@ -417,7 +418,7 @@
     },
     {
       "name": "menu",
-      "uikit": null,
+      "uikit": "",
       "appkit": "",
       "name_from": "author",
       "control": false,
@@ -442,14 +443,14 @@
     },
     {
       "name": "menuitem",
-      "uikit": null,
+      "uikit": "button",
       "appkit": "button",
       "name_from": "content",
       "control": true
     },
     {
       "name": "menuitemcheckbox",
-      "uikit": null,
+      "uikit": "button",
       "appkit": "button",
       "name_from": "content",
       "control": true
@@ -1505,6 +1506,16 @@
     {
       "name": "Text",
       "rows": "texts",
+      "native_fields": [
+        [
+          "selectable",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ]
+      ],
       "presented": true,
       "key": [
         "node"
@@ -3207,6 +3218,10 @@
         [
           "layout_timing",
           "TransitionTiming"
+        ],
+        [
+          "background_timing",
+          "TransitionTiming"
         ]
       ],
       "raises": {
@@ -3645,6 +3660,116 @@
           "u32"
         ],
         [
+          "data_end",
+          "u32"
+        ],
+        [
+          "assets_end",
+          "u32"
+        ],
+        [
+          "has_pictures",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "drag_start",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "drag_end",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "lift_shape",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "lift_inset",
+          "f32"
+        ],
+        [
+          "lift_radius",
+          "f32",
+          "finite_nonneg"
+        ],
+        [
+          "lift_ground",
+          "u32",
+          [
+            0,
+            5
+          ]
+        ],
+        [
+          "payload",
+          "str"
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      }
+    },
+    {
+      "name": "DropTarget",
+      "rows": "drop_targets",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "type_end",
+          "u32"
+        ],
+        [
+          "drag_enter",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "drag_over",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "drag_leave",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
           "payload",
           "str"
         ]
@@ -3864,6 +3989,54 @@
       },
       "rules": {
         "flags": "bit 0 has_enter, bit 1 has_exit; wire is base64-encoded EXKA v1 enter+exit keyframe payload"
+      }
+    },
+    {
+      "name": "LinearGradient",
+      "rows": "gradients",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "start_x",
+          "f32"
+        ],
+        [
+          "start_y",
+          "f32"
+        ],
+        [
+          "end_x",
+          "f32"
+        ],
+        [
+          "end_y",
+          "f32"
+        ],
+        [
+          "light",
+          "GradientRamp"
+        ],
+        [
+          "dark",
+          "GradientRamp"
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      },
+      "rules": {
+        "light": "Light and dark ramps each hold count ordered stops with a unit fraction and RGBA colour. Endpoints are relative to the box."
       }
     },
     {
@@ -4134,6 +4307,35 @@
     }
   ],
   "records": [
+    {
+      "name": "GradientStop",
+      "fields": [
+        [
+          "at",
+          "f32"
+        ],
+        [
+          "rgba",
+          "u32"
+        ]
+      ]
+    },
+    {
+      "name": "GradientRamp",
+      "fields": [
+        [
+          "count",
+          "u32"
+        ],
+        [
+          "stops",
+          "GradientStop",
+          {
+            "repeat": 16
+          }
+        ]
+      ]
+    },
     {
       "name": "TransitionTiming",
       "fields": [
@@ -4537,8 +4739,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 84,
-  "admission_version": 85,
+  "native_version": 86,
+  "admission_version": 87,
   "field_traits": {
     "content": [
       [
@@ -4951,6 +5153,34 @@
     [
       "pan",
       29
+    ],
+    [
+      "drag-start",
+      30
+    ],
+    [
+      "drag-end",
+      31
+    ],
+    [
+      "local-drop",
+      32
+    ],
+    [
+      "local-enter",
+      33
+    ],
+    [
+      "local-over",
+      34
+    ],
+    [
+      "local-leave",
+      35
+    ],
+    [
+      "local-drop-previewed",
+      36
     ]
   ],
   "native_field_events": [],
@@ -4989,6 +5219,7 @@
     "scroll_snap_align": "snap",
     "glass_tint": "material",
     "box_shadow": "shadows",
+    "background_image": "gradients",
     "translate": "transforms",
     "translate_percent": "transforms",
     "translate_z": "transforms",
@@ -5121,8 +5352,8 @@
   },
   "vector_version": 147,
   "typography_vector_version": 148,
-  "native_vector_version": 169,
-  "admission_vector_version": 170,
+  "native_vector_version": 171,
+  "admission_vector_version": 172,
   "vector_kinds": [
     {
       "name": "Svg",

@@ -97,11 +97,9 @@ extension SessionView {
       }
       #if FIELD
         settleFields(queuedEdits)
-        if error.isEmpty {
-          fieldCompletionInputsDrained(postedRuns)
-          applyFieldCommands(session, nil)
-        }
+        if error.isEmpty { fieldCompletionInputsDrained(postedRuns) }
       #endif
+      if error.isEmpty { applyFieldCommands(session, nil) }
       return
     }
     #if CANVAS
@@ -381,7 +379,7 @@ extension SessionView {
     typealias CapturedPress = Never
   #endif
 
-  func runPosted(shown: Bool = false) {
+  func runPosted(shown: Bool = false, completion: ((Bool) -> Void)? = nil) {
     #if FIELD
       postedRuns += 1
     #endif
@@ -390,7 +388,11 @@ extension SessionView {
     #endif
     let refreshTurn = beginRefreshPostedTurnHook(self)
     DispatchQueue.main.async { [weak self] in
-      guard let self = self, let session = self.session else { return }
+      guard let self = self, let session = self.session else {
+        completion?(false)
+        return
+      }
+      let ready = self.acknowledgement == nil
       // A recorded input turn requests a take even when it only changed focus.
       var publish = true
       #if CANVAS_FIELD_EVENTS
@@ -421,6 +423,7 @@ extension SessionView {
       self.drainWindowIntents()
       self.drainWorldCommands()
       reconcileRefreshHost(self, refreshTurn)
+      completion?(ready && accepted && publish && self.session == session)
       #if FIELD
         self.postedRuns -= 1
         #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS

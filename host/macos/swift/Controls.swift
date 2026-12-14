@@ -3,9 +3,10 @@ import QuartzCore
 
 /// Layer-backed box view (`wantsUpdateLayer = true` for uniform backgrounds, borders, and continuous
 /// corner radii so AppKit allocates zero backing bitmaps on ordinary boxes; `LLP 1252` D3.4).
-class SceneBoxView: NSView {
+class SceneBoxView: SceneIdentifiedView {
   var nodeId: UInt32
   var incarnation: UInt64 = 1
+  var backgroundTransition = MacBackground()
   var paint: ExactScenePaint?
   var hasAuthoredPaint: Bool = false
   var headerFace = MacHeaderFace()
@@ -15,12 +16,18 @@ class SceneBoxView: NSView {
   var isFocusableNode: Bool = false
   var axRole: NSAccessibility.Role = .group
   var axLabel: String = ""
-  var axIdentifier: String = ""
   var axEnabled: Bool = true
   var axHidden: Bool = false
-  private var lastAxHash: Int = 0
+  private var hasAccessibilityState = false
   private var borderLayers: [CALayer] = []
-  private var fillLayer: CALayer?
+  private var fillLayer: CALayer? {
+    willSet {
+      if let fillLayer, fillLayer !== newValue {
+        backgroundTransition.detach()
+        fillLayer.removeFromSuperlayer()
+      }
+    }
+  }
   private var clipMaskLayer: CAShapeLayer?
   private var paintMaskLayer: CAShapeLayer?
   var isHoveringNode: Bool = false
@@ -62,6 +69,8 @@ class SceneBoxView: NSView {
   }
 
   func resetForRecycle(newId: UInt32) {
+    NativeGradient.clear(self)
+    backgroundTransition.reset()
     nodeId = newId
     incarnation &+= 1
     paint = nil
@@ -77,18 +86,11 @@ class SceneBoxView: NSView {
     listensKey = false
     listensContextMenu = false
     hitSlop = NSEdgeInsets()
-    lastAxHash = 0
-    axRole = .group
-    axLabel = ""
-    axIdentifier = ""
-    axEnabled = true
-    axHidden = false
-    setAccessibilityIdentifier("")
-    appearance = nil
+    syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
+    if appearance != nil { appearance = nil }
     removeAppMaterialFromBox(self)
     applyClip(nil)
     clearBorderLayers()
-    fillLayer?.removeFromSuperlayer()
     fillLayer = nil
     paintMaskLayer = nil
     layer?.mask = nil
@@ -154,14 +156,17 @@ class SceneBoxView: NSView {
     guard let layer else { return }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
     let dark = macViewIsDark(self)
+    defer {
+      NativeGradient.current(self)?.paint(fillLayer ?? layer, dark: dark)
+      backgroundTransition.painted(fillLayer ?? layer)
+      CATransaction.commit()
+    }
     guard hasAuthoredPaint, let p = paint else {
       layer.backgroundColor = headerFace.ground(dark)
       layer.borderWidth = 0
       layer.borderColor = nil
       layer.cornerRadius = 0
-      fillLayer?.removeFromSuperlayer()
       fillLayer = nil
       clearBorderLayers()
       if clipMaskLayer == nil {
@@ -218,7 +223,6 @@ class SceneBoxView: NSView {
         layer.borderColor = nil
         layer.cornerRadius = 0
         let fill = (fillLayer != nil && !(fillLayer is CAShapeLayer)) ? fillLayer! : CALayer()
-        if fill !== fillLayer { fillLayer?.removeFromSuperlayer() }
         suppress(fill)
         fill.frame = bounds
         fill.backgroundColor = bgColor
@@ -230,7 +234,6 @@ class SceneBoxView: NSView {
         if fill.superlayer !== layer { layer.insertSublayer(fill, at: 0) }
         fillLayer = fill
       } else {
-        fillLayer?.removeFromSuperlayer()
         fillLayer = nil
         layer.backgroundColor = bgColor
         layer.cornerRadius = clampedR
@@ -249,7 +252,9 @@ class SceneBoxView: NSView {
     clearBorderLayers()
 
     // Background fill (with exact per-corner rounded path when any radius is nonzero).
-    if let bgColor, w > 0, h > 0 {
+    if bgColor != nil || backgroundTransition.active || NativeGradient.current(self) != nil, w > 0,
+      h > 0
+    {
       if anyRadius {
         let shape = (fillLayer as? CAShapeLayer) ?? CAShapeLayer()
         suppress(shape)
@@ -262,7 +267,6 @@ class SceneBoxView: NSView {
         fillLayer = shape
       } else {
         let fill = (fillLayer != nil && !(fillLayer is CAShapeLayer)) ? fillLayer! : CALayer()
-        if fill !== fillLayer { fillLayer?.removeFromSuperlayer() }
         suppress(fill)
         fill.frame = bounds
         fill.backgroundColor = bgColor
@@ -273,7 +277,6 @@ class SceneBoxView: NSView {
         fillLayer = fill
       }
     } else {
-      fillLayer?.removeFromSuperlayer()
       fillLayer = nil
     }
 
@@ -453,24 +456,18 @@ class SceneBoxView: NSView {
     role: NSAccessibility.Role, label: String, identifier: String, enabled: Bool,
     hidden: Bool = false
   ) {
-    var hasher = Hasher()
-    hasher.combine(role.rawValue)
-    hasher.combine(label)
-    hasher.combine(identifier)
-    hasher.combine(enabled)
-    hasher.combine(hidden)
-    let h = hasher.finalize()
-    if h == lastAxHash { return }
-    lastAxHash = h
+    let writeRole = !hasAccessibilityState || axRole != role
+    let writeLabel = !hasAccessibilityState || !axLabel.utf8.elementsEqual(label.utf8)
+    let writeEnabled = !hasAccessibilityState || axEnabled != enabled
+    hasAccessibilityState = true
     axRole = role
     axLabel = label
-    axIdentifier = identifier
     axEnabled = enabled
     axHidden = hidden
-    setAccessibilityRole(role)
-    setAccessibilityLabel(label.isEmpty ? nil : label)
-    setAccessibilityIdentifier(identifier)
-    setAccessibilityEnabled(enabled)
+    if writeRole { setAccessibilityRole(role) }
+    if writeLabel { setAccessibilityLabel(label.isEmpty ? nil : label) }
+    syncMacIdentifier(identifier)
+    if writeEnabled { setAccessibilityEnabled(enabled) }
   }
 
   override func isAccessibilityElement() -> Bool {
@@ -508,7 +505,9 @@ class SceneBoxView: NSView {
 
   override func layout() {
     super.layout()
-    if hasAuthoredPaint && (fillLayer?.frame != bounds || !borderLayers.isEmpty) {
+    if NativeGradient.current(self) != nil
+      || (hasAuthoredPaint && (fillLayer?.frame != bounds || !borderLayers.isEmpty))
+    {
       needsDisplay = true
     }
   }
@@ -550,7 +549,7 @@ class SceneBoxView: NSView {
     }
     guard !maskClipped, !pointerEventsNone, expandedHitBounds.contains(local),
       isPressable || listensHover || pointerTarget.hits || headerFace.pinned
-        || (listensContextMenu && appContextClick(self)), !isDisabled
+        || (listensContextMenu && appContextClick(self)) || isLocalDropHit(self), !isDisabled
     else { return nil }
     return self
   }
@@ -577,7 +576,7 @@ func macCaptionColor(_ light: UInt32, _ dark: UInt32) -> NSColor {
 
 /// Interactive pressable control (`Kind::Pressable` / `Kind::Button`). Never installs per-node
 /// tracking areas or cursor rects; hover/cursor come from `SessionView`'s single root tracker.
-class SceneControlView: SceneBoxView {
+class SceneControlView: MacChoiceBox {
   var onPress: (() -> Void)?
   private var pressed = false
   private var face: MacButtonFace?
@@ -605,7 +604,8 @@ class SceneControlView: SceneBoxView {
     let selected = drawBezel && isAccessibilitySelected()
     let bordered = drawBezel && !selected
     if let face, face.selectedBezel == selected, face.cell.isBordered == bordered,
-      face.cell.isHighlighted == pressed, face.cell.font == font, face.cell.title == title,
+      face.cell.isHighlighted == pressed, face.cell.font == font,
+      face.cell.title?.utf8.elementsEqual(title.utf8) == true,
       face.titleInk?.light == ink?.light, face.titleInk?.dark == ink?.dark
     {
       return face

@@ -9,12 +9,12 @@ const BASE: usize = 125;
 const RUNTIME: [(&str, usize); 6] = [
     ("src/ffi.rs", 12),
     ("src/ffi/adapter.rs", 7),
-    ("src/ffi/provider.rs", 3),
+    ("src/ffi/provider.rs", 2),
     ("src/ffi/borrowed.rs", 1),
     ("src/ffi/provider/tests.rs", 5),
     ("src/ffi/borrowed/tests.rs", 4),
 ];
-const CEILING: usize = BASE + 8 + 9;
+const CEILING: usize = BASE + 7 + 9;
 
 fn blocks(path: &Path, source: &str) -> Result<usize, String> {
     let ffi = path == Path::new("src/ffi.rs") || path.starts_with("src/ffi");

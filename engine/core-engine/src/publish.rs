@@ -134,6 +134,29 @@ where
         }
     }
 
+    #[cfg(exact_native)]
+    fn finish_native_delta(&mut self, next: Option<Revision>) -> Result<Option<Revision>, String> {
+        if next.is_some() {
+            // Direct deltas leave their tables with the projection.
+            self.view.held.1 = 0;
+        }
+        #[cfg(not(exact_core_no_std))]
+        self.resolve_dialog_commands(None);
+        #[cfg(not(exact_core_no_std))]
+        let next = match next {
+            Some(rev) => Some(rev),
+            None if self.has_resolved_dialog_commands() => self.view.scene.effect_revision().ok(),
+            None => None,
+        };
+        #[cfg(not(exact_core_no_std))]
+        self.bind_dialog_revision(next.as_ref());
+        self.freeze_revision(next.as_ref())?;
+        if ROUTES {
+            self.view.covered.forget();
+        }
+        Ok(next)
+    }
+
     /// A revision built from the pending delta's rows (in place or structurally, updating
     /// the kept native chrome and dialogs beside the projection), or from a whole projection
     /// where only a walk can publish it, then compared against the producer's tables.
@@ -145,139 +168,48 @@ where
             self.tests.seed,
         );
         let session = self.session.as_ref().expect("a booted session");
-        // Number a staged copy: a refused publication leaves the host numbers.
-        let mut numbers = self.view.numbers.clone();
         let core = &session.style_reader();
         let based = allowed && self.view.last.is_some();
         let (change, structural, stacking) =
-            self.view.pending_projection::<EDITS>(core, &numbers, based);
+            self.view
+                .pending_projection::<EDITS>(core, &self.view.numbers, based);
         let direct = based
             && self.view.scene.based()
             && !self.view.sites.navigation
-            && !self.view.sites.dialogs
             && !self.receiver.needs_text_comparison()
             && self.view.last.as_ref().is_some_and(|l| l.nav.is_none());
-        if direct && structural {
-            if let (Some(change), Some(last), Some(fresh_stacking)) =
-                (change, self.view.last.as_ref(), stacking)
-            {
-                let removed_slots = change.removed.clone();
-                if let Some(mut built) = self.view.sites.structure(
-                    core,
-                    &numbers,
-                    last,
-                    change,
-                    &self.view.entries.rows,
-                )? {
-                    let (items, rows, removals) = built.native_change();
-                    let roots = last.tables.roots.clone();
-                    let owned_items: Vec<exact_scene::Item> = items.into_iter().cloned().collect();
-                    let item_refs: Vec<&exact_scene::Item> = owned_items.iter().collect();
-                    #[cfg(not(target_os = "android"))]
-                    let list_parents = if const { SELECT & exact_core_plan::WINDOWS != 0 }
-                        && self.view.row_pairs.is_some()
-                    {
-                        self.virtualized_list_node_ids_with(&self.view.numbers)
-                    } else {
-                        Vec::new()
-                    };
-                    #[cfg(not(target_os = "android"))]
-                    let row_pairs = self.view.row_pairs;
-                    let held_numbers = &self.view.numbers;
-                    let last_ref = &mut self.view.last;
-                    let sites = &self.view.sites;
-                    let pushed = &self.view.entries.pushed;
-                    let next = self.view.scene.publish_delta_with(
-                        &roots,
-                        &item_refs,
-                        &rows,
-                        removals,
-                        |held, rev| {
-                            #[cfg(not(target_os = "android"))]
-                            if const { SELECT & exact_core_plan::WINDOWS != 0 } {
-                                if let Some(config) = row_pairs {
-                                    if rev.header.whole == 0
-                                        && !rev.removals.is_empty()
-                                        && !list_parents.is_empty()
-                                    {
-                                        rev.replaces = (config.collect)(
-                                            held,
-                                            None,
-                                            held_numbers,
-                                            &list_parents,
-                                            rev,
-                                        );
-                                    }
-                                }
-                            }
-                            #[cfg(target_os = "android")]
-                            let _ = (held, rev);
-                        },
-                        || {
-                            let last_mut = last_ref.as_mut().expect("the last projection");
-                            built.install(core, &mut numbers, last_mut, pushed)?;
-                            sites.update_stacking_inputs(last_mut, &removed_slots, fresh_stacking);
-                            Ok(last_mut.tables.clone())
-                        },
-                    )?;
-                    #[cfg(not(exact_core_no_std))]
-                    self.resolve_dialog_commands(&numbers);
-                    #[cfg(not(exact_core_no_std))]
-                    let next = match next {
-                        Some(rev) => Some(rev),
-                        None if self.has_resolved_dialog_commands() => {
-                            self.view.scene.effect_revision().ok()
-                        }
-                        None => None,
-                    };
-                    #[cfg(not(exact_core_no_std))]
-                    self.bind_dialog_revision(next.as_ref());
-                    self.view.numbers = numbers;
-                    self.freeze_revision(next.as_ref())?;
-                    if ROUTES {
-                        self.view.covered.forget();
-                    }
-                    return Ok(next);
-                }
-            }
-            // Fall through to full re-classification if `structure()` returned `None`.
-            return self.walk_native(false);
-        }
-        if direct {
+        if direct && !structural {
             if let (Some(change), Some(last)) = (change.as_ref(), &self.view.last) {
-                let mut staged_numbers = self.view.numbers.clone();
-                if let Some(mut staged) = self.view.sites.update_in_place(
+                if let Some(staged) = self.view.sites.update_in_place(
                     core,
-                    &mut staged_numbers,
+                    &self.view.numbers,
                     last,
                     change.updated.clone(),
                     EDITS,
+                    self.view.scene.snapshot(),
                 )? {
-                    let roots = last.tables.roots.clone();
-                    let owned_items: Vec<exact_scene::Item> =
-                        staged.items.iter().map(|(_, item)| item.clone()).collect();
-                    let item_refs: Vec<&exact_scene::Item> = owned_items.iter().collect();
-                    let rows = core::mem::take(&mut staged.rows);
-                    let removals = core::mem::take(&mut staged.removals);
-                    let removals_copy = removals.clone();
-                    let last_ref = &mut self.view.last;
-                    let next = self.view.scene.publish_delta_in_place(
-                        &roots,
-                        &item_refs,
-                        &rows,
-                        removals,
+                    let next = self.view.scene.publish_projected_delta(
+                        self.view.last.as_mut().expect("the last projection"),
+                        staged,
+                        |change| {
+                            (
+                                change.items.iter().map(|(_, item)| item).collect(),
+                                core::mem::take(&mut change.rows),
+                                core::mem::take(&mut change.removals),
+                            )
+                        },
                         |_, _| {},
-                        |tables| {
-                            let last_mut = last_ref.as_mut().expect("the last projection");
-                            staged.install_both(last_mut, tables, &rows, &removals_copy);
+                        |last, staged, rows, removals| {
+                            staged.install(last, rows, removals);
+                            Ok(())
                         },
                     )?;
-                    self.view.numbers = staged_numbers;
-                    self.freeze_revision(next.as_ref())?;
-                    return Ok(next);
+                    return self.finish_native_delta(next);
                 }
             }
         }
+        // Number a staged copy: a refused publication leaves the host numbers.
+        let mut numbers = self.view.numbers.clone();
         let projection = match (change, &self.view.last, stacking) {
             (Some(change), Some(last), Some(fresh_stacking)) if structural => {
                 let removed_slots = change.removed.clone();
@@ -288,7 +220,63 @@ where
                     change,
                     &self.view.entries.rows,
                 )? {
-                    Some(built) => {
+                    Some(mut built) => {
+                        if direct
+                            && (!self.view.sites.dialogs
+                                || built.stage_menus(last, self.view.scene.snapshot()))
+                        {
+                            #[cfg(not(target_os = "android"))]
+                            let list_parents = if const { SELECT & exact_core_plan::WINDOWS != 0 }
+                                && self.view.row_pairs.is_some()
+                            {
+                                self.virtualized_list_node_ids_with(&self.view.numbers)
+                            } else {
+                                Vec::new()
+                            };
+                            #[cfg(not(target_os = "android"))]
+                            let row_pairs = self.view.row_pairs;
+                            let held_numbers = &self.view.numbers;
+                            let sites = &self.view.sites;
+                            let pushed = &self.view.entries.pushed;
+                            let next = self.view.scene.publish_projected_delta(
+                                self.view.last.as_mut().expect("the last projection"),
+                                built,
+                                |change| change.native_change(),
+                                |held, rev| {
+                                    #[cfg(not(target_os = "android"))]
+                                    if const { SELECT & exact_core_plan::WINDOWS != 0 } {
+                                        if let Some(config) = row_pairs {
+                                            if rev.header.whole == 0
+                                                && !rev.removals.is_empty()
+                                                && !list_parents.is_empty()
+                                            {
+                                                rev.replaces = (config.collect)(
+                                                    &held.tables,
+                                                    Some(&held.rows),
+                                                    held_numbers,
+                                                    &list_parents,
+                                                    rev,
+                                                );
+                                            }
+                                        }
+                                    }
+                                    #[cfg(target_os = "android")]
+                                    let _ = (held, rev);
+                                },
+                                |last_mut, mut built, rows, _| {
+                                    built.retain_native_rows(rows);
+                                    built.install(core, &mut numbers, last_mut, pushed)?;
+                                    sites.update_stacking_inputs(
+                                        last_mut,
+                                        &removed_slots,
+                                        fresh_stacking,
+                                    );
+                                    Ok(())
+                                },
+                            )?;
+                            self.view.numbers = numbers;
+                            return self.finish_native_delta(next);
+                        }
                         let mut next = last.clone();
                         core.table_work()
                             .count(|c| c.bytes_copied += publication::extent(&last.tables).1);
@@ -357,11 +345,34 @@ where
                 return self.walk_native(allowed);
             }
         }
+        // A live design edit can discard the projection while the acknowledged
+        // scene stays on screen. Recover that base only when the cache is gone.
+        if self.view.last.is_none()
+            && self.view.scene.based()
+            && self.view.scene.acknowledged_tables().is_none()
+        {
+            let restored = self.view.scene.snapshot().tables();
+            core.table_work().count(|c| {
+                let (entries, bytes) = publication::extent(&restored);
+                self.view.held.0 = entries;
+                c.bytes_copied += bytes;
+            });
+            self.view.scene.restore_acknowledged_tables(restored);
+        }
         let tables = projection.tables.clone();
         let (entries, bytes) = publication::extent(&tables);
         core.table_work().count(|c| {
             c.bytes_copied += 2 * bytes;
-            c.entries_compared += entries + self.view.held.0;
+            let held = if self.view.scene.based() && self.view.scene.acknowledged_tables().is_none()
+            {
+                self.view
+                    .last
+                    .as_ref()
+                    .map_or(0, |last| publication::extent(&last.tables).0)
+            } else {
+                self.view.held.0
+            };
+            c.entries_compared += entries + held;
         });
         self.view.held.1 = entries;
         let (tables, retired) = {
@@ -374,19 +385,32 @@ where
             (tables, retired)
         };
         #[cfg(not(exact_core_no_std))]
-        self.resolve_dialog_commands(&numbers);
+        self.resolve_dialog_commands(Some(&numbers));
+        let base = self.view.last.as_ref().map(|last| &last.tables);
         #[allow(unused_mut)]
-        let mut next = self.view.scene.walked(tables)?;
+        let mut next = self.view.scene.walked_from(base, tables)?;
         #[cfg(not(target_os = "android"))]
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
             if self.view.row_pairs.is_some() {
                 if let Some(rev) = next.as_mut() {
                     if rev.header.whole == 0 && !rev.removals.is_empty() {
-                        if let Some(held) = self.view.scene.acknowledged_tables() {
+                        // Only the projection's own tables share its row positions.
+                        let held = self
+                            .view
+                            .scene
+                            .acknowledged_tables()
+                            .map(|t| (t, None))
+                            .or_else(|| {
+                                self.view
+                                    .last
+                                    .as_ref()
+                                    .map(|last| (&last.tables, Some(&last.rows)))
+                            });
+                        if let Some((held, rows)) = held {
                             let list_parents = self.virtualized_list_node_ids_with(&numbers);
                             self.attach_row_pairs(
                                 held,
-                                None,
+                                rows,
                                 &self.view.numbers,
                                 &list_parents,
                                 rev,
@@ -524,13 +548,10 @@ where
         if let (Some(updates), Some(last)) = (updates, &self.view.last) {
             #[cfg(test)]
             let before = self.view.numbers.clone();
-            let staged = self.view.sites.update_in_place(
-                core,
-                &mut self.view.numbers,
-                last,
-                updates,
-                EDITS,
-            )?;
+            let staged =
+                self.view
+                    .sites
+                    .update_in_place(core, &self.view.numbers, last, updates, EDITS)?;
             if let Some(mut staged) = staged {
                 #[cfg(test)]
                 match self.tests.seed {

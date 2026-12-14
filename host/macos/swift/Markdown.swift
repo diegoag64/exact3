@@ -189,7 +189,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
       case 4 where p[3] == 1:
         storage.addAttribute(
           .strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
-      case 6, 7:
+      case 6, 7, 9:
         storage.addAttribute(.font, value: mono, range: range)
       default: break
       }

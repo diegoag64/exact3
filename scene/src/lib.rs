@@ -87,7 +87,6 @@ pub use snapshot::Snapshot;
 #[path = "walk_stub.rs"]
 pub(crate) mod walk;
 pub use walk::Facts;
-use walk::Sink;
 
 include!("revision.rs");
 
