@@ -100,6 +100,14 @@ fn run() -> Result<i32> {
         }
         return Ok(0);
     }
+    #[cfg(windows)]
+    if matches!(args.as_slice(), [verb, _, _] if verb == "trust-root") {
+        return Err(Refusal::new(
+            "toolchain.unsupported-host",
+            "Enroll the app on Linux or macOS",
+        ));
+    }
+    #[cfg(unix)]
     if let [verb, app, root] = args.as_slice() {
         if verb == "trust-root" {
             let app = Path::new(app);
@@ -225,23 +233,37 @@ fn run() -> Result<i32> {
         .chain(part_bins)
         .chain(std::env::split_paths(&original_path));
     let path = std::env::join_paths(paths).map_err(|e| Refusal::new("toolchain.io", e))?;
-    use std::os::unix::process::CommandExt;
-    let mut command = Command::new(directory.join("bin/exact"));
+    let entry = directory
+        .join("bin/exact")
+        .with_extension(std::env::consts::EXE_EXTENSION);
+    let mut command = Command::new(entry);
     if airgapped && !location {
         command.env(AIRGAPPED_ORIGIN, &f.origin);
     } else {
         command.env_remove(AIRGAPPED_ORIGIN);
     }
-    let e = command
+    command
         .args(&args[split + 1..])
         .env("EXACT_TOOLCHAIN_APP", &app)
         .current_dir(app)
         .env("PATH", path)
         .env("EXACT_TOOLCHAIN_ROOT", &directory)
         .env("EXACT_TOOLCHAIN_CACHE", &f.cache)
-        .env("EXACT_TOOLCHAIN_ORIGIN", &f.origin)
-        .exec();
-    Err(Refusal::new("toolchain.execute", e))
+        .env("EXACT_TOOLCHAIN_ORIGIN", &f.origin);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(Refusal::new("toolchain.execute", command.exec()))
+    }
+    #[cfg(windows)]
+    {
+        let status = command
+            .status()
+            .map_err(|e| Refusal::new("toolchain.execute", e))?;
+        status
+            .code()
+            .ok_or_else(|| Refusal::new("toolchain.execute", status))
+    }
 }
 fn main() {
     match run() {

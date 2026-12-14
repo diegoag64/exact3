@@ -131,9 +131,21 @@ test.skipIf(!publication)('a repeated search field keeps every document outside 
       const read = file => readFileSync(join(publication, mode, file), 'utf8');
       expect(['404.html','index.html','stations/index.html'].map(file => [mode, file, ...adopts(read(file))]))
         .toEqual([[mode, '404.html', false, []], [mode, 'index.html', false, []], [mode, 'stations/index.html', true, adoption]]);
-      const expected = withoutAdoption(scriptOf(read('stations/index.html')), mode);
+      // A cold page with covered panes carries this rule in its sheet. Home installs
+      // the same rule on activation. Each document needs exactly one copy.
+      const activation = file => {
+        const html = read(file), script = scriptOf(html);
+        const cover = '[data-route-pane][inert]{visibility:hidden}';
+        expect(html.split(cover)).toHaveLength(2);
+        if (file !== 'index.html') {
+          expect(script).not.toContain(cover);
+          return script;
+        }
+        return swap(script, `document.head.insertAdjacentHTML('beforeend','<style>${cover}</style>');`, '', 1);
+      };
+      const expected = withoutAdoption(activation('stations/index.html'), mode);
       for (const file of ['404.html','index.html']) {
-        const script = scriptOf(read(file));
+        const script = activation(file);
         expect([mode, file, script === expected]).toEqual([mode, file, true]);
         for (const [part, lose] of Object.entries(lost)) {
           const seeded = lose(script);

@@ -13,11 +13,13 @@ private final class RecipientHistory {
   }
 }
 
-final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate {
+final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate, MacDraftEditor {
   let nodeId: UInt32
   private weak var host: SessionView?
   private weak var history: RecipientHistory?
-  private var hints: MacFieldHints?
+  private var writingSettings = MacWritingSettings(nil) {
+    didSet { writingSettings.apply(to: editor, replacing: oldValue) }
+  }
   private var authored = ""
   private var published = ""
   private var deferredValue: String?
@@ -46,14 +48,17 @@ final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate {
 
   override func becomeFirstResponder() -> Bool {
     let focused = super.becomeFirstResponder()
-    if focused { editor?.applySubstitutionHints(hints) }
+    if focused {
+      writingSettings.apply(to: editor)
+      host?.deliverFieldFocus(nodeId: nodeId, focused: true)
+    }
     return focused
   }
 
   func configure(_ snapshot: Snapshot, testId: String?) {
     guard let host else { return }
-    hints = snapshotFieldHints(snapshot, nodeId)
-    editor?.applySubstitutionHints(hints)
+    let hints = snapshotFieldHints(snapshot, nodeId)
+    writingSettings = MacWritingSettings(hints)
     let style: ExactSceneTextStyle? = snapshot.row(nodeId, .textstyle)
     let face = resolveMacFont(
       size: CGFloat(snapshot.font(nodeId) ?? Float(NSFont.systemFontSize)),
@@ -104,14 +109,21 @@ final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate {
     writing = false
   }
 
-  private func publish() {
-    guard let host, host.views[nodeId] === self else { return }
+  @discardableResult
+  func commitDraft(to host: SessionView, id: UInt32) -> Bool {
+    guard id == nodeId, host.views[nodeId] === self else { return false }
     let value = entries.flatMap(split).joined(separator: ", ")
-    guard value != published else { return }
+    guard value != published else { return true }
+    let previous = published
     published = value
     echoes.append(value)
     if echoes.count > 32 { echoes.removeFirst() }
-    host.deliverFieldText(nodeId: nodeId, value: value)
+    if host.deliverFieldText(nodeId: nodeId, value: value) { return true }
+    if echoes.last == value {
+      published = previous
+      echoes.removeLast()
+    }
+    return false
   }
 
   // NSTokenField consumes Return to finish a pending token before sending its action.
@@ -126,28 +138,26 @@ final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate {
   }
 
   func controlTextDidBeginEditing(_ notification: Notification) {
-    host?.flushPendingFocusOut()
     host?.deliverFieldFocus(nodeId: nodeId, focused: true)
   }
 
   func controlTextDidChange(_ notification: Notification) {
     guard !writing, editor?.hasMarkedText() != true else { return }
     deferredValue = nil
-    if !changeOnly { publish() }
+    if !changeOnly, let host { commitDraft(to: host, id: nodeId) }
   }
 
   func controlTextDidEndEditing(_ notification: Notification) {
     if let editor, editor.hasMarkedText() {
       writing = true
-      editor.inputContext?.discardMarkedText()
-      if editor.hasMarkedText() { editor.unmarkText() }
+      editor.finishMacComposition()
       writing = false
     }
     if let deferredValue {
       self.deferredValue = nil
       applyValue(deferredValue)
     } else {
-      publish()
+      if let host { commitDraft(to: host, id: nodeId) }
       history?.remember(entries)
     }
     host?.noteFieldBlur(nodeId)

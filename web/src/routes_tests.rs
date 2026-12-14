@@ -18,6 +18,16 @@ fn assert_route_hook_seeds(source: &str, anchor: &str, hooks: &[(&str, &str)]) {
     }
 }
 #[test]
+fn seeded_shared_route_hooks_refuse_missing_and_duplicate_anchors() {
+    let session = include_str!("route-session.js");
+    for anchor in ["/*route.path*/", "/*route.valid*/", "/*route.ancestor*/"] {
+        assert_route_hook_seeds(session, anchor, &[(anchor, "")]);
+    }
+    let valid = "/*route.valid*/";
+    assert_route_hook_seeds(include_str!("region-capture.js"), valid, &[(valid, "")]);
+}
+
+#[test]
 fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
     let plan =
         contract::compile(include_str!("../../apps/web-fixture/routes/app.contract")).unwrap();
@@ -100,6 +110,19 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
 }
 
 #[test]
+fn seeded_instance_commit_requires_one_patch() {
+    let commit = "patch(r,prepared);";
+    let wire = |tail| kept::wire(tail, commit, true);
+    let runtime = include_str!("mutation.js");
+    let wired = wire(runtime.into()).unwrap();
+    assert!(wired.contains("patch(r,prepared);keptFinish();"));
+    for seed in [String::new(), commit.repeat(2)] {
+        let error = wire(runtime.replace(commit, &seed)).unwrap_err();
+        assert!(error.contains(commit), "{error}");
+    }
+}
+
+#[test]
 fn seeded_initializer_hooks_refuse_missing_and_duplicate_anchors() {
     for own in [false, true] {
         let runtime = select_template(include_str!("route-instances.js"), "mixed-kept", own);
@@ -124,6 +147,27 @@ fn seeded_fallback_root_hook_refuses_missing_and_duplicate_anchors() {
         let source = select_template(&source, "tabs", expanded);
         assert_route_hook_seeds(&source, anchor, &[(anchor, "routeRows[0]")]);
     }
+}
+
+#[test]
+fn fragment_link_tracks_page_failure_messages() {
+    let compiled = contract::compile(
+        r#"component App:
+  resource feed = read(cursor)
+    pages cursor: string
+    next page => some(page)
+    limit 3
+    as shape string
+  derive message = match failureMore(feed) { case some(f) => f.message, case none => "" }
+  derive status = failedMore(feed)
+  view:
+    text message
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    assert!(fragment_link(&plan, plan.derives[0].body));
+    assert!(!fragment_link(&plan, plan.derives[1].body));
 }
 
 #[test]
@@ -470,7 +514,7 @@ fn search_param_lowering_preserves_embedded_question_and_equals() {
 /// (LLP 1245 Wave 3).
 #[test]
 fn route_ancestor_and_modal_arrival_guards_are_present_in_templates() {
-    let session_js = include_str!("route-session.js");
+    let session_js = session_template().unwrap();
     assert!(
         session_js.contains("routeURL(url).row!==row"),
         "routeAncestor must skip shadowed parameterized ancestors"

@@ -107,15 +107,28 @@ component Mail:
     setScheme("system")
     focus("filter")
 
+  action moveTo(next: number):
+    let id = match visible.at(next) { case some(t) => t.id, case none => -1 }
+    if id >= 0:
+      cursor = next
+      scrollIntoView("threads", id, block="nearest", behavior="instant")
+
+  derive pageStart = match rows.at(0) { case some(t) => t.id, case none => -1 }
+  task followPage when pageStart == box * 50000 + start key=pageStart:
+    change(revealPage)
+
+  action revealPage:
+    scrollIntoView("threads", active, block="center", behavior="instant")
+
   action onKey(keyName: string):
     if keyName == "Escape":
       mode = "list"
       query = ""
     elif mode == "list":
-      if keyName == "j" && cursor < 199:
-        cursor = cursor + 1
+      if keyName == "j":
+        moveTo(cursor + 1)
       elif keyName == "k" && cursor > 0:
-        cursor = cursor - 1
+        moveTo(cursor - 1)
       elif keyName == "s":
         selecting = !selecting
       elif keyName == "x":
@@ -151,7 +164,8 @@ component Mail:
         button(press=switchBox):
           text(box == 0 ? "Inbox" : "Updates")
         button(
-          press=openPalette, aria-keyshortcuts="Meta+K", aria-label="Commands", testId="commands",
+          press=openPalette, -exact-menu="view", aria-keyshortcuts="Meta+K",
+          aria-label="Commands", testId="commands",
           buttonStyle=(mode == "palette" ? "prominent-clear-glass" : "bordered")
         ):
           text("Commands")
@@ -234,7 +248,8 @@ component Mail:
           row(contextmenu=aimThread(196)):
             button(press=openHelp, testId="secondary"):
               text(`More ${aimed}`, testId="aim-result")
-      list(virtualized=true, flex=1, min-height=0, width="100%", estimated-item-height=36, testId="rows"):
+      list(id="threads", virtualized=true, flex=1, min-height=0, width="100%", estimated-item-height=36,
+        scroll-padding-top=72, scroll-padding-bottom=72, testId="rows"):
         for t in visible key=t.id:
           row(
             height=36, box-sizing="border-box", padding="0px 10px", gap=12, align-items="center",

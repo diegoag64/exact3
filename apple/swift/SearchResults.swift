@@ -42,6 +42,11 @@ private final class ResultPane: UIViewController {
     report()
   }
 
+  override func viewLayoutMarginsDidChange() {
+    super.viewLayoutMarginsDidChange()
+    report()
+  }
+
   override func viewSafeAreaInsetsDidChange() {
     super.viewSafeAreaInsetsDidChange()
     report()
@@ -122,6 +127,15 @@ private final class ResultPane: UIViewController {
       obscured?.accessibilityElementsHidden = false
       obscured = nil
     }
+    // The results controller wraps the authored subtree. Match the front sibling's
+    // rank so the subview order also decides painting and hit testing.
+    let rank =
+      wide || !show
+      ? 0
+      : container.subviews.reduce(CGFloat.zero) {
+        $1 === view ? $0 : max($0, $1.layer.zPosition)
+      }
+    if view.layer.zPosition != rank { view.layer.zPosition = rank }
     if show {
       if let covered, !covered.accessibilityElementsHidden, !view.isDescendant(of: covered) {
         covered.accessibilityElementsHidden = true

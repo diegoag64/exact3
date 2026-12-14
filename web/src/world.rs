@@ -176,6 +176,10 @@ pub(crate) fn resource(plan: &Plan, row: &ResourcesRow) -> bool {
     }
 }
 
+fn press_cursor(plan: &Plan, node: &NodesRow) -> bool {
+    crate::mode::style(plan, node, exact_kernel_style::StyleId::PressCursor).is_some()
+}
+
 /// Cold HTML canvas element emitted as the first child of a world canvas wrapper.
 pub(crate) fn cold_canvas_html(plan: &Plan, node: &NodesRow, site: usize, live: bool) -> String {
     let Some(name) = plan.facts.worlds.surface_name(plan, node) else {
@@ -202,8 +206,13 @@ pub(crate) fn cold_canvas_html(plan: &Plan, node: &NodesRow, site: usize, live: 
             format!(" tabindex=\"0\"{options}")
         })
         .unwrap_or_default();
+    let cursor = if press_cursor(plan, node) {
+        " data-world-cursor"
+    } else {
+        ""
+    };
     format!(
-        "<canvas{key}{attrs} data-exact-world=\"{}\" style=\"{CANVAS_STYLE}\"></canvas>",
+        "<canvas{key}{attrs}{cursor} data-exact-world=\"{}\" style=\"{CANVAS_STYLE}\"></canvas>",
         crate::projection::escape(name)
     )
 }
@@ -232,6 +241,11 @@ pub(crate) fn children(
     } else {
         String::new()
     };
+    let cursor = if press_cursor(plan, node) {
+        ",'data-world-cursor':''"
+    } else {
+        ""
+    };
     let scale = plan
         .facts
         .worlds
@@ -242,7 +256,7 @@ pub(crate) fn children(
         })
         .unwrap_or_default();
     format!(
-        "[{{tag:'canvas',key:'w{site}'+k,attrs:{{'data-exact-world':{},style:{}{attrs}}},children:[],world:{}{scale}}},...{children}]",
+        "[{{tag:'canvas',key:'w{site}'+k,attrs:{{'data-exact-world':{},style:{}{attrs}{cursor}}},children:[],world:{}{scale}}},...{children}]",
         quote(name),
         quote(CANVAS_STYLE),
         quote(name),
@@ -405,11 +419,12 @@ pub(crate) fn runtime(plan: &Plan) -> String {
             js.push_str(include_str!("world-send.js"));
         }
     }
-    js.push_str(&crate::routes::select_template(
-        include_str!("world.js"),
-        "bundle",
-        !bundles.is_empty(),
-    ));
+    let world =
+        crate::routes::select_template(include_str!("world.js"), "bundle", !bundles.is_empty());
+    let cursor = plan
+        .view_nodes()
+        .any(|(_, node)| plan.facts.worlds.admits(plan, &node) && press_cursor(plan, &node));
+    js.push_str(&crate::routes::select_template(&world, "cursor", cursor));
     js.lines().map(str::trim).collect()
 }
 
@@ -439,6 +454,7 @@ mod tests {
         let mut plan = Plan::new(&compiled);
         plan.facts.worlds = Worlds::read(manifest.get("worlds"), &compiled).unwrap();
         assert!(plan.facts.worlds.enabled());
+        assert!(!runtime(&plan).contains("data-world-cursor"));
         assert!(resource(&plan, &plan.resources[0]));
         let full = crate::mutation::full_transaction();
         assert!(wire(&plan, full.clone()).is_ok());

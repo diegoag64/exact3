@@ -75,18 +75,11 @@ fn escape_spelling(pattern: &str) -> Option<String> {
     said.map(|said| format!("{said}; the router matches a path only as written, while a host serves both spellings alike: write `{spelled}`"))
 }
 
-pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError> {
-    let Some(routes) = &file.routes else {
-        return Ok(());
-    };
-    if file.components.is_empty() {
-        return err(
-            "analyze-routes-not-root",
-            "`routes` belongs to the app's root file",
-            routes.span,
-        );
-    }
-    let mut table = table(routes);
+/// Check route order and shape against the supplied domains and locate the failing declaration.
+pub fn check_table(
+    routes: &contract_syntax::RoutesDecl,
+    table: &exact_route::Table,
+) -> Result<(), TypeError> {
     if let Err(e) = table.check() {
         let id = match e.code.as_str() {
             "route-duplicate" => "route-duplicate",
@@ -100,6 +93,36 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
             e.message,
             routes.rows.get(e.route).map_or(routes.span, |r| r.span),
         );
+    }
+    Ok(())
+}
+
+pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError> {
+    let Some(routes) = &file.routes else {
+        return Ok(());
+    };
+    if file.components.is_empty() {
+        return err(
+            "analyze-routes-not-root",
+            "`routes` belongs to the app's root file",
+            routes.span,
+        );
+    }
+    let mut table = table(routes);
+    // A pure page list becomes known after its expression has been checked and evaluated.
+    // An empty provisional domain can never shadow a later route.
+    for (route, row) in table.routes.iter_mut().zip(&routes.rows) {
+        if row
+            .fields
+            .iter()
+            .any(|f| f.name == "pages" && !is_external_pages_call(&f.value, shapes))
+        {
+            route.allowed_values = Some(Vec::new());
+        }
+    }
+    check_table(routes, &table)?;
+    for route in &mut table.routes {
+        route.allowed_values = None;
     }
     let check_pure_component = |attr_name: &str,
                                 err_id: &'static str,
@@ -1287,7 +1310,7 @@ pub fn query_calls(file: &File) -> Vec<&Expr> {
                     roots.extend(args);
                     statements(body, roots);
                 }
-                Stmt::Refresh { .. } => {}
+                Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {}
             }
         }
     }
@@ -1307,6 +1330,7 @@ pub fn query_calls(file: &File) -> Vec<&Expr> {
         for r in &c.resources {
             roots.extend(&r.args);
             roots.extend(r.gate.iter());
+            roots.extend(r.pages.iter().map(|p| &p.next));
             if let Some(p) = &r.placeholder {
                 roots.extend(&p.args);
             }

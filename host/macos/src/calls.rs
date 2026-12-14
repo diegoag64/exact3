@@ -102,13 +102,44 @@ pub(crate) fn emit(
     header: &mut String,
     swift: &mut String,
 ) {
-    if selected
+    let discard = selected
         .archive_plan
         .mac_store_sources
         .iter()
-        .any(|name| name == "discardDraft")
-    {
-        header.push_str("bool exact_mac_calls_idle(void *);\nvoid exact_mac_calls_discard(void *, void *, void (*)(void *, bool), void (*)(void *));\n");
+        .any(|name| name == "discardDraft");
+    if selected.worker_engine {
+        header.push_str("bool exact_worker_draft_ready(void *);\n");
+        swift.push_str(
+            r#"@MainActor func macEditsSettled(_ host: SessionView) -> Bool {
+  guard let session = host.session else { return false }
+  return exact_worker_draft_ready(session)
+}
+"#,
+        );
+    } else {
+        swift.push_str(
+            "@inline(__always) func macEditsSettled(_ host: SessionView) -> Bool { true }\n",
+        );
+    }
+    let store = selected.archive_plan.mac_store.is_some();
+    swift.push_str(&format!("let macOpensStore = {store}\n"));
+    let calls = selected.archive_plan.ibex_carrier || store;
+    if calls {
+        header.push_str("bool exact_mac_calls_idle(void *);\n");
+        swift.push_str(
+            r#"@MainActor func macLocalTurnsSettled(_ host: SessionView) -> Bool {
+  guard let worker = host.callsStorage as? MacCalls else { return false }
+  return macEditsSettled(host) && exact_mac_calls_idle(worker.raw)
+}
+"#,
+        );
+    } else {
+        swift.push_str(
+            "@MainActor @inline(__always) func macLocalTurnsSettled(_ host: SessionView) -> Bool { macEditsSettled(host) }\n",
+        );
+    }
+    if discard {
+        header.push_str("void exact_mac_calls_discard(void *, void *, void (*)(void *, bool), void (*)(void *));\n");
         swift.push_str(r#"private final class MacDiscardReply: @unchecked Sendable {
   let completion: @MainActor (Bool) -> Void
   var ok = false
@@ -120,7 +151,7 @@ pub(crate) fn emit(
 }
 @MainActor func macDraftReady(_ host: SessionView) -> Bool {
   guard let worker = host.callsStorage as? MacCalls else { return false }
-  return !worker.reviewing && !macWorkspaceComposing(host) && exact_mac_calls_idle(worker.raw)
+  return !worker.reviewing && !macWorkspaceComposing(host) && macLocalTurnsSettled(host)
 }
 @MainActor func pauseMacDraft(_ host: SessionView, _ paused: Bool) {
   (host.callsStorage as? MacCalls)?.reviewing = paused
@@ -139,12 +170,14 @@ pub(crate) fn emit(
 }
 "#);
     } else {
-        swift.push_str(r#"@inline(__always) func macDraftReady(_ host: SessionView) -> Bool { true }
-@inline(__always) func pauseMacDraft(_ host: SessionView, _ paused: Bool) {}
+        if selected.workspace {
+            swift.push_str("@MainActor func macDraftReady(_ host: SessionView) -> Bool { macEditsSettled(host) && !macWorkspaceComposing(host) }\n");
+        }
+        swift.push_str(r#"@inline(__always) func pauseMacDraft(_ host: SessionView, _ paused: Bool) {}
 @MainActor func discardMacDraft(_ host: SessionView, _ completion: @escaping @MainActor (Bool) -> Void) { completion(true) }
 "#);
     }
-    if !selected.archive_plan.ibex_carrier && selected.archive_plan.mac_store.is_none() {
+    if !calls {
         swift.push_str(
             "@inline(__always) func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool { true }\n\
              @inline(__always) func pumpMacCalls(_ host: SessionView) {}\n",
@@ -162,7 +195,11 @@ pub(crate) fn emit(
     };
     header.push_str(&format!("bool {pump}(void *, void *);\n"));
     swift.push_str(&format!("let pumpMacSessionCalls = {pump}\n"));
-    swift.push_str("func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool {\n");
+    swift.push_str(
+        r#"func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool {
+  if host.callsStorage is MacCalls { return true }
+"#,
+    );
     if selected.archive_plan.ibex_carrier {
         swift.push_str(
             r#"  guard let bytes = (NSApp.delegate as? ExactMacAppDelegate)?.macDeliveryIbc else {
@@ -174,7 +211,7 @@ pub(crate) fn emit(
     } else {
         swift.push_str("  let bytes = Data()\n");
     }
-    if selected.archive_plan.mac_store.is_some() {
+    if store {
         swift.push_str(
             r#"  guard let id = Bundle.main.bundleIdentifier,
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first

@@ -59,6 +59,47 @@ fn tier1_apps_stay_on_tier1_and_balance_promotes_with_node_and_property() {
 }
 
 #[test]
+fn ordinary_scale_selects_the_box_presenter_only_when_it_can_change_the_view() {
+    for (styles, selects, policies) in [
+        ("", false, 0),
+        ("scale=1", false, 0),
+        ("scale=0", true, 0),
+        (r#"scale=1 corner-shape="-exact-continuous""#, true, 1),
+        ("scale=zoom", true, 0),
+        (
+            r#"gesture="detents(translate, 0, 200)" scale=zoom"#,
+            false,
+            0,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  state zoom = 2\n  view\n    column {styles}\n      text \"Box\"\n"
+        ))
+        .unwrap();
+        assert!(style_refusals(&plan).is_empty(), "{styles}");
+        assert_eq!(
+            crate::selection::uses_box_transforms(&plan),
+            selects,
+            "{styles}"
+        );
+        assert_eq!(
+            exact_core_plan::presentation::resolve(&plan).len(),
+            policies,
+            "{styles}"
+        );
+        if styles == "scale=zoom" {
+            let links = exact_core_link::emit_native(&plan, true, false, true, false).unwrap();
+            assert!(links.contains("native: None"), "{links}");
+            assert!(
+                crate::selection::style_refusals_for_product(&plan, false, true)
+                    .iter()
+                    .any(|(_, name)| *name == "scale")
+            );
+        }
+    }
+}
+
+#[test]
 fn textarea_fixed_overflow_wrap_is_admitted_on_uikit() {
     let plan = contract::compile(
         "component App:\n  view:\n    textarea value=\"Hello\" aria-label=\"Body\"\n",
@@ -230,7 +271,262 @@ fn select_is_admitted_and_unpresented_form_controls_are_refused_at_build_time() 
     assert!(!native(&checkbox_plan, "Button"));
     let refusals = kind_refusals(&checkbox_plan, false);
     assert!(
-        refusals.iter().any(|r| r.contains("Checkbox")),
+        refusals.iter().any(|r| r.description.contains("Checkbox")),
         "unpresented Checkbox must fail closed at build time (P13): {refusals:?}"
     );
+}
+
+#[test]
+fn grouped_row_uses_native_paragraph_and_cleared_shape() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column width="100%" height="100%":
+      list listStyle="inset-grouped" flex=1 min-height=0:
+        section:
+          link href="/landmarks" display="flex" align-items="center" gap=12 min-height=52:
+            image "symbol:sf/building.columns"
+            text "Landmarks"
+            image "symbol:forward-chevron"
+"#,
+    )
+    .unwrap();
+    assert_eq!(style_refusals(&plan), vec![]);
+    assert_eq!(
+        exact_apple_stamp::classify::uikit_style_refusals(&plan),
+        vec![]
+    );
+    assert!(crate::selection::typography(&plan));
+    assert!(crate::selection::requires_label_breaks(&plan));
+    assert!(!needs_tier2_text(&plan));
+    assert_eq!(style_refusals_for_tier(&plan, true), vec![(4, "hyphens")]);
+    let plain = contract::compile("component App:\n  view:\n    text \"Landmarks\"\n").unwrap();
+    assert!(!crate::selection::requires_label_breaks(&plain));
+    assert!(!crate::selection::typography(&plain));
+
+    for (style, missing) in [
+        ("corner-shape=\"bevel\"", "corner_shape"),
+        ("overflow-wrap=\"anywhere\"", "overflow_wrap"),
+        ("hyphens=\"none\"", "hyphens"),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    text \"Long word\" {style}\n"
+        ))
+        .unwrap();
+        assert!(
+            style_refusals(&plan)
+                .iter()
+                .any(|(_, name)| *name == missing),
+            "{style}"
+        );
+        assert!(
+            exact_apple_stamp::classify::uikit_style_refusals(&plan)
+                .iter()
+                .any(|(_, name)| *name == missing),
+            "{style}"
+        );
+    }
+}
+
+#[test]
+fn a_sheet_binds_its_ancestor_and_preserves_each_transition() {
+    let source = r#"component App:
+  state h = 200
+  action release(height: number, velocity: number):
+    h = height
+  view:
+    column id="sheet" height=h transition="height 250ms ease-out" corner-shape="-exact-continuous":
+      column:
+        column heightDragFor="sheet" heightrelease=release touch-action="pan-x"
+"#;
+    let plan = contract::compile(source).unwrap();
+    assert!(style_refusals(&plan).is_empty());
+    assert!(exact_apple_stamp::gesture::needs_gesture_bridge(&plan));
+    let rows = exact_core_plan::presentation::resolve(&plan);
+    let [(0, target), (2, handle)] = rows.as_ref() else {
+        panic!("unexpected sheet policies: {rows:?}");
+    };
+    assert!(target.target && target.continuous);
+    assert_eq!((target.transitions, target.timing[3].duration), (8, 0.25));
+    assert_eq!((handle.depth, handle.touch), (2, 2));
+    let delayed = contract::compile(&source.replace("ease-out", "ease-out 200ms")).unwrap();
+    assert!(style_refusals(&delayed).is_empty());
+    let delayed = exact_core_plan::presentation::resolve(&delayed);
+    assert_eq!(delayed[0].1.timing[3].delay, 0.2);
+    let mixed = contract::compile(&source.replace(
+        "height 250ms ease-out",
+        "height -exact-spring(300, 30, 1), opacity 100ms linear 200ms, translate 350ms ease-in -50ms, scale 1s ease-out",
+    )).unwrap();
+    assert!(style_refusals(&mixed).is_empty());
+    let row = exact_core_plan::presentation::resolve(&mixed)[0].1;
+    assert_eq!(row.transitions, 15);
+    let [scale, opacity, translate, height] = row.timing;
+    assert_eq!((scale.duration, scale.curve), (1., 3));
+    assert_eq!(
+        (opacity.duration, opacity.delay, opacity.curve),
+        (0.1, 0.2, 0)
+    );
+    assert_eq!(
+        (translate.duration, translate.delay, translate.curve),
+        (0.35, -0.05, 2)
+    );
+    assert_eq!(
+        (height.curve, height.stiffness, height.damping, height.mass),
+        (5, 300., 30., 1.)
+    );
+    assert!(height.duration > 0. && height.duration <= 10.);
+    let unsupported =
+        contract::compile(&source.replace("height 250ms ease-out", "rotate 300ms")).unwrap();
+    assert_eq!(style_refusals(&unsupported), vec![(0, "transition")]);
+}
+
+#[test]
+fn transition_gates_are_baked_per_binding_on_uikit() {
+    let plan = contract::compile(r#"component App:
+  state dragging = false
+  view:
+    column:
+      view transition="none"
+      view transition="opacity 100ms linear"
+      view opacity=(dragging ? 0.7 : 1) transition=(dragging ? "none" : "opacity 100ms linear") -exact-layout-transition=(dragging ? "none" : "120ms ease")
+"#).unwrap();
+    assert!(style_refusals(&plan).is_empty());
+    assert!(exact_apple_stamp::classify::uikit_style_refusals(&plan).is_empty());
+    crate::admit::ios_links(&plan, false, false, true, true).unwrap();
+    let emitted = exact_core_link::emit_uikit(&plan, false, false, true, true).unwrap();
+    for gate in ["skip_transition(false)", "skip_transition(true)"] {
+        assert!(emitted.contains(gate), "missing {gate}");
+    }
+    assert!(exact_core_link::emit_native(&plan, false, false, true, true).is_err());
+    assert!(exact_core_link::emit_appkit(&plan, false, false, true, true).is_err());
+}
+
+#[test]
+fn layout_transition_keeps_its_own_curve_and_uses_the_final_matching_declaration() {
+    let source = r#"component App:
+  view:
+    column transition="opacity 120ms linear" -exact-layout-transition="1s ease, 400ms cubic-bezier(0.22, 1, 0.36, 1) 45ms":
+      view -exact-layout-transition="none"
+      view -exact-layout-transition="opacity 2s ease"
+"#;
+    let plan = contract::compile(source).unwrap();
+    assert_eq!(style_refusals(&plan), vec![]);
+    exact_core_link::admit_ios(&plan, false).unwrap();
+    crate::admit::ios_links(&plan, false, false, true, true).unwrap();
+    assert!(exact_core_link::emit_native(&plan, false, false, true, true).is_err());
+    assert!(exact_core_link::emit(&plan).is_err());
+    assert!(exact_core_link::emit_appkit(&plan, false, false, true, true).is_err());
+    let rows = exact_core_plan::presentation::resolve(&plan);
+    let [(0, row)] = rows.as_ref() else {
+        panic!("only the mounted box should carry a layout transition: {rows:?}");
+    };
+    assert_eq!(row.transitions, 2 | 16);
+    assert_eq!(row.timing[1].duration, 0.12);
+    let t = row.layout;
+    assert_eq!((t.duration, t.curve, t.delay), (0.4, 6, 0.045));
+    assert_eq!([t.x1, t.y1, t.x2, t.y2], [0.22, 1.0, 0.36, 1.0]);
+}
+
+#[test]
+fn layout_transition_rejects_competing_lists_and_stepped_values() {
+    for value in [
+        r#""400ms steps(2, end)""#,
+        r#"(slow ? "1s ease" : "200ms linear")"#,
+    ] {
+        let source = format!(
+            "component App:\n  state slow = true\n  view:\n    view -exact-layout-transition={value}\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(style_refusals(&plan), vec![(0, "layout_transition")]);
+    }
+}
+
+#[test]
+fn uikit_carries_literal_rotation_and_rejects_unresolved_angles() {
+    use exact_core_plan::{presentation, AdmissionHost};
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      text "a" rotate="-45deg"
+      text "b" rotate="1 2 3 0.25turn"
+      text "c" rotate="none"
+      text "d" rotate="0.25turn 1 2 3"
+"#,
+    )
+    .unwrap();
+    let rows = presentation::resolve(&plan);
+    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 2, 4]);
+    assert_eq!(rows[2].1.rotation, rows[1].1.rotation);
+    assert_eq!(rows[0].1.rotation, Some(([0., 0., 1.], -45.)));
+    assert_eq!(rows[1].1.rotation, Some(([1., 2., 3.], 90.)));
+    assert!(style_refusals(&plan).is_empty());
+    let links = exact_core_link::DYNAMIC;
+    assert!(exact_core_link::admit_ios(&plan, false).is_ok());
+    assert!(exact_core_link::emit_uikit(&plan, false, false, true, false).is_ok());
+    for host in [AdmissionHost::Portable, AdmissionHost::AppKit] {
+        let report = links.admit_on(host, &plan, |_, _| {}).unwrap();
+        assert!(report.missing.contains_key("style.rotate"));
+    }
+    let gesture = |rotate| {
+        contract::compile(&format!(
+            "component App:\n  view:\n    view gesture=\"pan\" rotate=\"{rotate}\"\n"
+        ))
+        .unwrap()
+    };
+    let planar = gesture("0 0 -1 30deg");
+    assert!(style_refusals(&planar).is_empty());
+    assert_eq!(
+        presentation::resolve(&planar)[0].1.planar_rotation(),
+        Some(-30.)
+    );
+    assert_eq!(
+        style_refusals(&gesture("y 30deg")),
+        vec![(0, "rotate"), (0, "rotate_axis")]
+    );
+    let bound = contract::compile(
+        "component App:\n  state angle = \"45deg\"\n  view:\n    text \"a\" rotate=angle\n",
+    )
+    .unwrap();
+    assert!(!style_refusals(&bound).is_empty());
+    assert!(exact_core_link::admit_ios(&bound, false).is_err());
+}
+
+#[test]
+fn uikit_scale_origin_selects_the_transform_presenter() {
+    let source = r#"component App:
+  state wide = false
+  view:
+    view width=180 height=52 scale=0.8 transform-origin="left center" transition="scale 200ms ease-in"
+"#;
+    let plan = contract::compile(source).unwrap();
+    assert!(style_refusals(&plan).is_empty());
+    assert!(exact_apple_stamp::classify::uikit_style_refusals(&plan).is_empty());
+    exact_core_link::admit_ios(&plan, false).unwrap();
+    let emitted = exact_core_link::emit_uikit(&plan, false, false, true, true).unwrap();
+    assert!(exact_core_link::emit_native(&plan, false, false, true, true).is_err());
+    assert!(exact_core_link::emit(&plan).is_err());
+    assert!(exact_core_link::emit_appkit(&plan, false, false, true, true).is_err());
+    let arguments = [0, 50_f32.to_bits()];
+    assert!(emitted.contains(&format!("PaintOp::transform_origin({arguments:?}, 3)")));
+
+    for replacement in [
+        r#"(wide ? "left" : "right")"#,
+        r#""left" -exact-layout-transition="200ms ease-in""#,
+        r#""left" rotate="45deg""#,
+        r#""left" translate="8px 0px""#,
+        r#""right" gesture="swipe(both, knee=28, commit=56, resistance=0.2)""#,
+    ] {
+        let bad = contract::compile(&source.replace(r#""left center""#, replacement)).unwrap();
+        let refused = vec![(0, "transform_origin")];
+        assert!(
+            exact_core_link::admit_ios(&bad, false).is_err(),
+            "{replacement}"
+        );
+        assert_eq!(style_refusals(&bad), refused);
+        assert_eq!(
+            exact_apple_stamp::classify::uikit_style_refusals(&bad),
+            refused
+        );
+    }
 }

@@ -132,12 +132,24 @@ fn binding_in<const SELECT: u32>(
                 .and_then(|s| s.metric?(plan, binding, &value, links.style_column?))
                 .or_else(|| styles?(plan, binding, &value))?;
             match decl {
+                crate::Declaration::Palette(_) => Some(Binding::Paint(
+                    crate::paint::PaintField::SymbolPalette,
+                    false,
+                )),
                 crate::Declaration::Shadows(_) => {
                     Some(Binding::Paint(crate::paint::PaintField::Shadows, false))
                 }
-                crate::Declaration::EmptyShadow | crate::Declaration::Clear => {
-                    Some(Binding::NoLayout)
-                }
+                crate::Declaration::KeyframeAnims(ref list) => Some(Binding::Paint(
+                    if list.is_exit() {
+                        crate::paint::PaintField::ExitAnimation
+                    } else {
+                        crate::paint::PaintField::Animation
+                    },
+                    false,
+                )),
+                crate::Declaration::EmptyShadow
+                | crate::Declaration::EmptyAnim(_)
+                | crate::Declaration::Clear => Some(Binding::NoLayout),
                 crate::Declaration::Paint(op) => Some(Binding::Paint(
                     op.field,
                     matches!(op.value, crate::paint::PaintValue::Current),
@@ -208,7 +220,9 @@ fn binding_in<const SELECT: u32>(
                 .and_then(|s| s.metric?(plan, binding, &original, links.style_column?))
                 .or_else(|| styles?(plan, binding, &original))?;
             match decl {
-                crate::Declaration::Set(StyleValue::Inset(_)) if links.styles?.insets.is_none() => {
+                crate::Declaration::Set(v)
+                    if links.styles?.missing_environment(id, v).is_some() =>
+                {
                     None
                 }
                 crate::Declaration::Set(v) => Some(Binding::Linked(id, v)),
@@ -227,6 +241,18 @@ pub fn linked_literal(
     b: &exact_plan::BindingsRow,
     links: crate::Links,
 ) -> Option<StyleValue> {
+    match linked_declaration(p, b, links)? {
+        crate::Declaration::Set(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// The generator needs a parse arm for a clear even when the row reads it directly.
+pub fn linked_declaration(
+    p: &Plan,
+    b: &exact_plan::BindingsRow,
+    links: crate::Links,
+) -> Option<crate::Declaration> {
     if b.kind != exact_plan::BindingKind::Style {
         return None;
     }
@@ -238,30 +264,10 @@ pub fn linked_literal(
     };
     let v = code::Scan::default().literal(p.code(b.expr)).ok()?;
     match binding::<{ crate::STYLED }>(p, b, rule, v, links)? {
-        Binding::Linked(_, v) => Some(v),
+        Binding::Linked(_, v) => Some(crate::Declaration::Set(v)),
+        Binding::Clear(_) => Some(crate::Declaration::Clear),
         _ => None,
     }
-}
-
-/// Whether a style literal resolves to clearing the property in `links`' column (e.g. a
-/// platform metric whose value is `unset`).
-pub(crate) fn clears_literal(p: &Plan, b: &exact_plan::BindingsRow, links: crate::Links) -> bool {
-    if b.kind != exact_plan::BindingKind::Style {
-        return false;
-    }
-    let key = binding_name(b);
-    let Some(rule @ Lower::Style(_)) =
-        crate::support::lookup(&key).or_else(|| crate::terminal_style(&key))
-    else {
-        return false;
-    };
-    let Ok(v) = code::Scan::default().literal(p.code(b.expr)) else {
-        return false;
-    };
-    matches!(
-        binding::<{ crate::STYLED }>(p, b, rule, v, links),
-        Some(Binding::Clear(_))
-    )
 }
 
 /// Whether a style declaration can name a text style: a literal that is one, as a mount
@@ -377,7 +383,7 @@ pub(super) fn scene<const SELECT: u32>(
         let mut text = None;
         let mut rules = vec![StyleRule::initial_content_box()];
         if SELECT & crate::PROPERTY_WORDS != 0 {
-            crate::tags::defaults(p, &n, &mut rules);
+            crate::tags::defaults::<false>(p, &n, &mut rules);
         }
         for binding_id in n.bindings.iter() {
             let b = p.binding(binding_id);

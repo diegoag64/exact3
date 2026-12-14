@@ -162,8 +162,13 @@ func dockedKeyboardFrame(in host: UIView) -> CGRect? {
   }
   let kb = host.keyboardLayoutGuide.layoutFrame
   let safeBottom = max(0, host.safeAreaInsets.bottom)
-  let safeMaxY = host.safeAreaLayoutGuide.layoutFrame.maxY
-  guard kb.height.isFinite, kb.minY.isFinite, safeMaxY.isFinite,
+  // During rotation UIKit can move the resting portrait guide to the new
+  // bottom before updating its size. Only a docked guide occludes the window.
+  let safe = host.safeAreaLayoutGuide.layoutFrame
+  let safeMaxY = safe.maxY
+  guard !safe.isEmpty, kb.height.isFinite, kb.minY.isFinite, safeMaxY.isFinite,
+    kb.minX.isFinite, kb.maxX.isFinite, kb.minX <= safe.minX + 1, kb.maxX >= safe.maxX - 1,
+    kb.maxY >= host.bounds.maxY - 1,
     kb.height > safeBottom + 0.5, kb.minY < safeMaxY - 0.5
   else { return nil }
   return kb
@@ -365,6 +370,7 @@ final class ScreenController: LaunchScreen {
             while at >= 0 && at != Int64(root) { at = snapshot.parent(at) }
             if at < 0 { return nil }
           }
+          if spokenByParagraph(self, id, forAutomation) { return nil }
           if snapshot.role(id) == .none {
             if let view = views[id], isNativeViewHook(self, view) {
               return view
@@ -413,6 +419,10 @@ final class ScreenController: LaunchScreen {
         super.layoutSubviews()
         if let host { sceneContentDidLayoutHook(host, self) }
       }
+      override func layoutMarginsDidChange() {
+        super.layoutMarginsDidChange()
+        if let host { sceneContentDidLayoutHook(host, self) }
+      }
       override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
         if let host { sceneContentDidLayoutHook(host, self) }
@@ -438,7 +448,9 @@ final class ScreenController: LaunchScreen {
               return []
             }
           #endif
-          return host.map { automationList($0.accessibleContent(UInt32(tag), forAutomation: true)) }
+          return host.map {
+            containerAutomationList(self, $0.accessibleContent(UInt32(tag), forAutomation: true))
+          }
         }
         set { super.automationElements = newValue }
       }
@@ -470,3 +482,6 @@ private func recordKeyboardLayout<S: UIViewController>(_: S, _: CGRect, _: CGFlo
 private func observedKeyboardOverlap<V: UIView>(_: V) -> CGRect? { nil }
 
 @inline(__always) private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+@inline(__always) private func spokenByParagraph<T: UIView>(_: T, _: UInt32, _: Bool) -> Bool {
+  false
+}

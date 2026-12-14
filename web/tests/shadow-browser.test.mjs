@@ -46,6 +46,34 @@ async function page(name, mode, scheme, check, {seed=s=>s, cold=false, probe=fal
     return result;
   } finally { await browser.cdp.send('Target.closeTarget', {targetId}); }
 }
+for (const mode of ['release', 'development']) {
+  test(`a live clip changes pointer hits and preserves keyboard access in ${mode}`, async () => {
+    await page('live-clip', mode, 'light', async (evaluate, send) => {
+      await evaluate(`globalThis.entry = document.querySelector('[data-testid=entry]');
+        globalThis.toggle = document.querySelector('[data-testid=toggle]');
+        globalThis.hitsEntry = () => {
+          const r = entry.getBoundingClientRect();
+          return entry.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        };
+        toggle.focus()`);
+      const key = async (key, windowsVirtualKeyCode, text = '') => {
+        const params = {key, code: key, windowsVirtualKeyCode};
+        await send('Input.dispatchKeyEvent', {type: 'keyDown', ...params, text});
+        await send('Input.dispatchKeyEvent', {type: 'keyUp', ...params});
+      };
+      expect(await evaluate('hitsEntry()')).toBe(false);
+      const {nodes} = await send('Accessibility.getFullAXTree');
+      expect(nodes.some(n => !n.ignored && n.role?.value === 'button' && n.name?.value === 'Diary entry')).toBe(true);
+      for (const visible of [true, false]) {
+        await key('Enter', 13, '\r');
+        await fixtureReady({evaluate}, 'live clip', `hitsEntry() === ${visible}`);
+        expect(await evaluate('entry.isConnected && entry.offsetWidth === 100 && entry.offsetHeight === 60')).toBe(true);
+      }
+      await key('Tab', 9);
+      expect(await evaluate('document.activeElement === entry')).toBe(true);
+    });
+  });
+}
 async function value(e) {
   const css = await e(`getComputedStyle(document.querySelector('[data-testid=shadow]')).boxShadow`);
   if (css === 'none') return {none:true};

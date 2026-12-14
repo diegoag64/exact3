@@ -210,6 +210,26 @@ fn step_json(step: &Step, s: &mut String) {
         Step::Close { .. } => s.push_str("{\"op\":\"close\""),
         Step::Back { .. } => s.push_str("{\"op\":\"back\""),
         Step::BeforeData { .. } => s.push_str("{\"op\":\"before-data\""),
+        Step::AnswerFetch {
+            prefix,
+            method,
+            status,
+            headers,
+            body,
+            ..
+        } => {
+            s.push_str("{\"op\":\"answer-fetch\",\"prefix\":");
+            q(prefix, s);
+            if let Some(method) = method {
+                s.push_str(",\"method\":");
+                q(method, s);
+            }
+            s.push_str(",\"response\":");
+            s.push_str(
+                &serde_json::json!({ "status": status, "headers": headers, "body": body })
+                    .to_string(),
+            );
+        }
         Step::FailFetch {
             prefix,
             kind,

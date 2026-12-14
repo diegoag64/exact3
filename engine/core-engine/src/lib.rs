@@ -23,6 +23,7 @@ pub mod app;
 #[cfg(not(exact_core_no_std))]
 pub use app::{ExactApp, NavSnapshot, WindowWaker, NAV_SNAPSHOT_SCHEMA};
 mod border;
+pub use border::inset_rgba;
 mod carried;
 #[cfg(not(exact_core_no_std))]
 mod clock_arm;
@@ -68,7 +69,7 @@ pub use development::{Compiled, Declaration, Detail, Exclusion, Place, Selection
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::{
     app_sources, back_guards_required, dialog_commands_required, has_app_sources, never_wakes,
-    ActionHook,
+    resource_evaluation_order, ActionHook,
 };
 pub use exact_engine_api::DEFAULT_VIEWPORT;
 #[cfg(all(exact_canvas_draw, feature = "canvas-draw", not(exact_core_no_std)))]
@@ -85,6 +86,8 @@ pub mod ibex_carrier;
 mod image_sizes;
 #[cfg(not(exact_core_no_std))]
 pub use image_sizes::{ImageNodeRow, VectorNodeRow};
+#[cfg(not(exact_core_no_std))]
+mod host_commands;
 mod input;
 mod journal;
 #[cfg(not(exact_core_no_std))]
@@ -118,6 +121,8 @@ pub use routing::checked as session_routes;
 mod sites;
 #[cfg(not(exact_core_no_std))]
 mod submit;
+#[cfg(all(exact_native, not(exact_core_no_std)))]
+pub use submit::ExternalHrefOutcome;
 #[cfg(not(exact_core_no_std))]
 mod terminal_companion;
 #[cfg(not(exact_core_no_std))]
@@ -210,6 +215,8 @@ pub struct CoreEngine<
     url: String,
     queue: VecDeque<QueuedInput>,
     #[cfg(not(exact_core_no_std))]
+    back_fences: (u64, Vec<(u64, Option<u64>)>),
+    #[cfg(not(exact_core_no_std))]
     receiver: submit::Receiver,
     reply_epoch: Option<reply_authority::ReplyEpoch>,
     window: WindowState,
@@ -228,7 +235,7 @@ pub struct CoreEngine<
 
 pub use data::SurfaceMessage;
 #[cfg(not(exact_core_no_std))]
-pub use state::HostCommand;
+pub use state::{HostCommand, RevealPosition};
 
 /// Opt-in virtualized list row-pair matcher callback (`LLP 1251.000`, P9).
 /// Installed only by Apple list constructors so `CoreEngine` never statically references
@@ -437,6 +444,8 @@ where
             retired: false,
             url: String::new(),
             queue: VecDeque::new(),
+            #[cfg(not(exact_core_no_std))]
+            back_fences: (0, Vec::new()),
             #[cfg(not(exact_core_no_std))]
             receiver: submit::Receiver::new(epoch),
             reply_epoch,
@@ -842,6 +851,21 @@ where
             return Verdict::Idle;
         };
         #[cfg(not(exact_core_no_std))]
+        let back_fence = if ROUTES || cfg!(exact_native) {
+            let seq = self.back_fences.0;
+            self.back_fences.0 = seq.wrapping_add(1);
+            while self.back_fences.1.first().is_some_and(|&(k, _)| k < seq) {
+                self.back_fences.1.remove(0);
+            }
+            self.back_fences
+                .1
+                .first()
+                .is_some_and(|&(k, _)| k == seq)
+                .then(|| self.back_fences.1.remove(0).1)
+        } else {
+            None
+        };
+        #[cfg(not(exact_core_no_std))]
         if let Some((arm, end)) = queued.wake {
             return self.fire_deadline(arm, end);
         }
@@ -910,6 +934,17 @@ where
             not(exact_core_product)
         ))]
         let dev_aimed = self.dev_aim_input(input);
+        #[cfg(not(exact_core_no_std))]
+        if let Some(want) = back_fence {
+            #[cfg(exact_native)]
+            let blocked = self.has_pending_dialog_show();
+            #[cfg(not(exact_native))]
+            let blocked = false;
+            if blocked || (ROUTES && want.is_some_and(|w| self.back_top_visit() != Some(w))) {
+                self.finish_timed_arrival(false);
+                return Verdict::Dropped;
+            }
+        }
         let mut writes = Vec::new();
         let verdict = self.dispatch(input, &mut writes);
         #[cfg(not(exact_core_no_std))]
@@ -1065,6 +1100,12 @@ where
     }
 
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        // A timer or a data reply can request a distant row without changing
+        // any visible state. Mount it before testing whether a scene is due.
+        #[cfg(all(exact_host_appkit, not(exact_core_no_std)))]
+        if !self.view.status.in_flight() {
+            self.collect_host_commands();
+        }
         #[cfg(all(exact_native, not(exact_core_no_std)))]
         let dialog_ready = self.has_pending_dialog_commands() && !self.view.status.in_flight();
         #[cfg(not(all(exact_native, not(exact_core_no_std))))]
@@ -1146,6 +1187,26 @@ where
             self.closed = None;
         }
         true
+    }
+}
+
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> Calls
+    for CoreEngine<true, EDITS, ROUTES, SELECT>
+{
+    fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
+        let calls = self
+            .session
+            .as_mut()
+            .map_or_else(Vec::new, |s| s.take_calls());
+        calls
+            .into_iter()
+            .map(|issued| Call {
+                capability: self.capability(issued.capability),
+                target: issued.call.target,
+                source: issued.call.source,
+                args: issued.call.args,
+            })
+            .collect()
     }
 }
 

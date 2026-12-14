@@ -323,7 +323,7 @@ fn seeded_manifest_and_plist_validation_refuses_bad_bounds_and_escapes_xml() {
         width: 300.0,
         height: 400.0,
         min_width: 500.0,
-        min_height: 200.0,
+        ..exact_macos::DEFAULT_WINDOW
     };
     assert!(render_info_plist(&cfg)
         .unwrap_err()
@@ -738,9 +738,9 @@ component Detail:
     );
     assert!(controls.contains("zPosition"));
     assert!(controls.contains("clipMaskLayer"));
-    assert!(controls.contains("if expandedHitBounds.contains(local)"));
+    assert!(include_str!("../swift/WindowHit.swift").contains("expandedHitBounds.contains("));
     assert!(applier.contains("SceneLinkTextView(nodeId: id, frame: .zero)"));
-    assert!(drag_drop.contains("view.superview.map"));
+    assert!(drag_drop.contains("view.contentHit(at: point)"));
     assert!(input.contains("!view.isHiddenOrHasHiddenAncestor"));
     assert!(snapshot.contains("func isAccessibilityHidden(_ id: UInt32)"));
     assert!(text.contains("macWhitespaceIsPreLine(whitespace)"));
@@ -754,9 +754,8 @@ component Detail:
     assert!(links_full.contains(
         "let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance"
     ));
-    assert!(links_full.contains(
-        "let dark = imgView.superview != nil ? macViewIsDark(imgView) : host.isDarkAppearance"
-    ));
+    assert!(links_full
+        .contains("let drawing = macViewAppearance(imgView.superview == nil ? host : imgView)"));
     assert!(links_full.contains(
         "let dark = areaScroll.superview != nil ? macViewIsDark(areaScroll) : host.isDarkAppearance"
     ));
@@ -1023,19 +1022,15 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(session.contains("\"last_apply_placements\": lastApplyPlacementCount"));
     assert!(session.contains("\"last_apply_reorder_parents\": lastApplyReorderParentCount"));
 
-    // 2. `O(key listeners)` key dispatch: `dispatchMacKeyEvent` never scans `snapshot.all`.
-    assert!(input.contains("for id in keyListenerIds {"));
+    // 2. Focus follows scene ancestry. Layout-only listeners participate in document order.
+    let keys = read("src/links_optional.rs");
     let tier_skip = applier.find("if tier == .nothing {").unwrap();
-    assert!(
-        applier.find("keyListenerSet.insert(id)").unwrap() < tier_skip,
-        "layout-only key listeners must be registered before the view tier check"
-    );
-    assert!(!applier[tier_skip..]
-        .split_once("continue")
-        .unwrap()
-        .0
-        .contains("keyListenerSet.remove"));
-    assert!(!input.contains("for id in snapshot.all {"));
+    assert!(applier.find("syncMacKeyListeners(").unwrap() < tier_skip);
+    assert!(keys.contains("for row in revision.nodes where row.flags & SceneFlag.fieldKey"));
+    assert!(keys.contains("host.keyListeners.update("));
+    assert!(input.contains("for id in keyListeners.order {"));
+    assert!(input.contains("current = UInt32(exactly: snapshot.parent(id))"));
+    assert!(!input.contains("snapshot.all"));
 
     // 3. `ExactWindow` tracks `becomeKey` / `resignKey` onto `SessionView.isWindowKey` without blurring focus.
     assert!(input.contains("override func becomeKey()"));
@@ -1043,8 +1038,8 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(input.contains("sessionView?.isWindowKey = false"));
 
     // 4. Both editors take their writing settings from the field row.
-    assert!(field.contains("view.applySubstitutionHints(field.fieldHints)"));
-    assert!(links.contains("area.applySubstitutionHints(hints)"));
+    assert!(field.contains("MacWritingSettings(field.fieldHints).apply(to: view)"));
+    assert!(links.contains("areaScroll.writingSettings = MacWritingSettings(hints)"));
     assert!(links.contains("substitutionsOff: row.substitutions_off"));
     assert!(links.contains("correctionOff: row.correction_off, spellingOff: row.spelling_off"));
 
@@ -1104,6 +1099,8 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     let (_, hello_links) = emit_links(&sel_hello);
     assert!(hello_links.contains("@inline(__always) func syncAppMenuCommands("));
     assert!(!hello_links.contains("ExactSceneMenuCommand"));
+    assert!(hello_links.contains("@inline(__always) func syncMacKeyListeners("));
+    assert!(!hello_links.contains("MacProjectionIndex"));
 }
 
 #[test]
@@ -1262,8 +1259,9 @@ fn macos_wave6_dogfood_regressions_hold() {
     // 4. `Images.swift`: post-decode EXIC persistence, `object-fit: none` full-res decode,
     //    broken-URL clear on failure, raster tinting, and SF Symbol layout crispness (`Wave 6b`).
     assert!(images.contains("var pendingMeta: DiskMeta?"));
-    assert!(images.contains("if fit == 4 {"));
-    assert!(images.contains("case .failure:\n          // Clear stale bitmap"));
+    assert!(images.contains("try ImagePixels.decode("));
+    assert!(include_str!("../../../apple/image-pipeline/ImagePixels.swift").contains("fit == 4"));
+    assert!(images.contains("if self.currentImage == nil { self.onNatural?(nil) }"));
     assert!(images.contains("private func tintedRasterImage("));
     assert!(images.contains("imageLayer.contentsScale = usesCenter && kind != 2 ? 1.0 : scale"));
     assert!(images.contains("bounds.size != lastSymbolBounds"));
@@ -1280,8 +1278,10 @@ fn macos_wave6_dogfood_regressions_hold() {
     assert!(links_all.contains("func macFieldNodeId(_ view: NSView) -> UInt32?"));
     assert!(links_all.contains("if disabled && field.alphaValue == 1 { field.alphaValue = 0.45 }"));
     assert!(field.contains("superview != nil ? macViewIsDark(self) : (host?.isDarkAppearance"));
-    assert!(input.contains("if isEscape {\n        requestCloseTopmostAppDialog(self)"));
-    assert!(input.contains("if let fid = macFieldNodeId(v)"));
+    assert!(input.contains("if modalOpen && (event.keyCode == 53"));
+    assert!(input.contains("requestCloseTopmostAppDialog(self)"));
+    assert!(input.contains("var current = activeFocusedMacNodeId()"));
+    assert!(session.contains("if let fid = macFieldNodeId(v)"));
     assert!(input.contains("if node.width <= 0 && node.height <= 0 && !isAppToolbarChromeNode"));
     assert!(dialogs.contains("func requestCloseTopmost()"));
     assert!(control.contains("exceeds sun_path limit"));

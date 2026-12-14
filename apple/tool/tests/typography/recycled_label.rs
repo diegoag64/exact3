@@ -90,15 +90,17 @@ import Foundation
 import UIKit
 
 enum SceneKernelDirection: UInt32 { case ltr = 0, rtl = 1 }
+enum SceneKernelHyphens: UInt32 { case none, manual, auto }
 enum SceneKernelWhiteSpace: UInt32 { case normal = 0, pre = 1, nowrap = 2, prewrap = 3, preline = 4 }
 enum SceneKernelTextOverflow: UInt32 { case clip = 0, ellipsis = 1 }
 enum SceneKernelFontStyle: UInt32 { case normal = 0, italic = 1 }
 enum SceneKernelFontVariantNumeric: UInt32 { case normal = 0, tabularnums = 1 }
-enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4 }
+enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4, select = 5 }
 enum SceneTable: UInt32 { case textcolour = 1, slop = 2, href = 3, textstyle = 4 }
 enum SceneNativeEvent: UInt32 { case navigate = 1 }
 
 struct ExactSceneTextStyle {
+  var hyphens: UInt32 = 1
   var weight: UInt32 = 0
   var alignment: UInt32 = 0
   var line_height: Float = 0
@@ -241,6 +243,7 @@ struct RecycledLabelMain {
     let para = attrs[.paragraphStyle] as? NSParagraphStyle
     let minLH = para?.minimumLineHeight ?? 0
     let maxLH = para?.maximumLineHeight ?? 0
+    check((para?.hyphenationFactor ?? 0) == 0, "\(context): stale automatic hyphenation")
     let baseline = (attrs[.baselineOffset] as? NSNumber)?.doubleValue ?? 0
     let kern = (attrs[.kern] as? NSNumber)?.doubleValue ?? 0
     let ul = (attrs[.underlineStyle] as? NSNumber)?.intValue ?? 0
@@ -294,7 +297,7 @@ struct RecycledLabelMain {
     snap.texts[3] = "Tracked Heading"
     // Node 4: attributed text with alignment=center (changes alignment without changing line-height).
     snap.styles[4] = ExactSceneTextStyle(
-      alignment: 2, line_height: 36, line_height_set: 1, clamp: 1, overflow: 1)
+      hyphens: SceneKernelHyphens.auto.rawValue, alignment: 2, line_height: 36, line_height_set: 1, clamp: 1, overflow: 1)
     snap.texts[4] = "Centered Tall"
     // Node 5: plain text with default alignment & word-wrap.
     snap.styles[5] = ExactSceneTextStyle()

@@ -257,6 +257,38 @@ Run `cargo run -- --held --ticks 0 --input resize.script --screenshot resized.pn
 
 Use this shortcut for a fixed camera and a regular row. For a moving camera or irregular terrain, try `Solids::cull()` for chunk culling. If you select chunks yourself, include geometry needed during interpolation and any offscreen shadow casters or reflections. Each view owns a separate set of these records. Keep shared scenery in `present` when all views need it.
 
+## Share one mesh between near and distant views
+
+Two triangles form a wall. A third adds trim that's too small to see from far away. The trim comes between the wall triangles in draw order, so append the two wall triangles to the index list in their original order and winding. All seven vertices stay in one buffer. If the faces you want are already consecutive, use their range directly.
+
+In `Producer::register`, pass the seven packed positions and a pipeline with the same `Float32x3` layout to `wall_batches`. Keep both batches on the producer. In `Producer::draw`, choose one for the current view.
+
+```rust
+use exact_game_render_core::{Batch, Pass, PipelineId, Registrar, VertexFormat};
+
+fn wall_batches(r: &mut Registrar<'_>, pipeline: PipelineId, positions: Vec<u8>) -> [Batch; 2] {
+    let mut indices = vec![0, 1, 2, 4, 5, 6, 0, 2, 3];
+    let split = indices.len() as u32;
+    let distant = [0, 1, 2, 0, 2, 3];
+    indices.extend(distant);
+    let mesh = r.geometry(&[VertexFormat::Float32x3], positions, Some(indices));
+    let wall = Batch::new(pipeline, mesh);
+    [
+        wall.clone().range(0, split),
+        wall.range(split, distant.len() as u32),
+    ]
+}
+
+fn draw_wall(pass: &mut Pass<'_>, [near, far]: &[Batch; 2], distant: bool) {
+    let batch = if distant { far } else { near };
+    pass.draw(batch.clone());
+}
+```
+
+`Batch::range(first, count)` counts index elements. Here the near draw uses `(0, 9)` and the distant draw uses `(9, 6)`. Omitting the range draws both lists. Switching ranges reuses the uploaded buffers and preserves every vertex attribute, including normals and texture coordinates in layouts that supply them.
+
+The renderer packs the whole list into 16-bit indices when its largest index is at most 65,535. In this example the distant list adds 12 bytes. The same ranges work with 32-bit indices.
+
 ## Make a 3D scene look great
 
 Every lit-3D feature is opt-in so a game pays only for what it enables:
@@ -351,6 +383,21 @@ fn register_rich_scene(renderer: &mut Renderer) {
 ```
 
 To iterate visually without opening a window, run `cargo run -- --held --ticks 60 --screenshot frame.png` and inspect the rendered PNG directly.
+
+## Compare several shots from one replay
+
+With `--grouped`, the inspector advances one simulation and reuses the GPU resources. This example draws ticks 30 and 90 once each. The report compares `early` with `late`, then `again` with `early`. Both names for tick 90 get their own files.
+
+```sh
+./game inspect --grouped --report --size 1280x720 \
+  --shot late:90 --shot early:30 --shot again:90
+```
+
+To replay the same input at every shot, append the script path to each name and tick, as in `--shot late:90:turn.script --shot early:30:turn.script`. The last event must be at or before the earliest shot. Events on that tick run before capture. With `--ticks 10,20,30 --input turn.script`, the first shot still runs without input.
+
+Each script path gets its own host. Shots without a script share another. Each `--playtest` save always opens separately. If the host keeps a persistent save, omit `--grouped`.
+
+For a pixel comparison, use the same set of capture ticks on both runs. Earlier draws can affect later pixels even when the world hashes match. Reusing GPU resources can also change command digests. Omit `--grouped` to isolate each shot from earlier draws.
 
 ## Check the delivered pixels
 

@@ -2,6 +2,8 @@
 
 The [website guide](AUTHORING.md) shows how to publish an app. Each row below gives the web projection for an authored element or style.
 
+Use `clip-path="inset(50%)"` to clip a whole box while preserving its layout size. A binding such as `clip-path=(clipped ? "inset(50%)" : "none")` changes which points can receive pointer input. The button keeps its accessible name and keyboard focus behavior.
+
 <!-- Generated admission table -->
 
 | Contract element | Web projection |
@@ -50,38 +52,37 @@ The [website guide](AUTHORING.md) shows how to publish an app. Each row below gi
 
 | Contract style | Web projection |
 |---|---|
-| `--exact-safe-area-inset-bottom`, `--exact-safe-area-inset-left`, `--exact-safe-area-inset-right`, `--exact-safe-area-inset-top`, `-webkit-text-stroke-color`, `-webkit-text-stroke-width`, `accent-color`, `align-content`, `align-items`, `align-self`, `appearance`, `aspect-ratio` | CSS property of the same name |
-| `backdrop-filter`, `backface-visibility`, `background-attachment`, `background-clip`, `background-color`, `background-image`, `border-bottom-color`, `border-bottom-left-radius`, `border-bottom-right-radius`, `border-bottom-style`, `border-bottom-width`, `border-left-color` | CSS property of the same name |
-| `border-left-style`, `border-left-width`, `border-right-color`, `border-right-style`, `border-right-width`, `border-spacing`, `border-top-color`, `border-top-left-radius`, `border-top-right-radius`, `border-top-style`, `border-top-width`, `bottom` | CSS property of the same name |
-| `box-shadow`, `box-sizing`, `break-after`, `break-before`, `break-inside`, `caret-color`, `clip-rule`, `color-interpolation-filters`, `color-scheme`, `color`, `column-count`, `column-fill` | CSS property of the same name |
-| `column-gap`, `column-rule-color`, `column-rule-style`, `column-rule-width`, `column-width`, `contain-intrinsic-height`, `content-visibility`, `corner-shape`, `cursor`, `cx`, `cy`, `direction` | CSS property of the same name |
-| `display`, `dominant-baseline`, `dynamic-range-limit`, `field-sizing`, `fill-opacity`, `fill-rule`, `fill`, `filter`, `flex-basis`, `flex-direction`, `flex-grow`, `flex-shrink` | CSS property of the same name |
-| `flex-wrap`, `flood-color`, `flood-opacity`, `font-family`, `font-optical-sizing`, `font-size`, `font-stretch`, `font-style`, `font-variant-ligatures`, `font-variant-numeric`, `font-weight`, `grid-auto-flow` | CSS property of the same name |
-| `grid-column`, `grid-row`, `grid-template-columns`, `grid-template-rows`, `height`, `hyphens`, `image-rendering`, `inset-block-end`, `inset-block-start`, `inset-inline-end`, `inset-inline-start`, `interpolate-size` | CSS property of the same name |
-| `isolation`, `justify-content`, `justify-items`, `left`, `letter-spacing`, `lighting-color`, `line-height`, `margin-bottom`, `margin-left`, `margin-right`, `margin-top`, `marker-end` | CSS property of the same name |
-| `marker-mid`, `marker-start`, `mask-type`, `mask`, `max-height`, `max-width`, `min-height`, `min-width`, `mix-blend-mode`, `object-fit`, `opacity`, `order` | CSS property of the same name |
-| `orphans`, `outline-style`, `overflow-wrap`, `overflow-x`, `overflow-y`, `overscroll-behavior-x`, `overscroll-behavior-y`, `padding-bottom`, `padding-left`, `padding-right`, `padding-top`, `paint-order` | CSS property of the same name |
-| `perspective-origin`, `perspective`, `pointer-events`, `position`, `r`, `resize`, `right`, `rotate`, `row-gap`, `rx`, `ry`, `scale` | CSS property of the same name |
-| `scroll-behavior`, `scroll-margin-bottom`, `scroll-margin-left`, `scroll-margin-right`, `scroll-margin-top`, `scroll-padding-bottom`, `scroll-padding-left`, `scroll-padding-right`, `scroll-padding-top`, `scroll-snap-align`, `scroll-snap-stop`, `scroll-snap-type` | CSS property of the same name |
-| `scroll-timeline-axis`, `scrollbar-width`, `shape-margin`, `stop-color`, `stop-opacity`, `stroke-dasharray`, `stroke-dashoffset`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-opacity`, `stroke-width` | CSS property of the same name |
-| `stroke`, `text-align`, `text-anchor`, `text-box-edge`, `text-box-trim`, `text-decoration-line`, `text-indent`, `text-overflow`, `text-transform`, `text-wrap-style`, `top`, `touch-action` | CSS property of the same name |
-| `transform-box`, `transform-origin`, `transform`, `transition`, `user-select`, `vector-effect`, `view-timeline-axis`, `visibility`, `white-space`, `widows`, `width`, `x` | CSS property of the same name |
-| `y`, `z-index` | CSS property of the same name |
+| `--exact-safe-area-inset-bottom`, `--exact-safe-area-inset-left`, `--exact-safe-area-inset-right`, `--exact-safe-area-inset-top`, `-webkit-text-stroke-color`, `-webkit-text-stroke-width`, `accent-color`, `align-content`, `align-items`, `align-self`, `animation`, `appearance` | CSS property of the same name |
+| `aspect-ratio`, `backdrop-filter`, `backface-visibility`, `background-attachment`, `background-clip`, `background-color`, `background-image`, `border-bottom-color`, `border-bottom-left-radius`, `border-bottom-right-radius`, `border-bottom-style`, `border-bottom-width` | CSS property of the same name |
+| `border-left-color`, `border-left-style`, `border-left-width`, `border-right-color`, `border-right-style`, `border-right-width`, `border-spacing`, `border-top-color`, `border-top-left-radius`, `border-top-right-radius`, `border-top-style`, `border-top-width` | CSS property of the same name |
+| `bottom`, `box-shadow`, `box-sizing`, `break-after`, `break-before`, `break-inside`, `caret-color`, `clip-path`, `clip-rule`, `color-interpolation-filters`, `color-scheme`, `color` | CSS property of the same name |
+| `column-count`, `column-fill`, `column-gap`, `column-rule-color`, `column-rule-style`, `column-rule-width`, `column-width`, `contain-intrinsic-height`, `content-visibility`, `corner-shape`, `cursor`, `cx` | CSS property of the same name |
+| `cy`, `direction`, `display`, `dominant-baseline`, `dynamic-range-limit`, `field-sizing`, `fill-opacity`, `fill-rule`, `fill`, `filter`, `flex-basis`, `flex-direction` | CSS property of the same name |
+| `flex-grow`, `flex-shrink`, `flex-wrap`, `flood-color`, `flood-opacity`, `font-family`, `font-optical-sizing`, `font-size`, `font-stretch`, `font-style`, `font-variant-ligatures`, `font-variant-numeric` | CSS property of the same name |
+| `font-weight`, `grid-auto-flow`, `grid-column`, `grid-row`, `grid-template-columns`, `grid-template-rows`, `height`, `hyphens`, `image-rendering`, `inset-block-end`, `inset-block-start`, `inset-inline-end` | CSS property of the same name |
+| `inset-inline-start`, `interpolate-size`, `isolation`, `justify-content`, `justify-items`, `left`, `letter-spacing`, `lighting-color`, `line-height`, `margin-bottom`, `margin-left`, `margin-right` | CSS property of the same name |
+| `margin-top`, `marker-end`, `marker-mid`, `marker-start`, `mask-type`, `mask`, `max-height`, `max-width`, `min-height`, `min-width`, `mix-blend-mode`, `object-fit` | CSS property of the same name |
+| `opacity`, `order`, `orphans`, `outline-color`, `outline-offset`, `outline-style`, `outline-width`, `overflow-wrap`, `overflow-x`, `overflow-y`, `overscroll-behavior-x`, `overscroll-behavior-y` | CSS property of the same name |
+| `padding-bottom`, `padding-left`, `padding-right`, `padding-top`, `paint-order`, `perspective-origin`, `perspective`, `pointer-events`, `position`, `r`, `resize`, `right` | CSS property of the same name |
+| `rotate`, `row-gap`, `rx`, `ry`, `scale`, `scroll-behavior`, `scroll-margin-bottom`, `scroll-margin-left`, `scroll-margin-right`, `scroll-margin-top`, `scroll-padding-bottom`, `scroll-padding-left` | CSS property of the same name |
+| `scroll-padding-right`, `scroll-padding-top`, `scroll-snap-align`, `scroll-snap-stop`, `scroll-snap-type`, `scroll-timeline-axis`, `scrollbar-width`, `shape-margin`, `stop-color`, `stop-opacity`, `stroke-dasharray`, `stroke-dashoffset` | CSS property of the same name |
+| `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-opacity`, `stroke-width`, `stroke`, `text-align`, `text-anchor`, `text-box-edge`, `text-box-trim`, `text-decoration-line`, `text-indent` | CSS property of the same name |
+| `text-overflow`, `text-transform`, `text-wrap-style`, `top`, `touch-action`, `transform-box`, `transform-origin`, `transform`, `transition`, `user-select`, `vector-effect`, `view-timeline-axis` | CSS property of the same name |
+| `visibility`, `white-space`, `widows`, `width`, `x`, `y`, `z-index` | CSS property of the same name |
 | `-webkit-text-stroke`, `border-bottom`, `border-color`, `border-left`, `border-radius`, `border-right`, `border-style`, `border-top`, `border-width`, `border`, `column-rule`, `columns` | Expands to CSS longhands |
 | `flex`, `font`, `gap`, `inset`, `margin-block`, `margin-inline`, `margin`, `marker`, `overflow`, `overscroll-behavior`, `padding-block`, `padding-inline` | Expands to CSS longhands |
 | `padding`, `scroll-margin`, `scroll-padding`, `text-box` | Expands to CSS longhands |
 | `-exact-mode` | Forma mode selection |
 | `::placeholder color` | Literal color on the control’s CSS state or part |
-| `outline_color`, `outline_offset`, `outline_width`, `press_background_color`, `press_color`, `press_scale` | No direct style attribute |
+| `press_background_color`, `press_color`, `press_cursor`, `press_scale` | No direct style attribute |
 | `-webkit-font-smoothing` | Refused by the CSS projector (-webkit-font-smoothing affects macOS rasterization; this browser comparison cannot qualify it on Linux) |
 | `-exact-content-transition`, `-exact-control-size`, `-exact-corner-style`, `-exact-glass-tint`, `-exact-hit-slop-bottom`, `-exact-hit-slop-left`, `-exact-hit-slop-right`, `-exact-hit-slop-top`, `-exact-hit-slop`, `-exact-hover-effect`, `-exact-safe-area-ignore`, `-exact-safe-area` | Refused by the CSS projector (a native host's behaviour, with no CSS property) |
-| `-exact-scroll-edge-effect`, `-exact-smart-invert`, `-exact-symbol-effect`, `-exact-symbol-palette`, `-exact-symbol-rendering`, `-exact-symbol-value`, `-exact-tint-adjustment` | Refused by the CSS projector (a native host's behaviour, with no CSS property) |
-| `-exact-press-haptic`, `-exact-press-opacity-to`, `-exact-press-opacity` | Refused by the CSS projector (a pressed look the host applies while a press is held) |
-| `clip-path`, `font-feature-settings`, `font-variation-settings`, `mask-image`, `position-try-fallbacks`, `shape-outside`, `text-shadow` | Refused by the CSS projector (a structured value needing a dedicated CSS printer and browser cases) |
+| `-exact-scroll-edge-effect-hidden`, `-exact-scroll-edge-effect-style`, `-exact-scroll-edge-effect`, `-exact-smart-invert`, `-exact-symbol-effect`, `-exact-symbol-palette`, `-exact-symbol-rendering`, `-exact-symbol-value`, `-exact-tint-adjustment` | Refused by the CSS projector (a native host's behaviour, with no CSS property) |
+| `-exact-press-opacity-to`, `-exact-press-opacity` | Refused by the CSS projector (a pressed look the host applies while a press is held) |
+| `font-feature-settings`, `font-variation-settings`, `mask-image`, `position-try-fallbacks`, `shape-outside`, `text-shadow` | Refused by the CSS projector (a structured value needing a dedicated CSS printer and browser cases) |
 | `wrap-flow` | Refused by the CSS projector (absolute exclusions need layout integration; Chrome does not implement wrap-flow) |
 | `vertical-align` | Refused by the CSS projector (inline image and atom paint rows need the paragraph atom projection) |
-| `-exact-drag-timeline`, `-exact-exit-animation`, `-exact-layout-transition`, `-exact-translate-velocity`, `animation-delay`, `animation-direction`, `animation-duration`, `animation-fill-mode`, `animation-iteration-count`, `animation-name`, `animation-play-state`, `animation-timing-function` | Refused by the CSS projector (motion the engine runs; a static page carries none) |
-| `animation` | Refused by the CSS projector (motion the engine runs; a static page carries none) |
+| `-exact-drag-timeline`, `-exact-exit-animation`, `-exact-layout-transition`, `-exact-translate-velocity` | Refused by the CSS projector (motion the engine runs; a static page carries none) |
 | `position-area` | Refused by the CSS projector (popover placement needs invoker and anchor-positioning browser cases) |
 | `-exact-fit` | Refused by the CSS projector (text shrinking needs measured font scaling; CSS has no equivalent property) |
 | `-exact-animation-trigger`, `animation-range`, `animation-timeline`, `scroll-timeline-name`, `timeline-scope`, `view-timeline-inset`, `view-timeline-name` | Refused by the CSS projector (timeline values need an animated target and scroll-driven browser cases) |
@@ -89,7 +90,9 @@ The [website guide](AUTHORING.md) shows how to publish an app. Each row below gi
 | `view-timeline` | Refused by the CSS projector (timeline values need an animated target and scroll-driven browser cases), `view-timeline-axis` |
 | `translate` | Refused by the CSS projector (translation needs its pixel and percentage rows combined) |
 | `zoom` | Refused by the CSS projector (zoom is admitted only on WebView, whose navigation and message policy is not projected) |
+| `-exact-press-haptic` | Requests vibration on primary pointer-down on an enabled control when the browser supports it |
 | `line-clamp` | `-webkit-line-clamp` |
+| `animation-delay`, `animation-direction`, `animation-duration`, `animation-fill-mode`, `animation-iteration-count`, `animation-name`, `animation-play-state`, `animation-timing-function` | `animation` |
 | `-exact-tint-color` | `color` |
 | `outline` | `outline-style` |
 | `text-decoration` | `text-decoration-line` |

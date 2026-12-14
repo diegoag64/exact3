@@ -134,6 +134,18 @@ test('seeded: a worklet bundled with the worker is refused', async () => {
   assert.throws(() => checkBundles([host, [...worker, ...worklet]]), /unexpected entry grouping/);
 });
 
+test('a device page without gamepads bundles identically with the gate deleted', async () => {
+  const { gateSeams } = await import('../build.mjs');
+  const sources = await pageSources(protocolOf(table, ['bridge', 'devices']));
+  const { gamepad } = gateSeams(sources, { devices: true, startText: '{}', gamepad: false }, false, false, true);
+  const bare = { ...sources };
+  for (const [id, [, deleted]] of Object.entries(gamepad)) bare[id] = deleted;
+  const bundle = async files => (await bundleScripts(files, {})).map(b => b.chunks.map(c => [c.file, c.code]));
+  const shipped = await bundle(sources);
+  assert.deepEqual(shipped, await bundle(bare));
+  for (const [, code] of shipped.flat()) assert.doesNotMatch(code, /devices_pad_|getGamepads|gamepaddisconnected|gamepadShape/);
+});
+
 async function unusedWasm(seed) {
   const { assertNoPublicationCode } = await import('../build.mjs');
   const ledger = JSON.parse(await readFile('game/web/dist/ledger.json', 'utf8'));

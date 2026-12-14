@@ -4,6 +4,7 @@
 //! builds (including `Hello`) never link `exact-motion` and add 0 bytes.
 
 use core::ffi::c_void;
+use exact_motion::gesture::reorder::ReorderViewport;
 use exact_motion::gesture::{
     format_reorder_drop_payload, EdgeDistances, GestureCommit, GestureCommitKind, GestureEventKind,
     GestureId, GestureProgramEvent, GestureRuntime, HapticCue, HapticKind, PlatformFeel,
@@ -356,6 +357,17 @@ pub unsafe extern "C" fn exact_gesture_scroll_arbitration(
     session.scroll_arbitration(GestureId(gesture_id), axes)
 }
 
+fn pointer_phase(phase: u32) -> Option<PointerPhase> {
+    match phase {
+        0 => Some(PointerPhase::Down),
+        1 => Some(PointerPhase::Move),
+        2 => Some(PointerPhase::Up),
+        3 => Some(PointerPhase::Cancel),
+        4 => Some(PointerPhase::LostCapture),
+        _ => None,
+    }
+}
+
 /// Steps one pointer sample; returns `BRIDGE_STATE_*` (`0..=4`).
 ///
 /// # Safety
@@ -377,14 +389,7 @@ pub unsafe extern "C" fn exact_gesture_step_pointer(
     if raw.is_null() || (hit_len > 0 && hit_ptr.is_null()) {
         return BRIDGE_STATE_POSSIBLE;
     }
-    let Some(phase) = (match phase {
-        0 => Some(PointerPhase::Down),
-        1 => Some(PointerPhase::Move),
-        2 => Some(PointerPhase::Up),
-        3 => Some(PointerPhase::Cancel),
-        4 => Some(PointerPhase::LostCapture),
-        _ => None,
-    }) else {
+    let Some(phase) = pointer_phase(phase) else {
         return BRIDGE_STATE_POSSIBLE;
     };
     let session = &mut *raw.cast::<AppleGestureSession>();
@@ -597,17 +602,42 @@ pub unsafe extern "C" fn exact_gesture_take_commits(
     emitted
 }
 
-/// Callback queried once per reorderable list to fill `[vp_x, vp_y, vp_w, vp_h, scroll_y, max_scroll_y, content_extent]`.
+/// Callback queried once per reorderable list to fill `[vp_x, vp_y, vp_w, vp_h, scroll_y, max_scroll_y, content_extent, document_x, top_clip]`.
 pub type ExactReorderListQuery =
-    extern "C" fn(ctx: *mut c_void, list_node: u32, out7: *mut f64) -> bool;
+    extern "C" fn(ctx: *mut c_void, list_node: u32, out9: *mut f64) -> bool;
+
+fn reorder_viewport(
+    query: ExactReorderListQuery,
+    ctx: *mut c_void,
+    node: u32,
+) -> Option<ReorderViewport> {
+    let mut g = [0.; 9];
+    if !query(ctx, node, g.as_mut_ptr())
+        || !g.iter().all(|v| v.is_finite())
+        || g[2] <= 0.
+        || g[3] <= 0.
+        || g[5] < 0.
+        || g[6] < 0.
+        || g[8] < 0.
+    {
+        return None;
+    }
+    Some(ReorderViewport {
+        document_x: g[7],
+        top_clip: g[8],
+        origin: [g[0], g[1]],
+        size: [g[2], g[3]],
+        offset: g[4],
+        maximum: g[5],
+        extent: g[6],
+    })
+}
 
 /// Callback invoked once per mounted reorder handle `(handle_node, disabled)`.
 pub type ExactReorderHandleEmit = extern "C" fn(ctx: *mut c_void, handle_node: u32, disabled: bool);
 
-/// Synchronizes `ReorderSession` from a held snapshot's `Table::Reorder` side table via the
-/// snapshot's own `visit` C ABI entry (`exact_snapshot_visit_reorders` or
-/// `exact_images_snapshot_visit_reorders`), querying Swift only for each mounted list's live
-/// viewport rect and scroll offset.
+/// Read rows through the snapshot's visitor and query UIKit once per list for live
+/// geometry. Returns whether the session still owns a touch.
 ///
 /// # Safety
 /// `raw` must be a live `AppleGestureSession` handle, `snapshot_raw` must match the snapshot
@@ -625,7 +655,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
     if raw.is_null() || snapshot_raw.is_null() {
         return false;
     }
-    let Some(visit) = visit else {
+    let (Some(visit), Some(query_list)) = (visit, query_list) else {
         return false;
     };
     let session = &mut *raw.cast::<AppleGestureSession>();
@@ -655,18 +685,13 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
     if rows.is_empty() && !session.runtime.reorder().has_lists() {
         return false;
     }
-    let Some(query_list) = query_list else {
-        return false;
-    };
     let mut lists: Vec<ReorderListDesc> = Vec::new();
     for (row, text) in &rows {
-        if row.role != 0 {
+        if row.role != 0 || !row.row_y.is_finite() {
             continue;
         }
-        let mut geom = [0.0f64; 7];
-        if !query_list(ctx, row.node, geom.as_mut_ptr()) {
-            continue;
-        }
+        // Keep covered lists mounted so a later input can measure them again.
+        let port = reorder_viewport(query_list, ctx, row.node).unwrap_or_default();
         let split = (row.id_len as usize).min(text.len());
         let list_id = text.get(..split).unwrap_or(text.as_str()).to_owned();
         let group = text
@@ -677,11 +702,14 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
             list_node: u64::from(row.node),
             list_id,
             group,
-            viewport_origin: [geom[0], geom[1]],
-            viewport_size: [geom[2], geom[3]],
-            scroll_y: geom[4],
-            max_scroll_y: geom[5],
-            content_extent: geom[6],
+            document_x: port.document_x,
+            top_clip: port.top_clip,
+            first_y: f64::from(row.row_y),
+            viewport_origin: port.origin,
+            viewport_size: port.size,
+            scroll_y: port.offset,
+            max_scroll_y: port.maximum,
+            content_extent: port.extent,
             total_count: row.index as usize,
             slots: Vec::new(),
         });
@@ -731,14 +759,18 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
         .reorder_mut()
         .sync_lists(lists, handles, &mut session.engine, now_s);
     session.record_events(evs);
-    session.runtime.reorder().is_active()
+    reorder_owns_touch(session.runtime.reorder().phase())
+}
+
+fn reorder_owns_touch(phase: ReorderPhase) -> bool {
+    matches!(phase, ReorderPhase::Armed | ReorderPhase::Dragging)
 }
 
 /// Steps one root/window-space pointer sample through `ReorderSession`.
-/// Returns bitmask: bit 0 = `claimed`, bit 1 = `is_active`, bit 2 = `is_dragging`.
+/// Returns zero on a rejected down. Otherwise bit 0 = `claimed`, bit 1 = `is_active`, bit 2 = `is_dragging`.
 ///
 /// # Safety
-/// `raw` must be a live handle; `hit_ptr` valid for `hit_len` `u64`s when `hit_len > 0`.
+/// The handle and hit slice must be valid. The synchronous row query must not reenter.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn exact_gesture_reorder_step_pointer(
@@ -750,18 +782,13 @@ pub unsafe extern "C" fn exact_gesture_reorder_step_pointer(
     time_s: f64,
     hit_ptr: *const u64,
     hit_len: usize,
+    ctx: *mut c_void,
+    row: Option<ExactReorderListQuery>,
 ) -> u32 {
     if raw.is_null() || (hit_len > 0 && hit_ptr.is_null()) {
         return 0;
     }
-    let Some(phase) = (match phase {
-        0 => Some(PointerPhase::Down),
-        1 => Some(PointerPhase::Move),
-        2 => Some(PointerPhase::Up),
-        3 => Some(PointerPhase::Cancel),
-        4 => Some(PointerPhase::LostCapture),
-        _ => None,
-    }) else {
+    let Some(phase) = pointer_phase(phase) else {
         return 0;
     };
     let hit = if hit_len == 0 {
@@ -782,7 +809,16 @@ pub unsafe extern "C" fn exact_gesture_reorder_step_pointer(
         &mut session.engine,
     );
     session.record_events(evs);
+    if let (PointerPhase::Down, Some(read)) = (phase, row) {
+        session
+            .runtime
+            .reorder_mut()
+            .measure_armed_row(|id| reorder_viewport(read, ctx, id as u32));
+    }
     let rphase = session.runtime.reorder().phase();
+    if phase == PointerPhase::Down && rphase != ReorderPhase::Armed {
+        return 0;
+    }
     let mut bits = u32::from(claimed);
     if session.runtime.reorder().is_active() {
         bits |= 1 << 1;
@@ -793,30 +829,37 @@ pub unsafe extern "C" fn exact_gesture_reorder_step_pointer(
     bits
 }
 
-/// Updates a reorderable list's live scroll offset during dragging/auto-scroll.
+/// Refresh geometry without revisiting the snapshot or installing handles.
+/// Input carries the grip node. A display tick uses u64::MAX outside the u32 node space.
 ///
 /// # Safety
-/// `raw` must be a live handle.
+/// The session must be live. The synchronous query must not reenter it.
 #[no_mangle]
-pub unsafe extern "C" fn exact_gesture_reorder_step_scroll(
+pub unsafe extern "C" fn exact_gesture_reorder_refresh(
     raw: *mut c_void,
-    list_node: u64,
-    scroll_y: f64,
-    max_scroll_y: f64,
     now_s: f64,
+    input_handle: u64,
+    ctx: *mut c_void,
+    query: Option<ExactReorderListQuery>,
 ) -> bool {
-    if raw.is_null() {
+    let (Some(session), Some(query)) = (raw.cast::<AppleGestureSession>().as_mut(), query) else {
         return false;
-    }
-    let session = &mut *raw.cast::<AppleGestureSession>();
-    let _ = max_scroll_y;
-    let evs =
-        session
-            .runtime
-            .reorder_mut()
-            .step_scroll(list_node, scroll_y, now_s, &mut session.engine);
-    session.record_events(evs);
-    session.runtime.reorder().is_active()
+    };
+    let reorder = session.runtime.reorder_mut();
+    let Some(events) = reorder.refresh_viewports(
+        |id| reorder_viewport(query, ctx, id as u32),
+        (input_handle != u64::MAX).then_some(input_handle),
+        now_s,
+        &mut session.engine,
+    ) else {
+        if reorder_owns_touch(reorder.phase()) {
+            let events = reorder.cancel(now_s, &mut session.engine);
+            session.record_events(events);
+        }
+        return false;
+    };
+    session.record_events(events);
+    true
 }
 
 /// Rejects an active post-drop hold immediately (e.g., when native drop input was refused).
@@ -825,15 +868,11 @@ pub unsafe extern "C" fn exact_gesture_reorder_step_scroll(
 /// `raw` must be a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn exact_gesture_reorder_reject_hold(raw: *mut c_void, now_s: f64) {
-    if raw.is_null() {
-        return;
+    if let Some(session) = raw.cast::<AppleGestureSession>().as_mut() {
+        let reorder = session.runtime.reorder_mut();
+        let events = reorder.reject_hold(now_s, &mut session.engine);
+        session.record_events(events);
     }
-    let session = &mut *raw.cast::<AppleGestureSession>();
-    let evs = session
-        .runtime
-        .reorder_mut()
-        .reject_hold(now_s, &mut session.engine);
-    session.record_events(evs);
 }
 
 /// Cancels any active reorder interaction cleanly.
@@ -842,15 +881,11 @@ pub unsafe extern "C" fn exact_gesture_reorder_reject_hold(raw: *mut c_void, now
 /// `raw` must be a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn exact_gesture_reorder_cancel(raw: *mut c_void, now_s: f64) {
-    if raw.is_null() {
-        return;
+    if let Some(session) = raw.cast::<AppleGestureSession>().as_mut() {
+        let reorder = session.runtime.reorder_mut();
+        let events = reorder.cancel(now_s, &mut session.engine);
+        session.record_events(events);
     }
-    let session = &mut *raw.cast::<AppleGestureSession>();
-    let evs = session
-        .runtime
-        .reorder_mut()
-        .cancel(now_s, &mut session.engine);
-    session.record_events(evs);
 }
 
 /// Queries the active edge auto-scroll velocity hint (`false` when no edge scroll is needed).
@@ -894,10 +929,8 @@ pub unsafe extern "C" fn exact_gesture_reorder_lifted(
     }
     let session = &mut *raw.cast::<AppleGestureSession>();
     let t = now_s.max(session.engine.now());
-    let evs = session
-        .runtime
-        .reorder_mut()
-        .advance(t, &mut session.engine);
+    let reorder = session.runtime.reorder_mut();
+    let evs = reorder.advance(t, &mut session.engine);
     session.record_events(evs);
     let Some(vis) = session.runtime.reorder().lifted_visual(&session.engine) else {
         return false;
@@ -908,10 +941,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_lifted(
     nodes[2] = vis.hidden_row_node.unwrap_or(0);
     nodes[3] = vis.target_list_node;
     let vals = core::slice::from_raw_parts_mut(out_vals, 9);
-    vals[0] = vis.origin_rect[0];
-    vals[1] = vis.origin_rect[1];
-    vals[2] = vis.origin_rect[2];
-    vals[3] = vis.origin_rect[3];
+    vals[..4].copy_from_slice(&vis.origin_rect);
     vals[4] = vis.dx;
     vals[5] = vis.dy;
     vals[6] = vis.scale;
@@ -1194,7 +1224,7 @@ mod tests {
                 "non-height gesture must leave height slot NaN"
             );
             // Height-drag program observes Property::Height and springs out[5].
-            let drawer = b"height-drag(min=64, max=160, detents=64 160)";
+            let drawer = b"height-drag(min=0, max=160, detents=0 64 160)";
             let drawer_gid = exact_gesture_register_dsl(raw, 23, drawer.as_ptr(), drawer.len());
             assert!(drawer_gid > 0);
             assert!(exact_gesture_observe_style(raw, 23, 4, 64.0, 0.0, 0.0));
@@ -1221,6 +1251,14 @@ mod tests {
                 "expected settled height 160, got {}",
                 out[5]
             );
+            assert!(exact_gesture_observe_style(raw, 23, 4, 0.0, 0.0, 2.0));
+            assert!(!exact_gesture_sample_transform(
+                raw,
+                23,
+                4.0,
+                out.as_mut_ptr()
+            ));
+            assert_eq!(out[5], 0.0);
             exact_gesture_detach_node(raw, 23);
             assert_eq!(
                 exact_gesture_scroll_arbitration(raw, pid, 2),
@@ -1282,6 +1320,9 @@ mod tests {
                     list_node: 100,
                     list_id: "tasks".into(),
                     group: None,
+                    document_x: 0.,
+                    top_clip: 0.,
+                    first_y: 0.,
                     viewport_origin: [0.0, 100.0],
                     viewport_size: [320.0, 200.0],
                     scroll_y: 0.0,
@@ -1326,6 +1367,8 @@ mod tests {
                 0.0,
                 hit.as_ptr(),
                 hit.len(),
+                core::ptr::null_mut(),
+                None,
             );
             assert_eq!(
                 down, 0b010,
@@ -1340,6 +1383,8 @@ mod tests {
                 0.05,
                 core::ptr::null(),
                 0,
+                core::ptr::null_mut(),
+                None,
             );
             assert_eq!(drag & 0b111, 0b111, "vertical drag should enter Dragging");
 
@@ -1355,14 +1400,37 @@ mod tests {
             assert_eq!(nodes[2], 101);
             assert!((vals[5] - 65.0).abs() < 1e-3);
 
-            // Step scroll must pass now_s (never max_scroll_y) so engine clock never jumps.
-            assert!(exact_gesture_reorder_step_scroll(
-                raw, 100, 12.0, 500.0, 0.08
-            ));
+            let refresh = |height: f64, offset: f64, maximum: f64, now: f64| {
+                extern "C" fn query(ctx: *mut c_void, id: u32, out: *mut f64) -> bool {
+                    unsafe { core::ptr::copy_nonoverlapping(ctx.cast::<f64>(), out, 9) };
+                    id == 100
+                }
+                let mut geometry = [0., 100., 320., height, offset, maximum, 800., 0., 0.];
+                exact_gesture_reorder_refresh(
+                    raw,
+                    now,
+                    u64::MAX,
+                    geometry.as_mut_ptr().cast(),
+                    Some(query),
+                )
+            };
+            let hint = || {
+                (*raw.cast::<AppleGestureSession>())
+                    .runtime
+                    .reorder()
+                    .autoscroll_hint()
+            };
+            assert!(hint().is_none());
+            assert!(refresh(105., 0., 600., 0.06));
             assert!(
-                (*raw.cast::<AppleGestureSession>()).engine.now() < 1.0,
-                "step_scroll must advance engine with now_s, not max_scroll_y"
+                hint().is_some(),
+                "the adjusted lower edge reached the finger"
             );
+            assert!(refresh(105., 12., 12., 0.07));
+            assert!(hint().is_none(), "the new maximum stops autoscroll");
+
+            assert!(refresh(200., 12., 500., 0.08));
+            assert!((*raw.cast::<AppleGestureSession>()).engine.now() < 1.0);
 
             let mut offsets: Vec<(u64, f64)> = Vec::new();
             assert!(exact_gesture_reorder_sibling_offsets(
@@ -1380,13 +1448,8 @@ mod tests {
             assert_eq!(&cues[..2], &[2, 0]);
             // Cross ten gaps without another pointer event, then release the row.
             for step in 1..=10 {
-                assert!(exact_gesture_reorder_step_scroll(
-                    raw,
-                    100,
-                    f64::from(step) * 50.0,
-                    600.0,
-                    0.15 + f64::from(step) * 0.01
-                ));
+                let n = f64::from(step);
+                assert!(refresh(200., n * 50., 600., 0.15 + n * 0.01));
             }
             let _ = exact_gesture_reorder_step_pointer(
                 raw,
@@ -1397,6 +1460,8 @@ mod tests {
                 0.26,
                 core::ptr::null(),
                 0,
+                core::ptr::null_mut(),
+                None,
             );
             assert_eq!(take(&mut []), 0);
             assert_eq!(take(&mut cues), 8);

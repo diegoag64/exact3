@@ -1,0 +1,36 @@
+routes nav:
+  home "/"
+  detail "/detail"
+component App:
+  state rows = range(80)
+  state opened = 0
+  state edits = 0
+  state received = ""
+  action accept(s: string):
+    received = s
+    edits = edits + 1
+  action navigate(url: string):
+    opened = opened + 1
+    nav = push(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=navigate viewport-fit="cover" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto":
+            header:
+              h1 "Places"
+            column padding-top="var(--exact-safe-area-inset-top, 0px)":
+              list virtualized=true listStyle="none" width=240 height=240 estimated-item-height=96:
+                for i in rows key=`r${i}`:
+                  row height=96:
+                    link href="/detail" springload=true draggable=true dataTransfer=DataTransfer(text="Landmark", html="<b>Landmark</b>", type="x-exact/landmark", data=`${i}`) testId=`link-${i}` width=240 height=96:
+                      text `Collection ${i}`
+        if e.name == "detail":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto":
+            header:
+              h2 "Detail"
+            column padding-top="var(--exact-safe-area-inset-top, 0px)":
+              input aria-label="Destination" value=received input=accept testId="destination" width=240 height=96
+              input aria-label="Draft" change=accept testId="draft" width=240 height=48
+              textarea aria-label="Notes" change=accept testId="notes" width=240 height=96
+              text `${opened}/${edits}/${received}` testId="result"

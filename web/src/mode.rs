@@ -251,10 +251,20 @@ pub(crate) struct Ink {
 }
 
 pub(crate) fn style(plan: &Plan, node: &exact_plan::NodesRow, id: StyleId) -> Option<BindingsRow> {
+    style_binding(plan, node, id).map(|binding| plan.binding(binding))
+}
+
+pub(crate) fn style_binding(
+    plan: &Plan,
+    node: &exact_plan::NodesRow,
+    id: StyleId,
+) -> Option<exact_plan::BindingsId> {
     node.bindings
         .iter()
-        .map(|b| plan.binding(b))
-        .filter(|b| b.kind == BindingKind::Style && b.id == id as u16)
+        .filter(|binding| {
+            let b = plan.binding(*binding);
+            b.kind == BindingKind::Style && b.id == id as u16
+        })
         .last()
 }
 

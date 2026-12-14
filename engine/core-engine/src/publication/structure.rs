@@ -223,11 +223,8 @@ impl Built {
             })
             .collect();
 
-        let mut order = Order(Vec::new());
-        exact_scene::each_side(&mut order);
-        let rank = |table: u32| order.0.iter().position(|&t| t == table);
         let mut sides = core::mem::take(&mut self.removals);
-        sides.sort_by_key(|r| (rank(r.table), r.key));
+        helpers::sort_removals(&mut sides);
         let node = Table::Node as u32;
         let held: Vec<Removal> = (self.removed.iter())
             .map(|&(_, _, key)| Removal::new(key, node))
@@ -391,7 +388,8 @@ impl Built {
                 for (node, entry) in self.dialog_updates {
                     last.dialogs.apply(node, entry);
                 }
-                last.dialogs.publish(&mut last.tables, self.links)?;
+                last.dialogs
+                    .publish(&mut last.tables, self.links, numbers, &last.rows)?;
             }
         }
         Ok(())

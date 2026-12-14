@@ -468,7 +468,7 @@ fn solve_simple_flex_items(
         if cs.display == Display::None || cs.position == Position::Absolute {
             continue;
         }
-        if cs.flex_outset.is_some() {
+        if cs.flex_outset.is_some() || cs.size[b].is_stretch() {
             return None;
         }
         let item_align = align(s, cs);

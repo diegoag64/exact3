@@ -23,11 +23,13 @@ exact-diag = { path = "../diag" }
 exact-op = { path = "../cli/op" }
 exact-core-engine = { path = "../engine/core-engine", features = ["ssr"] }
 exact-core-eval = { path = "../engine/core-eval" }
+exact-core-regions = { path = "../engine/core-regions" }
 exact-core-route = { path = "../engine/core-route" }
 exact-data-seam = { path = "../data/seam" }
 exact-engine-api = { path = "../engine/api" }
 exact-kernel-style = { path = "../kernel/style" }
 exact-motion = { path = "../motion" }
+exact-pkg-clipboard = { path = "../modules/packages/clipboard" }
 exact-plan = { path = "../plan" }
 exact-plan-analysis = { path = "../plan/analysis" }
 exact-plan-kernel-helpers = { path = "../plan/kernel-helpers" }

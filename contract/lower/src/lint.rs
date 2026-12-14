@@ -373,6 +373,9 @@ pub(crate) fn attr_refusal(tag: &str, a: &Attr, replacement: Option<&str>) -> Lo
         {
             ". Contract cannot capture the declaring box's insets. Use env(safe-area-inset-*) for the window or pad a stationary overlay outside the scroller with local insets".into()
         }
+        None if a.name.starts_with("--") => {
+            "; run `contract migrate <file.contract>` to inline local CSS properties, or declare a shared design token in app.forma".into()
+        }
         None if crate::fields::placeholder_hint(&a.name).is_some() => {
             crate::fields::placeholder_hint(&a.name).unwrap_or_default()
         }

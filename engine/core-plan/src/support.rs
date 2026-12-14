@@ -86,6 +86,16 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
     SUPPORT.iter().find(own)?.0.strip_prefix("prop.")
 }
 
+/// UIKit reads transition gates at each mount. Other hosts keep the
+/// metadata-only transition row and do not implement box transitions.
+pub(crate) fn lookup_for(key: &str, uikit: bool) -> Option<Lower> {
+    match key {
+        "style.transition" if !uikit => Some(Metadata),
+        "style.layout_transition" if !uikit => None,
+        _ => lookup(key),
+    }
+}
+
 /// The table's row of a key. An opcode has no row: admission asks the links' names for it
 /// where it counts the key.
 pub(crate) fn lookup(key: &str) -> Option<Lower> {

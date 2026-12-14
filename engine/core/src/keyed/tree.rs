@@ -122,10 +122,18 @@ pub enum Placed<V> {
     Insert { at: u32, node: Node<V> },
     Update { id: SlotId, node: Node<V> },
 }
-fn scalars<V>(node: Node<V>, text: fn(&V) -> &str) -> (Vec<Scalar>, Fields<V>, Vec<Node<V>>) {
-    let mut row = node.row.fields(text);
+fn take_fields<V>(node: &mut Node<V>, text: fn(&V) -> &str) -> Vec<Scalar> {
+    let mut row = Row {
+        key: core::mem::take(&mut node.row.key),
+        text: node.row.text.take(),
+        test_id: node.row.test_id.take(),
+    }
+    .fields(text);
     row.extend([Scalar::U32(node.declaration), Scalar::U32(node.kind as u32)]);
-    (row, node.fields, node.children)
+    row
+}
+fn scalars<V>(mut node: Node<V>, text: fn(&V) -> &str) -> (Vec<Scalar>, Fields<V>, Vec<Node<V>>) {
+    (take_fields(&mut node, text), node.fields, node.children)
 }
 type Fields<V> = Vec<(Field, Option<V>)>;
 /// Whether a field's value as a row's cache holds it is the value rendered again, as the
@@ -323,20 +331,24 @@ pub fn reconcile_with<V: Clone>(
 
 // Check the same seven fields as scalars without constructing owned strings.
 // A matching child still needs its bindings, ownership and descendants visited.
-fn matches_row<V>(held: &[Scalar], node: &Node<V>, text: fn(&V) -> &str) -> bool {
+fn matches_row<V>(held: &[Scalar], node: &Node<V>, text: fn(&V) -> &str) -> Option<bool> {
     let [Scalar::Utf8(key), Scalar::Utf8(value), Scalar::Bool(has_id), Scalar::Utf8(id), Scalar::Bool(has_text), Scalar::U32(declaration), Scalar::U32(kind)] =
         held
     else {
-        return false;
+        return None;
     };
     let row = &node.row;
-    *key == row.key
-        && *declaration == node.declaration
-        && *kind == node.kind as u32
-        && *has_id == row.test_id.is_some()
-        && *has_text == row.text.is_some()
-        && value == row.text.as_ref().map_or("", text)
-        && id == row.test_id.as_ref().map_or("", text)
+    if *key != row.key {
+        return None;
+    }
+    Some(
+        *declaration == node.declaration
+            && *kind == node.kind as u32
+            && *has_id == row.test_id.is_some()
+            && *has_text == row.text.is_some()
+            && value == row.text.as_ref().map_or("", text)
+            && id == row.test_id.as_ref().map_or("", text),
+    )
 }
 
 /// Reconcile each parent's complete children, then theirs. Rows at `region` are counted
@@ -352,7 +364,7 @@ fn descend<V: Clone>(
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
     mut owned: Option<impl FnMut(&str, SlotId) -> bool>,
 ) -> Result<(), CoreFault> {
-    while let Some((parent, nodes)) = pending.pop() {
+    while let Some((parent, mut nodes)) = pending.pop() {
         if Some(parent) == region {
             turn.table_work()
                 .count(|c| c.rows_reconciled += nodes.len() as u64);
@@ -363,36 +375,21 @@ fn descend<V: Clone>(
             }
             attach(turn, parent)?;
         }
-        let current = turn.collection(parent).ok_or(CoreFault::InvalidPlan)?;
-        let retained = current.order().len() as usize == nodes.len()
-            && current.iter().zip(&nodes).all(|(id, node)| {
-                turn.table_work().count(|c| c.keys_compared += 3);
-                current
-                    .row(id)
-                    .is_some_and(|row| matches_row(row.fields(), node, text))
-            });
-        let bindings = if retained {
-            nodes
-                .into_iter()
-                .map(|n| (n.fields, n.children))
-                .collect::<Vec<_>>()
-        } else {
-            let mut rows = Vec::with_capacity(nodes.len());
-            let mut bindings = Vec::with_capacity(nodes.len());
-            for node in nodes {
-                let (row, fields, children) = scalars(node, text);
-                rows.push(row);
-                bindings.push((fields, children));
-            }
-            turn.replace_keyed(parent, rows)?;
-            bindings
-        };
+        let compare = |held: &[Scalar], node: &Node<V>, _| matches_row(held, node, text);
+        let take = |node: &mut Node<V>| take_fields(node, text);
+        if !turn.update_matching(parent, &mut nodes, compare, take)? {
+            let rows = nodes.iter_mut().map(take).collect();
+            turn.replace_order(parent, rows)?;
+        }
         let ids: Vec<_> = turn
             .collection(parent)
             .ok_or(CoreFault::InvalidPlan)?
             .iter()
             .collect();
-        for (id, (fields, children)) in ids.into_iter().zip(bindings) {
+        for (id, node) in ids.into_iter().zip(nodes) {
+            let Node {
+                fields, children, ..
+            } = node;
             publish_fields(turn, id, fields, previous, next, same, publish)?;
             if let Some(owned) = &mut owned {
                 if owns(turn, parent, id, owned)? {

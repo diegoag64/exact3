@@ -104,12 +104,11 @@ pub extern "C" fn scene_advance(scene: &mut Session, now_ns: u64) -> i64 {
 #[no_mangle]
 pub extern "C" fn scene_present(scene: &mut Session, out: &mut ScenePicture) -> bool {
     let picture = scene.read(|sim| {
-        let record = sim
+        let actor = sim
             .looks()
-            .publication("actor")
-            .ok_or("missing actor publication")?;
-        let actor: Actor = data::decode(record.bytes()).map_err(|_| "invalid actor publication")?;
-        Ok::<_, &str>(ScenePicture {
+            .read_publication(ACTOR)?
+            .ok_or("missing actor publication; fix: publish ACTOR in present")?;
+        Ok::<_, String>(ScenePicture {
             tick: sim.tick().0,
             x: actor.x,
             coins: actor.coins,

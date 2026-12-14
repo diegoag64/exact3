@@ -1,6 +1,33 @@
 //! Worker transport and clock C FFI entries (`LLP 1250.001`).
 use super::*;
 
+pub(super) fn parse_fixture_rows(text: &str) -> Result<Vec<exact_loader::faults::Row>, String> {
+    use exact_loader::faults::{Action, Row};
+    let rows: Vec<serde_json::Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let field = |v: &serde_json::Value, key: &str| {
+        v[key]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| format!("fixture needs {key}"))
+    };
+    rows.iter()
+        .map(|v| {
+            Ok(Row {
+                prefix: field(v, "prefix")?,
+                method: Some(field(v, "method")?),
+                action: Action::Answer(Reply::Response {
+                    status: 200,
+                    headers: vec![],
+                    body: field(v, "body")?.into_bytes(),
+                }),
+                after: 0,
+                park: false,
+                times: None,
+            })
+        })
+        .collect()
+}
+
 impl WorkerSession {
     pub(super) fn receive_requests(
         &mut self,

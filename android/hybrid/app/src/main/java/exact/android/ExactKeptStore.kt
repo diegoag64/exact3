@@ -1,77 +1,81 @@
 package exact.android
 
-import android.os.Process
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Single-threaded daemon I/O helper for persisted kept-answers snapshots (`exact-kept.bin`)
  * and early background launch work.
  */
 internal class ExactKeptStore(private val cacheDir: File) {
-    private val writeSeq = AtomicInteger(0)
-    private val lock = Any()
-    private var destroyed: Boolean = false
+    private val target = File(cacheDir, "exact-kept.bin")
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "exact-kept-io").apply { isDaemon = true }
     }
 
     fun execute(block: () -> Unit): Boolean {
-        synchronized(lock) {
-            if (destroyed || executor.isShutdown) return false
-            return try {
-                executor.execute(block)
-                true
-            } catch (_: RejectedExecutionException) {
-                false
-            }
+        return try {
+            executor.execute(block)
+            true
+        } catch (_: RejectedExecutionException) {
+            false
         }
     }
 
     fun read(): ByteArray? {
-        val file = File(cacheDir, KEPT_FILE_NAME)
-        if (!file.isFile || file.length() <= 0L || file.length() > MAX_KEPT_BYTES) return null
+        if (!target.isFile || target.length() !in 1..MAX_KEPT_BYTES) return null
         return try {
-            file.readBytes()
-        } catch (_: Throwable) {
+            target.readBytes()
+        } catch (_: IOException) {
             null
         }
     }
 
     fun writeAsync(windowSessionId: Long, bytes: ByteArray) {
-        val seq = writeSeq.incrementAndGet()
-        val pid = Process.myPid()
-        val target = File(cacheDir, KEPT_FILE_NAME)
         execute {
-            val tmp = File(cacheDir, "exact-kept.$pid.$windowSessionId.$seq.tmp")
-            try {
-                tmp.writeBytes(bytes)
-                if (!tmp.renameTo(target) && (!target.delete() || !tmp.renameTo(target))) {
-                    tmp.delete()
-                }
-            } catch (_: Throwable) {
-                tmp.delete()
+            if (!writeAtomically(windowSessionId, bytes)) {
+                android.util.Log.w("Exact", "Could not save kept answers. Check cache space and permissions.")
             }
         }
     }
 
-    fun markDestroyed() {
-        synchronized(lock) {
-            destroyed = true
-        }
-    }
+    /** Reject new work and drain accepted writes in order without waiting on the activity thread. */
+    fun shutdown() = executor.shutdown()
 
-    fun shutdown() {
-        synchronized(lock) {
-            destroyed = true
-            executor.shutdown()
+    /**
+     * Sync a sibling file before publishing it. Never unlink the last good snapshot to retry a
+     * failed rename. Kept answers are a relaxed cache (LLP 1172.009 E4), so the queued update can
+     * be lost if Android kills the process before the rename.
+     */
+    internal fun writeAtomically(
+        windowSessionId: Long,
+        bytes: ByteArray,
+        syncFile: (FileOutputStream) -> Unit = { it.fd.sync() },
+        renameFile: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
+    ): Boolean {
+        if (bytes.isEmpty() || bytes.size.toLong() > MAX_KEPT_BYTES) return false
+        val tmp = try {
+            File.createTempFile("exact-kept.$windowSessionId.", ".tmp", cacheDir)
+        } catch (_: IOException) {
+            return false
         }
+        try {
+            FileOutputStream(tmp).use { stream ->
+                stream.write(bytes)
+                syncFile(stream)
+            }
+            if (renameFile(tmp, target)) return true
+        } catch (_: IOException) {
+            // A failed write, sync or close leaves only the unpublished file to discard.
+        }
+        tmp.delete()
+        return false
     }
 
     private companion object {
-        const val KEPT_FILE_NAME = "exact-kept.bin"
         const val MAX_KEPT_BYTES = 512L * 1024L
     }
 }

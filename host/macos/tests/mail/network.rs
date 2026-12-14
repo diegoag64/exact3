@@ -72,7 +72,7 @@ export const folderTitle: TypeScriptSources["folderTitle"] = (n) => ({
         &format!(
             "private let expectsWorker = {worker}\nprivate let folderCount = {folders}\n{fixture}"
         ),
-        false,
+        WindowMode::Offscreen,
     );
     listener.set_nonblocking(true).unwrap();
     let root = home.path().to_owned();

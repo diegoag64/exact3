@@ -42,9 +42,7 @@ private final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControl
 
   deinit { composition.map(CFRunLoopObserverInvalidate) }
 
-  static var key: UnsafeRawPointer {
-    UnsafeRawPointer(Unmanaged.passUnretained(SearchEvents.self as AnyObject).toOpaque())
-  }
+  static let key = unsafeBitCast(SearchEvents.self, to: UnsafeRawPointer.self)
 
   func bind(_ next: UISearchTextField, _ host: SessionView, _ scene: Snapshot) {
     editor = next

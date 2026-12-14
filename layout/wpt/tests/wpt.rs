@@ -96,7 +96,6 @@ fn evaluate(
         let nodes = case.nodes.clone();
         let hidden = case.hidden.clone();
         let rtl = case.rtl;
-        let auto_overflow = case.auto_overflow.clone();
         let laid = match case.run() {
             Ok(laid) => laid,
             Err(exact_layout::LayoutRefusal::InvalidLength(_)) => {
@@ -106,7 +105,7 @@ fn evaluate(
                 return Ok((Outcome::Refused(format!("{reason:?}")), Reading::default()));
             }
         };
-        let reading = checks.compare(&doc, &nodes, &hidden, rtl, &auto_overflow, &laid, select)?;
+        let reading = checks.compare(&doc, &nodes, &hidden, rtl, &laid, select)?;
         let outcome = reading
             .difference
             .clone()
@@ -328,8 +327,8 @@ mod seeds {
                 "property border-width-inline-start",
             ),
             (
-                r#"<div id="t" style="margin-trim:block"></div>"#,
-                "property margin-trim",
+                r#"<div id="t" style="margin-trim:inline"></div>"#,
+                "value margin-trim",
             ),
             (
                 r#"<meta charset="windows-1252"><div id="t" data-expected-height="0">é</div>"#,

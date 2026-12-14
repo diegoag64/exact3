@@ -195,6 +195,21 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// An immediate HTTP response supplied by the test at request delivery.
+    AnswerFetch {
+        /// Prefix of the released request URL.
+        prefix: String,
+        /// Optional method restriction.
+        method: Option<String>,
+        /// Final HTTP status the data source receives.
+        status: u16,
+        /// Ordered header fields, including the body's content type.
+        headers: Vec<(String, String)>,
+        /// UTF-8 text or serialized JSON.
+        body: String,
+        /// Where.
+        span: Span,
+    },
     /// `fail fetch "https://api.example.com/" [times 2]` (LLP 1103): every
     /// later fetch whose URL starts with the prefix fails as a refused
     /// connection does, or the next `times` of them. Leading a test's steps

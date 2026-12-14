@@ -1,5 +1,7 @@
 import UIKit
 
+@inline(__always) private func refreshUnpublishedPadding<T: UIView>(_: T) {}
+
 extension SessionView {
   @inline(__always)
   func rearmWakeIfClock() {
@@ -88,7 +90,11 @@ extension SessionView {
         #endif
         opening?.finish(error.isEmpty ? .presented : .refused(error))
       #endif
-      if error.isEmpty { syncTestIdentifiers(session) }
+      if error.isEmpty {
+        syncTestIdentifiers(session)
+        // Equal padding can change which safe edge it pays for without moving a row.
+        refreshUnpublishedPadding(self)
+      }
       #if FIELD
         settleFields(queuedEdits)
         if error.isEmpty {
@@ -268,7 +274,10 @@ extension SessionView {
           if accepted { self?.flushCanvasImageSizes() }
         #endif
         self?.take()
-        if let self { resumeImageLoadHost(self) }
+        if let self {
+          resumeImageLoadHost(self)
+          reconcileRefreshHost(self, 0)
+        }
         #if DEVELOPMENT
           if self?.presentationIsSettled == true { self?.afterPresentation?() }
         #endif
@@ -379,6 +388,7 @@ extension SessionView {
     #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
       let observeClose = listPostsClose()
     #endif
+    let refreshTurn = beginRefreshPostedTurnHook(self)
     DispatchQueue.main.async { [weak self] in
       guard let self = self, let session = self.session else { return }
       // A recorded input turn requests a take even when it only changed focus.
@@ -410,6 +420,7 @@ extension SessionView {
       #endif
       self.drainWindowIntents()
       self.drainWorldCommands()
+      reconcileRefreshHost(self, refreshTurn)
       #if FIELD
         self.postedRuns -= 1
         #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
@@ -432,3 +443,7 @@ private func pumpIbexCarrier<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func drainHapticCommands<T: UIView>(_: T) {}
 @MainActor @inline(__always)
 private func resumeImageLoadHost<T: UIView>(_: T) {}
+@MainActor @inline(__always)
+private func beginRefreshPostedTurnHook<T: UIView>(_: T) -> UInt64 { 0 }
+@MainActor @inline(__always)
+private func reconcileRefreshHost<T: UIView>(_: T, _: UInt64) {}

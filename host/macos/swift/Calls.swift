@@ -9,7 +9,7 @@ private final class CallWake: @unchecked Sendable {
 
   func schedule(refused: Bool) {
     DispatchQueue.main.async { [self] in
-      guard let host, let owner, host.callsStorage === owner, host.session != nil else { return }
+      guard let host, let owner, host.callsStorage === owner else { return }
       if refused && host.isPrimaryWindow { macDeliveryRefused() }
       host.take()
     }

@@ -186,7 +186,14 @@ impl Origin {
 pub fn collection_declaration_range(map: &SourceMap) -> Option<Range> {
     let (file, text, span) = map.collection_source()?;
     let (start, end) = contract::edits::span_byte_range(text, span)?;
-    Some(Range::in_text(file.to_string_lossy(), text, start, end))
+    // Apple admission prints the same UTF-8 byte column as the Contract compiler.
+    Some(Range {
+        file: file.to_string_lossy().into_owned(),
+        start,
+        end,
+        line: span.line as usize,
+        column: span.col as usize,
+    })
 }
 
 fn refusal(source: &Path, range: Option<Range>, message: String) -> Failure {

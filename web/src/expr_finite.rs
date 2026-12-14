@@ -4,11 +4,55 @@
 //! emit `dN(...)` calls without recursively unfolding the derive's entire DAG,
 //! while value-position derives unfold on demand to prove finite literal alternatives.
 
-use super::{capture_thunk, lower_checked, Checked, Condition, Entry, Scope};
+use super::{capture_thunk, entry, known, lower_checked, Checked, Condition, Entry, Scope};
 use crate::plan::Plan;
 use exact_plan::bytecode::instructions;
 use exact_plan::{ArmsId, Code, Opcode, TypeKind, Value};
 use std::collections::{BTreeMap, HashMap};
+
+pub(super) fn concat_choices(left: &Entry, right: &Entry) -> Option<Entry> {
+    fn join<'a>(
+        left: &'a Entry,
+        right: &'a Entry,
+        path: &mut BTreeMap<&'a str, bool>,
+    ) -> Option<Entry> {
+        let selected = |mut entry: &'a Entry| {
+            while let Some((condition, yes, no)) = entry.choice.as_deref() {
+                entry = match path.get(condition.key()) {
+                    Some(true) => yes,
+                    Some(false) => no,
+                    None => break,
+                };
+            }
+            entry
+        };
+        let (left, right) = (selected(left), selected(right));
+        let choice = left.choice.as_deref().or(right.choice.as_deref());
+        if let Some((condition, ..)) = choice {
+            let mut branch = |taken| {
+                if condition.taken.is_some_and(|known| known != taken) {
+                    return Some(Entry::default());
+                }
+                path.insert(condition.key(), taken);
+                let joined = join(left, right, path);
+                path.remove(condition.key());
+                joined
+            };
+            let (yes, no) = (branch(true)?, branch(false)?);
+            let mut result = entry(
+                Condition::select(&condition.js, condition.taken, &yes.js, &no.js),
+                true,
+            );
+            result.choice = Some(Box::new((condition.clone(), yes, no)));
+            Some(result)
+        } else {
+            let left = left.value.as_ref()?.as_str()?;
+            let right = right.value.as_ref()?.as_str()?;
+            known(Value::str(&format!("{left}{right}")))
+        }
+    }
+    join(left, right, &mut BTreeMap::new())
+}
 
 /// Preserve the literal parts of interpolations. Only numeric holes may reach CSS.
 #[derive(Clone)]
@@ -56,7 +100,12 @@ fn checked_number(js: &str, prop: &str, signed: bool) -> String {
     )
 }
 
-fn numeric_css(id: exact_kernel_style::StyleId, value: &Entry) -> Checked<String> {
+fn numeric_css(
+    id: exact_kernel_style::StyleId,
+    value: &Entry,
+    length: bool,
+    map: &mut impl FnMut(&Value) -> Checked<String>,
+) -> Checked<String> {
     use exact_kernel_style::StyleId::*;
     let prop = if id == Translate {
         "translate"
@@ -105,12 +154,27 @@ fn numeric_css(id: exact_kernel_style::StyleId, value: &Entry) -> Checked<String
         Ok(format!("({css}+';')"))
     } else {
         let signed = matches!(id, Left | Right | Top | Bottom | Scale);
-        let unit = if matches!(id, FlexGrow | FlexShrink | Scale) {
-            ""
-        } else {
-            "px"
+        let (number, unit) = match value.template.as_deref() {
+            Some(template) if length => {
+                let unit = match template.shape.as_str() {
+                    "#%" => {
+                        // A percent alternative on the document root selects its viewport basis.
+                        map(&Value::str("1%"))?;
+                        "%"
+                    }
+                    "#px" => "px",
+                    _ => {
+                        return Err(format!(
+                            "{prop} needs a number or a numeric slot followed by px or %"
+                        ))
+                    }
+                };
+                (template.slots[0].as_str(), unit)
+            }
+            _ if matches!(id, FlexGrow | FlexShrink | Scale) => (value.js.as_str(), ""),
+            _ => (value.js.as_str(), "px"),
         };
-        Ok(format!("({css}+{}+'{unit};')", checked(&value.js, signed)))
+        Ok(format!("({css}+{}+'{unit};')", checked(number, signed)))
     }
 }
 
@@ -177,6 +241,11 @@ fn is_const_derive(plan: &Plan, id: usize, memo: &mut [bool], state: &mut [u8]) 
             | Opcode::FailedResource
             | Opcode::FailureResource
             | Opcode::CurrentResource
+            | Opcode::HasMoreResource
+            | Opcode::CappedResource
+            | Opcode::PendingMoreResource
+            | Opcode::FailedMoreResource
+            | Opcode::FailureMoreResource
             | Opcode::PendingMutation
             | Opcode::FailedMutation
             | Opcode::FailureMutation
@@ -209,7 +278,7 @@ fn is_const_derive(plan: &Plan, id: usize, memo: &mut [bool], state: &mut [u8]) 
 }
 
 /// Unfold a lazy derive entry on demand when it is consumed in a value position
-/// (`Concat` under `dimension_strings`, `Field`, `Unwrap`, or a leaf of `finite::visit`).
+/// (`Concat` under `string_choices`, `Field`, `Unwrap`, or a leaf of `finite::visit`).
 pub(super) fn unfold_lazy_entry(
     plan: &Plan,
     entry: &Entry,
@@ -223,7 +292,7 @@ pub(super) fn unfold_lazy_entry(
     let owner_scope = scope.owner(plan, owner)?;
     let mut unfolded = lower_checked(plan, d.body, &owner_scope, None, traps, None)?;
     unfolded.js = entry.js.clone();
-    if scope.dimension_strings && unfolded.condition_key.is_none() {
+    if scope.string_choices && unfolded.condition_key.is_none() {
         unfolded.condition_key = Some(entry.js.clone());
     }
     unfolded.option = entry.option;
@@ -238,7 +307,7 @@ pub(super) fn finite_lower(
     scope: &Scope,
     map: &mut impl FnMut(&Value) -> Checked<String>,
 ) -> Checked<(String, bool)> {
-    if scope.dimension_strings {
+    if scope.string_choices {
         if let Some(value) = crate::bindings::fixed_value(plan, code) {
             return Ok((map(&value)?, false));
         }
@@ -303,7 +372,7 @@ pub(super) fn finite_lower(
             ))
         } else if let Some(id) = cx.scope.numeric_style {
             *cx.traps = true;
-            numeric_css(id, value)
+            numeric_css(id, value, dimension, map)
         } else if cx.scope.swatch {
             *cx.traps = true;
             let name =
@@ -332,7 +401,7 @@ pub(super) fn finite_lower(
         traps: &mut traps,
         unfolded_cache: HashMap::new(),
     };
-    if scope.dimension_strings {
+    if scope.string_choices {
         let mut checked = BTreeMap::<String, String>::new();
         let js = visit(&value, true, &mut BTreeMap::new(), &mut cx, &mut |value| {
             let Some(text) = value.as_str() else {
@@ -373,7 +442,7 @@ pub(super) fn lazy_derive_entry(
         .facts
         .derive_facts
         .get_or_init(|| DeriveFacts::compute(plan));
-    if (scope.dimension_strings || scope.finite_items)
+    if (scope.string_choices || scope.finite_items)
         && facts
             .const_derives
             .get(id as usize)
@@ -385,7 +454,7 @@ pub(super) fn lazy_derive_entry(
     let d = &plan.derives[id as usize];
     // A direct Boolean alias retains the condition identity of its source.
     // Expanding an alias follows one edge, even when the source is a cached derive.
-    if scope.dimension_strings
+    if scope.string_choices
         && plan.type_(d.ty).kind == TypeKind::Bool
         && matches!(
             crate::bindings::stops::direct_read(plan, d.body),
@@ -404,7 +473,7 @@ pub(super) fn lazy_derive_entry(
         *traps = true;
     }
     Ok(Some(Entry {
-        condition_key: scope.dimension_strings.then(|| js.clone()),
+        condition_key: scope.string_choices.then(|| js.clone()),
         option,
         lazy_derive: Some((id, d.owner)),
         ..super::entry(js, false)

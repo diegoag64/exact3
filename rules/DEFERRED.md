@@ -29,7 +29,10 @@ Without one of the two, a reviewer refuses the change.
 
 - **Windows, Linux, watchOS and tvOS app hosts.** They follow the beta. A change to shared
   code keeps them compiling where they compile today; nothing is built for them, and no check is
-  added that only they read. *(Native macOS AppKit host moved into active staged bring-up under
+  added that only they read. An owner waiver on 2026-12-13 covers four experiments and their
+  focused checks only. The Win32 tally, GTK 4 form, watchOS counter and tvOS scorekeeper may
+  use the shared runtime without a shipping app. The beta targets and release criteria stay
+  unchanged. *(Native macOS AppKit host moved into active staged bring-up under
   an explicit owner waiver on 2026-12-10; see `LLP 1252` below.)*
 - **Direct3D 12.** Games reach Metal, Vulkan and the web's command ring first (D9). Last commit
   holding the retired `gpu/d3d12` code: `9b7ab6c51`.
@@ -109,7 +112,29 @@ Without one of the two, a reviewer refuses the change.
   waiver. A package directory that is a schema and a reducer double with no native code is not a
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
-## Recorded beta waivers (2026-12-04, amended 2026-12-09)
+## Recorded beta waivers (2026-12-04, amended 2026-12-13)
+
+- **UIKit press haptics and foreground blur** (owner waiver, LLP 1172.012).
+  The diary port may request feedback at touch-down and blur the contents of a
+  view. Ship press haptics first. Each capability is selected by the app.
+
+- **Native Contract rotation and layout transitions** (owner waiver 2026-12-13,
+  LLP 1172.012 E1 and E4). The diary port uses rotation at eight sites and layout
+  transitions at nine. Implement rotation first. Each host admits the declarations
+  it presents.
+
+- **Opt-in two-finger input for games in a UIKit world** (owner waiver 2026-12-13,
+  LLP 1225.004). A player can steer with one thumb and press or release a game
+  action with the other on the same surface. The waiver covers the stock UIKit
+  host, the fixed-tick input stream, recording and replay, and cancellation when
+  the scene loses focus. Games select this per world. The default is one primary
+  pointer. UIKit object identities stay on the device.
+
+- **Declared web SSE and selected Markdown replies** (2026-12-13, LLP 1016.000 and
+  LLP 1264.002 D4). The project owner pulled declared streaming HTTP into beta.
+  Keep ordinary app output unchanged. General actor streaming, WebSocket, CRDTs
+  and rich-text editing keep their prior milestones.
+
 
 - **Minimal release fault capture and offline sidecar symbolication**
   ([LLP 1209.004](../llp/1209.004-fault-capture-symbolication-and-telemetry.rfc.md) D1): one

@@ -235,6 +235,11 @@ fn first_resource_read(plan: &Plan, code: exact_plan::Code) -> Option<u32> {
                     | Opcode::FailedResource
                     | Opcode::FailureResource
                     | Opcode::CurrentResource
+                    | Opcode::HasMoreResource
+                    | Opcode::CappedResource
+                    | Opcode::PendingMoreResource
+                    | Opcode::FailedMoreResource
+                    | Opcode::FailureMoreResource
             )
             .then_some(i.args[0] as u32)
         })

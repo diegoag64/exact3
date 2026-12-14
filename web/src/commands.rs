@@ -28,7 +28,7 @@ pub(crate) struct Selection {
     browser: bool,
     dialog: bool,
     close_dialog: bool,
-    observes_close: bool,
+    defer_dialog: bool,
     pub(crate) focus: bool,
     select_text: bool,
     reveal: bool,
@@ -104,33 +104,49 @@ pub(crate) fn handler_body(
     (body, captures_row)
 }
 
+fn command_roots(plan: &Plan) -> Vec<Code> {
+    if plan.facts.cold_region.is_some() {
+        crate::regions::codes(plan)
+    } else {
+        plan.view_handlers()
+            .map(|h| plan.action(h.action).body)
+            .chain(
+                plan.component_use_actions
+                    .iter()
+                    .map(|ua| plan.action(ua.target).body),
+            )
+            .chain(
+                plan.mutations
+                    .iter()
+                    .filter_map(|m| m.then.map(|a| plan.action(a).body)),
+            )
+            .chain(plan.timers.iter().map(|t| plan.action(t.action).body))
+            .collect()
+    }
+}
+
+pub(crate) fn reaches_command(plan: &Plan, name: &str) -> bool {
+    reached(plan, command_roots(plan)).any(|op| op == name)
+}
+
 pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
     plan.facts.commands.get_or_init(|| {
         let mut seen = Selection {
-            observes_close: plan
+            // Defer when a handler can navigate and open a dialog in the same turn.
+            // A separate navigation button must not disable dialog rollback.
+            defer_dialog: plan
                 .view_handlers()
-                .any(|h| h.event == exact_plan::EventKind::Close),
+                .any(|h| h.event == exact_plan::EventKind::Close)
+                || plan.router.is_some_and(|router| {
+                    command_roots(plan).into_iter().any(|body| {
+                        reached(plan, vec![body]).any(|op| op == "showModal")
+                            && crate::active::access(plan, body, Opcode::StoreSlot)
+                                .contains(&router.0)
+                    })
+                }),
             ..Default::default()
         };
-        let codes = if plan.facts.cold_region.is_some() {
-            crate::regions::codes(plan)
-        } else {
-            plan.view_handlers()
-                .map(|h| plan.action(h.action).body)
-                .chain(
-                    plan.component_use_actions
-                        .iter()
-                        .map(|ua| plan.action(ua.target).body),
-                )
-                .chain(
-                    plan.mutations
-                        .iter()
-                        .filter_map(|m| m.then.map(|a| plan.action(a).body)),
-                )
-                .chain(plan.timers.iter().map(|t| plan.action(t.action).body))
-                .collect()
-        };
-        for instruction in crate::active::walk(plan, codes) {
+        for instruction in crate::active::walk(plan, command_roots(plan)) {
             if instruction.op == Opcode::Call
                 && matches!(
                     exact_plan::Stdlib::from_wire(instruction.args[0] as u8),
@@ -151,7 +167,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 "openWindow" => seen.open_window = true,
                 "postMessage" if plan.facts.worlds.enabled() => seen.post_message = true,
                 "sendGameMessage" => seen.game_message = true,
-                _ if plan.facts.modules.has_operation(name) => {
+                _ if plan.facts.modules.has_command(name) => {
                     seen.module_command = true;
                     seen.browser = true;
                 }
@@ -318,11 +334,13 @@ pub(crate) fn lower(
             "browserCommands.push([worldPost,{text},{target}]);"
         ));
     }
-    if let Some(call) = plan.facts.modules.call(plan, name, args)? {
+    if let Some(call) = plan.facts.modules.command(plan, name, args)? {
         return Ok(format!("browserCommands.push([moduleCommand,[{call}]]);"));
     }
     match (name, args) {
-        ("copyText", _) => return Err("Replace `copyText(value)` with the web clipboard package operation `writeText(text=value)`. Run `contract vocab native-module` for the import and write grant.".into()),
+        ("copyText", _) => {
+            return Err("`copyText(value)` needs the `clipboard.write` grant in app.json.".into())
+        }
         ("preventDefault" | "stopPropagation", [])
             if handler.is_some_and(|site| {
                 crate::events::keyboard(site.event)
@@ -332,7 +350,12 @@ pub(crate) fn lower(
             return Ok(format!("browserCommands.push([()=>e.{name}()]);"));
         }
         ("preventDefault", [])
-            if handler.is_some_and(|site| matches!(site.event, exact_plan::EventKind::Wheel | exact_plan::EventKind::Cancel)) =>
+            if handler.is_some_and(|site| {
+                matches!(
+                    site.event,
+                    exact_plan::EventKind::Wheel | exact_plan::EventKind::Cancel
+                )
+            }) =>
         {
             return Ok("browserCommands.push([()=>e.preventDefault()]);".into());
         }
@@ -418,7 +441,7 @@ impl Selection {
             || self.module_command
             || self.root_font
             || self.close_dialog
-            || self.dialog && self.observes_close
+            || self.dialog && self.defer_dialog
     }
 }
 
@@ -518,9 +541,10 @@ pub(crate) fn transactional(plan: &Plan) -> bool {
 
 pub(crate) fn wire(
     plan: &Plan,
-    runtime: String,
+    mut runtime: String,
     development: bool,
     popovers: bool,
+    data_module: bool,
 ) -> Result<String, String> {
     let selection = selected(plan);
     let scoped = plan.facts.scoped_dialog.get();
@@ -569,7 +593,15 @@ pub(crate) fn wire(
         script.push_str(include_str!("blur-target.js"));
     }
     if scoped || selection.ordered() {
-        script.push_str(include_str!("focus-turn.js"));
+        // The route splitter wraps a stable turn declaration to retry a missing view.
+        if data_module {
+            runtime = module_turn(&runtime)?;
+        }
+        script.push_str(&crate::routes::select_template(
+            include_str!("focus-turn.js"),
+            "module",
+            data_module,
+        ));
     }
     script.push_str(&runtime);
     // A reply or a landing that arrives while a dialog turn is open waits for it whole, so
@@ -595,6 +627,14 @@ pub(crate) fn wire(
         }
     }
     Ok(script)
+}
+
+fn module_turn(runtime: &str) -> Result<String, String> {
+    crate::active::events::replace_once(
+        runtime,
+        "function turn(body",
+        "function commitBrowserTurn(body",
+    )
 }
 
 #[derive(Clone)]
@@ -691,12 +731,23 @@ mod popover_tests;
 mod tests {
     use super::*;
     #[test]
+    fn seeded_module_commands_need_one_turn_and_keep_the_retry_argument() {
+        let turn = "function turn(body,retry){return retry;}";
+        assert_eq!(
+            module_turn(turn).unwrap(),
+            "function commitBrowserTurn(body,retry){return retry;}"
+        );
+        assert!(module_turn("").is_err());
+        assert!(module_turn(&turn.repeat(2)).is_err());
+    }
+
+    #[test]
     fn seeded_dialog_command_hooks_refuse_missing_and_duplicate_anchors() {
         let plan=contract::compile("component App\n  action reveal\n    showModal(\"confirm\")\n  view\n    button press=reveal\n      text \"Reveal\"\n").unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
         let template = turn_template(&plan, runtime, true).unwrap();
-        let wired = wire(&plan, template, false, true).unwrap();
+        let wired = wire(&plan, template, false, true, false).unwrap();
         assert!(wired.contains("queueMicrotask(()=>complete(capability,reply))"));
         assert!(wired.contains("queueMicrotask(()=>deliver(capability,reply))"));
         assert!(wired.contains("queueMicrotask(land)"));

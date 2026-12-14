@@ -19,6 +19,7 @@ use crate::Value;
 pub const SOURCE: &str = "exactPage";
 /// Fields an app may declare, filled by name.
 pub const FIELDS: &[&str] = &[
+    "platform",
     "visibilityState",
     "frozen",
     "onLine",
@@ -202,6 +203,8 @@ impl Page {
     /// Fill a declared field; unknown names are refused.
     pub fn field(self, name: &str) -> Option<Value> {
         match name {
+            // Browser and static page answers are independent of the build machine.
+            "platform" => Some(Value::str("web")),
             "visibilityState" => Some(Value::str(self.visibility_state())),
             "frozen" => Some(Value::Bool(self.frozen)),
             "onLine" => Some(Value::Bool(self.on_line)),

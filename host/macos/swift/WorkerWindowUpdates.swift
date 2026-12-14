@@ -3,7 +3,7 @@ struct AppWindowUpdates {
   typealias Update = (kind: UInt32, arg: UInt32, value: Bool, request: UInt64, generation: UInt32)
   private var applying = false
 
-  func drain(_ host: SessionView, _ session: UnsafeMutableRawPointer) -> Bool {
+  @MainActor func drain(_ host: SessionView, _ session: UnsafeMutableRawPointer) -> Bool {
     guard !applying else { return false }
     var updates: [Update] = []
     withUnsafeMutablePointer(to: &updates) { buffer in
@@ -16,11 +16,12 @@ struct AppWindowUpdates {
     guard !updates.isEmpty else { return true }
     host.windowUpdates.applying = true
     defer { host.windowUpdates.applying = false }
+    var reveal = MacReveal()
     for update in updates {
       if update.kind == 0 {
         applyWorkerDialog(host, update)
       } else {
-        applyWorkerHostCommand(host, update)
+        applyWorkerHostCommand(host, update, &reveal)
       }
       guard !host.retired, session == host.session else { return false }
     }

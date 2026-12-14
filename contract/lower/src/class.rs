@@ -128,12 +128,13 @@ pub(crate) fn rows<'s>(
     style: &dyn Fn(&str) -> Option<&'s [Attr]>,
     unwritten: &[(StyleId, Expr)],
 ) -> Result<Option<(String, Vec<Attr>)>, LowerError> {
-    rows_mapped(attrs, style, unwritten, None)
+    rows_mapped(attrs, style, unwritten, None, None)
 }
 pub(crate) fn rows_mapped<'s>(
     attrs: &[Attr],
     style: &dyn Fn(&str) -> Option<&'s [Attr]>,
     unwritten: &[(StyleId, Expr)],
+    covering_list: Option<&Lowerer<'_>>,
     mut choices: Option<&mut std::collections::BTreeMap<String, crate::selection::Choice>>,
 ) -> Result<Option<(String, Vec<Attr>)>, LowerError> {
     let Some(c) = attrs.iter().find(|a| a.name == "class") else {
@@ -165,6 +166,17 @@ pub(crate) fn rows_mapped<'s>(
                 );
             };
             let (sa, sb) = (style(a, yes.span())?, style(b, no.span())?);
+            // Resolve the list sheet on each arm before pairing shorthand
+            // and longhand rows. An omitted side then takes its local inset.
+            let sides = match covering_list {
+                Some(cx) if crate::grouped::grouped_choice(attrs, sa, sb)? => Some((
+                    cx.class_with_sides(attrs, sa, c.span)?,
+                    cx.class_with_sides(attrs, sb, c.span)?,
+                )),
+                _ => None,
+            };
+            let grouped = sides.is_some();
+            let (sa, sb) = sides.as_ref().map_or((sa, sb), |(a,b)| (a.as_slice(), b.as_slice()));
             let both: Vec<&Attr> = sa.iter().chain(sb).collect();
             let (sa, sb) = (by_row(sa, &both, unwritten), by_row(sb, &both, unwritten));
             let mut rows: Vec<Attr> = Vec::new();
@@ -172,6 +184,13 @@ pub(crate) fn rows_mapped<'s>(
                 if own(&s.name) || rows.iter().any(|r| r.name == s.name) {
                     continue;
                 }
+                // Attribute the choice to the written side even when the
+                // first class takes its value from the list sheet.
+                let s = if grouped && !s.written {
+                    sb.iter().find(|r| r.written && r.name == s.name).unwrap_or(s)
+                } else {
+                    s
+                };
                 let side = |style: &[Attr]| {
                     style.iter().rfind(|r| r.name == s.name).map_or_else(
                         || absent(s, unwritten, *span).unwrap_or(Expr::None(*span)),
@@ -190,7 +209,7 @@ pub(crate) fn rows_mapped<'s>(
                 }
                 if let Some(choices) = &mut choices {
                     let choice = |side: &[Attr], value: &Expr| {
-                        match side.iter().rfind(|r|r.name==s.name) {
+                        match side.iter().rfind(|r|r.name==s.name && (!grouped || r.written)) {
                             Some(row)=>crate::selection::Choice::row(value,row.span),
                             None=>crate::selection::Choice::unwritten(s.span),
                         }

@@ -86,6 +86,18 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
             return quoted(&["red", "#008000", "currentcolor", "none"])
         }
         Animation => return quoted(&["none", "probe 1s linear paused"]),
+        ClipPath => {
+            return quoted(&[
+                "none",
+                "inset(50%)",
+                "inset(2px 5% round 3px)",
+                "ellipse(45% 30% at 50% 50%)",
+                "circle(8px)",
+                "circle(8px at center)",
+                "polygon(0 0, 100% 0, 0 100%)",
+                "path('M0 0 L10 0 L10 10 Z')",
+            ])
+        }
         Filter => return quoted(&["none", "blur(2px)", "contrast(1.5) saturate(0.5)"]),
         Rotate => return quoted(&["none", "0deg", "45deg", "x 30deg", "1 2 3 20deg"]),
         BackdropFilter => return quoted(&["none", "blur(4px)", "saturate(1.5) blur(2px)"]),
@@ -431,7 +443,7 @@ fn every_printed_row_holds_to_the_browsers_recorded_verdict() {
         .zip(&outcomes)
         .filter_map(|(c, o)| verdict(&c.key(), o, &recorded))
         .collect();
-    for &(id, _, printer) in &STYLES {
+    for &(id, _, _) in &STYLES {
         let accepted = cases
             .iter()
             .zip(&outcomes)
@@ -439,15 +451,9 @@ fn every_printed_row_holds_to_the_browsers_recorded_verdict() {
                 c.style == id && !c.authored.is_empty() && matches!(o, Outcome::Generated(_))
             })
             .count();
-        // outline-style admits only `none`; all other rows need two set values.
-        let floor = if printer == Printer::Keyword && id.enum_names().len() == 1 {
-            1
-        } else {
-            2
-        };
-        if accepted < floor {
+        if accepted < 2 {
             failures.push(format!(
-                "{}: {accepted} accepted values, floor {floor}",
+                "{}: {accepted} accepted values, expected at least two",
                 id.name()
             ));
         }
@@ -470,6 +476,12 @@ fn every_row_the_web_does_not_print_says_why() {
 /// The retained seeds: each mutates a printed declaration as a wrong table row would,
 /// and the recorded verdict refuses it. The browser comparison runs the same seeds.
 pub(crate) const SEEDS: &[(&str, &str, &str, &str)] = &[
+    (
+        "lost percentage clip",
+        "clip_path=\"inset(50%)\"",
+        "clip-path:inset(50% 50% 50% 50% round 0px)",
+        "clip-path:none",
+    ),
     (
         "a paused animation runs",
         "animation=\"probe 1s linear paused\"",

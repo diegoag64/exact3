@@ -653,7 +653,8 @@ pub fn takes_text(style: StyleId) -> bool {
                         | FontStretch
                 )
         }
-        StyleCodec::U16 | StyleCodec::U32 | StyleCodec::I32 => false,
+        StyleCodec::U16 => style == ScrollEdgeEffect,
+        StyleCodec::U32 | StyleCodec::I32 => false,
         _ => true,
     }
 }

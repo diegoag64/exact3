@@ -13,6 +13,7 @@ pub mod manifest_impact;
 pub mod plist;
 mod publication;
 pub mod stamp;
+pub mod vectors;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

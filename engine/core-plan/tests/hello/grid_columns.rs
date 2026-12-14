@@ -347,18 +347,31 @@ component Panel:
 
 #[test]
 fn grid_column_choices_have_one_writer_even_with_host_controls() {
-    let original = compile(include_str!("../fixtures/grid-columns.contract"));
-    let template =
-        |b: &exact_plan::BindingsRow| exact_core_plan::grid_templates::<true>(&original, b).count();
-    let literal = original.bindings.iter().find(|b| template(b) == 1).unwrap();
+    check_one_writer(
+        include_str!("../fixtures/grid-columns.contract"),
+        exact_kernel_style::StyleId::GridTemplateColumns,
+    );
+}
+
+pub(super) fn check_one_writer(source: &str, style: exact_kernel_style::StyleId) {
+    let original = compile(source);
+    let selected = |b: &exact_plan::BindingsRow| {
+        b.kind == exact_plan::BindingKind::Style && b.id == style as u16 && b.written
+    };
+    let literal = original
+        .bindings
+        .iter()
+        .find(|b| selected(b) && exact_core_plan::literal_value(&original, b).is_some())
+        .unwrap();
     let (index, node) = original
         .nodes
         .iter()
         .enumerate()
         .find(|(_, n)| {
-            n.bindings
-                .iter()
-                .any(|id| template(&original.binding(id)) == 2)
+            n.bindings.iter().any(|id| {
+                let b = original.binding(id);
+                selected(&b) && exact_core_plan::literal_value(&original, &b).is_none()
+            })
         })
         .unwrap();
     for first in [false, true] {
@@ -374,12 +387,21 @@ fn grid_column_choices_have_one_writer_even_with_host_controls() {
         let mut links = exact_core_link::DYNAMIC;
         links.property_mask |= exact_core_plan::CONTROLS;
         for reader in [exact_core_link::DYNAMIC, links] {
-            let missing = reader.admit(&wire).unwrap().missing;
-            assert_eq!(
-                missing.get("style-binding.duplicate-computed"),
-                Some(&1),
-                "{first}: {missing:?}"
-            );
+            let key = "style-binding.duplicate-computed";
+            let mut sites = Vec::new();
+            let missing = reader
+                .admit_with_binding_sites(&wire, |id, reason| {
+                    if reason == key {
+                        sites.push(id);
+                    }
+                })
+                .unwrap()
+                .missing;
+            assert_eq!(missing.get(key), Some(&1), "{first}: {missing:?}");
+            assert_eq!(sites.len(), 1);
+            let writer = wire.binding(sites[0]);
+            assert!(selected(&writer));
+            assert!(exact_core_plan::literal_value(&wire, &writer).is_none());
         }
     }
 }

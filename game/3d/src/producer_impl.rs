@@ -211,17 +211,17 @@ impl $($generic)* Producer for Solids<$mode> {
             !self.shapes.is_empty() || self.models.is_some(),
             "a `Solids` producer has no shape: give it one (`Solids::shape`) before it is added"
         );
-        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        for (shape, _) in &self.shapes {
-            shape.bytes(&mut vertices);
-            indices.extend(&shape.indices);
-        }
-        // Then every shape's triangles again, each turned the other way, for
-        // mirrored owners.
+        let forward: usize = self.shapes.iter().map(|(shape, _)| shape.indices.len()).sum();
+        let (mut vertices, mut indices) = (Vec::new(), Vec::with_capacity(2 * forward));
         for (shape, held) in &mut self.shapes {
-            held.reversed = indices.len() as u32;
-            let reversed = shape.indices.chunks(3).flat_map(|t| [t[0], t[2], t[1]]);
-            indices.extend(reversed.collect::<Vec<_>>());
+            held.reversed = forward as u32 + held.first_index;
+            shape.bytes(&mut vertices);
+            indices.extend_from_slice(&shape.indices);
+        }
+        // Mirrored owners draw the same ranges in a second, reversed copy.
+        indices.extend_from_within(..);
+        for triangle in indices[forward..].as_chunks_mut::<3>().0 {
+            triangle.swap(1, 2);
         }
         if vertices.is_empty() {
             vertices.resize(28, 0);

@@ -1,5 +1,6 @@
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
+    NSApp.appearance = NSAppearance(named: .aqua)
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     guard let window, let host = sessionView else { fatalError("no window") }
     window.appearance = NSAppearance(named: .aqua)
@@ -46,12 +47,76 @@ extension ExactMacAppDelegate {
       else { fatalError("caption mounted a second accessible label or image") }
       return view
     }
+    func checkCaptionUpdates() {
+      let button = SceneControlView(nodeId: 0, frame: trail.bounds)
+      let owner = NSWindow(
+        contentRect: button.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+      owner.contentView = button
+      defer { owner.contentView = nil }
+      let font = NSFont.systemFont(ofSize: 14)
+      let ink = ExactSceneTextColour(node: 0, light: 0xff00_00ff, dark: 0x00ff_00ff)
+      let caption = button.applyNativeButton(title: "Trail", font: font, ink: nil, drawBezel: true)
+      owner.display()
+      guard let layer = caption.layer else { fatalError("missing caption layer") }
+      func update(
+        _ title: String, _ font: NSFont, _ ink: ExactSceneTextColour?, _ bezel: Bool,
+        redraw: Bool
+      ) {
+        layer.displayIfNeeded()
+        precondition(!layer.needsDisplay(), "caption remained dirty")
+        precondition(
+          button.applyNativeButton(title: title, font: font, ink: ink, drawBezel: bezel) === caption
+        )
+        precondition(layer.needsDisplay() == redraw, "unexpected redraw for \(title)")
+      }
+      update("Trail", font, nil, true, redraw: false)
+      update("Walk", font, nil, true, redraw: true)
+      update("Walk", font, ink, true, redraw: true)
+      update("Walk", font, ink, true, redraw: false)
+      var changed = ink
+      changed.dark = 0x0000_ffff
+      update("Walk", font, changed, true, redraw: true)
+      update("Walk", font, nil, true, redraw: true)
+      button.setAccessibilitySelected(true)
+      update("Walk", font, nil, true, redraw: true)
+      precondition(caption.selectedBezel && !caption.cell.isBordered)
+      update("Walk", font, nil, false, redraw: true)
+      update("Walk", font, ink, false, redraw: true)
+      update("Walk", NSFont.boldSystemFont(ofSize: 14), ink, false, redraw: true)
+    }
+    checkCaptionUpdates()
     let required = face(auto).cell.cellSize
     guard auto.bounds.width >= required.width, auto.bounds.height >= required.height else {
       fatalError("automatic button got \(auto.bounds.size), AppKit requires \(required)")
     }
     let map = face(trail)
     let star = face(park)
+    let activity = control("activity")
+    func checkActivity(_ checked: Bool) {
+      guard activity === control("activity"), face(activity).cell.image != nil,
+        let bitmap = activity.bitmapImageRepForCachingDisplay(in: activity.bounds)
+      else { fatalError("missing activity symbol") }
+      activity.cacheDisplay(in: activity.bounds, to: bitmap)
+      var indigo = 0
+      var red = 0
+      for x in 0..<bitmap.pixelsWide {
+        for y in 0..<bitmap.pixelsHigh {
+          guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+          if c.redComponent - max(c.greenComponent, c.blueComponent) > 0.35
+            && c.alphaComponent > 0.8
+          {
+            red += 1
+          }
+          if c.blueComponent - max(c.redComponent, c.greenComponent) > 0.35
+            && c.alphaComponent > 0.8
+          {
+            indigo += 1
+          }
+        }
+      }
+      precondition(checked ? red == 0 : red > 15, "red activity pixels \(red)")
+      precondition(checked ? indigo > 15 : indigo == 0, "activity palette pixels \(indigo)")
+    }
     let badgeFace = face(badge)
     func checkFaces(_ open: Bool) {
       window.layoutIfNeeded()
@@ -101,6 +166,29 @@ extension ExactMacAppDelegate {
       try! pixels.representation(using: .png, properties: [:])!.write(
         to: URL(fileURLWithPath: path))
     }
+    guard let id = host.testIds.first(where: { $0.value == "standalone" })?.key,
+      let symbol = host.views[id] as? SceneImageView
+    else { fatalError("no standalone symbol") }
+    let size = symbol.bounds.size
+    let incarnation = symbol.incarnation
+    func checkSymbol(_ dark: Bool) {
+      guard symbol.bounds.size == size && symbol.incarnation == incarnation else {
+        fatalError("standalone changed size or identity")
+      }
+      guard let image = symbol.currentImage else { fatalError("no standalone bitmap") }
+      let pixels = NSBitmapImageRep(cgImage: image)
+      var count = 0
+      for x in 0..<pixels.pixelsWide {
+        for y in 0..<pixels.pixelsHigh {
+          guard let c = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+          let contrast = c.blueComponent - c.redComponent
+          if (dark ? contrast : -contrast) > 0.5 && c.alphaComponent > 0.8 { count += 1 }
+        }
+      }
+      guard count > 15 else { fatalError("standalone dark \(dark), colored pixels \(count)") }
+    }
+    checkSymbol(false)
+    checkActivity(false)
     checkInk(false, true)
     capture("light.png")
     let pt = badge.convert(NSPoint(x: badge.bounds.midX, y: badge.bounds.midY), to: nil)
@@ -120,6 +208,10 @@ extension ExactMacAppDelegate {
     let revision = host.snapshot!.header.revision
     window.appearance = NSAppearance(named: .darkAqua)
     checkInk(true, true)
+    NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance {
+      host.refreshAllAppearances()
+    }
+    checkSymbol(true)
     precondition(!macImagesPending(host) && host.snapshot!.header.revision == revision)
     capture("dark.png")
     for open in [true, false] {
@@ -128,6 +220,7 @@ extension ExactMacAppDelegate {
         badge === control("badge") && trail === control("trail") && park === control("park"))
       precondition(badge.accessibilityLabel() == (open ? "Close" : "Badges"))
       checkFaces(open)
+      checkActivity(open)
       checkInk(true, !open)
       if open { capture("open.png") }
     }

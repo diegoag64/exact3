@@ -1,6 +1,27 @@
 use contract_syntax::migrate::migrate;
 
 #[test]
+fn string_match_default_migrates_with_the_original_subject_and_arms() {
+    let canonical = r#"fn label(s: string) -> string = match s.trim() { case "a" => "else =>", case _ => "other" }
+"#;
+    let legacy = canonical.replace("case _", "else");
+    let error = contract_syntax::parse(&legacy).unwrap_err();
+    assert_eq!(error.id, "syntax-match-default");
+    let start = (error.span.col - 1) as usize;
+    assert_eq!(&legacy[start..(error.span.end_col - 1) as usize], "else");
+    assert_eq!(migrate(&legacy).unwrap(), canonical);
+    assert_eq!(migrate(canonical).unwrap(), canonical);
+
+    let old_function = legacy.replace(") -> string", "): string");
+    let converted = migrate(&old_function).unwrap();
+    assert!(contract_syntax::fmt::semantic_eq(
+        contract_syntax::parse(canonical).unwrap(),
+        contract_syntax::parse(&converted).unwrap(),
+    ));
+    assert!(migrate(&legacy.replace("else => \"other\"", "else => )")).is_err());
+}
+
+#[test]
 fn press_migration_keeps_continued_attributes_on_the_element() {
     for (name, value) in [
         ("color", "\"#111\""),
@@ -396,4 +417,159 @@ fn migration_keeps_safe_area_captures_on_their_declaring_boxes() {
         ))
         .is_err());
     }
+}
+
+#[test]
+fn list_projection_migrates_once_and_keeps_other_owners() {
+    let before = r#"component App:
+  view:
+    main viewport-fit="cover":
+      list id="pages" appearance="auto" listStyle="inset-grouped" keyboardDismissMode="interactive":
+        section:
+          row:
+            text "appearance=auto"
+      if true:
+        list appearance="auto":
+          section:
+            row:
+              text "Info"
+      list appearance="none" testId="favorites":
+        button "Add" appearance="auto"
+      // list appearance="auto"
+      list listStyle="plain" appearance="auto":
+        section:
+          row:
+            text "Search"
+"#;
+    let expected = before
+        .replace(r#"appearance="auto" listStyle="#, "listStyle=")
+        .replace(
+            r#"list appearance="auto":"#,
+            r#"list listStyle="inset-grouped":"#,
+        )
+        .replace(r#"list appearance="none""#, r#"list listStyle="none""#)
+        .replace(
+            r#"listStyle="plain" appearance="auto""#,
+            r#"listStyle="plain""#,
+        );
+    let after = migrate(before).unwrap();
+    assert_eq!(after, expected);
+    assert_eq!(migrate(&after).unwrap(), after);
+}
+
+#[test]
+fn list_projection_does_not_guess_conflicting_or_dynamic_choices() {
+    for attrs in [
+        r#"appearance=choice"#,
+        "appearance=`auto` listStyle=\"plain\"",
+        "appearance=`none`",
+        r#"appearance="none" listStyle="plain""#,
+        r#"appearance="auto" listStyle="none""#,
+        r#"appearance="auto" listStyle=choice"#,
+        r#"appearance="auto" class=Cards"#,
+        r#"appearance="auto" listStyle="sidebar""#,
+    ] {
+        let source = format!("component App:\n  view:\n    list {attrs}\n");
+        assert_eq!(migrate(&source).unwrap(), source);
+    }
+}
+
+#[test]
+fn list_projection_preserves_continuations_and_trivia() {
+    for attrs in [
+        "id=\"café\" appearance=(\"auto\") listStyle=\"plain\"",
+        "id=\"café\"\n        appearance=\"auto\"\n        listStyle=\"plain\"",
+        "id=\"café\" listStyle=\"plain\"\n        appearance=\"auto\"",
+        "id=\"café\" listStyle=\"plain\" appearance=\"auto\" // keep",
+    ] {
+        let before = format!("component App\n  view\n    list {attrs}\n      section\n        row\n          text \"Info\"\n").replace('\n', "\r\n");
+        let after = migrate(&before).unwrap();
+        assert!(!after.contains("appearance="), "{after}");
+        assert!(after.contains("listStyle=\"plain\"") && after.contains("café"));
+        assert_eq!(after.contains("// keep"), before.contains("// keep"));
+        assert_eq!(migrate(&after).unwrap(), after);
+    }
+}
+
+#[test]
+fn list_projection_keeps_argument_separators_valid() {
+    for args in [
+        r#"appearance="auto", listStyle="plain""#,
+        r#"listStyle="plain", appearance="auto""#,
+        r#"listStyle="plain", appearance="auto", height=240"#,
+    ] {
+        let source = format!("component App:\n  view:\n    list({args}):\n      section:\n        row:\n          text \"Info\"\n");
+        let output = migrate(&source).unwrap();
+        let want = if args.contains("height") {
+            r#"listStyle="plain", height=240"#
+        } else {
+            r#"listStyle="plain""#
+        };
+        assert_eq!(output, source.replace(args, want));
+    }
+}
+
+#[test]
+fn list_projection_keeps_grouping_and_comments() {
+    for (source, expected) in [
+        ("appearance=((\"auto\"))", "listStyle=((\"inset-grouped\"))"),
+        (
+            "appearance=( // keep\n      \"none\")",
+            "listStyle=( // keep\n      \"none\")",
+        ),
+    ] {
+        let before = format!("component App:\n  view:\n    list {source}\n");
+        let after = migrate(&before).unwrap();
+        assert_eq!(after, before.replace(source, expected));
+        assert_eq!(migrate(&after).unwrap(), after);
+    }
+}
+
+#[test]
+fn list_projection_keeps_comments_next_to_commas() {
+    for args in [
+        "appearance=\"auto\" // keep\n      , listStyle=\"plain\"",
+        "listStyle=\"plain\", // keep\n      appearance=\"auto\"",
+        "appearance=( // keep\n        \"auto\"), listStyle=\"plain\"",
+    ] {
+        let before = format!("component App:\n  view:\n    list({args}):\n      section:\n        row:\n          text \"Info\"\n");
+        let after = migrate(&before).unwrap();
+        assert!(after.contains("// keep") && after.contains("listStyle=\"plain\""));
+        assert!(!after.contains("appearance") && !after.contains(','));
+        assert_eq!(migrate(&after).unwrap(), after);
+    }
+}
+
+#[test]
+fn list_projection_leaves_template_and_press_edits_separate() {
+    let source = "component App\n  view\n    list listStyle=\"plain\" appearance=`auto` -exact-press-color=\"red\"\n";
+    let after = migrate(source).unwrap();
+    assert!(
+        after.contains("appearance=`auto`\n      :active\n        color=\"red\""),
+        "{after}"
+    );
+    assert_eq!(migrate(&after).unwrap(), after);
+}
+
+#[test]
+fn list_projection_keeps_the_colon_on_the_list() {
+    for attrs in [
+        "listStyle=\"plain\" appearance=( // keep\n      \"auto\")",
+        "appearance=( // keep\n      \"auto\") listStyle=\"plain\"",
+    ] {
+        let source = format!("component App:\n  view:\n    list {attrs}:\n      section:\n        row:\n          text \"Info\"\n");
+        let after = migrate(&source).unwrap();
+        assert!(after.contains("// keep") && after.contains("listStyle=\"plain\":"));
+        assert!(!after.contains("appearance"));
+        assert_eq!(migrate(&after).unwrap(), after);
+    }
+}
+
+#[test]
+fn list_projection_handles_a_final_attribute_without_a_newline() {
+    let src = "component App:\n  view:\n    list listStyle=\"plain\" appearance=\"auto\"";
+    assert_eq!(
+        migrate(src).unwrap(),
+        src.trim_end_matches(" appearance=\"auto\"")
+    );
 }

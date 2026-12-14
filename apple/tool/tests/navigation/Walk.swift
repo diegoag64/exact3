@@ -461,8 +461,16 @@ extension FrameObserver {
       let inFlight = mode == "in-flight"
       if !inFlight { capture() }
       if mode == "replace" {
+        guard let delayed = h.reports.pending[node.node] else {
+          throw NSError(domain: "missing scroll report before replacement", code: 1)
+        }
         h.remove(node.node)
+        guard h.reports.pending[node.node] == nil else {
+          throw NSError(domain: "removal retained a pending scroll report", code: 1)
+        }
         h.update(node.node)
+        // Simulate an already captured callback arriving after retirement.
+        h.reports.pending[node.node] = delayed
         guard let replacement = h.views[node.node] as? UIScrollView, replacement !== scroll else {
           throw NSError(domain: "walk did not replace the scroller under its node", code: 1)
         }

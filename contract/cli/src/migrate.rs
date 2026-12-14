@@ -22,7 +22,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match contract_syntax::migrate::migrate(&before) {
+    match contract::migrate_source(&before) {
         Ok(after) => {
             if before != after {
                 if let Err(e) = std::fs::write(input, after) {

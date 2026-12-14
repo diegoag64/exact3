@@ -72,18 +72,20 @@ const RUNTIME_NAMES: [&str; 5] = [
     "regionModule",
 ];
 
-/// Keep inactive tab panels mounted but render their rows only after a route
-/// in their stack has loaded (LLP 1243.001 D4).
+/// Only a tab panel may defer visits to unloaded routes (LLP 1243.001 D4).
+/// An ordinary list can display all the stacks at once.
 pub(crate) fn tab_panel_active_expr(
     plan: &Plan,
     region_id: exact_plan::RegionsId,
     scope: &crate::expr::Scope,
     joined: bool,
 ) -> Option<String> {
-    if !plan.routes.iter().any(|r| r.tab) {
+    let (_, depth) = crate::route_scroll::entry_frame(plan, region_id).flatten()?;
+    let row = plan.region(region_id);
+    let parent = crate::route_scroll::dom_parent(plan, row.parent, row.arm)?;
+    if !crate::output::is_tabpanel(plan, parent.0 as usize) {
         return None;
     }
-    let (_, depth) = crate::route_scroll::entry_frame(plan, region_id).flatten()?;
     let tab = scope.item(depth, joined)?;
     Some(format!(
         "typeof globalThis.__exactLoaded==='undefined'||nav[0]==={tab}[0]||{tab}[1].some(e=>globalThis.__exactLoaded.has(e[1]))"

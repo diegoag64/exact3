@@ -31,7 +31,7 @@ pub(crate) use refused::Refused;
 use crate::cx::CompileCx;
 use crate::resolve::{resolve_reading_in, Origin, Unreadable};
 use crate::CompileError;
-use contract_syntax::scope::{rescope, Elsewhere, Kind, Scope};
+use contract_syntax::scope::{rescope, Elsewhere, Kind, Scope, STATUS_CALLS};
 use contract_syntax::{File, NameSpans, Span, UseDecl};
 use load::digest;
 use std::{
@@ -51,6 +51,7 @@ thread_local! {
 
 #[derive(Clone)]
 pub(crate) struct Sources {
+    pub(crate) allow_event_streams: bool,
     paths: Vec<PathBuf>,
     /// Where each source came from, by source id (LLP 1091 D10).
     pub(crate) origins: Vec<Origin>,
@@ -694,6 +695,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             app_root,
             root_given: path.to_path_buf(),
             sources: Sources {
+                allow_event_streams: false,
                 paths: vec![first],
                 origins: vec![Origin::App],
                 digests: vec![digest(src)],
@@ -1271,7 +1273,8 @@ impl Loader<'_, '_> {
                             // An intrinsic's spelling: a `fn` of it is never
                             // what a call of the name reads, so one imported
                             // under another name must not take it back.
-                            && (matches!(name, "action" | "pending" | "failed" | "failure" | "current")
+                            && (name == "action"
+                                || STATUS_CALLS.contains(&name)
                                 // A shape spelled `path`: its constructor is
                                 // the router's `path()` under any alias.
                                 || (name == "path"

@@ -40,12 +40,20 @@ data favicon prevents a second network request without shipping an icon.
 For a badge pinned to a picture or two overlapping items that both set the size, see the
 [corner overlay and one-cell grid recipes](../contract/reference/docs/recipes/corner-overlay.md).
 
-A document can have one height-drag target. Give it a quoted `id`, an inline
-border-box `height` bound to numeric state and, for animated settling, a quoted
-`transition` on properties the web publisher supports. Omit it to settle immediately.
+Give each height-drag target a quoted `id` and an inline `height`
+bound to numeric state. Omit `transition` to settle immediately. To animate,
+write a CSS transition or select one with a binding such as
+`transition=(animated ? "height 160ms ease" : "none")`. The publisher checks
+each choice and uses the one active when the handle releases.
 Place the handle inside the target, with `heightDragFor` set to the same quoted
 id and `heightrelease` set to an action of `(height: number, velocity: number)`.
-For a sheet shared by iOS and web, use the same source with immediate settling.
+A handle in a keyed row or route visit operates on its own mounted ancestor. Each
+target uses its own transition. Removing a row cancels its active drag.
+
+The target defaults to border-box sizing. Explicit content-box sizing disables
+the drag. A shared iOS and web sheet can use immediate settling or a timed
+transition such as `transition="height 250ms ease-out"`. See the
+[shared style and photo handle examples](../apple/README.md#styles-and-handles-shared-with-web).
 In a tab’s stack, bind the pane’s `navigationKey` to the visit ID. The route root
 binds its own `navigationKey` to the active visit, and its `navigationBack`
 names the Back control’s ID. By default
@@ -1045,7 +1053,10 @@ length grammar, and each distinct reachable string is checked once.
 The publisher keeps up to 16 distinct numeric stops for a bound length.
 Offsets, box dimensions, flex basis, flex factors and scale can also read
 continuous numbers. Offsets and scale allow negative values. Sizes and flex
-factors must be nonnegative. Each number must be finite.
+factors must be nonnegative. Each number must be finite. A length may also
+interpolate a number followed by a fixed `px` or `%` unit. For example,
+`width=pct(progress)` can use a function that returns `` `${round(progress)}%` ``.
+The page checks the number before applying the unit.
 
 Use `translate` with one or two pixel lengths and `scale` with a number. Grid rows
 and columns accept up to 16 tracks in `px` or `fr`. Write the units in the

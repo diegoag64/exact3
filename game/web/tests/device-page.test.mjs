@@ -219,7 +219,9 @@ test('a canvas-local wheel shares an absolute drag without requesting pointer lo
   const p = await devicePage({wheel:true, held:false});
   try {
     const wheel = (mode, x, y) => p.canvas.dispatch('wheel',{deltaMode:mode,deltaX:x,deltaY:y});
+    p.canvas.dispatch('focusout',{relatedTarget:null});
     assert(wheel(0,0,0.25).defaultPrevented);
+    assert.deepEqual(p.events().filter(e=>e.name==='Focus'),[{name:'Focus',0:false}]);
     p.canvas.dispatch('pointerdown',pointer(7,1,[110,70]));
     p.canvas.dispatch('pointermove',pointer(7,1,[116,75]));
     assert(wheel(1,0,1).defaultPrevented);
@@ -230,6 +232,9 @@ test('a canvas-local wheel shares an absolute drag without requesting pointer lo
     assert.deepEqual(p.events().filter(e=>e.name==='Pointer'),[contact(0,[110,70]),contact(1,[116,75]),contact(2,[116,75])]);
     assert.deepEqual(p.events().filter(e=>e.name==='Wheel').map(e=>e[0]),[[0,.25,1/16,1/16],[0,1,1,1],[1,1,800/16,600/16]]);
     assert.equal(p.win.dispatch('wheel',{deltaMode:1,deltaY:1}).defaultPrevented,false);
+    await p.game.suspend(true);
+    assert.equal(wheel(1,0,1).defaultPrevented,false);
+    await p.game.suspend(false);
     await p.game.rebind('jump Space');
     assert.equal(wheel(1,0,1).defaultPrevented,false);
   } finally { await p.game.close(); }

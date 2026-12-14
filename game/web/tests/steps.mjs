@@ -34,11 +34,13 @@ export class Steps {
     const seeded = this.seed === 'never-settles';
     return this.step(seeded ? this.seed : name, 'acceptance group to return', seeded ? 1000 : limits.group, seeded ? never : run);
   }
-  async launch(executable, name) {
+  async launch(executable, name, { software = false } = {}) {
     this.raw = await connectedBrowser(this.owner, executable, {
       name,
       // The sandbox's setting is the launcher's (`CHROME_NO_SANDBOX`), on a host where Chromium runs without one.
-      args: ['--enable-unsafe-webgpu', '--enable-automation', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', ...chromiumSandboxArgs()],
+      args: ['--enable-unsafe-webgpu', '--enable-automation', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', ...chromiumSandboxArgs(),
+        // The canvas also needs a graphics backend. Disabling the GPU process can lose the device on presentation.
+        ...(software ? ['--use-angle=swiftshader', '--use-webgpu-adapter=swiftshader'] : [])],
       ...(this.seed === 'launch-never-settles' ? { name: this.seed, connect: never, connectLimit: 1000 } : {}),
     });
     this.browser = this.raw.browser;

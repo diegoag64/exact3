@@ -97,6 +97,8 @@ Every conversion is verified against the pre-cutover legacy parser **before** th
    - **Refusal diagnostic identity:** For rejected corpus files (`semantics/corpus/refused-*.contract`, `diag/fixtures/`, and the `245` rejection cases in `copied/contract.toml`), assert that converting valid-syntax-but-semantically-refused programs produces the **identical refusal diagnostic ID** (`P13`), and replace legacy syntax-error fixtures with Slate syntax-error fixtures covering every diagnostic ID.
    - **Formatter idempotence & AST gate:** `format_slate(s) == s` on every converted file, with span-erased AST verification (`E_FMT_AST_DRIFT`).
 
+For an element-local CSS property from an older app, `contract migrate` substitutes the declared literal into style values on that element and its descendants. The element resolves its declarations together, including forward references. A child can shadow a name. An inherited alias keeps the value at its declaration. Substitution preserves CSS token boundaries and leaves text and accessibility labels intact. A cycle, a computed value, or an inherited read that could cross a component, slot or reusable style requires an explicit edit. A refusal leaves the file intact. The project migration checklist uses the same conversion.
+
 ### D4. Format-7 Sparse Directory, Fail-Closed `PlanCodec`, `EXCL`, and OTA Admission (`plan/`, `delivery/`, `apple/`, `P9`, `P13`, `P15`, `W5`)
 
 Format-7 upgrades `plan/` in Wave 4 as a **pure container + decoder upgrade** over `main`'s existing 58-table `format.json` schema (`FORMAT_VERSION = 7`, deleting Format-6 in the same wave):

@@ -1,4 +1,4 @@
-let m=[...p.querySelectorAll("[role=tab]:is(button:enabled,a[href]):not(:scope "+s+" *,dialog:not([open]) *)")];
+let m=[...p.querySelectorAll("[role=tab]:is(button:enabled,a[href]):not(:scope [role=tablist] *,dialog:not([open]) *)")];
 if(i<2!=(i%2&&getComputedStyle(p).direction=="rtl"))m.reverse();
 for(let j=m.indexOf(n);j>=0;){
     let l=m[++j%m.length];

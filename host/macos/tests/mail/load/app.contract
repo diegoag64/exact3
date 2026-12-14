@@ -7,9 +7,13 @@ component InboxLoad:
     if k == "n" && delivered < 60:
       delivered = delivered + 1
     elif k == "j" && current < 199 - delivered:
-      current = current + 1
+      let next = current + 1
+      current = next
+      scrollIntoView("threads", next, block="nearest", behavior="instant")
     elif k == "k" && current > 0:
-      current = current - 1
+      let next = current - 1
+      current = next
+      scrollIntoView("threads", next, block="nearest", behavior="instant")
 
   view:
     column(width="100%", height="100%", keydown=input, testId="inbox"):
@@ -20,7 +24,7 @@ component InboxLoad:
           text("Inbox")
           text("Drafts")
           text("Sent")
-        list(virtualized=true, flex=1, min-height=0, height="100%", estimated-item-height=36, testId="rows"):
+        list(id="threads", virtualized=true, flex=1, min-height=0, height="100%", estimated-item-height=36, testId="rows"):
           for i in rows key=i:
             row(height=36, gap=12, align-items="center", background-color=(i == current ? "-exact-fill" : "-exact-background"), testId=`thread-${i}`):
               text(i < 100 ? "●" : "○", width=24)

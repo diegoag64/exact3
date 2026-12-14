@@ -96,13 +96,33 @@ function gameOpen(id,name){
         state.ready=true;
         /*scale{*/if(sentScale!==undefined){
           let busy=false;
+          const hasSize=()=>{
+            const {width,height}=canvas.getBoundingClientRect();
+            return width>0&&height>0;
+          };
           state.rescale=async()=>{
-            if(busy)return;
+            if(busy||!current())return;
             busy=true;
             try{
               while(current()&&!Object.is(sentScale,canvas._gameScale)){
-                sentScale=canvas._gameScale;
-                try{await handle.renderScale({renderScale:sentScale});}catch(error){report(error);}
+                if(!hasSize()){
+                  if(!state.scaleObserver){
+                    state.scaleObserver=new ResizeObserver(state.rescale);
+                    state.scaleObserver.observe(canvas);
+                  }
+                  break;
+                }
+                const requested=canvas._gameScale;
+                try{await handle.renderScale({renderScale:requested});}
+                catch(error){
+                  if(!hasSize())continue;
+                  report(error);
+                }
+                sentScale=requested;
+              }
+              if(Object.is(sentScale,canvas._gameScale)){
+                state.scaleObserver?.disconnect();
+                state.scaleObserver=null;
               }
             }finally{busy=false;}
           };
@@ -122,6 +142,7 @@ function gameOpen(id,name){
 function gameClose(id){
   const state=gameHandles.get(id);
   gameHandles.delete(id);
+  /*scale{*/state.scaleObserver?.disconnect();/*}else{*//*}scale*/
   /*metrics{*/state.sizeObserver?.disconnect();/*}else{*//*}metrics*/
   /*shortcuts{*/state.releaseShortcuts?.();/*}else{*//*}shortcuts*/
   state.handle?.close();

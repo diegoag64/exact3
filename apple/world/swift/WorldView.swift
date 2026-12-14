@@ -5,7 +5,6 @@
 // released deterministically in `deinit`. All rendering and simulation run on
 // the dedicated Rust world frame thread through `exact_world_*` C ABI.
 
-import GameController
 import QuartzCore
 import UIKit
 
@@ -57,7 +56,7 @@ private final class LifecycleObservers {
 
 /// Native UIKit view hosting a 3D/2D `exact-game` world on a `CAMetalLayer`.
 @MainActor
-final class WorldView: UIView {
+class WorldView: UIView, WorldGamepadHost {
   override class var layerClass: AnyClass { CAMetalLayer.self }
 
   var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
@@ -85,11 +84,15 @@ final class WorldView: UIView {
     return exact_world_frame_count(handle)
   }
 
-  private var handle: OpaquePointer?
+  private(set) var handle: OpaquePointer?
   private let audio = WorldAudioController()
   private var lifecycleObservers: LifecycleObservers?
-  private var gamepadObservers: LifecycleObservers?
-  private var suspended: Bool = false
+  private var gamepads = WorldGamepadMount()
+  private var gamepadFocus: LifecycleObservers?
+  private var gamepadVisibility: [NSKeyValueObservation] = []
+  private var sceneFocused = true
+  private var suspended = false
+  var acceptsInput: Bool { window != nil && sceneFocused && !suspended }
   private var lastRefusal: String?
   private var terminalFailureReported: Bool = false
   private weak var activeTouch: UITouch?
@@ -241,7 +244,8 @@ final class WorldView: UIView {
 
   func drainWorldOutputs() {
     if let handle {
-      audio.attachIfReady(worldHandle: handle, active: window != nil && !suspended)
+      if gamepads.attachIfReady(self) { syncGamepads() }
+      audio.attachIfReady(worldHandle: handle, active: acceptsInput)
     }
     drainSurfaceRecord()
     drainAnchors()
@@ -275,8 +279,10 @@ final class WorldView: UIView {
       feedback?.stop()
       self.handle = nil
       lifecycleObservers = nil
-      gamepadObservers = nil
-      activeTouch = nil
+      gamepadFocus = nil
+      gamepadVisibility.removeAll()
+      gamepads = WorldGamepadMount()
+      forgetTouches()
       exact_world_close(handle)
       let terminalReason = lastRefusal ?? "the world ended"
       failure = terminalReason
@@ -329,7 +335,7 @@ final class WorldView: UIView {
     guard let handle else { return }
     withUnsafeTemporaryAllocation(of: ExactWorldHaptic.self, capacity: 32) { buffer in
       let count = exact_world_take_haptics(handle, buffer.baseAddress, buffer.count)
-      guard count > 0, window != nil, !suspended else { return }
+      guard count > 0, acceptsInput else { return }
       if feedback == nil { feedback = HapticFeedback() }
       for cue in buffer.prefix(count) {
         guard let kind = HapticCue(world: cue.kind) else { continue }
@@ -361,45 +367,63 @@ final class WorldView: UIView {
     pushSafeArea()
   }
 
+  private func updateActivity() {
+    if !acceptsInput {
+      forgetTouches()
+      feedback?.stop()
+    }
+    audio.setActive(acceptsInput)
+    syncGamepads()
+  }
+
+  private func setFocused(_ next: Bool) {
+    guard sceneFocused != next else { return }
+    sceneFocused = next
+    if let handle { exact_world_set_focus(handle, next) }
+    updateActivity()
+  }
+
   private func setSuspended(_ next: Bool) {
     guard suspended != next else { return }
     suspended = next
-    if next { feedback?.stop() }
     if !next && memoryPressure > 0 {
       memoryPressure = 0
       pushPressure(force: true)
     }
-    if let handle {
-      exact_world_set_suspended(handle, next)
-    }
-    audio.setActive(window != nil && !next)
+    if let handle { exact_world_set_suspended(handle, next) }
+    updateActivity()
   }
 
   private func installLifecycleObservers(for window: UIWindow) {
     let center = NotificationCenter.default
-    let entries: [(Notification.Name, Any?, Bool)]
-    if let scene = window.windowScene {
-      entries = [
-        (UIScene.willDeactivateNotification, scene, true),
-        (UIScene.didEnterBackgroundNotification, scene, true),
-        (UIScene.willEnterForegroundNotification, scene, false),
-        (UIScene.didActivateNotification, scene, false),
-      ]
-      if scene.activationState == .background {
-        setSuspended(true)
-      }
-    } else {
-      entries = [
-        (UIApplication.willResignActiveNotification, nil, true),
-        (UIApplication.didEnterBackgroundNotification, nil, true),
-        (UIApplication.willEnterForegroundNotification, nil, false),
-        (UIApplication.didBecomeActiveNotification, nil, false),
-      ]
+    let scene = window.windowScene
+    if let scene {
+      setSuspended(scene.activationState == .background)
+      setFocused(scene.activationState == .foregroundActive)
     }
-    var tokens: [NSObjectProtocol] = entries.map { (name, object, shouldSuspend) in
-      center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+    let entries: [(Notification.Name, Notification.Name, (WorldView) -> Void)] = [
+      (
+        UIScene.willDeactivateNotification, UIApplication.willResignActiveNotification,
+        { $0.setFocused(false) }
+      ),
+      (
+        UIScene.didEnterBackgroundNotification, UIApplication.didEnterBackgroundNotification,
+        { $0.setSuspended(true) }
+      ),
+      (
+        UIScene.willEnterForegroundNotification, UIApplication.willEnterForegroundNotification,
+        { $0.setSuspended(false) }
+      ),
+      (
+        UIScene.didActivateNotification, UIApplication.didBecomeActiveNotification,
+        { $0.setFocused(true) }
+      ),
+    ]
+    var tokens = entries.map { sceneName, appName, apply in
+      center.addObserver(forName: scene == nil ? appName : sceneName, object: scene, queue: .main) {
+        [weak self] _ in
         MainActor.assumeIsolated {
-          self?.setSuspended(shouldSuspend)
+          if let self { apply(self) }
         }
       }
     }
@@ -429,29 +453,30 @@ final class WorldView: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     feedback?.moved(to: window)
+    gamepadFocus = nil
+    gamepadVisibility.removeAll()
     lifecycleObservers = nil
     if let window {
       mountIfNeeded()
       if let handle {
         exact_world_set_visible(handle, true)
-        if suspended {
-          exact_world_set_suspended(handle, true)
-        }
+        if !sceneFocused { exact_world_set_focus(handle, false) }
+        if suspended { exact_world_set_suspended(handle, true) }
       }
       installLifecycleObservers(for: window)
-      audio.setActive(!suspended)
       setNeedsLayout()
     } else if let handle {
-      activeTouch = nil
-      audio.setActive(false)
       exact_world_set_visible(handle, false)
-    } else {
-      audio.setActive(false)
     }
+    updateActivity()
+  }
+
+  func forgetTouches() {
+    activeTouch = nil
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    if activeTouch == nil, let primary = touches.first {
+    if acceptsInput, activeTouch == nil, let primary = touches.first {
       activeTouch = primary
       forwardTouch(primary, phase: 0, event: event)
     }
@@ -525,72 +550,28 @@ final class WorldView: UIView {
     return handled
   }
 
-  /// Enables opt-in `GCController` forwarding into `exact_world_gamepad_*`
-  /// (`LLP 1226.002 D3`). Zero listeners are registered unless opted in.
-  func enableGamepad() {
-    guard gamepadObservers == nil else { return }
-    let center = NotificationCenter.default
-    let onConnect = center.addObserver(
-      forName: .GCControllerDidConnect,
-      object: nil,
-      queue: .main
-    ) { [weak self] note in
-      guard let controller = note.object as? GCController else { return }
-      MainActor.assumeIsolated {
-        self?.bindGamepad(controller)
+  private func syncGamepads() {
+    guard let input = gamepads.input else { return }
+    if gamepadFocus == nil, let window {
+      for view in sequence(first: self as UIView, next: { $0.superview }) {
+        gamepadVisibility.append(
+          view.observe(\.isHidden) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.syncGamepads() }
+          })
       }
+      let names = [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification]
+      gamepadFocus = LifecycleObservers(
+        names.map { name in
+          NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) {
+            [weak self] _ in
+            MainActor.assumeIsolated { self?.syncGamepads() }
+          }
+        })
     }
-    gamepadObservers = LifecycleObservers([onConnect])
-    for controller in GCController.controllers() {
-      bindGamepad(controller)
-    }
-  }
-
-  private func bindGamepad(_ controller: GCController) {
-    guard let pad = controller.extendedGamepad else { return }
-    let padIndex = UInt32(max(0, controller.playerIndex.rawValue))
-    pad.valueChangedHandler = { [weak self] gamepad, element in
-      MainActor.assumeIsolated {
-        guard let handle = self?.handle else { return }
-        let ts = ProcessInfo.processInfo.systemUptime
-        switch element {
-        case gamepad.buttonA:
-          _ = exact_world_gamepad_button(handle, padIndex, 0, gamepad.buttonA.isPressed, ts)
-        case gamepad.buttonB:
-          _ = exact_world_gamepad_button(handle, padIndex, 1, gamepad.buttonB.isPressed, ts)
-        case gamepad.buttonX:
-          _ = exact_world_gamepad_button(handle, padIndex, 2, gamepad.buttonX.isPressed, ts)
-        case gamepad.buttonY:
-          _ = exact_world_gamepad_button(handle, padIndex, 3, gamepad.buttonY.isPressed, ts)
-        case gamepad.leftShoulder:
-          _ = exact_world_gamepad_button(handle, padIndex, 4, gamepad.leftShoulder.isPressed, ts)
-        case gamepad.rightShoulder:
-          _ = exact_world_gamepad_button(handle, padIndex, 5, gamepad.rightShoulder.isPressed, ts)
-        case gamepad.leftTrigger:
-          _ = exact_world_gamepad_axis(handle, padIndex, 4, gamepad.leftTrigger.value, ts)
-        case gamepad.rightTrigger:
-          _ = exact_world_gamepad_axis(handle, padIndex, 5, gamepad.rightTrigger.value, ts)
-        case gamepad.leftThumbstick:
-          _ = exact_world_gamepad_axis(handle, padIndex, 0, gamepad.leftThumbstick.xAxis.value, ts)
-          _ = exact_world_gamepad_axis(handle, padIndex, 1, -gamepad.leftThumbstick.yAxis.value, ts)
-        case gamepad.rightThumbstick:
-          _ = exact_world_gamepad_axis(handle, padIndex, 2, gamepad.rightThumbstick.xAxis.value, ts)
-          _ = exact_world_gamepad_axis(
-            handle,
-            padIndex,
-            3,
-            -gamepad.rightThumbstick.yAxis.value,
-            ts
-          )
-        case gamepad.dpad:
-          _ = exact_world_gamepad_button(handle, padIndex, 12, gamepad.dpad.up.isPressed, ts)
-          _ = exact_world_gamepad_button(handle, padIndex, 13, gamepad.dpad.down.isPressed, ts)
-          _ = exact_world_gamepad_button(handle, padIndex, 14, gamepad.dpad.left.isPressed, ts)
-          _ = exact_world_gamepad_button(handle, padIndex, 15, gamepad.dpad.right.isPressed, ts)
-        default:
-          break
-        }
-      }
-    }
+    let active =
+      acceptsInput && window?.isKeyWindow == true
+      && (window?.windowScene?.activationState ?? .foregroundActive) == .foregroundActive
+      && !sequence(first: self as UIView, next: { $0.superview }).contains { $0.isHidden }
+    input.setActive(active, running: window != nil && !suspended)
   }
 }

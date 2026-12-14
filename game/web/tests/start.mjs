@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { serve, startEarly } from '../build.mjs';
-import { heldDraw, pageBuild, releases } from './page.mjs';
+import { heldDraw } from './held.mjs';
+import { pageBuild, releases } from './page.mjs';
 import { ownedDirectory, ownedServer } from '../../scripts/check-resources.mjs';
 import { stableAllowance } from '../../dev/ship.mjs';
 
@@ -126,6 +127,7 @@ export async function startChecks(browser, origin, dir, seed = '') {
   for (const [name, draw, reason] of [
     ['no-frame', 'return undefined', /no frame digest/],
     ['reported-error', "onError('draw refused'); return { digest: '0'.repeat(64) }", /draw refused/],
+    ['uncaught-error', "reportError(Error('uncaught draw failure')); return { digest: '0'.repeat(64) }", /uncaught draw failure/],
   ]) await check(name, async tab => {
     await tab.route(`${origin}/host.mjs`, route => route.fulfill({
       contentType: 'text/javascript',
@@ -136,7 +138,7 @@ export async function startChecks(browser, origin, dir, seed = '') {
   return results;
 }
 
-/** Compile both spellings into an external game's delivery. Only the browser can give Dawn's verdict. */
+/** Check both spellings in an external game. Software and hardware Dawn see the same delivery. */
 export async function authoredShaders(steps, executable) {
   const { owner } = steps;
   const dir = join(await ownedDirectory(owner).ready, 'sky-light');
@@ -186,9 +188,24 @@ mod light {
     return select(vec4f(0), vec4f(1), ${expression});
 }
 `);
-      const args = pageBuild(dir, profile);
-      if (!grouped) args.push('--record', ...(profile === 'stable' ? allowance : []));
-      await steps.build(args, dist);
+      const args = [...pageBuild(dir, profile), '--webgpu', 'software', '--record', ...(profile === 'stable' ? allowance : [])];
+      if (grouped) await steps.build(args, dist);
+      else {
+        // A refusal leaves the first record for the corrected release. Keep the files for the hardware check.
+        const records = Bun.file(join(dir, 'page-records.json'));
+        const before = await records.exists() ? await records.text() : null;
+        await steps.build([process.execPath, '-e', String.raw`
+          import assert from 'node:assert/strict';
+          import { build } from './game/web/build.mjs';
+          await assert.rejects(build(process.argv.slice(1)), error => {
+            assert.match(error.message, /^${profile} WebGPU/);
+            assert.match(error.message, /:\d+:\d+ error: mixing '&&' and '\|\|' requires parenthesis/);
+            assert.match(error.message, /return select.*a && b \|\| c.*\n +\^/);
+            return true;
+          });
+        `, '--', ...args.slice(2)], dist);
+        assert.equal(await records.exists() ? await records.text() : null, before);
+      }
       await steps.group(`${name} ${expression}`, async () => {
         const tab = await browser.newPage();
         try {

@@ -869,6 +869,27 @@ component App:
           column id=`found-${e.id}` flex=1 testId="results":
             text "Matches"
 "#;
+    // A result controller can allocate less than the row's declared height.
+    let row = source
+        .replace("  view:", "  state automatic = true\n  view:")
+        .replace(
+            "column id=`found-${e.id}` flex=1",
+            r#"scroll id=`found-${e.id}` display="flex" flex-direction="row" width=100 height=40 flex-shrink=0 overflow-x=(automatic ? "auto" : "scroll") overflow-y="hidden""#,
+        )
+        .replace(r#"text "Matches""#, "view width=240 height=20 flex-shrink=0");
+    let plan = contract::compile(&row).unwrap();
+    let inputs = crate::failure_tests::test_host(Viewport {
+        width: 320.,
+        height: 640.,
+        font: 16.,
+    });
+    let error = CoreEngine::new(&plan, 7, inputs).err();
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("style-binding.computed")),
+        "{error:?}"
+    );
     for (selector, paired) in [("`found-${e.id}`", true), ("\"found-outside\"", false)] {
         let plan = contract::compile(&source.replace(
             "aria-controls=`found-${e.id}`",
@@ -1061,4 +1082,192 @@ component App:
     h.apply(&Op::Present);
     h.apply(&Op::Back);
     assert_eq!(h.engine.url(), "/");
+}
+
+#[cfg(exact_native)]
+#[test]
+fn spring_loading_follows_the_presented_link() {
+    let plan = contract::compile(
+        r#"
+routes nav:
+  home "/"
+  collection "/collection"
+component App:
+  state enabled = true
+  action change:
+    enabled = !enabled
+  action follow(url: string):
+    nav = push(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%":
+      button "Change" press=change testId="toggle"
+      link href="/collection" springload=enabled testId="dynamic":
+        text "Collection"
+      link href="/collection" testId="plain":
+        text "Plain"
+      link href="https://example.org/" springload=true testId="external":
+        text "Outside"
+"#,
+    )
+    .unwrap();
+    let (mut h, _) = host(&plan);
+    for expected in [1, 0, 1] {
+        for (label, wanted) in [("dynamic", expected), ("plain", 0), ("external", 0)] {
+            let id = h.node(label);
+            assert_eq!(
+                h.scene.row::<exact_scene::Href>(id).unwrap().0.springload,
+                wanted,
+                "{label}"
+            );
+        }
+        h.apply(&Op::Press("toggle"));
+        h.apply(&Op::Take);
+        h.apply(&Op::Present);
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn chrome_back_binds_authored_navigation_back_control() {
+    let source = r#"routes nav:
+  home "/"
+  detail "/detail"
+
+component App:
+  action show:
+    nav = push(nav, path("detail"))
+  action goBack:
+    nav = back(nav)
+  view:
+    main navigationBack="back" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationBar="none":
+            button press=show testId="open":
+              text "Open"
+        if e.name == "detail":
+          column navigationKey=`${e.id}` navigationBar="auto":
+            button id="back" press=goBack testId="authored-back":
+              text "Previous"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let (mut h, _) = host(&plan);
+    let home_chrome: Vec<_> = h
+        .scene
+        .all_reading_order()
+        .into_iter()
+        .filter_map(|id| h.scene.row::<exact_scene::Chrome>(id).map(|(c, _)| *c))
+        .collect();
+    assert_eq!(home_chrome.len(), 1);
+    assert_eq!(home_chrome[0].back, 0, "home has no id=\"back\" control");
+
+    h.apply(&Op::Press("open"));
+    assert!(h.apply(&Op::Take).starts_with("taken"));
+    assert!(h.apply(&Op::Present).contains("Accepted"));
+
+    let Ok(Answered::Node(Some(back_node))) = h.engine.sync(Question::Find {
+        test_id: "authored-back".into(),
+    }) else {
+        panic!("expected authored-back node");
+    };
+    let detail_chrome = h
+        .scene
+        .all_reading_order()
+        .into_iter()
+        .filter_map(|id| h.scene.row::<exact_scene::Chrome>(id).map(|(c, _)| *c))
+        .find(|c| c.back != 0)
+        .expect("detail route Chrome row must bind navigationBack control");
+    assert_eq!(detail_chrome.back, back_node);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn draggable_link_publishes_only_complete_offers() {
+    let source = r#"
+component App:
+  state enabled = true
+  state name = "山"
+  action change:
+    enabled = !enabled
+    name = "É"
+  view:
+    column:
+      button "Change" press=change testId="toggle"
+      link href="/collection" draggable=enabled dataTransfer=DataTransfer(text=name, html=escapeHtml("A&B"), type="x-exact/landmark", data="42") testId="card":
+        text "Collection"
+      link href="/detail" draggable=true dataTransfer=DataTransfer(text=name) testId="plain":
+        text "Plain"
+"#;
+    let plan = contract::compile(source).unwrap();
+    for bad in [
+        source.replace("draggable=enabled ", ""),
+        source.replace("draggable=enabled", "draggable=1"),
+        source.replace("type=\"x-exact/landmark\", ", ""),
+        source.replace("text=name)", "text=name, text=name)"),
+        source.replace("text=name)", "text=1)"),
+        source.replace("text=name)", "text=name, pictures=[name])"),
+        source.replace("draggable=true", "draggable=true draggable=false"),
+        source.replace("text=name)", "files=[name])"),
+        source.replace("link href=\"/detail\"", "view"),
+    ] {
+        assert!(contract::compile(&bad).is_err(), "{bad}");
+    }
+    let (mut h, _) = host(&plan);
+    for (name, enabled) in [("山", true), ("É", false), ("É", true)] {
+        let id = h.node("card");
+        let plain = h.node("plain");
+        assert_eq!(
+            h.scene.row::<exact_scene::Href>(id).unwrap().1,
+            "/collection"
+        );
+        let (row, payload) = h
+            .scene
+            .row::<exact_scene::DragOffer>(plain)
+            .expect("plain offer");
+        assert_eq!(payload, name);
+        assert_eq!(
+            (row.plain_end, row.html_end, row.type_end),
+            (name.len() as u32, name.len() as u32, name.len() as u32)
+        );
+        let offer = h.scene.row::<exact_scene::DragOffer>(id);
+        assert_eq!(offer.is_some(), enabled);
+        if let Some((row, payload)) = offer {
+            let (a, b, c) = (
+                row.plain_end as usize,
+                row.html_end as usize,
+                row.type_end as usize,
+            );
+            assert_eq!(
+                (&payload[..a], &payload[a..b], &payload[b..c], &payload[c..]),
+                (name, "A&amp;B", "x-exact/landmark", "42")
+            );
+        }
+        h.apply(&Op::Press("toggle"));
+        h.apply(&Op::Take);
+        h.apply(&Op::Present);
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn draggable_link_keeps_named_fields_when_a_component_shares_its_argument() {
+    let plan = contract::compile(r#"
+type Place = {
+  name: string,
+  id: string,
+}
+component App:
+  view:
+    Card(place=Place(name="山&", id="42"))
+component Card:
+  props:
+    place: Place
+  view:
+    link href="/detail" draggable=true dataTransfer=DataTransfer(text=place.name, html=escapeHtml(place.name), type="place", data=place.id) testId="card":
+      text place.name
+"#).unwrap();
+    let (mut h, _) = host(&plan);
+    let node = h.node("card");
+    let offer = h.scene.row::<exact_scene::DragOffer>(node).unwrap();
+    assert_eq!(offer.1, "山&山&amp;place42");
 }

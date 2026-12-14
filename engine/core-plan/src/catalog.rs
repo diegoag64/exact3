@@ -18,3 +18,21 @@ pub fn name(rows: &[(u16, &'static str)], id: u16) -> Option<&'static str> {
         .ok()
         .map(|i| rows[i].1)
 }
+
+/// The presenter whose admission rules the tool or session is checking.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionHost {
+    Portable,
+    UIKit,
+    AppKit,
+}
+
+impl AdmissionHost {
+    pub const CURRENT: Self = if cfg!(exact_host_appkit) {
+        Self::AppKit
+    } else if cfg!(target_os = "ios") {
+        Self::UIKit
+    } else {
+        Self::Portable
+    };
+}

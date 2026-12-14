@@ -26,7 +26,13 @@ pub fn decode(style: &mut StyleProps, r: &mut Reader<'_>) -> Result<(), DecodeEr
             return Err(DecodeError::InvalidRelativeLength);
         }
         previous = Some(row);
-        let unit = match r.u8()? {
+        let tag = r.u8()?;
+        if tag == 7 && id == StyleId::FontSize {
+            let expr = crate::style::Comparison::decode_font(r)?;
+            style.relative.put(id, Some((Unit::FontMath(expr), 1.0)));
+            continue;
+        }
+        let unit = match tag {
             0 => Unit::Rem,
             1 => Unit::Em,
             2 => Unit::TextStyle(r.u8()?),
@@ -67,7 +73,7 @@ pub fn decode(style: &mut StyleProps, r: &mut Reader<'_>) -> Result<(), DecodeEr
             ),
             _ => return Err(DecodeError::InvalidRelativeLength),
         };
-        if super::of(id, &StyleValue::Text(text.into())).ok().flatten() != Some((unit, n)) {
+        if super::of(id, &StyleValue::Text(text.into())).ok().flatten() != Some((unit.clone(), n)) {
             return Err(DecodeError::InvalidRelativeLength);
         }
         style.relative.put(id, Some((unit, n)));
@@ -87,6 +93,7 @@ mod tests {
             "-exact-title1",
             "min(-exact-body, 20px)",
             "3vmin",
+            "min(1rem, clamp(12px, 3vw, 22px))",
         ] {
             let mut style = StyleProps::default();
             style

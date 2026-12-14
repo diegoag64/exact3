@@ -32,6 +32,8 @@ pub trait Side: Copy + PartialEq + core::fmt::Debug + Default {
     fn key(&self) -> u64;
     /// Validate the constraints declared on this record.
     fn validate(&self) -> Refusal;
+    /// Validate the UTF-8 string payload carried by this record, if any.
+    fn validate_text(&self, text: &str) -> Refusal;
     /// The record's string as an offset and count in the UTF-8 arena; `(0, 0)` for none.
     fn text(&self) -> (u32, u32);
     fn set_text(&mut self, at: (u32, u32));

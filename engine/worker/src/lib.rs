@@ -26,6 +26,8 @@ pub enum Notification {
 /// One atomic mailbox drain. A revision remains in flight until explicitly settled.
 pub struct Published<C> {
     pub revision: Result<Option<Revision>, String>,
+    /// Last input included in the take that produced this revision.
+    pub revision_through: Sequence,
     pub work: Vec<Work<C>>,
     pub cancelled: Vec<Ticket>,
     pub notifications: Vec<Notification>,
@@ -34,6 +36,7 @@ impl<C> Default for Published<C> {
     fn default() -> Self {
         Self {
             revision: Ok(None),
+            revision_through: 0,
             work: vec![],
             cancelled: vec![],
             notifications: vec![],
@@ -42,12 +45,19 @@ impl<C> Default for Published<C> {
 }
 /// Window changes share the input queue so later events see the reported state.
 pub enum WindowEvent {
-    Focus(bool),
+    Page {
+        focused: bool,
+        kept: bool,
+        restores: u16,
+    },
     ResizeWithInsets(Viewport, SafeAreaInsets),
+    #[cfg(exact_host_appkit)]
+    TextScale(f32),
     PresentedDialogs(Vec<Node>),
 }
 enum Call<C> {
     Post(Event, Option<Arrival>),
+    ReservedScrollEnd(Event, Option<Arrival>),
     Deliver(C, Reply),
     Resize(Viewport),
     Window(WindowEvent),
@@ -60,8 +70,10 @@ enum Call<C> {
 struct State<C> {
     queue: VecDeque<(Sequence, Call<C>)>,
     capacity: usize,
+    reserved_ends: usize,
     next: Sequence,
     active: Option<Sequence>,
+    in_turn: bool,
     stopping: bool,
     notified: bool,
     pending_revision: bool,
@@ -74,7 +86,7 @@ struct State<C> {
 impl<C> State<C> {
     fn full(&self, reserve: bool) -> bool {
         let reserved = usize::from(reserve) + usize::from(reserve && self.active.is_some());
-        let full = self.queue.len() + reserved >= self.capacity;
+        let full = self.queue.len() - self.reserved_ends + reserved >= self.capacity;
         #[cfg(test)]
         let full = full && self.seed != tests::Seed::Unbounded;
         full
@@ -118,6 +130,20 @@ impl<C> Mailbox<C> {
             state.pending_revision = true;
             self.shared.ready.notify_one();
         }
+    }
+
+    /// Check without waiting for execution. A take can still be publishing
+    /// after the last input left the queue, even for a sibling refresh.
+    pub fn is_settled(&self) -> bool {
+        let s = self.shared.state.lock().unwrap();
+        !s.stopping
+            && !s.in_turn
+            && s.queue.is_empty()
+            && !s.pending_revision
+            && !s.waiting_to_deliver
+            && matches!(s.published.revision, Ok(None))
+            && s.published.work.is_empty()
+            && s.published.cancelled.is_empty()
     }
 
     /// Drain all availability and rearm the coalesced wake atomically.
@@ -252,8 +278,10 @@ where
             state: Mutex::new(State {
                 queue: VecDeque::new(),
                 capacity,
+                reserved_ends: 0,
                 next: 0,
                 active: None,
+                in_turn: true,
                 stopping: false,
                 notified: false,
                 pending_revision: false,
@@ -288,7 +316,11 @@ where
                             if s.stopping {
                                 break;
                             }
+                            s.in_turn = true;
                             if let Some(item) = s.queue.pop_front() {
+                                if matches!(item.1, Call::ReservedScrollEnd(..)) {
+                                    s.reserved_ends -= 1;
+                                }
                                 s.active = (item.0 != 0).then_some(item.0);
                                 thread.ready.notify_all();
                                 Some(item)
@@ -302,7 +334,8 @@ where
                             continue;
                         };
                         let verdict = match call {
-                            Call::Post(event, arrival) => {
+                            Call::Post(event, arrival)
+                            | Call::ReservedScrollEnd(event, arrival) => {
                                 let v =
                                     e.post_worker(event, arrival).unwrap_or_else(|event| {
                                         match (arrival, post_at) {
@@ -394,15 +427,31 @@ where
             return Err(Verdict::Ended);
         }
         if !synchronous && s.full(reserve) {
-            return Err(Verdict::QueueFull);
+            // A resting offset cannot be superseded. Keep its sequence here so
+            // later presses and acknowledgements cannot pass it during a drain.
+            // The reserve is bounded to one queue's worth of completions.
+            call = match call {
+                Call::Post(event @ Event::Observed { record, .. }, arrival)
+                    if reserve
+                        && s.reserved_ends < s.capacity
+                        && record.kind == Observed::Scroll as u32
+                        && record.phase == Phase::Completed as u32 =>
+                {
+                    Call::ReservedScrollEnd(event, arrival)
+                }
+                _ => return Err(Verdict::QueueFull),
+            };
         }
-        if let Call::Post(_, arrival) = &mut call {
+        if let Call::Post(_, arrival) | Call::ReservedScrollEnd(_, arrival) = &mut call {
             if let Some(sample) = &self.sample {
                 *arrival = Some(Arrival::try_from(sample()).map_err(|_| Verdict::AppRefused)?);
             }
         }
         #[cfg(test)]
         let seed = s.seed;
+        if matches!(call, Call::ReservedScrollEnd(..)) {
+            s.reserved_ends += 1;
+        }
         let sequence = s.push(call, synchronous);
         self.mailbox.shared.ready.notify_one();
         drop(s);
@@ -499,8 +548,21 @@ where
         }
         Ok(())
     }
-    pub fn set_window_focus(&self, focused: bool) -> Result<Sequence, Verdict> {
-        self.enqueue(Call::Window(WindowEvent::Focus(focused)), false, false)
+    pub fn set_window_page(
+        &self,
+        focused: bool,
+        kept: bool,
+        restores: u16,
+    ) -> Result<Sequence, Verdict> {
+        self.enqueue(
+            Call::Window(WindowEvent::Page {
+                focused,
+                kept,
+                restores,
+            }),
+            false,
+            false,
+        )
     }
     pub fn set_presented_dialogs(&self, open: Vec<Node>) -> Result<Sequence, Verdict> {
         self.enqueue(
@@ -509,6 +571,11 @@ where
             true,
         )
     }
+    #[cfg(exact_host_appkit)]
+    pub fn set_text_scale(&self, scale: f32) -> Result<Sequence, Verdict> {
+        self.enqueue(Call::Window(WindowEvent::TextScale(scale)), false, true)
+    }
+
     pub fn resize_with_insets(
         &self,
         viewport: Viewport,
@@ -577,16 +644,20 @@ fn publish<E: Engine>(
         if s.queue.is_empty() {
             if matches!(s.published.revision, Ok(None)) {
                 s.pending_revision = false;
-                true
+                Some(s.next)
             } else {
                 s.pending_revision = true;
-                false
+                None
             }
         } else {
-            false
+            None
         }
     };
-    let revision = if take { e.take_revision() } else { Ok(None) };
+    let revision = if take.is_some() {
+        e.take_revision()
+    } else {
+        Ok(None)
+    };
     let work = e.take_work();
     let cancelled = e.take_cancelled();
     let host_output = output(e);
@@ -603,6 +674,7 @@ fn publish<E: Engine>(
     #[cfg(test)]
     let actionable = actionable && !tests::quiet_delay(s.seed, notification.as_ref());
     s.active = None;
+    s.in_turn = false;
     let retry = s.waiting_to_deliver && !s.full(true);
     if retry {
         s.waiting_to_deliver = false;
@@ -618,6 +690,7 @@ fn publish<E: Engine>(
     s.url = Some(url);
     if !matches!(revision, Ok(None)) {
         s.published.revision = revision;
+        s.published.revision_through = take.expect("only a take publishes a revision");
     }
     s.published.work.extend(work);
     s.published.cancelled.extend(cancelled);

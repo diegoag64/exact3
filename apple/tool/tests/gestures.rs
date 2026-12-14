@@ -7,7 +7,7 @@ use exact_apple_tool::{
 use std::{fs, time::Instant};
 
 #[test]
-#[ignore = "builds apps/apple-gestures on iOS Simulator and drives swipe/detent commits and two-way sync through XCTest"]
+#[ignore = "drives gesture commits, two-way sync and a spring-loaded drop on iOS Simulator through XCTest"]
 fn apple_gestures_commit_and_two_way_sync_in_uikit() -> Result<()> {
     let tests = root().join("apple/tool/tests");
     let fixture = tests.join("gestures");
@@ -38,6 +38,16 @@ fn apple_gestures_commit_and_two_way_sync_in_uikit() -> Result<()> {
             &source,
         )?);
     }
+
+    products.push(build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "spring-links",
+        &fixture.join("spring-links/app.contract"),
+    )?);
 
     let started = Instant::now();
     let mut device =

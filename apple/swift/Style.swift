@@ -49,7 +49,7 @@ final class SceneControl: UIControl {
     bounds.inset(by: slop).contains(point)
   }
 }
-final class SceneBox: UIView {
+class SceneBox: UIView {
   weak var host: SessionView?
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     sceneHit(self, point, event)
@@ -123,14 +123,16 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
         #endif
       }
       if view is SceneBox || view is UILabel,
-        node.flags & (SceneFlag.pressable | SceneFlag.editable) == 0 && !hasGestureBridge(view)
+        node.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
+          && !hasGestureBridge(view)
       {
         return nil
       }
     }
   #endif
   if let box = view as? SceneBox, let host = box.host, let n = host.snapshot?.node(UInt32(box.tag)),
-    n.flags & (SceneFlag.pressable | SceneFlag.editable) == 0 && !hasGestureBridge(box)
+    n.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
+      && !hasGestureBridge(box)
   {
     return nil
   }
@@ -262,6 +264,19 @@ extension SessionView {
     }
     clip(id, view)
   }
+  func labelInk(_ ink: ExactSceneTextColour?) -> UIColor {
+    guard let ink else { return .label }
+    let k = (UInt64(ink.light) << 32) | UInt64(ink.dark)
+    if let held = inkCache[k] { return held }
+    #if COLOUR_SCOPES
+      let c = packedControlColour(ink.light, ink.dark)
+    #else
+      let c = packedColour(ink.light, ink.dark)
+    #endif
+    if inkCache.count == 64 { inkCache.removeAll(keepingCapacity: true) }
+    inkCache[k] = c
+    return c
+  }
   func style(_ id: UInt32) {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
     let z = CGFloat((snapshot.row(id, .paintorder) as ExactScenePaintOrder?)?.rank ?? 0)
@@ -281,20 +296,9 @@ extension SessionView {
               right: -CGFloat($0.right))
           } ?? .zero
       }
-      if let label = view as? UILabel {
-        let color: UIColor =
-          snapshot.row(id, .textcolour).map { (ink: ExactSceneTextColour) in
-            let k = (UInt64(ink.light) << 32) | UInt64(ink.dark)
-            if let held = inkCache[k] { return held }
-            #if COLOUR_SCOPES
-              let c = packedControlColour(ink.light, ink.dark)
-            #else
-              let c = packedColour(ink.light, ink.dark)
-            #endif
-            if inkCache.count == 64 { inkCache.removeAll(keepingCapacity: true) }
-            inkCache[k] = c
-            return c
-          } ?? .label
+      if let label = view as? UILabel, !paragraphOwner(self, id) {
+        let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
+        let color = labelInk(ink)
         if label.textColor != color { label.textColor = color }
       }
     }
@@ -417,8 +421,10 @@ extension SessionView {
     defer { CATransaction.commit() }
     paintCache.removeAll(keepingCapacity: true)
     for id in Set(views.keys).union(layers.keys) { style(id) }
+    refreshHeaderGrounds(self)
     refreshMaterialAppearanceHook(self)
     refreshBoxShadowAppearanceHook(self)
+    refreshMotionAppearanceHook(self)
   }
   func paint(_ p: ExactScenePaint, _ size: CGSize, on layer: CALayer) {
     #if COLOUR_SCOPES
@@ -624,6 +630,7 @@ private func clipNativeViewCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) 
 private func isVideoViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
 @inline(__always)
 private func clipMaterialCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
+@inline(__always) private func refreshHeaderGrounds<T: UIView>(_: T) {}
 @inline(__always)
 private func refreshMaterialAppearanceHook<T: UIView>(_: T) {}
 @inline(__always)
@@ -631,4 +638,7 @@ private func boxShadowFaceHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always)
 private func refreshBoxShadowAppearanceHook<T: UIView>(_: T) {}
 @inline(__always)
+private func refreshMotionAppearanceHook<T: UIView>(_: T) {}
+@inline(__always)
 private func notifyScrollRebalanceImages<T: UIView>(_: T) {}
+@inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }

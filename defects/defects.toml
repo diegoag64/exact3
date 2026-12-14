@@ -81,8 +81,7 @@ class = "spurious-history-entries"
 platform = "web-chrome"
 unit = "web-routes-emitted"
 seed = "entry-on-load"
-expect = ""
-awaited = "The declared unit exited 101 (5 passed, 2 failed); the seed check failed at checkpoint 0 requests sent before reaching entry-on-load."
+expect = "one extra history entry on load"
 
 [[defect]]
 id = "spurious-history-entries-web-safari"
@@ -228,10 +227,9 @@ awaited = "Add a unit that drives a covered target and refuses an input admitted
 id = "pointer-occlusion-bypass-android"
 class = "pointer-occlusion-bypass"
 platform = "android"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a unit that drives a covered target and refuses an input admitted through the cover on android."
+unit = "android-pointer-occlusion-defect"
+seed = "android-pointer-occlusion-bypass"
+expect = "pointer hit bypassed opaque cover and activated hidden target"
 
 [[defect]]
 id = "real-ime-composition-web-chrome"
@@ -425,8 +423,7 @@ class = "outside-process-assistive-tree"
 platform = "ios-simulator"
 unit = "apple-tool-accessibility-ignored"
 seed = "omits-released-status"
-expect = ""
-awaited = "The declared unit exited 101 (5 passed, 2 failed): Accessibility.swift failed closure type inference in reused_accessibility_and_nested_inline_modals, and status_announcements_follow_accessibility_exposure exceeded the 90s simctl bootstatus deadline."
+expect = "order refused"
 
 [[defect]]
 id = "outside-process-assistive-tree-iphone"
@@ -494,10 +491,9 @@ awaited = "Add a probe census that refuses a missing or skipped Android observat
 id = "skipped-android-probes-android"
 class = "skipped-android-probes"
 platform = "android"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a probe census that refuses a missing or skipped Android observation on android."
+unit = "android-skipped-probes-defect"
+seed = "android-skipped-probe"
+expect = "Android probe skipped while check exited 0"
 
 [[defect]]
 id = "verifier-fail-open-and-dishonest-receipts-web-chrome"
@@ -575,8 +571,7 @@ class = "capability-door-and-transactional-refusal"
 platform = "web-firefox"
 unit = "web-commit-windows-browser"
 seed = "deliver refused input"
-expect = ""
-awaited = "The unit printed the Firefox witness and exited 1 (5,073 passed, 49 failed across release seed anchors, dialog/choice/live-paste, and fetch handoff cases)."
+expect = "edits were delivered after refusal (release)"
 
 [[defect]]
 id = "capability-door-and-transactional-refusal-ios-simulator"
@@ -599,10 +594,9 @@ awaited = "Add a seeded stale capability or partial commit caught on the shippin
 id = "capability-door-and-transactional-refusal-android"
 class = "capability-door-and-transactional-refusal"
 platform = "android"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a seeded stale capability or partial commit caught on the shipping path on android."
+unit = "android-capability-door-defect"
+seed = "android-stale-completion-and-refused-turn"
+expect = "refused turn left changed state or effects"
 
 [[defect]]
 id = "store-crash-cut-and-flush-durability-web-chrome"
@@ -661,8 +655,7 @@ class = "web-control-writer-and-publication-parity"
 platform = "web-chrome"
 unit = "web-focus-controls-browser"
 seed = "rewrite moves the caret to the end"
-expect = ""
-awaited = "The unit printed the caret witness and exited 1 (110 passed, 3 failed: base publisher digest comparison and both finite dialog ID cases)."
+expect = "caret (release)"
 
 [[defect]]
 id = "web-control-writer-and-publication-parity-web-safari"
@@ -679,8 +672,7 @@ class = "web-control-writer-and-publication-parity"
 platform = "web-firefox"
 unit = "web-commit-windows-browser"
 seed = "release hold during cached departure"
-expect = ""
-awaited = "The shared web-commit-windows-browser run exited 1 (5,073 passed, 49 failed across release seed anchors, dialog/choice/live-paste, and fetch handoff cases)."
+expect = "Back restored a instead of x (release)"
 
 [[defect]]
 id = "web-control-writer-and-publication-parity-ios-simulator"
@@ -714,8 +706,7 @@ class = "asymmetric-throttling-and-quiet-scroll-wake"
 platform = "web-chrome"
 unit = "web-routes-check-browser"
 seed = "seedQuietFrame"
-expect = ""
-awaited = "The unit printed the quiet-frame witness in development and exited 1 (2,171 passed, 26 failed across cold-entry, history commits, covering, and scroll-ownership release cases)."
+expect = "a same-route turn schedules no placement frame (development, 8 rows)"
 
 [[defect]]
 id = "asymmetric-throttling-and-quiet-scroll-wake-web-safari"

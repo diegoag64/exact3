@@ -94,6 +94,8 @@ import UIKit
       if let element = accessObjects.removeValue(forKey: id)?.1 {
         containerAccess.remove(ObjectIdentifier(element))
       }
+      syncSeparatorHook(self, view, id, true)
+      view.accessibilityValue = nil
       presentedStates.removeValue(forKey: id)
       liveRegionCadence.removeValue(forKey: id)
       containerAccess.remove(ObjectIdentifier(view))
@@ -125,7 +127,7 @@ import UIKit
       guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
       let role = snapshot.role(id)
       let state = accessState(id)
-      presentedStates[id] = state
+      let previous = presentedStates.updateValue(state, forKey: id) ?? 0
       var traits = role.access?.traits ?? role.traits
       traits.formUnion(stateTraits(state))
       if n.flags & SceneFlag.disabled != 0 {
@@ -146,12 +148,19 @@ import UIKit
         let name = resolvedName()
         spinner.accessibilityLabel = name.isEmpty ? nil : name
         if !spinner.isAnimating { spinner.startAnimating() }
+      } else if role == .separator {
+        view.isAccessibilityElement = state & SceneState.valued != 0 || !resolvedName().isEmpty
+        view.accessibilityValue = rangeValue(id, role, state)
+      } else if previous & SceneState.valued != 0 {
+        view.accessibilityValue = nil
       }
       view.accessibilityTraits = traits
       view.semanticContentAttribute =
         n.flags & SceneFlag.layoutRtl != 0 ? .forceRightToLeft : .unspecified
       #if STATUS_ANNOUNCEMENTS
-        if role == .status && resolvedName().isEmpty { view.accessibilityLabel = snapshot.text(id) }
+        if (role == .status || role == .alert) && resolvedName().isEmpty {
+          view.accessibilityLabel = snapshot.text(id)
+        }
       #endif
       if let access = role.access, !access.element {
         let silent = access.container == .none && access.traits.isEmpty && !access.modal
@@ -175,6 +184,14 @@ import UIKit
         view.accessibilityElementsHidden =
           (inert() ?? snapshot.inert(id)) || state & SceneState.hidden != 0
       #endif
+      if role == .separator || previous & SceneState.valued != 0 {
+        syncSeparatorHook(self, view, id, false)
+      }
+    }
+    private func rangeValue(_ id: UInt32, _ role: SceneRole, _ state: UInt32) -> String? {
+      guard role.access?.percent == true, state & SceneState.valued != 0 else { return nil }
+      return NumberFormatter.localizedString(
+        from: NSNumber(value: accessValue(id)), number: .percent)
     }
     func accessibleTree(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
       guard let snapshot = snapshot else { return [] }
@@ -192,6 +209,12 @@ import UIKit
           let children = { accessContent(snapshot.children(id)) }
           // UIKit owns the presented subtree. A sheet asks for its own contents.
           if nativeDialogOwnsAccessibility(id) { return id == root ? children() : [] }
+          if spokenByParagraph(self, id, forAutomation) { return children() }
+          if role == .separator && accessState(id) & SceneState.valued == 0
+            && snapshot.name(id).isEmpty
+          {
+            return children()
+          }
           if role == .none {
             if let view = views[id], isNativeViewHook(self, view) {
               return [view]
@@ -240,7 +263,8 @@ import UIKit
             let kids = modalScoped(children())
             containerAccess.insert(ObjectIdentifier(container))
             #if TEST_IDENTIFIERS
-              setContainerElements(container, kids, forAutomation: forAutomation)
+              setContainerElements(
+                container, kids, forAutomation: forAutomation, modal: modal as? NSObject)
             #else
               container.accessibilityElements = kids
             #endif
@@ -255,17 +279,13 @@ import UIKit
             synthesized.isAccessibilityElement = true
             synthesized.accessibilityLabel = snapshot.name(id)
             #if STATUS_ANNOUNCEMENTS
-              if role == .status && synthesized.accessibilityLabel == "" {
+              if (role == .status || role == .alert) && synthesized.accessibilityLabel == "" {
                 synthesized.accessibilityLabel = snapshot.text(id)
               }
             #endif
             synthesized.accessibilityTraits = (role.access?.traits ?? role.traits).union(
               stateTraits(state))
-            synthesized.accessibilityValue =
-              role.access?.percent == true && state & SceneState.valued != 0
-              ? NumberFormatter.localizedString(
-                from: NSNumber(value: accessValue(id)), number: .percent)
-              : nil
+            synthesized.accessibilityValue = rangeValue(id, role, state)
             synthesized.accessibilityContainerType = .none
             synthesized.accessibilityViewIsModal = false
             clearContainerElements(synthesized)
@@ -273,7 +293,8 @@ import UIKit
           }
           #if TEST_IDENTIFIERS
             if forAutomation && role.control {
-              setContainerElements(element, children(), forAutomation: true)
+              setContainerElements(
+                element, children(), forAutomation: true, modal: modal as? NSObject)
             }
           #endif
           return [element] + (role.control ? [] : children())
@@ -339,11 +360,39 @@ import UIKit
       #endif
     }
     #if STATUS_ANNOUNCEMENTS
+      // An alert can group a title and a description. Announce them together
+      // without reading controls, hidden content or a nested live region twice.
+      private func alertText(_ id: UInt32, in scene: Snapshot) -> String {
+        var pending = [id]
+        var parts: [String] = []
+        while let child = pending.popLast() {
+          let role = scene.role(child)
+          if child != id {
+            guard !role.control, role != .alert, role != .status,
+              accessExposed(child, in: scene),
+              accessState(child) & (SceneState.displayNone | SceneState.liveOff) == 0
+            else { continue }
+          }
+          let text = scene.text(child)
+          if !text.isEmpty {
+            parts.append(text)
+          } else {
+            pending.append(contentsOf: scene.children(child).reversed())
+          }
+        }
+        return parts.isEmpty ? scene.name(id) : parts.joined(separator: " ")
+      }
+
       func statusProjection(
         _ scene: Snapshot, _ revision: Revision, moved: [UInt32], entries: [UInt32], inert: [UInt32]
       ) -> ([UInt32]) -> Void {
         let inputs =
           revision.nodes.map(\.node) + revision.roles.map(\.node) + revision.texts.map(\.node)
+          + revision.removals.compactMap { row -> UInt32? in
+            guard row.table == SceneTable.node.rawValue || row.table == SceneTable.text.rawValue
+            else { return nil }
+            return UInt32(exactly: row.key)
+          }
         let gates = revision.roles.filter { row in
           (row.state & SceneState.hidden != 0) != accessHidden(row.node)
             || SceneRole(rawValue: row.role)?.control != scene.role(row.node).control
@@ -365,11 +414,27 @@ import UIKit
         let roots = moved + entries + gates + removedGates + coverage
         func candidates(_ affected: [UInt32]) -> [UInt32] {
           var seen = Set<UInt32>()
-          return (inputs + affected).filter { seen.insert($0).inserted }
+          let changed = (inputs + affected).filter { seen.insert($0).inserted }
+          // A text-only patch need not repeat the containing alert row.
+          var parents = Set<UInt32>()
+          var alerts: [UInt32] = []
+          for id in changed where scene.node(id) != nil {
+            var parent = scene.parent(id)
+            while let ancestor = UInt32(exactly: parent), parents.insert(ancestor).inserted {
+              let role = scene.role(ancestor)
+              if role == .alert && seen.insert(ancestor).inserted { alerts.append(ancestor) }
+              if role.control || role == .alert || role == .status { break }
+              parent = scene.parent(ancestor)
+            }
+          }
+          return changed + alerts
         }
         func status(_ id: UInt32) -> (UInt32, String)? {
-          guard let node = scene.node(id), scene.role(id) == .status else { return nil }
-          guard accessExposed(id, in: scene) else { return nil }
+          guard let node = scene.node(id) else { return nil }
+          let role = scene.role(id)
+          guard role == .status || role == .alert, accessExposed(id, in: scene),
+            accessState(id) & (SceneState.liveOff | SceneState.displayNone) == 0
+          else { return nil }
           var parent = scene.parent(id)
           while parent >= 0 {
             let ancestor = UInt32(parent)
@@ -385,7 +450,7 @@ import UIKit
             #endif
             parent = scene.parent(ancestor)
           }
-          return (node.generation, scene.text(id))
+          return (node.generation, role == .alert ? alertText(id, in: scene) : scene.text(id))
         }
         let before = scene.subtree(roots)
         #if AUTHORED_INERT
@@ -396,6 +461,7 @@ import UIKit
         #endif
         let prior = Dictionary(
           uniqueKeysWithValues: previous.compactMap { id in status(id).map { (id, $0) } })
+        let priorAlerts = previous.filter { scene.node($0) != nil && scene.role($0) == .alert }
         return { inertNodes in
           let after = scene.subtree(roots)
           #if AUTHORED_INERT
@@ -403,7 +469,7 @@ import UIKit
           #else
             let scope = after
           #endif
-          let visits = candidates(scope)
+          let visits = candidates(scope + priorAlerts)
           #if DEVELOPMENT || STATUS_OBSERVATION
             let observation = argument("--observe-status")
           #endif
@@ -429,27 +495,36 @@ import UIKit
           // in the applied scene's order, whichever row named it. An id says which node
           // and never which is announced first.
           let now = CACurrentMediaTime()
-          let changed = visits.compactMap { id -> (UInt32, String)? in
+          let changed = visits.compactMap { id -> (UInt32, String, Bool)? in
             guard let (generation, text) = status(id), !text.isEmpty,
               prior[id]?.0 != generation || prior[id]?.1 != text
             else { return nil }
             let revealed = prior[id] == nil || prior[id]?.0 != generation
+            let state = self.accessState(id)
+            let urgent =
+              state & SceneState.liveAssertive != 0
+              || (scene.role(id) == .alert && state & SceneState.livePolite == 0)
             guard
               self.shouldAnnounceLiveText(
-                id, text, settled: revealed, now: now, forceDuplicate: revealed)
+                id, text, settled: revealed || urgent, now: now, forceDuplicate: revealed)
             else {
               return nil
             }
-            return (id, text)
+            return (id, text, urgent)
           }
           // One status needs no order; of several, each is placed.
-          let placed = changed.map { (changed.count < 2 ? 0 : scene.place($0.0) ?? Int.max, $0.1) }
-          for (_, text) in placed.sorted(by: { $0.0 < $1.0 }) {
+          let placed = changed.map {
+            (changed.count < 2 ? 0 : scene.place($0.0) ?? Int.max, $0.1, $0.2)
+          }
+          for (_, text, urgent) in placed.sorted(by: { $0.0 < $1.0 }) {
             let attributes: [NSAttributedString.Key: Any] =
               if #available(iOS 17, *) {
-                [.accessibilitySpeechAnnouncementPriority: UIAccessibilityPriority.low]
+                [
+                  .accessibilitySpeechAnnouncementPriority: urgent
+                    ? UIAccessibilityPriority.high : UIAccessibilityPriority.low
+                ]
               } else {
-                [.accessibilitySpeechQueueAnnouncement: true]
+                [.accessibilitySpeechQueueAnnouncement: !urgent]
               }
             #if STATUS_OBSERVATION && !STATUS_POST_OMITTED
               UIAccessibility.post(
@@ -521,4 +596,8 @@ import UIKit
   func disposeAccess(_ view: SessionView) { view.clearAccessibilityState() }
 #endif
 
+@inline(__always) private func syncSeparatorHook<T: UIView>(_: T, _: UIView, _: UInt32, _: Bool) {}
 @inline(__always) private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+@inline(__always) private func spokenByParagraph<T: UIView>(_: T, _: UInt32, _: Bool) -> Bool {
+  false
+}

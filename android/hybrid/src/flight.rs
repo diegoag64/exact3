@@ -68,6 +68,8 @@ impl Session {
     pub(crate) fn invalidate_encoder_caches(&mut self) {
         self.sent_nodes.clear();
         self.sent_children.clear();
+        self.sent_inert.clear();
+        self.sent_entry_nodes.clear();
         self.cover_roots.clear();
         self.prev_quiet.clear();
         self.gesture_nodes.clear();
@@ -78,8 +80,16 @@ impl Session {
         }
         #[cfg(all(exact_native, exact_video))]
         self.live_videos.clear();
+        #[cfg(exact_vectors)]
+        self.live_vectors.clear();
+        #[cfg(all(exact_native, exact_transforms))]
+        self.live_transforms.clear();
         #[cfg(all(exact_native, exact_dialogs))]
         self.dialogs.clear_cache();
+        #[cfg(all(exact_native, exact_scene_admission))]
+        self.sent_scopes.clear();
+        #[cfg(all(exact_dynamic_colours, exact_native, exact_scene_admission))]
+        self.dynamic_colours.accent_text_nodes.clear();
     }
 
     /// Acknowledge the currently in-flight delta once Kotlin has applied it on the UI thread (`LLP 1247.000` D1).
@@ -204,6 +214,15 @@ impl Session {
                             self.invalidate_encoder_caches();
                             self.need_whole_delta = true;
                             continue;
+                        }
+                        self.snapshot_back_top = self.engine.back_top_visit();
+                        #[cfg(exact_native)]
+                        {
+                            self.snapshot_back_guarded = self.engine.back_top_is_guarded();
+                        }
+                        #[cfg(all(exact_native, exact_hrefs))]
+                        {
+                            self.snapshot_auth_epoch = self.engine.seen_auth_epoch();
                         }
                         chosen = Some(rev);
                         break;

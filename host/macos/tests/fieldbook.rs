@@ -845,20 +845,27 @@ fn markdown_editor_selects_only_editable_markdown_plans() {
 #[test]
 fn window_focus_link_requires_a_page_with_the_field() {
     let config = exact_macos::MacosAppConfig::defaults_for("Window");
-    for (field, expected) in [("hasFocus", true), ("onLine", false)] {
+    for (field, ty, expected) in [
+        ("hasFocus", "bool", true),
+        ("persisted", "bool", true),
+        ("restores", "number", true),
+        ("visibilityState", "string", true),
+        ("onLine", "bool", false),
+    ] {
         let source = r#"
-type Page = { FIELD: bool }
+type Page = { FIELD: TYPE }
 component App:
   resource page = exactPage() as shape Page
   view:
-    text(page.FIELD ? "Yes" : "No")
+    text `Page ${page.FIELD}`
 "#
-        .replace("FIELD", field);
+        .replace("FIELD", field)
+        .replace("TYPE", ty);
         let plan = contract::compile(&source).unwrap();
         let selected = exact_macos::select::select_for_plan(&plan, &config, true);
         let (header, links) = exact_macos::links::emit_links(&selected);
-        assert_eq!(header.contains("exact_mac_window_focus("), expected);
-        assert_eq!(links.contains("exact_mac_window_focus("), expected);
+        assert_eq!(header.contains("exact_mac_window_page("), expected);
+        assert_eq!(links.contains("exact_mac_window_page("), expected);
     }
 }
 

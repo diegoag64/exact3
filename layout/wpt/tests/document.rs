@@ -272,6 +272,19 @@ fn parse_script(source: &str) -> Result<(When, Vec<Call>, bool), String> {
     Ok((when, calls, false))
 }
 
+pub fn final_check(source: &str) -> Result<Selectors, String> {
+    let (When::Here, mut calls, false) = parse_script(source)? else {
+        return Err("script".into());
+    };
+    match calls.pop() {
+        Some(Call {
+            selectors,
+            done: true,
+        }) if calls.is_empty() => Ok(selectors),
+        _ => Err("script".into()),
+    }
+}
+
 /// The checker's visits are bounded before they are stored: a selector that
 /// matches many elements, called many times, multiplies into the visit list.
 pub const MAX_VISITS: usize = 1 << 16;
@@ -309,7 +322,9 @@ pub fn default_display(name: &str) -> Option<Display> {
         "html" | "body" | "div" | "p" | "section" | "article" | "main" | "header" | "footer"
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
         | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" => Display::Block,
-        "span" | "a" | "br" | "code" | "img" | "canvas" | "svg" => Display::Inline,
+        "span" | "a" | "br" | "code" | "img" | "canvas" | "svg" | "container" | "item" => {
+            Display::Inline
+        }
         _ => return None,
     })
 }
@@ -648,13 +663,15 @@ impl<'a> Document<'a> {
             if !calls.is_empty() || !load_calls.is_empty() || raw_inline_scripts.len() != 1 {
                 return Err("script".into());
             }
+            result.push(html.root_element(), None);
             let (script_index, in_body, source) = raw_inline_scripts.pop().unwrap();
             let (when, parsed) = if let Some((ref fn_name, waits_fonts)) = onload_fn {
                 let parsed = mutations::parse_script(
                     &source,
                     Some(fn_name),
+                    !waits_fonts,
                     style_change_loaded,
-                    &result.rules,
+                    &result,
                 )?;
                 let when = if waits_fonts {
                     When::LoadAndFonts
@@ -666,7 +683,7 @@ impl<'a> Document<'a> {
                 // Check for inline `window.onload = function() { ... }` or `document.fonts.ready.then(() => { ... })` or straight-line body script.
                 let (when, body_str) = unwrap_mutation_script(&source)?;
                 let parsed =
-                    mutations::parse_script(body_str, None, style_change_loaded, &result.rules)?;
+                    mutations::parse_script(body_str, None, false, style_change_loaded, &result)?;
                 if !when.installs_load_handler()
                     && (!in_body || last_layout_input.is_some_and(|last| last > script_index))
                 {
@@ -708,7 +725,6 @@ impl<'a> Document<'a> {
             if scripts != HARNESS.len() {
                 return Err("script harness order".into());
             }
-            result.push(html.root_element(), None);
             result.calls = check_count;
             result.actions = parsed.actions;
             return Ok(result);

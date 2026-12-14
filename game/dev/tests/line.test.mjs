@@ -234,6 +234,10 @@ describe('law 2: the engine line holds', () => {
     stating(join(home, 'config.toml'), '[build]\ntarget = "wasm32-unknown-unknown"\n');
     assert.throws(() => holds(readGame(game), undefined, { home }), { message: `${join(home, 'config.toml')} states build.target, which changes what Cargo builds for this game; fix: remove build.target from ${join(home, 'config.toml')}, or give CARGO_HOME a directory whose configuration states none` });
     assert.throws(() => holds(readGame(game), undefined, { env: { CARGO_HOME: home } }), /cargo-home\/config\.toml states build\.target/, 'Cargo\'s home is read from the environment');
+    assert.throws(() => holds(readGame(game), undefined, { env: { CARGO_HOME: '../cargo-home' } }), /cargo-home\/config\.toml states build\.target/, 'relative to the directory where Cargo runs');
+    const alias = join(root.dir, 'game-link');
+    symlinkSync(game, alias, 'dir');
+    assert.throws(() => holds(readGame(alias), undefined, { env: { CARGO_HOME: '../cargo-home' } }), /cargo-home\/config\.toml states build\.target/, 'Cargo runs in the physical game directory');
     // What a command sets over a file, and what changes no build, are not refused.
     stating(join(home, 'config.toml'), '[build]\njobs = 2\nrustflags = ["-C", "target-cpu=native"]\ntarget-dir = "/elsewhere"\n\n[target.aarch64-apple-darwin]\nrustflags = ["-C", "link-arg=-s"]\n\n[net]\noffline = false\n\n[registries.mirror]\nindex = "sparse+https://mirror.invalid/"\n\n[alias]\nt = "test"\n');
     stating(join(at, '.cargo/config.toml'), '[term]\ncolor = "never"\n');
@@ -255,12 +259,14 @@ describe('law 2: the engine line holds', () => {
   });
 
   test('seeded: one refusal names the conflicting variables and files with their fixes, never their values', () => {
-    const { at, game } = fresh(), home = join(at, 'cargo-home'), file = join(at, '.cargo/config.toml');
+    const { at, engine, game } = fresh(), home = join(at, 'cargo-home'), file = join(at, '.cargo/config.toml');
     mkdirSync(dirname(file));
     mkdirSync(home);
     writeFileSync(file, '[build]\njobs = 2\ntarget = "other-target"\n');
     writeFileSync(join(home, 'config.toml'), '[env]\nOPTION = "local-value"\n[build]\nrustc-wrapper = "local-path"\n');
     const env = { RUSTC_WRAPPER: 'local-path', CARGO_BUILD_JOBS: '2', CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: 'local-command' };
+    const create = () => copy({ engine, dir: join(at, 'another'), env: { ...env, CARGO_HOME: '../cargo-home' } });
+    assert.throws(create, /RUSTC_WRAPPER.*cargo-home\/config\.toml states env, build\.rustc-wrapper/);
     assert.throws(() => holds(readGame(game), undefined, { env, home }), error => {
       assert(error instanceof Refusal);
       const [cause, fix] = error.message.split('; fix: ');
@@ -279,24 +285,34 @@ describe('law 2: the engine line holds', () => {
     const { at, game } = fresh(), stubs = join(at, 'stubs'), trace = join(at, 'trace'), module = join(at, 'module.wasm');
     const stub = (name, text) => { mkdirSync(stubs, { recursive: true }); writeFileSync(join(stubs, name), `#!/bin/sh\n${text}`, { mode: 0o755 }); };
     const said = 'printf \'%s|%s|%s|%s|%s\\n\' "$1" "${CARGO_TARGET_DIR-unset}" "$(printf %s "${CARGO_ENCODED_RUSTFLAGS-unset}" | tr \'\\037\' +)" "${RUSTFLAGS-unset}" "${RUSTUP_TOOLCHAIN-unset}" >> "$TRACE"\n';
-    stub('cargo', `if [ "$1" = metadata ]; then echo '{"packages":[]}'; exit 0; fi\nhistory=$(printf '%s\\n' "$*" | sed -n 's/.* -- \\([a-z]*\\) .*/\\1/p')\n${said.replace('"$1"', '"cargo $1 $history"')}case "$*" in *--list*) echo 'starts: test';; *" -- write "*) ;; *" -- "*) echo '0 0x1234 0x5678';; esac\n`);
-    stub('bun', `case "$1" in */line.mjs) exec "${process.execPath}" "$@";; */artifact.mjs) ${said.replace('"$1"', 'artifact').trim()}; printf '%s\\n' "$MODULE"; exit 0;; */optimizer.mjs) exit 0;; esac\necho "wasm \${4:-run}" >> "$TRACE"\necho '0 0x1234 0x5678'\n`);
+    const artifact = { reason: 'compiler-artifact', target: { name: 'skiff', kind: ['cdylib'] }, filenames: [module] };
+    stub('cargo', `test "$PWD" -ef "$GAME" || exit 1
+if [ "$1" = metadata ]; then echo '{"packages":[]}'; exit 0; fi
+history=$(printf '%s\\n' "$*" | sed -n 's/.* -- \\([a-z]*\\) .*/\\1/p')
+${said.replace('"$1"', '"cargo $1 $history"')}case "$*" in
+  build*) echo '${JSON.stringify(artifact)}';;
+  *--list*) echo 'starts: test';;
+  *" -- write "*) ;;
+  *" -- "*) echo '0 0x1234 0x5678';;
+esac
+`);
+    stub('bun', `case "$1" in */line.mjs|*/artifact.mjs) exec "${process.execPath}" "$@";; */optimizer.mjs) exit 0;; esac\necho "wasm \${4:-run}" >> "$TRACE"\necho '0 0x1234 0x5678'\n`);
     stub('uname', 'echo arm64\n');
     stub('arch', 'exit 1\n');
     writeFileSync(module, 'module');
-    const env = { PATH: `${stubs}:${process.env.PATH}`, CARGO_HOME: unconfigured, RUSTUP_TOOLCHAIN: 'nightly', TRACE: trace, MODULE: module, RUSTFLAGS: '-C target-cpu=native', CARGO_TARGET_DIR: '/elsewhere', CARGO_ENCODED_RUSTFLAGS: '--cfg\x1fother' };
+    const env = { PATH: `${stubs}:${process.env.PATH}`, CARGO_HOME: unconfigured, RUSTUP_TOOLCHAIN: 'nightly', TRACE: trace, GAME: game, RUSTFLAGS: '-C target-cpu=native', CARGO_TARGET_DIR: '/elsewhere', CARGO_ENCODED_RUSTFLAGS: '--cfg\x1fother' };
     const traced = async run => { writeFileSync(trace, ''); await run(); return read(trace).trim().split('\n'); }, held = () => {};
     const target = join(game, 'target', readGame(game).line), own = `${target}||unset|unset`;
     assert.deepEqual(await traced(() => main(['--dir', game, 'test'], { commands: BODIES, env, held })), [`cargo test |${own}`, `cargo test |${own}`]);
     // The proof: the native legs with no flag and the wasm32 build with the proof's alone, and each leg as three histories.
     const proof = await traced(() => main(['--dir', game, 'prove'], { commands: BODIES, env, held }));
-    assert.deepEqual(proof, [...['write', 'run', 'loaded', 'restarted'].map(mode => `cargo run ${mode}|${own}`), `artifact|${target}|--cfg+exact_architecture|unset|unset`, ...['run', 'loaded', 'restarted', 'run', 'loaded', 'restarted'].map(history => `wasm ${history}`)]);
+    assert.deepEqual(proof, [...['write', 'run', 'loaded', 'restarted'].map(mode => `cargo run ${mode}|${own}`), `cargo build |${target}|--cfg+exact_architecture|unset|unset`, ...['run', 'loaded', 'restarted', 'run', 'loaded', 'restarted'].map(history => `wasm ${history}`)]);
     // By the script alone, given the game's directory, the environment is the same.
     const alone = await traced(async () => {
       const child = Bun.spawn(['sh', join(ENGINE, 'game/scripts/architectures'), '--game', game, 'skiff', 'drive'], { stdout: 'pipe', stderr: 'pipe', env });
       assert.equal(await child.exited, 0, await new Response(child.stderr).text());
     });
-    assert.deepEqual(alone, [`cargo run write|${own}`, `cargo run run|${own}`, `artifact|${target}|--cfg+exact_architecture|unset|unset`, 'wasm run', 'wasm run']);
+    assert.deepEqual(alone, [`cargo run write|${own}`, `cargo run run|${own}`, `cargo build |${target}|--cfg+exact_architecture|unset|unset`, 'wasm run', 'wasm run']);
     git(join(game, 'engine'), 'commit', '-q', '--allow-empty', '-m', 'another');
     const refused = Bun.spawnSync(['sh', join(ENGINE, 'game/scripts/architectures'), '--game', game, 'skiff', 'drive'], { env });
     assert.notEqual(refused.exitCode, 0);
@@ -353,7 +369,12 @@ describe('the launcher and the engine command', () => {
     const { engine, game } = fresh();
     const guide = launch(game, 'guide');
     assert.deepEqual([guide.code, guide.err, guide.out], [0, '', read(engine, 'game/GUIDE.md')]);
-    assert.deepEqual(launch(game, 'play'), { code: 2, out: '', err: 'refused: game has no command "play"; fix: usage: game new <dir> [--starter <kind>] [--member] | game [--dir <game>] test [filter] | prove | inspect | ship | dev | guide | engine --at <path> | engine <commit>\n' });
+    assert.deepEqual(launch(game, 'play'), { code: 2, out: '', err: 'refused: game has no command "play"; fix: usage: game new <dir> [--starter <kind>] [--member] | game [--dir <game>] test [filter] | prove | inspect | ship [--webgpu hardware|software] | dev | guide | engine --at <path> | engine <commit>\n' });
+    for (const flags of [['--webgpu'], ['--webgpu', 'typo'], ['--gpu', 'hardware'], ['--webgpu', 'hardware', '--record']]) {
+      const run = launch(game, 'ship', ...flags);
+      assert.equal(run.code, 2);
+      assert.equal(run.err, 'refused: invalid ship options; fix: ./game ship [--webgpu hardware|software]\n');
+    }
     const dev = launch(game, 'dev', '--unknown-flag');
     assert.equal(dev.code, 2);
     assert.match(dev.err, /^refused: game dev has no option "--unknown-flag"; fix: game dev \[--window\] \[--port N\] \[--once\]\n$/);
@@ -503,6 +524,25 @@ describe('the launcher and the engine command', () => {
     await run('engine', '--at', other);
     await run('test');
     assert.deepEqual(seen, ['old', 'new', 'old', 'new']);
+  });
+
+  test('a move to a different commit gives both commands before touching the game', async () => {
+    const { engine, game } = fresh(), current = readGame(game).line;
+    git(engine, 'commit', '--quiet', '--allow-empty', '-m', 'candidate');
+    const target = git(engine, 'rev-parse', 'HEAD').trim();
+    git(engine, 'checkout', '--quiet', current);
+    const { ran, commands } = spied();
+    const move = lock => main(['--dir', game, 'engine', target], { commands, lock });
+    await assert.rejects(move(() => assert.fail('started a lock before checking the checkout')), {
+      message: `the engine checkout is at ${current}, but you requested ${target}; fix: git -C engine checkout ${target} && ./game engine ${target}`,
+    });
+    assert.equal(readGame(game).line, current);
+    assert.equal(engineState(engine).commit, current);
+    assert.deepEqual(ran, []);
+    git(engine, 'checkout', '--quiet', target);
+    await move(copiedLock);
+    assert.equal(readGame(game).line, target);
+    assert.deepEqual(ran, ['test', 'prove']);
   });
 
   test('a move of the line that is refused puts the manifest, the lock and the toolchain file back', async () => {

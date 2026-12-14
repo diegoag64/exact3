@@ -12,11 +12,12 @@ extension ExactMacAppDelegate {
       window: window, worker: macCoreOffMain,
       send: { host.keyDown(with: $0) },
       status: { host.snapshot?.text(label) ?? "" },
-      follow: { index in
-        let offset = max(0, Double((index + 1) * 36) - Double(scroll.contentSize.height))
-        if offset > 0 { precondition(scriptAppScroll(host, list, offset)) }
-      },
-      covered: { find("thread-\($0)") != nil }
+      covered: { index in
+        guard let id = find("thread-\(index)"), let row = host.views[id] else { return false }
+        let frame = scroll.flippedDoc.convert(row.bounds, from: row)
+        let clip = scroll.contentView.documentVisibleRect
+        return frame.height == 36 && frame.minY >= clip.minY && frame.maxY <= clip.maxY
+      }
     )
   }
 }

@@ -50,12 +50,114 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
 }
 
 #[test]
-fn ios_flags_overflow_wrap_only_on_the_unsupported_node() {
-    let app = b"component App:\n  view:\n    column:\n      input aria-label=\"Name\" value=\"\" overflow-wrap=\"anywhere\"\n      text \"Blocked\" overflow-wrap=\"anywhere\"\n";
-    let (checked, _) = run("exact check ios", &[("app.contract", app)]);
-    assert_eq!(checked.verdict, Verdict::Findings);
-    assert_eq!(checked.findings.len(), 1);
-    assert_eq!(checked.findings[0].range.as_ref().unwrap().line, 5);
+fn ios_check_locates_each_unpresented_control_alongside_engine_refusals() {
+    let app = br#"component App:
+  view:
+    column:
+      input type="date" aria-label="Start"
+      input type="file" aria-label="Attachment"
+      input type="date" aria-label="End"
+      text "Notes" user-select="text"
+"#;
+    let (out, _) = run("exact check ios", &[("app.contract", app)]);
+    let uses = |key: &str| {
+        let finding = out
+            .findings
+            .iter()
+            .find(|f| f.actual.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}: {:?}", out.findings));
+        finding
+            .range
+            .iter()
+            .chain(finding.related.iter().map(|loc| &loc.range))
+            .map(|r| (r.file.as_str(), r.line))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        uses("host.ios.unpresented-control.date"),
+        [("app.contract", 4), ("app.contract", 6)]
+    );
+    assert_eq!(
+        uses("host.ios.unpresented-control.file"),
+        [("app.contract", 5)]
+    );
+    assert_eq!(uses("value.style.user_select"), [("app.contract", 7)]);
+    assert_eq!(out.result["errors"], 3, "{:?}", out.findings);
+}
+
+#[test]
+fn ios_check_locates_repeated_roles_and_a_popover_alongside_engine_refusals() {
+    let app = br#"component App:
+  view:
+    main:
+      row(role="article"):
+        text("First")
+      row(role="article"):
+        text("Second")
+      column(id="help", popover="auto"):
+        text("Help")
+      text("Notes", user-select="text")
+"#;
+    let (out, _) = run("exact check ios", &[("app.contract", app)]);
+    let lines = |key: &str| {
+        let found = out
+            .findings
+            .iter()
+            .filter(|f| f.actual.as_deref() == Some(key))
+            .collect::<Vec<_>>();
+        assert_eq!(found.len(), 1, "{key}: {:?}", out.findings);
+        found[0]
+            .range
+            .iter()
+            .chain(found[0].related.iter().map(|loc| &loc.range))
+            .map(|r| r.line)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines("host.ios.unpresented-role.article"), [4, 6]);
+    assert_eq!(lines("host.ios.unpresented-popover"), [8]);
+    assert_eq!(lines("value.style.user_select"), [10]);
+}
+
+#[test]
+fn ios_text_and_input_wrap_anywhere() {
+    let app = br#"component App:
+  view:
+    column:
+      input aria-label="Name" value="" overflow-wrap="anywhere"
+      text "Unbreakable" overflow-wrap="anywhere"
+"#;
+    assert_eq!(
+        run("exact check ios", &[("app.contract", app)]).0.verdict,
+        Verdict::Pass
+    );
+}
+
+#[test]
+fn ios_and_web_share_platform_and_compositor_styles() {
+    let app = br#"type Page = { platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  state factor = 1
+  action enlarge:
+    factor = 1.25
+  view:
+    column scale=factor corner-shape="squircle" border-radius=16 touch-action="pan-y" transition="scale 200ms ease":
+      button page.platform press=enlarge
+"#;
+    for cmd in ["exact check ios", "exact check web"] {
+        let answer = run(
+            cmd,
+            &[
+                ("app.contract", app),
+                (
+                    "app.json",
+                    br#"{"name":"Cards","app":{"id":"dev.exact.cards","name":"Cards"}}"#,
+                ),
+            ],
+        )
+        .0;
+        assert_eq!(answer.verdict, Verdict::Pass, "{:?}", answer.findings);
+    }
 }
 
 #[test]
@@ -534,6 +636,46 @@ fn apple_collection_preflight_selects_the_standalone_product() {
 }
 
 #[test]
+fn list_admission_locates_only_refused_styles_and_lists() {
+    let source = r#"component App:
+  view:
+    row:
+      list listStyle="none" height=80:
+        for i in range(2) key=i:
+          view min-width=120 height=20
+      list listStyle="none" height=80:
+        for i in range(2) key=i:
+          column height="50%":
+            text "Refused" min-height="25%"
+"#;
+    for host in ["--strict", "ios", "macos", "android"] {
+        let (out, _) = run(
+            &format!("exact check {host}"),
+            &[("app.contract", source.as_bytes())],
+        );
+        let locations = |key: &str| {
+            let finding = out
+                .findings
+                .iter()
+                .find(|d| d.actual.as_deref() == Some(key))
+                .unwrap();
+            finding
+                .range
+                .iter()
+                .chain(finding.related.iter().map(|r| &r.range))
+                .map(|range| (range.line, &source[range.start..range.end]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            locations("list.row-percentage-height"),
+            [(9, "height"), (10, "min-height")],
+            "{host}"
+        );
+        assert_eq!(locations("list.eager-cross-size"), [(7, "list")], "{host}");
+    }
+}
+
+#[test]
 fn native_computed_style_refusals_skip_admitted_bindings() {
     let src = br##"component App:
   state active = false
@@ -597,7 +739,7 @@ component App:
                 .map(move |(at, name)| (file, at, at + name.len()))
         })
         .collect();
-    for host in ["ios", "macos", "android"] {
+    for host in ["--strict", "ios", "macos", "android"] {
         let (out, _scratch) = run(&format!("exact check {host} app.contract"), &files);
         let d = out
             .findings
@@ -615,7 +757,106 @@ component App:
 }
 
 #[test]
-fn ios_geometry_refusal_shows_the_release_only_gesture() {
+fn ios_style_findings_locate_only_refused_declarations() {
+    let app = br#"component App:
+  view:
+    column:
+      text "Plain" user-select="none"
+      text "Selectable" user-select="text"
+      button "Act" user-select="none"
+"#;
+    let (out, _) = run("exact check ios", &[("app.contract", app)]);
+    let finding = out
+        .findings
+        .iter()
+        .find(|f| f.actual.as_deref() == Some("value.style.user_select"))
+        .unwrap_or_else(|| panic!("missing style refusal: {:?}", out.findings));
+    let locations = finding
+        .range
+        .iter()
+        .chain(finding.related.iter().map(|loc| &loc.range))
+        .map(|r| (r.line, &app[r.start..r.end]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        locations,
+        [
+            (5, b"user-select".as_slice()),
+            (6, b"user-select".as_slice())
+        ]
+    );
+}
+
+#[test]
+fn module_refusals_locate_only_the_calls_that_contribute_to_each_key() {
+    let entry = r#"// A clipboard action for café notes.
+use readText, writeText as copy, writeHtml, ClipboardText from "@exact/clipboard"
+use status, Availability from "instrument"
+use DismissButton from "./dismiss.contract"
+component App:
+  resource availability = status() as shape Availability
+  mutation pasted as shape ClipboardText
+  action paste:
+    send pasted = readText()
+  action save:
+    copy(text="entry")
+  view:
+    column:
+      button "Paste" press=paste
+      button "Copy" press=save
+      DismissButton()
+      DismissButton()
+"#;
+    let child = r#"use readText from "@exact/clipboard"
+use dismiss from "@exact/keyboard"
+component DismissButton:
+  action hide:
+    dismiss()
+  view:
+    button "Hide" press=hide
+"#;
+    let files = [
+        ("app.contract", entry.as_bytes()),
+        ("dismiss.contract", child.as_bytes()),
+        ("package.json", br#"{"dependencies":{"instrument":"1.0.0"}}"#),
+        ("node_modules/instrument/package.json", br#"{"name":"instrument","version":"1.0.0","exports":"./exact.json"}"#),
+        ("node_modules/instrument/exact.json", br#"{"kind":"interface","name":"instrument","version":"1.0.0","shapes":{"Availability":{"label":"string"}},"names":[{"source":"status","answers":"Availability"}]}"#),
+        ("app.json", br#"{"app":{"id":"org.example.notes","name":"Notes"},"packages":["@exact/clipboard","@exact/keyboard","instrument"],"grants":["clipboard.write","clipboard.read"]}"#.as_slice()),
+    ];
+    let call = |file, source: &str, name: &str| {
+        let start = source.find(&format!("{name}(")).unwrap();
+        (file, start, start + name.len())
+    };
+    let read = call("app.contract", entry, "readText");
+    let write = call("app.contract", entry, "copy");
+    let dismiss = call("dismiss.contract", child, "dismiss");
+    let at = entry.find("resource availability").unwrap();
+    let resource = ("app.contract", at, at + "resource".len());
+    for host in ["--strict", "ios", "macos", "android"] {
+        let (out, _) = run(&format!("exact check {host} app.contract"), &files);
+        for (key, expected) in [
+            ("modules.send", &[read, write, dismiss][..]),
+            ("send.modules", &[read][..]),
+            ("resource.modules", &[resource][..]),
+            ("completion.modules", &[resource, read][..]),
+        ] {
+            let d = out
+                .findings
+                .iter()
+                .find(|d| d.actual.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{host} {key}: {:?}", out.findings));
+            let ranges: Vec<_> = d
+                .range
+                .iter()
+                .chain(d.related.iter().map(|r| &r.range))
+                .map(|r| (r.file.as_str(), r.start, r.end))
+                .collect();
+            assert_eq!(ranges, expected, "{host} {key}");
+        }
+    }
+}
+
+#[test]
+fn ios_distinguishes_a_photo_handle_from_a_release_only_gesture() {
     let photo = r#"component App
   state value = 0
   action receive(x: number, y: number, scale: number, vx: number, vy: number, vs: number)
@@ -632,19 +873,14 @@ fn ios_geometry_refusal_shows_the_release_only_gesture() {
     };
     let handle_src = "\n        column transformDragFor=\"photo\" transformrelease=receive transformgeometry=geometry";
     let handle = check(handle_src);
-    assert_eq!(handle.verdict, Verdict::Findings);
-    let gesture = r#"gesture="photo-transform()""#;
-    assert!(handle.findings[0].message.contains(gesture));
-    let finding = handle
+    assert_eq!(handle.verdict, Verdict::Pass);
+    let bad = check(&handle_src.replace("photo", "missing"));
+    assert_eq!(bad.verdict, Verdict::Findings);
+    assert!(bad
         .findings
         .iter()
-        .find(|d| d.actual.as_deref() == Some("handlers.event.transformgeometry"))
-        .unwrap();
-    let location = finding.range.as_ref().unwrap();
-    assert_eq!(
-        &format!("{photo}{handle_src}")[location.start..location.end],
-        "transformgeometry"
-    );
+        .any(|d| d.message.contains("transformDragFor")));
+    let gesture = r#"gesture="photo-transform()""#;
     let release = check(&format!(" {gesture} transformrelease=receive"));
     assert_eq!(release.verdict, Verdict::Pass);
 }
@@ -713,4 +949,58 @@ component App:
             result.findings
         );
     }
+}
+
+#[test]
+fn ios_drag_handle_refusals_locate_the_authored_properties() {
+    let source = b"component App:\n  view:\n    column:\n      button transformDragFor=\"missing\":\n        text \"Photo\"\n      button heightDragFor=\"missing\":\n        text \"Sheet\"\n";
+    let (check, _) = run(
+        "exact check ios app.contract",
+        &[
+            ("app.contract", source),
+            (
+                "app.json",
+                br#"{"name":"Handles","app":{"id":"dev.example.handles","name":"Handles"}}"#,
+            ),
+        ],
+    );
+    let reported: Vec<_> = check
+        .findings
+        .iter()
+        .map(|finding| {
+            let range = finding.range.as_ref().expect("refused handle has a range");
+            assert_eq!(range.file, "app.contract");
+            (
+                range.line,
+                &source[range.start as usize..range.end as usize],
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (4, b"transformDragFor".as_slice()),
+            (6, b"heightDragFor".as_slice())
+        ]
+    );
+}
+
+#[test]
+fn preview_locates_only_the_refused_literal_link_properties() {
+    let source = b"component App:\n  view:\n    column:\n      link href=\"/\":\n        text \"Home\"\n      link href=\"settings\":\n        text \"Settings\"\n      link href=\"details\":\n        text \"Details\"\n";
+    let (check, _) = run("exact check --strict", &[("app.contract", source)]);
+    let [finding] = check.findings.as_slice() else {
+        panic!("{:?}", check.findings)
+    };
+    assert_eq!(finding.actual.as_deref(), Some("value.prop.href"));
+    let ranges: Vec<_> = finding
+        .range
+        .iter()
+        .chain(finding.related.iter().map(|r| &r.range))
+        .map(|r| {
+            assert_eq!(&source[r.start as usize..r.end as usize], b"href");
+            (r.line, r.column)
+        })
+        .collect();
+    assert_eq!(ranges, [(6, 12), (8, 12)]);
 }

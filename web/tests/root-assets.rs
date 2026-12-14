@@ -510,3 +510,36 @@ component App:
     );
     assert!(!bad_fallback_out.exists());
 }
+
+#[test]
+fn local_font_uses_the_published_asset_and_authored_weight_range() {
+    let app = fixture();
+    let out = app.path().join("site");
+    std::fs::write(
+        app.path().join("assets/Book.ttf"),
+        include_bytes!("fixtures/InterVariable.ttf").as_slice(),
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        r#"font "Book"
+  100 900 = "assets/Book.ttf"
+component App
+  view
+    text "Chapter one" font-family="Book"
+"#,
+    )
+    .unwrap();
+    let result = build(app.path(), &out);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let font = published_asset(&out, "Book", "ttf");
+    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.contains(&format!(
+        "@font-face{{font-family:\"Book\";src:url(\"/assets/{}\");font-weight:100 900;",
+        font.file_name().unwrap().to_str().unwrap()
+    )));
+    assert_eq!(
+        std::fs::read(font).unwrap(),
+        include_bytes!("fixtures/InterVariable.ttf").as_slice()
+    );
+}

@@ -143,6 +143,9 @@ pub const STYLE_NAMES: &[(&str, &str, AttrTarget)] = &[
     ("appearance", "css CSS UI 4", AttrTarget::Styles(&[StyleId::Appearance])),
     // @ref LLP 1104 D6 — the focus ring off, on any element that takes
     // the focus: `outline: none`, the one value either name takes.
+    ("outline-width", "css CSS UI 4", AttrTarget::Styles(&[StyleId::OutlineWidth])),
+    ("outline-color", "css CSS UI 4", AttrTarget::Styles(&[StyleId::OutlineColor])),
+    ("outline-offset", "css CSS UI 4", AttrTarget::Styles(&[StyleId::OutlineOffset])),
     ("outline-style", "css CSS UI 4", AttrTarget::Styles(&[StyleId::OutlineStyle])),
     ("outline", "css CSS UI 4", AttrTarget::Styles(&[StyleId::OutlineStyle])),
     ("-exact-tint-color", "exact LLP 1011", AttrTarget::Styles(&[StyleId::TintColor])),
@@ -314,6 +317,8 @@ pub const STYLE_NAMES: &[(&str, &str, AttrTarget)] = &[
     ("-exact-symbol-effect", "exact LLP 1077", AttrTarget::Styles(&[StyleId::SymbolEffect])),
     ("-exact-press-haptic", "exact LLP 1077", AttrTarget::Styles(&[StyleId::PressHaptic])),
     ("-exact-content-transition", "exact LLP 1077", AttrTarget::Styles(&[StyleId::ContentTransition])),
+    ("-exact-scroll-edge-effect-style", "exact LLP 1077", AttrTarget::Styles(&[StyleId::ScrollEdgeEffect])),
+    ("-exact-scroll-edge-effect-hidden", "exact LLP 1077", AttrTarget::Styles(&[StyleId::ScrollEdgeEffectHidden])),
     ("-exact-scroll-edge-effect", "exact LLP 1077", AttrTarget::Styles(&[StyleId::ScrollEdgeEffect])),
     ("-exact-hover-effect", "exact LLP 1077", AttrTarget::Styles(&[StyleId::HoverEffect])),
     // @ref LLP 1053.000 — the tint of a box's glass material (`UIGlassEffect.tintColor`).

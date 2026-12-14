@@ -106,6 +106,7 @@ pub(crate) struct Census {
     pub(crate) agent_manifest: bool,
     pub(crate) drawings: crate::drawing::Drawings,
     pub(crate) worlds: crate::world::Worlds,
+    pub(crate) tooltips: crate::tooltip::Policy,
     pub(crate) shortcuts: Option<crate::shortcuts::Policy>,
     pub(crate) modules: crate::modules::Modules,
     pub(crate) motion: crate::motion::Motion,
@@ -328,6 +329,7 @@ impl Census {
         map: &contract::SourceMap,
         app: &std::path::Path,
     ) -> Vec<exact_diag::Diagnostic> {
+        let mut binding_nodes = None;
         self.refusals
             .iter()
             .map(|((site, _, command), d)| {
@@ -336,31 +338,50 @@ impl Census {
                 let id = id.split(':').next().and_then(|id| id.parse::<usize>().ok());
                 let node = id.and_then(|id| match kind {
                     "node" => Some(id),
-                    "binding" => plan
-                        .nodes
-                        .iter()
-                        .position(|n| n.bindings.iter().any(|b| b.0 as usize == id)),
+                    "binding" => {
+                        let owners = binding_nodes.get_or_insert_with(|| {
+                            let mut owners = vec![None; plan.bindings.len()];
+                            for (index, node) in plan.nodes.iter().enumerate() {
+                                for binding in node.bindings.iter() {
+                                    owners[binding.0 as usize].get_or_insert(index);
+                                }
+                            }
+                            owners
+                        });
+                        owners.get(id).copied().flatten()
+                    }
                     "handler" => plan
                         .nodes
                         .iter()
                         .position(|n| n.handlers.iter().any(|h| h.0 as usize == id)),
                     _ => None,
                 });
+                d.range = d.range.or_else(|| {
+                    command.and_then(|(action, pc)| crate::provenance::command(map, action, pc, app))
+                });
                 if kind == "binding" {
                     if let Some(bid) = id.filter(|&i| i < plan.bindings.len()) {
                         let b = plan.binding(exact_plan::BindingsId(bid as u32));
-                        let label = match b.kind {
-                            exact_plan::BindingKind::Style => {
+                        let (kind, fallback) = match b.kind {
+                            exact_plan::BindingKind::Style => (
+                                "style",
                                 exact_kernel_style::StyleId::from_bit(u32::from(b.id))
-                                    .map(|s| format!("style `{}` ({site})", s.name().replace('_', "-")))
-                            }
-                            exact_plan::BindingKind::Prop => {
-                                exact_kernel_style::PropId::from_wire(b.id)
-                                    .map(|p| format!("prop `{}` ({site})", p.name()))
-                            }
+                                    .map(|s| s.name().replace('_', "-")),
+                            ),
+                            exact_plan::BindingKind::Prop => (
+                                "prop",
+                                exact_kernel_style::PropId::from_wire(b.id).map(|p| p.name().to_owned()),
+                            ),
                         };
-                        if let Some(label) = label {
-                            d.actual = Some(label);
+                        let authored = node.and_then(|node| crate::provenance::binding(map, node, &b, app));
+                        let name = if let Some((name, range)) = authored {
+                            d.range.get_or_insert(range);
+                            Some(name)
+                        } else {
+                            fallback.as_deref()
+                        };
+                        if let Some(name) = name {
+                            d.actual = Some(format!("{kind} `{name}` ({site})"));
                         }
                         if b.kind == exact_plan::BindingKind::Style
                             && d.message
@@ -377,7 +398,6 @@ impl Census {
                 }
                 d.range = d
                     .range
-                    .or_else(|| command.and_then(|(action, pc)| crate::provenance::command(map, action, pc, app)))
                     .or_else(|| node.and_then(|n| crate::provenance::range(map, n, app).ok()))
                     .or_else(|| {
                         id.and_then(|i| match kind {

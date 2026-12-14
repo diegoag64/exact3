@@ -190,15 +190,18 @@ fn verify_walk(
                 "remove unreadable entries before packing",
             )
         })?;
-        let rel = path
-            .strip_prefix(root)
-            .ok()
-            .and_then(|p| p.to_str())
-            .unwrap_or("<non-utf8>");
-        if meta.file_type().is_symlink() {
+        let name = crate::archive_name(root, &path).map_err(|e| {
+            bad(
+                &path.display().to_string(),
+                e.reason,
+                "use relative UTF-8 archive paths without colons or backslashes",
+            )
+        })?;
+        let rel = name.as_str();
+        if crate::is_link(&meta) {
             return Err(bad(
                 rel,
-                "symlink is forbidden in a toolchain payload",
+                "symlink or reparse point is forbidden in a toolchain payload",
                 "copy the target regular file instead of staging a symlink",
             ));
         }
@@ -277,7 +280,11 @@ fn verify_walk(
             }
             Component::Core | Component::Javascript => {
                 let is_bin = rel.starts_with("bin/");
-                if (strict_host && is_bin) || (is_bin && has_native_magic(&bytes)) {
+                if is_bin
+                    && (strict_host
+                        || target == Target::WindowsX64.tag()
+                        || has_native_magic(&bytes))
+                {
                     verify_host_executable(&bytes, target, rel)?;
                 } else if is_android_so_path(rel) {
                     verify_android_so(&bytes, rel)?;

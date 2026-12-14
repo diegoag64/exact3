@@ -122,7 +122,10 @@ impl Parser<'_> {
             !launch_word(s).is_empty()
                 && !matches!(
                     s,
-                    Step::FailFetch { .. } | Step::FailCall { .. } | Step::Prefer { .. }
+                    Step::AnswerFetch { .. }
+                        | Step::FailFetch { .. }
+                        | Step::FailCall { .. }
+                        | Step::Prefer { .. }
                 )
         });
         if let Some(late) = late {
@@ -356,7 +359,7 @@ impl Parser<'_> {
     }
 
     /// A launch line's quoted value.
-    fn launch_str(&mut self, word: &str, what: &str) -> R<String> {
+    pub(super) fn launch_str(&mut self, word: &str, what: &str) -> R<String> {
         match self.peek_kind().clone() {
             TokenKind::Str(s) if !s.is_empty() => {
                 self.next();
@@ -415,7 +418,7 @@ impl Parser<'_> {
         }
     }
 
-    fn request_method(&mut self) -> R<String> {
+    pub(super) fn request_method(&mut self) -> R<String> {
         match self.peek_kind().clone() {
             TokenKind::Ident(m)
                 if matches!(m.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") =>
@@ -593,7 +596,7 @@ impl Parser<'_> {
                 return self.err(
                     "syntax-expected-step",
                     format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
+                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
                     describe(&other)
                 ),
                 )
@@ -1096,6 +1099,7 @@ impl Parser<'_> {
                 self.next();
                 Step::BeforeData { span }
             }
+            "answer" => self.answer_fetch(span)?,
             "fail" | "pass" => self.fault_step(&word, span)?,
             // @ref LLP 1116.006 D8 — `request POST "/items" {"title": "Bread"} as grace`.
             "request" => self.request_step(span)?,
@@ -1342,7 +1346,7 @@ fn during_read(op: &str) -> bool {
 
 /// The words of a test's launch lines, which a test file may also write at
 /// its top level for every test in it.
-pub(super) const LAUNCH: [&str; 10] = [
+pub(super) const LAUNCH: [&str; 11] = [
     "size",
     "at",
     "epoch",
@@ -1351,6 +1355,7 @@ pub(super) const LAUNCH: [&str; 10] = [
     "seed",
     "fresh",
     "before",
+    "answer",
     "fail",
     "prefer",
 ];
@@ -1367,6 +1372,7 @@ pub(super) fn launch_word(step: &Step) -> &'static str {
         Step::Seed { .. } => "seed",
         Step::Fresh { .. } => "fresh",
         Step::BeforeData { .. } => "before data",
+        Step::AnswerFetch { .. } => "answer fetch",
         Step::FailFetch { .. } => "fail fetch",
         Step::FailCall { .. } => "fail call",
         _ => "",
@@ -1381,7 +1387,14 @@ pub fn is_launch(step: &Step) -> bool {
 /// Whether two launch lines set the same fact, including the selector for a fault
 /// or the feature name for a media preference.
 pub fn same_launch(a: &Step, b: &Step) -> bool {
-    if let (Step::FailFetch { prefix: x, .. }, Step::FailFetch { prefix: y, .. }) = (a, b) {
+    fn fetch_selector(step: &Step) -> Option<(&str, Option<&str>)> {
+        match step {
+            Step::AnswerFetch { prefix, method, .. } => Some((prefix.as_str(), method.as_deref())),
+            Step::FailFetch { prefix, .. } => Some((prefix.as_str(), None)),
+            _ => None,
+        }
+    }
+    if let (Some(x), Some(y)) = (fetch_selector(a), fetch_selector(b)) {
         return x == y;
     }
     if let (Step::FailCall { source: x, .. }, Step::FailCall { source: y, .. }) = (a, b) {

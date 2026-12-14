@@ -397,7 +397,8 @@ pub fn cross_alignment(parent: &BoxStyle, item: &BoxStyle, cross: usize) -> (Ali
         && axis_sides(cross, item.writing)
             .iter()
             .all(|&i| item.margin[i] != LengthValue::Auto);
-    (alignment, stretches)
+    // Explicit stretch fills the flex line regardless of self-alignment.
+    (alignment, stretches || item.size[cross].is_stretch())
 }
 
 pub(crate) fn solver(s: &BoxStyle) -> Solver {

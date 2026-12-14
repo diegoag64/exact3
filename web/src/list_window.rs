@@ -599,6 +599,7 @@ pub(crate) struct Selection {
     pub margin: Option<EdgeMargin>,
     no_edge_margin: bool,
     pub lazy: bool,
+    pub page_items_indexed: Option<bool>,
     pub recycle: bool,
     no_recycle: bool,
 }
@@ -629,6 +630,7 @@ impl Selection {
         }
         self.no_edge_margin |= other.no_edge_margin;
         self.lazy |= other.lazy;
+        self.page_items_indexed = self.page_items_indexed.or(other.page_items_indexed);
         self.recycle |= other.recycle;
         self.no_recycle |= other.no_recycle;
     }
@@ -893,6 +895,7 @@ pub(crate) fn runtime(
             ("recycle-selection", lazy_parts.recycle_selection),
             ("close-scopes", &lazy_parts.close_scopes),
             ("discover-open", lazy_parts.discover_open),
+            ("discover-start", if selection.page_items_indexed.is_some() { "rows._publish?.(before)??" } else { "" }),
             ("discover-close", lazy_parts.discover_close),
             ("slot-scope-drop", lazy_parts.slot_scope_drop),
             ("clear-stub", lazy_parts.clear_stub),

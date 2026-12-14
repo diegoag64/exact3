@@ -29,10 +29,17 @@ final class Snapshot {
   #if CAPTURED_SHOWN
     var authority: ShownAuthority?
   #endif
+  private var hiddenRoots = Set<UInt32>()
+  var hasHiddenRoots: Bool { !hiddenRoots.isEmpty }
   let raw = exact_snapshot_create()!
   deinit { exact_snapshot_free(raw) }
 
   var header: ExactSceneHeader { exact_snapshot_header(raw).pointee }
+
+  func place(_ id: UInt32) -> Int? {
+    let place = exact_snapshot_place(raw, id)
+    return place < 0 ? nil : Int(place)
+  }
 
   var order: [UInt32] {
     var count = 0
@@ -70,6 +77,12 @@ final class Snapshot {
     exact_snapshot_parent(raw, UInt32(id))
   }
 
+  func firstChild(_ id: UInt32) -> UInt32? {
+    var count = 0
+    guard let ptr = exact_snapshot_children(raw, id, &count), count > 0 else { return nil }
+    return ptr.pointee
+  }
+
   func children(_ id: UInt32) -> [UInt32] {
     var count = 0
     guard let ptr = exact_snapshot_children(raw, id, &count), count > 0 else { return [] }
@@ -99,13 +112,15 @@ final class Snapshot {
     exact_snapshot_accepts_target(raw, id, generation)
   }
   func isAccessibilityHidden(_ id: UInt32) -> Bool {
-    if inert(id) { return true }
+    inert(id) || hiddenByAuthor(id)
+  }
+
+  func hiddenByAuthor(_ id: UInt32) -> Bool {
+    guard hasHiddenRoots else { return false }
     var at = Int64(id)
     while at >= 0 {
       let cur = UInt32(at)
-      if let auth: ExactSceneAuthored = row(cur, .authored), (auth.state & (1 << 4)) != 0 {
-        return true
-      }
+      if hiddenRoots.contains(cur) { return true }
       at = parent(cur)
     }
     return false
@@ -138,7 +153,10 @@ final class Snapshot {
       return true
     }
     if base != .view && n.kind == SceneKind.box.rawValue {
-      if macTabContainer(self, n.node) || macHasTitle(self, n.node) || appContextTarget(self, n) {
+      if MacHeaderFace.pins(n) { return .view }
+      if macTabContainer(self, n.node) || macHasTitle(self, n.node) || appContextTarget(self, n)
+        || macHasPointerTarget(self, n.node)
+      {
         return .view
       }
       if exact_snapshot_row(raw, SceneTable.cliprect.rawValue, UInt64(n.node)) != nil {
@@ -148,9 +166,31 @@ final class Snapshot {
     return base
   }
 
-  func apply(_ revision: Revision) throws {
+  // Return the subtrees whose surviving views may inherit different accessibility.
+  func apply(_ revision: Revision) throws -> [UInt32] {
     guard exact_snapshot_apply(raw, revision.raw) else {
       throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
     }
+    let whole = revision.header.whole != 0
+    var changed: [UInt32] = []
+    if whole {
+      hiddenRoots.removeAll()
+    } else if hasHiddenRoots {
+      for removal in revision.removals
+      where removal.table == SceneTable.authored.rawValue
+        || removal.table == SceneTable.node.rawValue
+      {
+        let id = UInt32(truncatingIfNeeded: removal.key)
+        if hiddenRoots.remove(id) != nil { changed.append(id) }
+      }
+    }
+    for role in revision.roles {
+      if role.state & (1 << 4) != 0 {
+        if hiddenRoots.insert(role.node).inserted && !whole { changed.append(role.node) }
+      } else if hiddenRoots.remove(role.node) != nil {
+        changed.append(role.node)
+      }
+    }
+    return changed
   }
 }

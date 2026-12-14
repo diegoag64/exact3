@@ -21,6 +21,31 @@ pub(super) fn source_paths(args: &mut Vec<String>, out: &Path, sdk: &str) {
     args.push(format!("{}/", root().display()));
 }
 
+/// Runtime availability alone cannot hide UIKit declarations from an older SDK.
+pub fn fold_sdk_source(sdk: &str) -> Result<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Settings<'a> {
+        #[serde(rename = "Version")]
+        version: &'a str,
+    }
+
+    let path = Path::new(sdk).join("SDKSettings.json");
+    let invalid =
+        |e: &dyn std::fmt::Display| Failure::Environment(format!("{}: {e}", path.display()));
+    let bytes = fs::read(&path).map_err(|e| invalid(&e))?;
+    let settings: Settings = serde_json::from_slice(&bytes).map_err(|e| invalid(&e))?;
+    let mut parts = settings.version.split('.');
+    let number = |part: &str| part.parse::<u32>().map_err(|e| invalid(&e));
+    let major = number(parts.next().unwrap_or_default())?;
+    let minor = number(parts.next().unwrap_or("0"))?;
+    let source = if (major, minor) >= (27, 1) {
+        "FoldHinge.swift"
+    } else {
+        "FoldContinuous.swift"
+    };
+    Ok(root().join("apple/swift").join(source))
+}
+
 /// The list fixture's answers for its in-process check: each page and the search, from the
 /// app's own data, answered at once.
 pub(super) fn list_fixtures(app_dir: &Path) -> Result<String> {

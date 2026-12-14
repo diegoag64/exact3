@@ -51,28 +51,20 @@ private final class MacListFonts {
   let designs: [[MacDesign]]
   let custom: CustomFace?
 
-  init(custom: CustomFace?, weights: [UInt32]) {
+  init(custom: CustomFace?, weights: [UInt32], families: Bool) {
     self.custom = custom
-    designs = [4, 6, 7].map { family in
+    let ids: [UInt32] = families ? [0, 4, 6, 7] : [0]
+    designs = ids.map { family in
       [MacDesign(family, 0, weights), MacDesign(family, 1, weights)]
     }
   }
 
-  func resolve(
-    _ family: UInt32, _ size: CGFloat, _ weight: UInt32, _ slant: UInt32,
-    _ worker: WorkerCoreTextMeasurer
-  ) -> CTFont? {
+  func resolve(_ family: UInt32, _ size: CGFloat, _ weight: UInt32, _ slant: UInt32) -> CTFont? {
     func system(_ id: UInt32) -> CTFont {
-      if id == 0 {
-        var style = ExactSceneResolvedStyle()
-        style.size = Float(size)
-        style.weight = weight
-        style.slant = slant
-        return worker.resolveFont(style)
-      }
-      let index = id == 7 ? 2 : id >= 5 ? 1 : 0
+      let index = id < 3 ? 0 : id == 7 ? 3 : id >= 5 ? 2 : 1
       return designs[index][slant == 0 ? 0 : 1].face(weight, size)
     }
+    guard family < 3 || designs.count > 1 else { return nil }
     if family < 8 { return system(family) }
     return custom?(family, size, weight, slant, system)
   }
@@ -82,8 +74,8 @@ private let macListFontsKey = Unmanaged.passUnretained(MacListFonts.self as AnyO
 
 private final class MacFontSeed {
   let fonts: MacListFonts
-  init(custom: CustomFace?, weights: [UInt32]) {
-    fonts = MacListFonts(custom: custom, weights: weights)
+  init(custom: CustomFace?, weights: [UInt32], families: Bool) {
+    fonts = MacListFonts(custom: custom, weights: weights, families: families)
   }
 
   lazy var measurer: WorkerCoreTextMeasurer = {
@@ -97,8 +89,10 @@ func resolveWorkerCustomFontHook(
   _ worker: WorkerCoreTextMeasurer, _ family: UInt32, _ size: CGFloat,
   _ weight: UInt32, _ slant: UInt32
 ) -> CTFont? {
+  // CoreText interpolates intermediate system weights. AppKit selects a named face.
+  guard family >= 3 || weight % 100 != 0 else { return nil }
   let fonts = objc_getAssociatedObject(worker, macListFontsKey) as? MacListFonts
-  return fonts?.resolve(family, size, weight, slant, worker)
+  return fonts?.resolve(family, size, weight, slant)
 }
 
 private func dropMacFontSeed(_ raw: UnsafeMutableRawPointer?) {

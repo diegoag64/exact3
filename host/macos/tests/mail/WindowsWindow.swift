@@ -59,8 +59,44 @@ extension ExactMacAppDelegate {
     guard windows.liveCount == 3, copy !== detail, label("title", in: detail) == "Starred",
       host.views[rows] === list, abs(list.mainAxis().offset - 1200) < 1
     else { fatalError("fresh window changed another window") }
-    copy.window?.close()
+    func page(_ state: String) {
+      until("inbox page \(state)") { label("page", in: host) == state }
+      guard label("page", in: detail) == "visible live 0 idle" else {
+        fatalError("restoring the inbox changed another page")
+      }
+    }
+    page("visible live 0 idle")
+    let original = host.session
+    press("hide", in: host)
+    until("command-only hide") { keptWindow.active && window.alphaValue == 0.375 }
+    page("hidden kept 0 idle")
+    guard !host.retired, host.session == original, detail.window?.alphaValue == 1,
+      copy.window?.alphaValue == 1, windows.liveCount == 3
+    else { fatalError("hide changed another window or lost a session") }
+    press("show", in: host)
+    until("window focus after revision") {
+      !keptWindow.active && window.alphaValue == 1 && label("requests", in: host) == "Reuse 2"
+    }
+    page("visible live 1 idle")
+    guard NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true) == true,
+      host.views[rows] === list, abs(list.mainAxis().offset - 1200) < 1
+    else { fatalError("window focus left a stale reopen or lost the scrolled inbox") }
+    press("chain", in: host)
+    until("ordered commands") { window.alphaValue == 0.75 }
+    guard !keptWindow.active else { fatalError("hide overtook focus") }
+    page("visible live 2 idle")
+    window.performClose(nil)
+    page("hidden kept 2 idle")
+    guard !applicationShouldTerminateAfterLastWindowClosed(NSApp), windows.liveCount == 3,
+      !host.retired, host.session == original
+    else { fatalError("Close retired the inbox") }
+    copy.window?.performClose(nil)
     until("retired copy") { windows.liveCount == 2 && copy.session == nil }
+    guard NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true) == false,
+      host.views[rows] === list, abs(list.mainAxis().offset - 1200) < 1,
+      label("title", in: detail) == "Starred", host.session == original
+    else { fatalError("Dock reopen lost the scrolled inbox or its sibling") }
+    page("visible live 3 idle")
     press("leave", in: detail)
     until("new destination") {
       label("other", in: detail) == "Other" && findAppWindowByTarget(appHandle, target) == 0

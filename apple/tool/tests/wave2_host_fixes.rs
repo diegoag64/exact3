@@ -180,93 +180,10 @@ fn compile_swift(files: &[&Path], defines: &[&str], out_bin: &Path) {
 // 1. NativeAppearance.swift: nil snapshot node during hitTest must not trap
 // ---------------------------------------------------------------------------
 
-const NATIVE_APPEARANCE_HARNESS: &str = r#"
-import Foundation
-import UIKit
-
-enum SceneTable { case effect }
-enum SceneFlag { static let disabled: UInt32 = 1 << 0 }
-struct ExactSceneEffect { var opacity: Float = 1; var interactive: UInt32 = 1; var disabled_styled: UInt32 = 0 }
-struct ExactSceneNode { var flags: UInt32 = 0 }
-
-final class Snapshot {
-  var nodes: [UInt32: ExactSceneNode] = [:]
-  var effects: [UInt32: ExactSceneEffect] = [:]
-  var inertNodes: Set<UInt32> = []
-  func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
-  func inert(_ id: UInt32) -> Bool { inertNodes.contains(id) }
-  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
-    effects[id] as? T
-  }
-}
-
-final class SceneBox: UIView { weak var host: SessionView? }
-final class SceneScroll: UIScrollView { weak var host: SessionView? }
-
-final class SessionView: UIView {
-  var snapshot: Snapshot? = Snapshot()
-  var views: [UInt32: UIView] = [:]
-  var layers: [UInt32: CALayer] = [:]
-  func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }
-}
-
-@main
-@MainActor
-struct NativeAppearanceMain {
-  static func check(_ cond: Bool, _ msg: String) {
-    if !cond {
-      fputs("FAIL: \(msg)\n", stderr)
-      exit(2)
-    }
-  }
-
-  static func main() {
-    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
-    let s = host.snapshot!
-
-    // Present node 1: interactive enabled box with pointer-events: none wrapper node 2.
-    s.nodes[1] = ExactSceneNode(flags: 0)
-    s.effects[1] = ExactSceneEffect(opacity: 1, interactive: 1, disabled_styled: 0)
-    let box1 = SceneBox(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
-    box1.host = host
-    box1.tag = 1
-    host.views[1] = box1
-    host.addSubview(box1)
-    check(cssCanTraverse(box1) == true, "present interactive node must traverse")
-    check(cssCanReceive(box1) == true, "present interactive node must receive")
-
-    // Departing/stale view: still referenced in views[id], but node was removed from snapshot!
-    s.nodes[2] = nil
-    s.effects[2] = ExactSceneEffect(opacity: 1, interactive: 0, disabled_styled: 0)
-    let departingTraverse = SceneBox(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
-    departingTraverse.host = host
-    departingTraverse.tag = 2
-    departingTraverse.isUserInteractionEnabled = false
-    host.views[2] = departingTraverse
-    host.addSubview(departingTraverse)
-
-    let traverseResult = cssCanTraverse(departingTraverse)
-    check(traverseResult == false, "removed node must return false from cssCanTraverse instead of crashing")
-
-    s.nodes[3] = nil
-    s.effects[3] = ExactSceneEffect(opacity: 1, interactive: 1, disabled_styled: 0)
-    let departingReceive = SceneBox(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
-    departingReceive.host = host
-    departingReceive.tag = 3
-    host.views[3] = departingReceive
-    host.addSubview(departingReceive)
-
-    let receiveResult = cssCanReceive(departingReceive)
-    check(receiveResult == false, "removed node must return false from cssCanReceive instead of crashing")
-
-    print("NATIVE_APPEARANCE_SAFE_NODE_PASSED")
-    exit(0)
-  }
-}
-"#;
+const NATIVE_APPEARANCE_HARNESS: &str = include_str!("appearance/NativeAppearanceProbe.swift");
 
 #[test]
-fn native_appearance_hittest_handles_removed_snapshot_node_without_crash() {
+fn native_appearance_respects_header_search_and_removed_nodes() {
     let src = fs::read_to_string(repo_root().join("apple/swift/NativeAppearance.swift")).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let na_path = tmp.path().join("NativeAppearance.swift");
@@ -306,6 +223,13 @@ fn native_appearance_hittest_handles_removed_snapshot_node_without_crash() {
     fs::write(&seeded_r_path, &seeded_receive).unwrap();
     compile_swift(&[&seeded_r_path, &harness_path], &[], &seeded_r_bin);
 
+    let ungated = src.replacen("!nativeSearchField(view) && ", "", 1);
+    assert_ne!(ungated, src);
+    let search_path = tmp.path().join("SearchSeed.swift");
+    let search_bin = tmp.path().join("na_seed_search");
+    fs::write(&search_path, ungated).unwrap();
+    compile_swift(&[&search_path, &harness_path], &[], &search_bin);
+
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
         return;
@@ -318,6 +242,10 @@ fn native_appearance_hittest_handles_removed_snapshot_node_without_crash() {
         "NativeAppearance nil-node hitTest failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         res.status
     );
+    let missed = run_on_sim(&sim, &search_bin);
+    assert!(!missed.status.success());
+    assert!(String::from_utf8_lossy(&missed.stderr)
+        .contains("header search lost interaction after an edit"));
     let res_t = run_on_sim(&sim, &seeded_t_bin);
     assert!(
         !res_t.status.success(),
@@ -335,194 +263,7 @@ fn native_appearance_hittest_handles_removed_snapshot_node_without_crash() {
 //    live-region debounce wiring (shouldAnnounceLiveText) & safe frame guard
 // ---------------------------------------------------------------------------
 
-const ACCESS_OBS_HARNESS: &str = r#"
-import Foundation
-import UIKit
-
-enum SceneTable: UInt32 { case authored = 1, covered = 2 }
-enum SceneKind: UInt32 { case box = 1, text = 2, progress = 3 }
-enum SceneFlag {
-  static let disabled: UInt32 = 1 << 0
-  static let layoutRtl: UInt32 = 1 << 1
-  static let authoredInert: UInt32 = 1 << 2
-}
-enum SceneState {
-  static let hidden: UInt32 = 1 << 0
-  static let valued: UInt32 = 1 << 1
-}
-struct RoleAccess {
-  var element: Bool = true
-  var container: UIAccessibilityContainerType = .none
-  var traits: UIAccessibilityTraits = []
-  var modal: Bool = false
-  var named: Bool = false
-  var percent: Bool = false
-}
-enum SceneRole: UInt32 {
-  case none = 0, text = 1, status = 2, button = 3
-  var control: Bool { self == .button }
-  var traits: UIAccessibilityTraits { self == .button ? .button : .staticText }
-  var access: RoleAccess? { nil }
-}
-func stateTraits(_ state: UInt32) -> UIAccessibilityTraits { [] }
-func argument(_ name: String) -> String? { nil }
-
-struct ExactSceneNode { var node: UInt32; var generation: UInt32; var kind: UInt32 = 2; var flags: UInt32 = 0 }
-struct ExactSceneAuthored { var node: UInt32; var role: UInt32; var state: UInt32 = 0; var value: UInt32 = 0 }
-struct ExactSceneText { var node: UInt32 }
-struct ExactSceneRemoval { var key: UInt64; var table: UInt32 }
-
-final class Revision {
-  var nodes: [ExactSceneNode] = []
-  var roles: [ExactSceneAuthored] = []
-  var texts: [ExactSceneText] = []
-  var removals: [ExactSceneRemoval] = []
-}
-
-final class Snapshot {
-  var nodes: [UInt32: ExactSceneNode] = [:]
-  var roles: [UInt32: SceneRole] = [:]
-  var authoredRows: [UInt32: ExactSceneAuthored] = [:]
-  var texts: [UInt32: String] = [:]
-  var parents: [UInt32: Int64] = [:]
-  var childrenMap: [UInt32: [UInt32]] = [:]
-  var all: [UInt32] = []
-  var order: [UInt32] = []
-  var hasModal = false
-  func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
-  func role(_ id: UInt32) -> SceneRole { roles[id] ?? .none }
-  func text(_ id: UInt32) -> String { texts[id] ?? "" }
-  func name(_ id: UInt32) -> String { texts[id] ?? "" }
-  func parent(_ id: UInt32) -> Int64 { parents[id] ?? -1 }
-  func children(_ id: UInt32) -> [UInt32] { childrenMap[id] ?? [] }
-  func inert(_ id: UInt32) -> Bool { false }
-  func subtree(_ roots: [UInt32]) -> [UInt32] { roots }
-  func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
-  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
-    if table == .authored { return authoredRows[id] as? T }
-    return nil
-  }
-}
-
-final class SessionView: UIView {
-  var snapshot: Snapshot? = Snapshot()
-  var views: [UInt32: UIView] = [:]
-  var accessObjects: [UInt32: (UInt32, UIAccessibilityElement)] = [:]
-  var presentedStates: [UInt32: UInt32] = [:]
-  var liveRegionCadence: [UInt32: (TimeInterval, String)] = [:]
-  var containerAccess = Set<ObjectIdentifier>()
-  var openModal: UInt32?
-  var announcements: [[String: Any]] = []
-  var placements: [UInt32: CGRect] = [:]
-  var postedStatuses: [String] = []
-
-  func placement(_ id: UInt32) -> (UIView, CGRect)? {
-    placements[id].map { (self, $0) }
-  }
-  func observeStatusProjection(_ observation: String) {}
-  func observeStatusArgument(
-    _ observation: String?, _ text: String, _ attributes: [NSAttributedString.Key: Any]
-  ) -> NSAttributedString {
-    postedStatuses.append(text)
-    return NSAttributedString(string: text, attributes: attributes)
-  }
-}
-
-@main
-@MainActor
-struct AccessObsMain {
-  static func check(_ cond: Bool, _ msg: String) {
-    if !cond {
-      fputs("FAIL: \(msg)\n", stderr)
-      exit(2)
-    }
-  }
-
-  static func main() {
-    // 1. Non-finite CGRect values MUST produce valid JSON without NSInvalidArgumentException.
-    let nanRect = CGRect(x: CGFloat.nan, y: 12, width: CGFloat.infinity, height: 42)
-    let encoded = rect(nanRect)
-    check(encoded.allSatisfy(\.isFinite), "rect(nanRect) must produce only finite doubles; got \(encoded)")
-    let infHeightRect = CGRect(x: 10, y: 20, width: 30, height: CGFloat.infinity)
-    let infEncoded = rect(infHeightRect)
-    check(infEncoded == [10.0, 20.0, 30.0, 0.0], "rect() must preserve finite components and sanitize Infinity; got \(infEncoded)")
-    let nullEncoded = rect(.null)
-    check(nullEncoded == [0.0, 0.0, 0.0, 0.0], "rect(.null) must sanitize to zeros; got \(nullEncoded)")
-    let payload: [String: Any] = ["frame": encoded, "infFrame": infEncoded, "nullFrame": nullEncoded]
-    check(JSONSerialization.isValidJSONObject(payload), "sanitized rect payload must be valid JSON")
-    do {
-      let bytes = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
-      check(!bytes.isEmpty, "serialized JSON bytes must be non-empty")
-    } catch {
-      check(false, "JSONSerialization threw unexpectedly: \(error)")
-    }
-
-    // 2. accessObject() must sanitize non-finite placement frames so AX never gets NaN bounds.
-    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
-    let s = host.snapshot!
-    s.nodes[10] = ExactSceneNode(node: 10, generation: 1)
-    s.roles[10] = .status
-    s.texts[10] = "Token 1"
-    s.all = [10]
-    host.placements[10] = CGRect(x: CGFloat.nan, y: 10, width: 100, height: CGFloat.infinity)
-    guard let axElem = host.accessObject(10) else {
-      check(false, "accessObject(10) must return element")
-      return
-    }
-    check(
-      axElem.accessibilityFrameInContainerSpace == .zero,
-      "accessObject must sanitize non-finite frame to .zero; got \(axElem.accessibilityFrameInContainerSpace)"
-    )
-
-    // 3. statusProjection must wire shouldAnnounceLiveText to debounce rapid mid-sentence tokens
-    //    while announcing initial mount, sentence boundaries, and post-350ms settle.
-    s.nodes[1] = ExactSceneNode(node: 1, generation: 1)
-    s.roles[1] = .status
-    s.texts[1] = ""
-    s.all = [1]
-
-    func applyToken(_ text: String, generation: UInt32 = 1) {
-      let rev = Revision()
-      rev.nodes = [ExactSceneNode(node: 1, generation: generation)]
-      rev.texts = [ExactSceneText(node: 1)]
-      let post = host.statusProjection(s, rev, moved: [], entries: [], inert: [])
-      s.nodes[1] = ExactSceneNode(node: 1, generation: generation)
-      s.texts[1] = text
-      post([])
-    }
-
-    // Initial non-empty token announces immediately (first appearance).
-    applyToken("Hel")
-    check(host.postedStatuses == ["Hel"], "first status appearance must announce; got \(host.postedStatuses)")
-
-    // Rapid streaming tokens (< 350ms, no sentence boundary) MUST be debounced!
-    applyToken("Hello")
-    applyToken("Hello wor")
-    applyToken("Hello world")
-    check(
-      host.postedStatuses == ["Hel"],
-      "rapid mid-sentence tokens must be debounced by shouldAnnounceLiveText; got \(host.postedStatuses)"
-    )
-
-    // Sentence boundary ('.', '!', '?', '\n') announces immediately even within 350ms!
-    applyToken("Hello world.")
-    check(
-      host.postedStatuses == ["Hel", "Hello world."],
-      "sentence boundary must flush announcement immediately; got \(host.postedStatuses)"
-    )
-
-    // Generation bump / re-mount with same text re-announces (not stuck in stale debounce state).
-    applyToken("Hello world.", generation: 2)
-    check(
-      host.postedStatuses == ["Hel", "Hello world.", "Hello world."],
-      "remounted status with new generation must re-announce; got \(host.postedStatuses)"
-    )
-
-    print("OBSERVATION_AND_LIVE_REGION_PASSED")
-    exit(0)
-  }
-}
-"#;
+const ACCESS_OBS_HARNESS: &str = include_str!("accessibility/LiveRegion.swift");
 
 #[test]
 fn nonfinite_rect_json_guard_and_live_region_debounce_pass_with_w1_seeds() {
@@ -533,6 +274,7 @@ fn nonfinite_rect_json_guard_and_live_region_debounce_pass_with_w1_seeds() {
     let acc_path = tmp.path().join("Accessibility.swift");
     let harness_path = tmp.path().join("Harness.swift");
     let bin = tmp.path().join("access_obs_fix");
+    let separator = repo_root().join("apple/swift/Separator.swift");
 
     fs::write(&obs_path, &obs_src).unwrap();
     fs::write(&acc_path, &acc_src).unwrap();
@@ -542,7 +284,11 @@ fn nonfinite_rect_json_guard_and_live_region_debounce_pass_with_w1_seeds() {
         "STATUS_ANNOUNCEMENTS",
         "STATUS_OBSERVATION",
     ];
-    compile_swift(&[&obs_path, &acc_path, &harness_path], &defines, &bin);
+    compile_swift(
+        &[&obs_path, &acc_path, &separator, &harness_path],
+        &defines,
+        &bin,
+    );
 
     // W1 seed 1: raw Double.init in Observation.swift must fail non-finite rect test.
     let seeded_obs = obs_src.replacen(
@@ -558,7 +304,7 @@ fn nonfinite_rect_json_guard_and_live_region_debounce_pass_with_w1_seeds() {
     let seeded_obs_bin = tmp.path().join("access_obs_seed_rect");
     fs::write(&seeded_obs_path, &seeded_obs).unwrap();
     compile_swift(
-        &[&seeded_obs_path, &acc_path, &harness_path],
+        &[&seeded_obs_path, &acc_path, &separator, &harness_path],
         &defines,
         &seeded_obs_bin,
     );
@@ -577,9 +323,20 @@ fn nonfinite_rect_json_guard_and_live_region_debounce_pass_with_w1_seeds() {
     let seeded_acc_bin = tmp.path().join("access_obs_seed_live");
     fs::write(&seeded_acc_path, &seeded_acc).unwrap();
     compile_swift(
-        &[&obs_path, &seeded_acc_path, &harness_path],
+        &[&obs_path, &seeded_acc_path, &separator, &harness_path],
         &defines,
         &seeded_acc_bin,
+    );
+
+    let ungrouped = acc_src.replace("return changed + alerts", "return changed");
+    assert_ne!(ungrouped, acc_src);
+    let ungrouped_path = tmp.path().join("Ungrouped.swift");
+    let ungrouped_bin = tmp.path().join("ungrouped");
+    fs::write(&ungrouped_path, ungrouped).unwrap();
+    compile_swift(
+        &[&obs_path, &ungrouped_path, &separator, &harness_path],
+        &defines,
+        &ungrouped_bin,
     );
 
     let Some(sim) = acquire_simulator() else {
@@ -594,6 +351,13 @@ fn nonfinite_rect_json_guard_and_live_region_debounce_pass_with_w1_seeds() {
         "Observation + Accessibility test failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
 
+    let missing = run_on_sim(&sim, &ungrouped_bin);
+    assert!(
+        !missing.status.success()
+            && String::from_utf8_lossy(&missing.stderr)
+                .contains("alert lost or duplicated its message"),
+        "expected a missing grouped alert, got {missing:?}"
+    );
     let res_obs = run_on_sim(&sim, &seeded_obs_bin);
     assert!(
         !res_obs.status.success(),
@@ -667,6 +431,7 @@ struct ExactSceneMeasureParagraph {
 enum SceneKernelDirection: UInt32 { case ltr = 0, rtl = 1 }
 enum SceneKernelFontStyle: UInt32 { case normal = 0, italic = 1 }
 enum SceneKernelFontVariantNumeric: UInt32 { case normal = 0, tabularnums = 1 }
+enum SceneKernelHyphens: UInt32 { case none, manual, auto }
 enum SceneKernelWhiteSpace: UInt32 { case normal = 0, prewrap = 1, nowrap = 2, preline = 3, pre = 4 }
 enum SceneKernelTextOverflow: UInt32 { case clip = 0, ellipsis = 1 }
 func textAlignment(_ raw: UInt32) -> NSTextAlignment { .natural }
@@ -677,7 +442,12 @@ func clampBaseline(_ baseline: CGFloat, height: Float) -> Float {
   return min(max(0, b), height)
 }
 enum SceneTable { case textstyle }
+enum SceneKind: UInt32 { case box, text, button, field, select }
+struct ExactSceneNode { var kind: UInt32 = 0 }
 final class Snapshot {
+  func parent(_ id: UInt32) -> Int32 { -1 }
+  func parent(_ id: Int32) -> Int32 { -1 }
+  func node(_ id: Int32) -> ExactSceneNode? { nil }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { nil }
   func text(_ id: UInt32) -> String { "" }
 }
@@ -688,6 +458,7 @@ final class SessionView: UIView {
   func platformFont(_ id: UInt32) -> UIFont { .systemFont(ofSize: 17) }
 }
 struct ExactSceneTextStyle {
+  var hyphens: UInt32 = 1
   var weight: UInt32 = 0; var slant: UInt32 = 0; var numeric: UInt32 = 0
   var alignment: UInt32 = 0; var line_height_set: UInt32 = 0; var line_height: Float = 0
   var whitespace: UInt32 = 0; var clamp: UInt32 = 0; var overflow: UInt32 = 0
@@ -981,6 +752,7 @@ enum SceneTable { case paintorder, cliprect, slop, textcolour, paint }
 enum SceneFlag {
   static let pressable: UInt32 = 1 << 0
   static let editable: UInt32 = 1 << 1
+  static let stickyTopHeader: UInt32 = 1 << 30
 }
 struct ExactSceneNode {
   var node: UInt32
@@ -1201,6 +973,20 @@ enum SceneTable: UInt32 {
   case chrome = 1
   case chromeitem = 2
   case covered = 3
+  case paint = 4
+}
+
+struct ExactScenePaint {
+  var background_light: UInt32 = 0x0000ffff
+  var background_dark: UInt32 = 0xff0000ff
+  var top_left_x: Float = 18
+  var top_left_y: Float = 18
+  var top_right_x: Float = 18
+  var top_right_y: Float = 18
+  var bottom_right_x: Float = 18
+  var bottom_right_y: Float = 18
+  var bottom_left_x: Float = 18
+  var bottom_left_y: Float = 18
 }
 
 struct ExactSceneEntry {
@@ -1217,6 +1003,7 @@ struct ExactSceneChrome {
   var large: UInt32
   var scroll: UInt32
   var header: UInt32
+  var back: UInt32 = 0
 }
 
 struct ExactSceneChromeItem {
@@ -1232,7 +1019,10 @@ struct ExactSceneCovered {
   var whole: UInt32
 }
 
+enum SceneKind: UInt32 { case button, field, box, image, text }
+
 struct ExactSceneNode {
+  var kind = SceneKind.button.rawValue
   var node: UInt32
   var generation: UInt32
 }
@@ -1273,17 +1063,26 @@ final class Snapshot {
   var kids: [UInt32: [UInt32]] = [:]
   var chromes: [UInt32: ExactSceneChrome] = [:]
   var chromeItems: [UInt32: ExactSceneChromeItem] = [:]
+  var kinds: [UInt32: SceneKind] = [:]
+  var paints: [UInt32: ExactScenePaint] = [:]
   var covered: [UInt32: ExactSceneCovered] = [:]
+  var all: [UInt32] { Array(chromes.keys) + Array(covered.keys) + Array(chromeItems.keys) }
   var blockedTargets: Set<UInt32> = []
 
   func children(_ id: UInt32) -> [UInt32] { kids[id] ?? [] }
-  func node(_ id: UInt32) -> ExactSceneNode? { ExactSceneNode(node: id, generation: 7) }
+  func node(_ id: UInt32) -> ExactSceneNode? {
+    ExactSceneNode(kind: (kinds[id] ?? .button).rawValue, node: id, generation: 7)
+  }
+  func parent(_ id: UInt32) -> Int64 {
+    kids.first { $0.value.contains(id) }.map { Int64($0.key) } ?? -1
+  }
   func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { !blockedTargets.contains(id) }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
     case .chrome: return chromes[id] as? T
     case .chromeitem: return chromeItems[id] as? T
     case .covered: return covered[id] as? T
+    case .paint: return paints[id] as? T
     }
   }
 }
@@ -1302,6 +1101,12 @@ final class SessionView: UIView {
   var entriesByOutlet: [UInt32: [ExactSceneEntry]] = [:]
   var pressed: [(UInt32, UInt32)] = []
 
+  func packedColour(_ light: UInt32, _ dark: UInt32) -> UIColor {
+    light == 0x0000ffff ? .blue : .red
+  }
+  func symbolImage(_ key: String, points: CGFloat) -> UIImage? {
+    key.isEmpty ? nil : UIImage(systemName: key)
+  }
   func entryGroups() -> [UInt32: [ExactSceneEntry]] { entriesByOutlet }
   func modalEntryGroups() -> [(group: UInt32, outlet: UInt32, presentation: Int, entries: [ExactSceneEntry])] { [] }
   func splitColumnNav(_ outlet: UInt32, _ col: UInt32) -> UINavigationController? { nil }
@@ -1407,6 +1212,69 @@ struct ChromeBarItemsMain {
       "scoped itemRoutes update must update Restore title to Restoring"
     )
 
+    // A covered header has no layout frames. Its filled box still supplies the
+    // face of the native item, including the time before the image arrives.
+    snap.kids[22] = [25]
+    snap.kids[25] = [26]
+    snap.kinds = [25: .box, 26: .image]
+    snap.paints[25] = ExactScenePaint()
+    let picture = UIImageView()
+    picture.contentMode = .scaleAspectFill
+    session.views[26] = picture
+    snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 22] = "0:0:7:Profile"
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    let profile = detailVC.navigationItem.leftBarButtonItem!
+    let placeholder = profile.image
+    check(placeholder?.size == CGSize(width: 36, height: 36) && (profile.title ?? "").isEmpty,
+      "a loading badge became a text button")
+    check(profile.accessibilityLabel == "Profile" && placeholder?.renderingMode == .alwaysOriginal,
+      "the projected badge lost its label or colours")
+    let sibling = detailVC.navigationItem.rightBarButtonItem
+    let source = UIGraphicsImageRenderer(size: CGSize(width: 72, height: 36)).image { ctx in
+      UIColor.red.setFill()
+      ctx.fill(CGRect(x: 0, y: 0, width: 72, height: 36))
+      UIColor.green.setFill()
+      ctx.fill(CGRect(x: 18, y: 0, width: 36, height: 36))
+    }
+    picture.image = source
+    refreshChromeImage(session, 26, 6)
+    check(profile.image === placeholder, "stale image generation reached a badge")
+    refreshChromeImage(session, 26, 7)
+    let photo = profile.image
+    check(photo != nil && photo !== placeholder && detailVC.navigationItem.leftBarButtonItem === profile
+      && detailVC.navigationItem.rightBarButtonItem === sibling, "a late photo missed or replaced its items")
+    func pixel(_ image: UIImage?, _ x: Int, _ y: Int) -> [UInt8] {
+      var bytes = [UInt8](repeating: 0, count: 4)
+      guard let bitmap = image?.cgImage else { return bytes }
+      bytes.withUnsafeMutableBytes { ptr in
+        let c = CGContext(data: ptr.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.draw(bitmap, in: CGRect(x: -x, y: -y, width: 36, height: 36))
+      }
+      return bytes
+    }
+    check(pixel(photo, 0, 0)[3] == 0 && pixel(photo, 5, 18)[1] > 200, "photo lost its circle or cover crop")
+    refreshChromeBadges(session, [26], [22, 25])
+    check(profile.image === photo, "unchanged photo redrew")
+    picture.image = nil
+    refreshChromeBadges(session, [26], [22, 25])
+    check(pixel(profile.image, 18, 18)[2] > 200, "source change kept old pixels")
+    let initial = UILabel()
+    initial.text = "A"
+    initial.textColor = .white
+    session.views[26] = initial
+    snap.kinds[26] = .text
+    refreshChromeBadges(session, [26], [22, 25])
+    let first = profile.image?.pngData()
+    initial.text = "B"
+    refreshChromeBadges(session, [26], [22, 25])
+    check(first != nil && first != profile.image?.pngData(), "updated badge initial did not draw")
+    snap.paints.removeValue(forKey: 25)
+    refreshChromeBadges(session, [25], [22])
+    check(profile.image == nil && profile.title == "Profile", "removed badge retained a stale image")
+    profile.primaryAction?.performWithSender(nil, target: nil)
+    check(session.pressed.last?.0 == 22, "badge action lost its node")
+
     // When bar is hidden (bar == 2), bar button items are cleared and header becomes visible.
     snap.chromes[20] = ExactSceneChrome(node: 20, bar: 2, mode: 1, large: 0, scroll: 0, header: 0)
     snap.covered.removeValue(forKey: 21)
@@ -1431,7 +1299,8 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
 
     fs::write(&chrome_path, &chrome_src).unwrap();
     fs::write(&harness_path, CHROME_BAR_ITEMS_HARNESS).unwrap();
-    compile_swift(&[&chrome_path, &harness_path], &[], &bin);
+    let badge_path = repo_root().join("apple/swift/ChromeBadge.swift");
+    compile_swift(&[&chrome_path, &badge_path, &harness_path], &[], &bin);
 
     let seeded_chrome = chrome_src.replacen(
         "applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)",
@@ -1445,7 +1314,11 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let seeded_path = tmp.path().join("ChromeSeed.swift");
     let seeded_bin = tmp.path().join("chrome_bar_items_seed");
     fs::write(&seeded_path, &seeded_chrome).unwrap();
-    compile_swift(&[&seeded_path, &harness_path], &[], &seeded_bin);
+    compile_swift(
+        &[&seeded_path, &badge_path, &harness_path],
+        &[],
+        &seeded_bin,
+    );
 
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
@@ -1469,6 +1342,60 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             || seeded_err.contains("expected 1 leading item"),
         "unexpected Chrome bar items seed stderr: {seeded_err}"
     );
+    let badge_src = fs::read_to_string(badge_path).unwrap();
+    for (from, to, failure) in [
+        (
+            "let face = BarFace(host, id)",
+            "let face: BarFace = nil",
+            "a loading badge became a text button",
+        ),
+        (
+            "scene.node(id)?.generation == generation",
+            "true",
+            "stale image generation reached a badge",
+        ),
+        (
+            "projectChromeBadge(host, button, item)",
+            "_ = item",
+            "a late photo missed or replaced its items",
+        ),
+        (
+            "cornerRadius: radius).addClip()",
+            "cornerRadius: 0).addClip()",
+            "photo lost its circle or cover crop",
+        ),
+        (
+            "case .scaleAspectFill: factor = max",
+            "case .scaleAspectFill: factor = min",
+            "photo lost its circle or cover crop",
+        ),
+        (
+            "guard old?.face != face else { return }",
+            "",
+            "unchanged photo redrew",
+        ),
+        (
+            "text = value",
+            "text = \"A\"",
+            "updated badge initial did not draw",
+        ),
+        (
+            "item.image = old.image",
+            "_ = old.image",
+            "removed badge retained a stale image",
+        ),
+    ] {
+        assert_eq!(badge_src.matches(from).count(), 1, "{from}");
+        let mutation = tmp.path().join("BadgeSeed.swift");
+        fs::write(&mutation, badge_src.replace(from, to)).unwrap();
+        compile_swift(&[&chrome_path, &mutation, &harness_path], &[], &seeded_bin);
+        let result = run_on_sim(&sim, &seeded_bin);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains(failure),
+            "badge seed {from:?} should fail at {failure}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -1487,6 +1414,28 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     assert!(
         out.status.success()
             && String::from_utf8_lossy(&out.stdout).contains("Search replacement passed"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn spring_link_rechecks_the_window_hit_and_presented_destination() {
+    let root = repo_root();
+    let source = root.join("apple/swift/SpringLinks.swift");
+    let hit = root.join("apple/swift/LinkHit.swift");
+    let offer = root.join("apple/swift/LinkOffer.swift");
+    let lift = root.join("apple/swift/DragLinks.swift");
+    let probe = root.join("apple/tool/tests/navigation/SpringLinkProbe.swift");
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("spring_link");
+    compile_swift(&[&source, &hit, &offer, &lift, &probe], &[], &bin);
+    let Some(sim) = acquire_simulator() else {
+        eprintln!("no simulator runtime, verified compilation only");
+        return;
+    };
+    let out = run_on_sim(&sim, &bin);
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Spring link passed"),
         "{out:?}"
     );
 }

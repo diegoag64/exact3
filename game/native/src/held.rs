@@ -285,6 +285,10 @@ pub(crate) fn run_on_by<G: Game>(
     let text = command.input.as_deref().map(read).transpose()?;
     let lines = script(&String::from_utf8_lossy(&text.unwrap_or_default()))?;
     let mut lines = lines.into_iter().peekable();
+    #[cfg(debug_assertions)]
+    if !command.capture_at.is_empty() && options.start.keeps_saves() {
+        return Err("a persistent game can start each shot from a different save; fix: omit --grouped or use an inspect example without a store".into());
+    }
     let mut session = options.start.session(command.seed)?;
     let seeded = |seed| cfg!(debug_assertions) && command.seed == Some(seed);
     let restored = options
@@ -340,9 +344,8 @@ pub(crate) fn run_on_by<G: Game>(
             "script tick {at} has run; fix: start the script at tick {start}"
         ));
     }
-    let mut frames = vec![];
-    let mut render_workload = None;
-    let mut draw = |world: &mut World, phase: f32, read: bool| {
+    let mut draw = |world: &mut World, phase: f32, read: bool, frames: &mut Vec<_>| {
+        let mut render_workload = None;
         let (mut frame, tick) = (None, now(world));
         let (deadline, skips) = (
             time.now() + Duration::from_secs(10),
@@ -360,7 +363,7 @@ pub(crate) fn run_on_by<G: Game>(
                 match shown {
                     Shown::Done(picture) => {
                         frames.push((tick, phase, frame.unwrap_or_default()));
-                        return Ok(picture);
+                        return Ok((picture, render_workload));
                     }
                     Shown::Again if events.is_some() => {}
                     // The device was rebuilt: `start` is written to it again first.
@@ -382,56 +385,81 @@ pub(crate) fn run_on_by<G: Game>(
         }
         Err("the frame was not shown in a held run (one cause is a locked screen, which no public interface reports); fix: run it again in the console session, unlocked".to_string())
     };
-    loop {
-        while let Some((at, line)) = lines.next_if(|(at, _)| *at == now(&world)) {
-            match line {
-                Line::Draw(phase) => drop(draw(&mut world, phase, false)?),
-                Line::Event(event) => world.apply(event).and_then(|()| world.follow())?,
-                Line::Args(bytes) => {
-                    let (at, kind) = (Tick(at), InputKind::Arguments(bytes));
-                    let event = InputEvent {
-                        at,
-                        player: Player(0),
-                        kind,
-                    };
-                    world.session.input(event)?;
+    let mut capture = |end: u64, frames: &mut Vec<_>| -> Result<Drawn, String> {
+        loop {
+            while let Some((at, line)) = lines.next_if(|(at, _)| *at == now(&world)) {
+                match line {
+                    Line::Draw(phase) => {
+                        draw(&mut world, phase, false, frames)?;
+                    }
+                    Line::Event(event) => world.apply(event).and_then(|()| world.follow())?,
+                    Line::Args(bytes) => {
+                        let (at, kind) = (Tick(at), InputKind::Arguments(bytes));
+                        let event = InputEvent {
+                            at,
+                            player: Player(0),
+                            kind,
+                        };
+                        world.session.input(event)?;
+                    }
                 }
             }
+            let at = now(&world);
+            let next = lines.peek().map_or(end, |(at, _)| (*at).min(end));
+            if at >= end {
+                break;
+            }
+            // A consumer is served each tick, as a live loop serves it each turn.
+            let step = if consumes.is_some() { 1 } else { next - at };
+            world.session.advance(step)?;
+            world.serve()?;
+            if now(&world) == at && !world.is(Seed::PausedEndsQuietly) {
+                let args = data::encode(options.start.args());
+                let args: String = args.iter().map(|b| format!("{b:02x}")).collect();
+                return Err(format!("the world is paused at tick {at}, so the {} ticks asked for cannot run; fix: resume it in the script with a line `{at} args <hex>` whose arguments clear the game's pause (the run started with `{args}`)", end - at));
+            }
+            if now(&world) == at {
+                break;
+            }
         }
-        let at = now(&world);
-        let next = lines.peek().map_or(end, |(at, _)| (*at).min(end));
-        if at >= end {
-            break;
+        if let Some((at, _)) = lines.next() {
+            return Err(format!(
+                "script tick {at} is past the run's end at {end}; fix: raise --ticks"
+            ));
         }
-        // A consumer is served each tick, as a live loop serves it each turn.
-        let step = if consumes.is_some() { 1 } else { next - at };
-        world.session.advance(step)?;
-        world.serve()?;
-        if now(&world) == at && !world.is(Seed::PausedEndsQuietly) {
-            let args = data::encode(options.start.args());
-            let args: String = args.iter().map(|b| format!("{b:02x}")).collect();
-            return Err(format!("the world is paused at tick {at}, so the {} ticks asked for cannot run; fix: resume it in the script with a line `{at} args <hex>` whose arguments clear the game's pause (the run started with `{args}`)", end - at));
-        }
-        if now(&world) == at {
-            break;
-        }
-    }
-    if let Some((at, _)) = lines.next() {
-        return Err(format!(
-            "script tick {at} is past the run's end at {end}; fix: raise --ticks"
-        ));
-    }
-    let picture = draw(&mut world, 1.0, true)?;
-    let (report, hash) = (world.session.report(VIEW, 1.0)?, world.session.hash()?);
-    let sound = world.finish();
-    let drawn = Drawn {
-        frames,
-        picture,
-        report,
-        render_workload,
-        hash,
-        sound,
+        let (picture, render_workload) = draw(&mut world, 1.0, true, frames)?;
+        let (report, hash) = (world.session.report(VIEW, 1.0)?, world.session.hash()?);
+        Ok(Drawn {
+            frames: std::mem::take(frames),
+            picture,
+            report,
+            render_workload,
+            hash,
+            sound: None,
+        })
     };
+    let mut frames = vec![];
+    #[cfg(debug_assertions)]
+    for &tick in &command.capture_at {
+        if tick == command.ticks {
+            break;
+        }
+        // Each stop is a run end for the script, including its refusal of later input.
+        let drawn = capture(start + tick, &mut frames)?;
+        let suffix = |path: &Path| path.with_added_extension(tick.to_string());
+        write_capture(
+            &drawn,
+            command.screenshot.as_deref().map(suffix).as_deref(),
+            command.report.as_deref().map(suffix).as_deref(),
+            seeded(Seed::ScreenshotFlipped),
+        )?;
+        println!("exact-inspect {} {:016x}", drawn.report.tick.0, drawn.hash);
+        frames = drawn.frames;
+        // Keep the script's draws in every report. Each shot has its own final draw.
+        frames.pop();
+    }
+    let mut drawn = capture(end, &mut frames)?;
+    drawn.sound = world.finish();
     Ok((world, drawn))
 }
 
@@ -546,6 +574,38 @@ pub fn json(drawn: &Drawn) -> String {
         )
     });
     let head = format!("\"tick\":{tick},\"hash\":\"{hash:016x}\",\"pixels\":{pixels:?}");
+    let mut counts = BTreeMap::new();
+    for r in &drawn.report.rejected {
+        *counts.entry((r.producer, r.reason)).or_insert(0usize) += 1;
+    }
+    let rejections = counts
+        .into_iter()
+        .map(|((producer, code), count)| {
+            format!(
+                r#"{{"producer":{},"code":{},"count":{count}}}"#,
+                json_escape(producer),
+                json_escape(code)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let capacities = drawn
+        .report
+        .capacities
+        .iter()
+        .map(|s| {
+            format!(
+                r#"{{"producer":{},"code":{},"used":{},"peak":{},"capacity":{},"refused":{}}}"#,
+                json_escape(s.producer),
+                json_escape(s.code),
+                s.used,
+                s.peak,
+                s.capacity,
+                s.refused
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let workload = drawn.render_workload.as_ref().map_or_else(String::new, |w| {
         format!(
             ",\"render_workload\":{{\"render_passes\":{},\"draws\":{},\"direct_indices\":{},\"direct_vertices\":{},\"indirect_draws\":{}}}",
@@ -562,7 +622,7 @@ pub fn json(drawn: &Drawn) -> String {
         )
     });
     format!(
-        "{{{head},\"phase\":{phase},\"view_id\":{view_id},\"total_entries\":{total_entries},\"truncated\":{truncated},\"seen\":[{seen}],\"frames\":[{frames}],\"colours\":[{colours}],\"records\":[{records}]{metrics}{workload}}}"
+        "{{{head},\"phase\":{phase},\"view_id\":{view_id},\"total_entries\":{total_entries},\"truncated\":{truncated},\"seen\":[{seen}],\"frames\":[{frames}],\"colours\":[{colours}],\"records\":[{records}]{metrics}{workload},\"capacities\":[{capacities}],\"rejections\":[{rejections}]}}"
     )
 }
 /// Display-referred RGBA frame luminance and clipping diagnostics computed from
@@ -697,25 +757,40 @@ pub fn write(command: &Command, world: &mut World, drawn: &Drawn) -> Result<Stri
     )
 }
 
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(path, bytes)
+        .map_err(|e| format!("{}: {e}; fix: name a writable path", path.display()))
+}
+
+fn write_capture(
+    drawn: &Drawn,
+    screenshot: Option<&Path>,
+    report: Option<&Path>,
+    flipped: bool,
+) -> Result<(), String> {
+    if let (Some(path), Some(picture)) = (screenshot, &drawn.picture) {
+        write_file(path, &png(picture, drawn.report.pixels, flipped))?;
+    }
+    if let Some(path) = report {
+        write_file(path, json(drawn).as_bytes())?;
+    }
+    Ok(())
+}
+
 fn write_with(
     command: &Command,
     world: &mut World,
     drawn: &Drawn,
     writer: &mut crate::durable::Writer,
 ) -> Result<String, String> {
-    let write = |path: &Path, bytes: &[u8]| {
-        std::fs::write(path, bytes)
-            .map_err(|e| format!("{}: {e}; fix: name a writable path", path.display()))
-    };
-    if let (Some(path), Some(picture)) = (&command.screenshot, &drawn.picture) {
-        let flipped = world.is(Seed::ScreenshotFlipped);
-        write(path, &png(picture, drawn.report.pixels, flipped))?;
-    }
-    if let Some(path) = &command.report {
-        write(path, json(drawn).as_bytes())?;
-    }
+    write_capture(
+        drawn,
+        command.screenshot.as_deref(),
+        command.report.as_deref(),
+        world.is(Seed::ScreenshotFlipped),
+    )?;
     if let (Some(path), Some(frames)) = (&command.frames, &world.frames) {
-        write(path, frames)?;
+        write_file(path, frames)?;
     }
     if let Some(path) = &command.save {
         let save = world.session.save()?;

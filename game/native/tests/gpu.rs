@@ -395,6 +395,27 @@ fn repeats<E: Tested>(seed: Option<Seed>) -> Check {
         runs[0].1 == runs[1].1,
         "two runs of one script wrote different screenshots"
     );
+    #[cfg(debug_assertions)]
+    for flipped in [false, true] {
+        let path = scratch("group.png");
+        let command = Command {
+            input: Some(input.clone()),
+            screenshot: Some(path.clone()),
+            capture_at: vec![45, 60, 61],
+            hash: true,
+            seed: flipped.then_some(Seed::ScreenshotFlipped),
+            ..held(61)
+        };
+        let (_, drawn) = held::run_with::<E, _>(&E::drift(DriftArgs::default()), &command)?;
+        let middle = std::fs::read(path.with_added_extension("60")).unwrap();
+        assert_eq!(
+            middle == runs[0].1,
+            !flipped,
+            "tick 60 after resize and readback"
+        );
+        assert_eq!(drawn.report.tick.0, 61);
+        assert_eq!(drawn.frames.len(), runs[0].0.len());
+    }
     Ok(())
 }
 

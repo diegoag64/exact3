@@ -133,14 +133,12 @@ pub struct WgpuDevice {
 impl WgpuDevice {
     /// Requests one headless adapter and exactly the requested capabilities; absence is an error.
     pub async fn new(requested: Capabilities) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        Self::on(instance, None, requested, false).await
+        Self::on(wgpu::Instance::default(), None, requested, false).await
     }
     /// Opens the offscreen comparison executor with the experimental wire choices enabled.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn new_native_comparison(requested: Capabilities) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        Self::on(instance, None, requested, true).await
+        Self::on(wgpu::Instance::default(), None, requested, true).await
     }
     /// A device on `instance`, whose adapter can present to `compatible` when given.
     async fn on(

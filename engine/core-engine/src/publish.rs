@@ -71,7 +71,7 @@ where
         if !present {
             self.view.scene.refused();
             #[cfg(exact_native)]
-            if self.view.sites.submit {
+            if self.view.sites.submit || (self.receiver.captured && self.view.sites.native_views) {
                 self.receiver.refused.push(shown.revision);
             }
             #[cfg(all(exact_native, not(exact_core_no_std)))]
@@ -294,16 +294,10 @@ where
                             .count(|c| c.bytes_copied += publication::extent(&last.tables).1);
                         built.install(core, &mut numbers, &mut next, &self.view.entries.pushed)?;
                         if self.view.sites.navigation {
-                            #[cfg(exact_canvas_images)]
-                            let emit_covered = !self.view.sites.portable_symbols;
-                            #[cfg(not(exact_canvas_images))]
-                            let emit_covered = true;
-                            crate::tab_bar::publish_tab_bars(
-                                &self.plan,
+                            self.view.sites.publish_tab_bars(
                                 &core.reader(),
                                 &numbers,
                                 &mut next.tables,
-                                emit_covered,
                             );
                         }
                         self.view.sites.update_stacking_inputs(

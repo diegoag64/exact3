@@ -228,6 +228,13 @@ fn fixed_lifetime(row: &exact_plan::ResourcesRow) -> bool {
         && row.gate.is_empty()
 }
 
+fn reads_page(plan: &Plan, step: &exact_plan::bytecode::Instruction) -> bool {
+    step.op.operands() == [Operand::Idx("resources")]
+        && plan
+            .pagination(exact_plan::ResourcesId(step.args[0] as u32))
+            .is_some()
+}
+
 fn resource_steps(
     plan: &exact_plan::Plan,
 ) -> Result<Vec<exact_plan::bytecode::Instruction>, String> {
@@ -326,6 +333,20 @@ fn fold(
     }
     for row in &mut folded.mutation_refreshes {
         row.resource = position(row.resource)?;
+    }
+    for i in 0..folded.resource_pages.len() {
+        let page = &folded.resource_pages[i];
+        let resource = position(page.resource)?;
+        // Distinct status reads can become one derive when their answers are fixed.
+        let key = exact_plan::bytecode::page_query_key(&folded, resource, page.next_expr)?.finish();
+        if folded.code(page.query_key_expr) != key {
+            folded.resource_pages[i].query_key_expr = exact_plan::Code {
+                offset: folded.code.len() as u32,
+                len: key.len() as u32,
+            };
+            folded.code.to_mut().extend(key);
+        }
+        folded.resource_pages[i].resource = resource;
     }
     folded.validate().map_err(|error| error.to_string())?;
     Ok(folded)

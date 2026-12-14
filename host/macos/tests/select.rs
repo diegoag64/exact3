@@ -81,3 +81,25 @@ fn pickup_choices_keep_distinct_values_and_follow_the_hours() {
     assert!(!disabled(&scene));
     assert_eq!(scene.row::<Text>(park).unwrap().1, "Park open");
 }
+
+#[test]
+fn spring_link_destination_and_source_are_independently_opt_in() {
+    let config = MacosAppConfig::defaults_for("apple-navigation");
+    let drag = r#"draggable=true dataTransfer=DataTransfer(text="Landmark")"#;
+    for (attr, dwell, lift) in [
+        ("".to_string(), false, false),
+        ("springload=true".to_string(), true, false),
+        (drag.to_string(), false, true),
+        (format!("springload=true {drag}"), true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    link href=\"/items\" {attr}:\n      text \"Items\"\n"
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(links.contains("NSSpringLoadingDestination"), dwell);
+        assert_eq!(links.contains("NSDraggingSource"), lift);
+        assert_eq!(links.contains("struct LinkOffer"), lift);
+    }
+}

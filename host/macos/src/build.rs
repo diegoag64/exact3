@@ -9,8 +9,9 @@ pub use crate::links::emit_links;
 use crate::package::{self, MacosPackage, ReleaseOptions};
 pub use crate::select::{macos_target_triple, select_for_plan, swift_target_triple, SelectedPlan};
 use crate::{
-    admit::format_refusal_guidance, plist::render_info_plist_with_fonts, select, MacosAppConfig,
-    MacosBuildOptions, MacosProduct,
+    admit::format_refusal_guidance,
+    plist::{render_info_plist_with_fonts, render_plan_plist},
+    select, MacosAppConfig, MacosBuildOptions, MacosProduct,
 };
 use exact_apple_tool::build::delivery;
 use exact_apple_tool::{
@@ -114,6 +115,36 @@ fn compiler_work_dir(output: &Path) -> Result<PathBuf, String> {
         return Err("choose a build directory with a UTF-8 path".into());
     }
     Ok(path)
+}
+
+fn swift_job_flags(work: &Path, release: bool, help: &str) -> Vec<String> {
+    let mut flags = if release {
+        strings(&["-Osize", "-g", "-emit-object"])
+    } else {
+        strings(&["-Onone", "-D", "DEVELOPMENT"])
+    };
+    flags.push("-whole-module-optimization".into());
+    // Swift keys the job on the precompiled header path. Give it a stable
+    // directory under the build lock, outside the disposable generation.
+    let store = exact_apple_tool::swift_module_cache(work).join("cas");
+    let cache = [
+        ("-explicit-module-build", None),
+        ("-cache-compile-job", None),
+        ("-cas-path", Some(store.as_path())),
+        ("-pch-output-dir", Some(work)),
+    ];
+    if cache
+        .iter()
+        .all(|(flag, _)| help.split_whitespace().any(|arg| arg == *flag))
+    {
+        for (flag, path) in cache {
+            flags.push(flag.into());
+            if let Some(path) = path {
+                flags.push(path.display().to_string());
+            }
+        }
+    }
+    flags
 }
 
 #[cfg(all(test, unix))]
@@ -248,6 +279,8 @@ fn build_compiled(
         .out_dir
         .clone()
         .unwrap_or_else(|| app_dir.join(".exact/build/macos"));
+    crate::admit::refuse_unsupported_motion(&plan)?;
+    crate::admit::refuse_pull_to_refresh(&plan)?;
     // Keep build caches outside the disposable generation.
     let work_dir = compiler_work_dir(&out_dir)?;
     if let Some(id) = generation {
@@ -322,13 +355,12 @@ fn build_compiled(
         .map_err(|e| format!("build macOS Origin staticlib: {e:?}"))?;
         (arc, Some(rh), Some(rs))
     } else {
-        let links_source = exact_core_link::emit_native_with_colours(
+        let links_source = exact_core_link::emit_appkit(
             &plan,
             selected.archive_plan.images,
             selected.archive_plan.tier2,
             selected.native_hints,
             selected.scene_admission,
-            true,
         )
         .map_err(|e| {
             let raw = e.to_string();
@@ -410,7 +442,7 @@ fn build_compiled(
     }
     fs::write(work_dir.join("Links.h"), links_h).map_err(|e| e.to_string())?;
     fs::write(work_dir.join("Links.swift"), links_swift).map_err(|e| e.to_string())?;
-    let mut bridge = String::from("#pragma once\n");
+    let mut bridge = String::new();
     if selected.native_hints {
         bridge.push_str("#define NATIVE_HINTS 1\n");
     }
@@ -472,12 +504,14 @@ fn build_compiled(
         "Text.swift",
         "Controls.swift",
         "Input.swift",
+        "WindowHit.swift",
     ]
     .iter()
     .map(|f| swift_dir.join(f))
     .collect();
     if selected.workspace
         || selected.field
+        || selected.field_keys
         || selected.dialogs
         || selected.menus
         || selected.shortcuts
@@ -520,7 +554,12 @@ fn build_compiled(
         swift_sources.push(swift_dir.join("BoxShadow.swift"));
         swift_sources.push(work_dir.join("ShadowWire.swift"));
     }
-    if selected.nav_chrome || selected.material || selected.router || selected.multi_window {
+    if selected.nav_chrome
+        || selected.material
+        || selected.router
+        || selected.multi_window
+        || selected.workspace
+    {
         swift_sources.push(swift_dir.join("Chrome.swift"));
     }
     if selected.field {
@@ -541,6 +580,7 @@ fn build_compiled(
     }
     if selected.worlds {
         swift_sources.push(ws.join("apple/world/swift/WorldAudio.swift"));
+        swift_sources.push(ws.join("apple/world/swift/WorldGamepads.swift"));
         swift_sources.push(swift_dir.join("WorldView.swift"));
     }
     if selected.field {
@@ -576,23 +616,52 @@ fn build_compiled(
     swift_sources.push(work_dir.join("Scene.swift"));
     swift_sources.push(work_dir.join("Links.swift"));
 
-    let mut swift_args = strings(&[
+    let driver = strings(&[
         "--sdk",
         "macosx",
         "swiftc",
-        "-parse-as-library",
-        "-swift-version",
-        "5",
         "-target",
         &swift_triple,
         "-sdk",
         &sdk,
+    ]);
+    let help = sdk_tool(
+        "xcrun",
+        &strings(&["--sdk", "macosx", "swiftc", "-help-hidden"]),
+    )
+    .map_err(|e| format!("query macOS Swift compiler: {e:?}"))?;
+    let mut swift_args = driver.clone();
+    swift_args.extend(strings(&[
+        "-parse-as-library",
+        "-swift-version",
+        "5",
         "-import-objc-header",
         work_dir.join("Bridge.h").to_str().unwrap(),
         "-I",
         work_dir.to_str().unwrap(),
         "-I",
         ws.join("apple/include").to_str().unwrap(),
+    ]));
+    swift_args.extend(swift_job_flags(&work_dir, options.release, &help));
+    if selected.captured.is_some_and(|c| c.shown) {
+        swift_args.extend(strings(&["-D", "CAPTURED_SHOWN"]));
+    }
+    for src in &swift_sources {
+        swift_args.push(src.display().to_string());
+    }
+    if options.release {
+        // Keep Swift DWARF available to dsymutil until the linked app is stripped.
+        let obj_dir = work_dir.join("obj");
+        let _ = fs::remove_dir_all(&obj_dir);
+        fs::create_dir_all(&obj_dir).map_err(|e| e.to_string())?;
+        let swift_obj = obj_dir.join("host_swift.o");
+        swift_args.extend(strings(&["-o", swift_obj.to_str().unwrap()]));
+        run_swift(&swift_args, &work_dir)
+            .map_err(|e| format!("compile macOS Swift release object: {e:?}"))?;
+        swift_args = driver;
+        swift_args.push(swift_obj.display().to_string());
+    }
+    swift_args.extend(strings(&[
         "-framework",
         "AppKit",
         "-framework",
@@ -603,7 +672,7 @@ fn build_compiled(
         "Security",
         "-Xlinker",
         "-dead_strip",
-    ]);
+    ]));
     if selected.archive_plan.images {
         swift_args.extend(strings(&["-framework", "ImageIO"]));
     }
@@ -627,136 +696,25 @@ fn build_compiled(
             "_exact_snapshot_admits_canvas",
         ]));
     }
-    if options.release {
-        // Compile Swift to persistent `.o` object(s) with `-g` so `dsymutil` can read both Swift
-        // and Rust DWARF debug maps before `/usr/bin/strip -S -x` strips the shipping executable
-        // (`LLP 1258.002` D3).
-        let obj_dir = work_dir.join("obj");
-        let _ = fs::remove_dir_all(&obj_dir);
-        fs::create_dir_all(&obj_dir).map_err(|e| e.to_string())?;
-        let swift_obj = obj_dir.join("host_swift.o");
-        let mut compile_args = strings(&[
-            "--sdk",
-            "macosx",
-            "swiftc",
-            "-parse-as-library",
-            "-swift-version",
-            "5",
-            "-Osize",
-            "-whole-module-optimization",
-            "-g",
-            "-emit-object",
-            "-target",
-            &swift_triple,
-            "-sdk",
-            &sdk,
-            "-import-objc-header",
-            work_dir.join("Bridge.h").to_str().unwrap(),
-            "-I",
-            work_dir.to_str().unwrap(),
-            "-I",
-            ws.join("apple/include").to_str().unwrap(),
-        ]);
-        if selected.captured.is_some_and(|c| c.shown) {
-            compile_args.extend(strings(&["-D", "CAPTURED_SHOWN"]));
-        }
-        for src in &swift_sources {
-            compile_args.push(src.display().to_string());
-        }
-        compile_args.extend(strings(&["-o", swift_obj.to_str().unwrap()]));
-        run_swift(&compile_args, &work_dir)
-            .map_err(|e| format!("compile macOS Swift release object: {e:?}"))?;
-
-        let mut link_args = strings(&[
-            "--sdk",
-            "macosx",
-            "swiftc",
-            "-target",
-            &swift_triple,
-            "-sdk",
-            &sdk,
-            "-framework",
-            "AppKit",
-            "-framework",
-            "CoreText",
-            "-framework",
-            "QuartzCore",
-            "-framework",
-            "Security",
+    if selected.origin {
+        swift_args.extend(strings(&[
             "-Xlinker",
-            "-dead_strip",
-        ]);
-        if selected.archive_plan.images {
-            link_args.extend(strings(&["-framework", "ImageIO"]));
-        }
-        if selected.webview {
-            link_args.extend(strings(&["-framework", "WebKit"]));
-        }
-        if selected.video || selected.worlds {
-            link_args.extend(strings(&["-framework", "AVFoundation"]));
-        }
-        if selected.worlds {
-            link_args.extend(strings(&[
-                "-framework",
-                "Metal",
-                "-framework",
-                "MetalPerformanceShaders",
-                "-framework",
-                "GameController",
-                "-Xlinker",
-                "-u",
-                "-Xlinker",
-                "_exact_snapshot_admits_canvas",
-            ]));
-        }
-        if selected.origin {
-            link_args.extend(strings(&[
-                "-Xlinker",
-                "-u",
-                "-Xlinker",
-                "_exact_apple_origin_start",
-            ]));
-        }
-        link_args.push(swift_obj.display().to_string());
-        link_args.push(clock_o.display().to_string());
-        link_args.push(archive.display().to_string());
-        if let Some(updates) = &update_archive {
-            link_args.push(updates.display().to_string());
-        }
-        if let Some(w_arc) = &world_archive {
-            link_args.push(w_arc.display().to_string());
-        }
-        link_args.extend(strings(&["-o", stage_exec.to_str().unwrap()]));
-        run_swift(&link_args, &work_dir)
-            .map_err(|e| format!("link macOS Swift release host: {e:?}"))?;
-    } else {
-        swift_args.extend(strings(&["-Onone", "-D", "DEVELOPMENT"]));
-        if selected.origin {
-            swift_args.extend(strings(&[
-                "-Xlinker",
-                "-u",
-                "-Xlinker",
-                "_exact_apple_origin_start",
-            ]));
-        }
-        if selected.captured.is_some_and(|c| c.shown) {
-            swift_args.extend(strings(&["-D", "CAPTURED_SHOWN"]));
-        }
-        for src in &swift_sources {
-            swift_args.push(src.display().to_string());
-        }
-        swift_args.push(clock_o.display().to_string());
-        swift_args.push(archive.display().to_string());
-        if let Some(updates) = &update_archive {
-            swift_args.push(updates.display().to_string());
-        }
-        if let Some(w_arc) = &world_archive {
-            swift_args.push(w_arc.display().to_string());
-        }
-        swift_args.extend(strings(&["-o", stage_exec.to_str().unwrap()]));
-        run_swift(&swift_args, &work_dir)
-            .map_err(|e| format!("compile/link macOS Swift host: {e:?}"))?;
+            "-u",
+            "-Xlinker",
+            "_exact_apple_origin_start",
+        ]));
     }
+    swift_args.push(clock_o.display().to_string());
+    swift_args.push(archive.display().to_string());
+    if let Some(updates) = &update_archive {
+        swift_args.push(updates.display().to_string());
+    }
+    if let Some(w_arc) = &world_archive {
+        swift_args.push(w_arc.display().to_string());
+    }
+    swift_args.extend(strings(&["-o", stage_exec.to_str().unwrap()]));
+    run_swift(&swift_args, &work_dir)
+        .map_err(|e| format!("compile/link macOS Swift host: {e:?}"))?;
 
     let dsym_archive = if options.release {
         let digest_prefix = &plan_digest[..plan_digest.len().min(12)];
@@ -838,7 +796,7 @@ fn build_compiled(
         copy_dir_recursive(&assets_src, &resources_dir.join("assets"))?;
     }
     let has_bundled_fonts = selected.custom_fonts && resources_dir.join("assets/fonts").is_dir();
-    let plist_xml = render_info_plist_with_fonts(&config, has_bundled_fonts)?;
+    let plist_xml = render_plan_plist(&config, has_bundled_fonts, &plan)?;
     fs::write(contents_dir.join("Info.plist"), plist_xml).map_err(|e| e.to_string())?;
 
     let mut hardened_runtime = false;
@@ -962,6 +920,7 @@ pub fn dev_host_cache_key(minimum_os: &str, swift_dir: &Path) -> Result<String, 
         hash.update(field);
         hash.update([0]);
     }
+    hash.update(crate::links::IMAGE_PIXELS);
     if swift_dir.is_dir() {
         let mut entries: Vec<PathBuf> = fs::read_dir(swift_dir)
             .map_err(|e| format!("read {}: {e}", swift_dir.display()))?
@@ -1002,7 +961,9 @@ pub fn build_or_stamp_dev_host_generation(
 
     let config = MacosAppConfig::load(&app_dir)?;
     let compiled = compile_app_or_origin(&app_dir)?;
+    crate::admit::refuse_unsupported_motion(&compiled.0)?;
     let (plan, _, origin_envelope) = &compiled;
+    crate::admit::refuse_pull_to_refresh(plan)?;
     let needs_tier2 = selection::needs_tier2_text(plan);
     let has_worlds = app_has_worlds(&app_dir)?;
     // These capabilities need a per-app archive or generated bindings (LLP 1258.002 D2).
@@ -1139,6 +1100,7 @@ pub fn build_or_stamp_dev_host_generation(
             "VideoView.swift",
             "ControlServer.swift",
             "Input.swift",
+            "WindowHit.swift",
         ]
         .iter()
         .map(|f| swift_dir.join(f))
@@ -1288,7 +1250,7 @@ pub fn build_or_stamp_dev_host_generation(
         stamped_cfg.name = "ExactDevHost".to_owned();
         let has_bundled_fonts =
             exact_core_link::plan_uses_custom_fonts(&plan) && assets_dst.join("fonts").is_dir();
-        let stamped_plist = render_info_plist_with_fonts(&stamped_cfg, has_bundled_fonts)?;
+        let stamped_plist = render_plan_plist(&stamped_cfg, has_bundled_fonts, &plan)?;
         fs::write(candidate_bundle.join("Contents/Info.plist"), stamped_plist)
             .map_err(|e| e.to_string())?;
         let sign = Command::new("/usr/bin/codesign")

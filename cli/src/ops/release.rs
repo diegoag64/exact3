@@ -907,7 +907,7 @@ fn migration_sources(project: &Path, checklist: &mut Vec<String>) -> std::io::Re
     let (_, files, truncated) = policy.list_contract_files(None, usize::MAX, 128, usize::MAX)?;
     for file in files {
         let (_, _, source) = policy.read_relative_file(&file, policy.max_file_bytes())?;
-        match contract_syntax::migrate::migrate(&source) {
+        match contract::migrate_source(&source) {
             Ok(after) if after != source => {
                 checklist.push(format!("{file}: ready for `contract migrate`."))
             }

@@ -186,3 +186,97 @@ fn a_walk_the_snapshot_refuses_leaves_nothing_in_flight() {
     producer.acknowledge(&ack).unwrap();
     assert_eq!(producer.snapshot().tables(), next);
 }
+
+#[test]
+fn refresh_is_append_only_preserving_base_table_ids_across_all_catalogues() {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../tables/scene.json")).expect("parse scene.json");
+    let tables = schema["tables"].as_array().expect("tables array");
+    let pos = |name: &str| {
+        tables
+            .iter()
+            .position(|row| row["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing table {name}"))
+    };
+    assert_eq!(pos("DocumentTitle"), 42);
+    assert_eq!(pos("ColourScope"), 43);
+    assert_eq!(pos("VectorPaint"), 44);
+    assert_eq!(pos("ScrollExtent"), 45);
+    assert_eq!(pos("GlyphLines"), 46);
+    assert_eq!(pos("PointerTarget"), 50);
+    assert_eq!(pos("ScrollEdge"), 51);
+    assert_eq!(pos("Refresh"), 52);
+    assert_eq!(pos("PressFeedback"), 53);
+    assert_eq!(pos("KeyframeAnim"), 54);
+    assert_eq!(pos("ColourRoles"), 55);
+
+    let first_sparse = tables
+        .iter()
+        .position(|row| row["sparse_extension"] == true)
+        .expect("sparse extension table");
+    assert!(pos("Refresh") < first_sparse, "Refresh must precede sparse_extension tables");
+
+    // Every generated catalogue subset keeps exact base discriminants for tables prior to Refresh.
+    for images in [false, true] {
+        for native in [false, true] {
+            for admission in [false, true] {
+                for vectors in [false, true] {
+                    for tier2_text in [false, true] {
+                        let keep = |row: &serde_json::Value| match row["feature"].as_str() {
+                            Some("images") => images,
+                            Some("native") => native,
+                            Some("admission") => admission && native,
+                            Some("vectors") => vectors && images,
+                            Some("tier2_text") => tier2_text,
+                            Some("sdui") => false,
+                            _ => row["sparse_extension"] != true,
+                        };
+                        let with_refresh: Vec<&str> = tables
+                            .iter()
+                            .filter(|row| keep(row))
+                            .map(|row| row["name"].as_str().unwrap())
+                            .collect();
+                        let without_refresh: Vec<&str> = tables
+                            .iter()
+                            .filter(|row| keep(row) && row["name"] != "Refresh")
+                            .map(|row| row["name"].as_str().unwrap())
+                            .collect();
+                        for name in [
+                            "DocumentTitle",
+                            "ColourScope",
+                            "VectorPaint",
+                            "GlyphLines",
+                            "ScrollExtent",
+                            "PointerTarget",
+                            "ScrollEdge",
+                        ] {
+                            assert_eq!(
+                                with_refresh.iter().position(|&n| n == name),
+                                without_refresh.iter().position(|&n| n == name),
+                                "{name} shifted in catalogue (images={images}, native={native}, admission={admission}, vectors={vectors}, tier2_text={tier2_text})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(exact_native)]
+    assert_eq!(Table::Refresh as u32, Table::ScrollEdge as u32 + 1);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn refresh_flags_outside_valid_bitmask_are_refused() {
+    let mut with_valid = row_a();
+    with_valid.sides.refreshes.insert(4, (Refresh::new(4, 0b11), String::new()));
+    let (_, ok) = change(&row_a(), &with_valid, |_| {});
+    assert_eq!(ok, Ok(()));
+
+    let (consumer, refused) = change(&row_a(), &row_x(), |c| {
+        c.refreshes.push(Refresh::new(4, 0x102));
+    });
+    let err = refused.unwrap_err();
+    assert!(err.contains("Refresh.flags outside 0..=3"), "unexpected error: {err}");
+    assert_eq!((consumer.header.revision, consumer.tables()), (1, row_a()));
+}

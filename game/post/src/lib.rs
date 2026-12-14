@@ -296,20 +296,18 @@ impl Entry {
 fn effect_pipelines(r: &mut Registrar<'_>, number: usize, depth: bool) -> [PipelineId; 6] {
     // Each source has an encoded target followed by a linear target.
     std::array::from_fn(|n| {
-        let pipeline = Pipeline::new(Role::Color, "post_vertex", &[VertexFormat::Float32])
+        let mut pipeline = Pipeline::new(Role::Color, "post_vertex", &[VertexFormat::Float32])
             .fragment(numbered("post_fragment_", number, ""))
             .depth_write(false)
-            .samples(0, SOURCES[n / 2], Sampled::Color);
-        let pipeline = if depth {
-            pipeline.samples(1, "post.depth", Sampled::Depth)
-        } else {
-            pipeline
-        };
-        r.pipeline(if n % 2 == 1 {
-            pipeline.linear()
-        } else {
-            pipeline
-        })
+            .samples(0, SOURCES[n / 2], Sampled::Color)
+            .lazy();
+        if depth {
+            pipeline = pipeline.samples(1, "post.depth", Sampled::Depth);
+        }
+        if n % 2 == 1 {
+            pipeline = pipeline.linear();
+        }
+        r.pipeline(pipeline)
     })
 }
 

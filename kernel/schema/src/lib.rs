@@ -28,7 +28,9 @@ pub mod font_variations;
 pub mod metrics;
 mod node;
 pub mod paint_order;
+pub mod rotation;
 pub mod safe_area;
+mod scroll_edge;
 mod symbols;
 pub mod text;
 

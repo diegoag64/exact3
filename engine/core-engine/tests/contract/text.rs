@@ -86,3 +86,57 @@ fn a_host_presents_hello_and_can_refuse_its_frozen_revision() {
     let node = scene.tables().roots[0];
     assert_eq!(scene.row::<Text>(node).unwrap().1, "Hello world");
 }
+
+#[test]
+fn mounted_hidden_labels_reserve_space_and_stay_out_of_text_queries() {
+    use exact_engine_api::{Answered, Event, Question};
+    let source = r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      if shown:
+        for i in range(2) key=i:
+          text `Reserved ${i}` visibility="hidden" height=24 aria-label="Private"
+      text "Footer"
+"#;
+    let mut engine =
+        exact_core_engine::CoreEngine::new(&contract::compile(source).unwrap(), 1, host(VIEWPORT))
+            .unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let mut footer_at = Vec::new();
+    for mounted in [true, false, true] {
+        let ack = received(&mut engine, &mut scene);
+        let root = scene.tables().roots[0];
+        let children = scene.item(root).unwrap().children.clone();
+        assert_eq!(children.len(), if mounted { 4 } else { 2 });
+        for &reserved in &children[1..children.len() - 1] {
+            assert_eq!(scene.item(reserved).unwrap().node.height, 24.);
+            assert!(scene.inert(reserved));
+            assert!(scene.row::<Text>(reserved).is_none());
+            assert!(!scene.reading_order().contains(&reserved));
+            assert_eq!(scene.name(reserved).as_deref(), Some(""));
+        }
+        let footer = *children.last().unwrap();
+        assert_eq!(scene.row::<Text>(footer).unwrap().1, "Footer");
+        footer_at.push(scene.item(footer).unwrap().node.y);
+        let Ok(Answered::Texts(words)) = engine.sync(Question::Text { node: root }) else {
+            panic!("root text query failed")
+        };
+        assert!(words.iter().any(|s| s == "Footer"));
+        assert!(!words.iter().any(|s| s.starts_with("Reserved")));
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        if footer_at.len() < 3 {
+            assert_eq!(
+                engine.post(Event::Press { node: children[0] }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+    }
+    assert_eq!(footer_at[0], footer_at[1] + 48.);
+    assert_eq!(footer_at[0], footer_at[2]);
+}

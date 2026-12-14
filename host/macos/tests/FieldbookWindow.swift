@@ -4,6 +4,7 @@ extension ExactMacAppDelegate {
       FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
         .first!.path.hasPrefix(ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]!))
     let background = ProcessInfo.processInfo.arguments.contains("--exact-background")
+    precondition((Bundle.main.infoDictionary?["LSBackgroundOnly"] as? Bool ?? false) == background)
     if background {
       applicationDidFinishLaunching(
         Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -103,6 +104,7 @@ extension ExactMacAppDelegate {
     }
     func openPanel() -> NSPanel {
       press("new-note-btn")
+      until { appOpenDialogsCount(host) == 1 }
       let dialogID = find("new-entry-sheet")!
       let dialog = host.views[dialogID]!
       guard let panel = dialog.window as? NSPanel else {
@@ -158,6 +160,7 @@ extension ExactMacAppDelegate {
       host.focusMacNodeById(find("search-input")!, notifyEngine: false)
       precondition(window.firstResponder === parentResponder, "focus leaked behind the panel")
       first.sendEvent(keyEvent(first, 53, "\u{1b}"))
+      until { appOpenDialogsCount(host) == 0 }
       precondition(appOpenDialogsCount(host) == 0 && first.contentView?.subviews.isEmpty == true)
       precondition(macInputWindow(host) === window && window.firstResponder === parentResponder)
       let panel = openPanel()
@@ -178,6 +181,7 @@ extension ExactMacAppDelegate {
       guard let create = host.views[find("sheet-create")!] as? SceneControlView,
         create.window === panel, create.accessibilityPerformPress()
       else { fatalError("panel action has no session") }
+      until { appOpenDialogsCount(host) == 0 }
       precondition(appOpenDialogsCount(host) == 0 && panel.contentView?.subviews.isEmpty == true)
       until { window.attachedSheet == nil && find("editor-title") != nil }
       let savedTitle = host.views[find("editor-title")!] as! SceneTextField
@@ -190,6 +194,9 @@ extension ExactMacAppDelegate {
       }
       RunLoop.main.run(until: Date().addingTimeInterval(0.5))
     }
+    // Exercise explicit saves without racing the next periodic autosave.
+    cancelAppClock(host)
+    if macCoreOffMain { _ = exact_session_live_clock(host.session!, { 0 }) }
     capture("note")
     checkGlass(false)
     let picker = folders()
@@ -198,10 +205,24 @@ extension ExactMacAppDelegate {
       timer.accessibilityLabel() == "Timer duration", timer.segmentCount == 3,
       timer.selectedSegment == 0, timer !== picker
     else { fatalError("missing timer duration control") }
+    if macCoreOffMain {
+      until { macDraftReady(host) }
+      let snapshot = host.snapshot!
+      let id = find("mode-long")!
+      let target = ExactSceneTarget(
+        revision: snapshot.header.revision, node: id, generation: snapshot.node(id)!.generation)
+      precondition(postAppPress(host.session!, target, snapshot))
+      // The worker has to publish a frame before a clean close can be approved.
+      var closed: Bool?
+      let review = MacWorkspace.review(windows: [window]) { closed = $0 }
+      precondition(review == .terminateLater && closed == nil)
+      until { closed != nil }
+      precondition(closed == true && timer.selectedSegment == 2)
+    }
     for (selection, display) in [(1, "05:00"), (2, "15:00"), (0, "25:00")] {
       timer.selectedSegment = selection
       precondition(timer.sendAction(timer.action, to: timer.target))
-      precondition(host.snapshot?.text(find("timer-display")!) == display)
+      until { host.snapshot?.text(find("timer-display")!) == display }
       precondition(timer.selectedSegment == selection && picker.selectedSegment == 0)
     }
     for name in ["sidebar-size", "list-size"] {
@@ -300,6 +321,8 @@ extension ExactMacAppDelegate {
       return true
     }
     let insertion = editor.selectedRange()
+    until { host.snapshot?.text(id).hasPrefix(phrase) == true && macDraftReady(host) }
+    precondition(editor.string.hasPrefix(phrase) && editor.selectedRange() == insertion)
     until { saveColor(false) }
     // The fixture never orders the library window front. Booting it and
     // editing a note must leave the application's document commands intact.
@@ -356,8 +379,6 @@ extension ExactMacAppDelegate {
     precondition(host.views[id] === scroll && window.firstResponder === editor, "lost focus")
     precondition(host.window?.isDocumentEdited == false, "dirty after save")
     precondition(menuHost.shortcutIndex[chord] == nil, "disabled shortcut remained live")
-    // Exercise explicit saves without racing the next periodic autosave.
-    cancelAppClock(host)
     let saved = editor.string
     precondition(saved.hasPrefix(phrase), "the apostrophe changed during save")
     precondition(
@@ -550,22 +571,23 @@ extension ExactMacAppDelegate {
     }
     until { macDraftReady(host) && !window.isDocumentEdited }
     guard let workspace = host.workspaceStorage as? MacWorkspace else { preconditionFailure() }
-    if !workspace.showingTable { workspace.toggleTable() }
+    if workspace.showingTable { workspace.toggleTable() }
+    workspace.toggleTable()
     capture("table")
     guard let table = window.firstResponder as? NSTableView else {
       preconditionFailure("table keyboard focus")
     }
-    precondition(table.selectedRow == 0, "active note not selected")
+    guard table.selectedRow == 0 else { fatalError("active note not selected") }
     let range = host.views[find("sidebar-size")!] as! SceneRangeView
     precondition(range.setValueFromScript("252"))
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     let preferences = MacWorkspaceLayout.load(from: .standard)
     precondition(
       preferences.table && preferences.widths["sidebar-size"] == 252, "unrecorded layout")
-    precondition(workspace.focus(workspace.options.documentField))
-    precondition(window.firstResponder === editor)
+    guard workspace.focus(workspace.options.documentField), window.firstResponder === editor
+    else { fatalError("Table failed to return focus to the editor") }
     host.rebuildKeyViewLoopIfNeeded()
-    precondition(editor.nextKeyView != nil, "body missing in Tab order")
+    guard editor.nextKeyView != nil else { fatalError("body missing in Tab order") }
     window.setContentSize(NSSize(width: 820, height: 570))
     window.layoutIfNeeded()
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
@@ -582,7 +604,11 @@ extension ExactMacAppDelegate {
     capture("dark")
     checkGlass(false)
     precondition(folders() === picker && picker.frame.width <= picker.superview!.bounds.width)
-    precondition(timer.frame.width <= timer.superview!.bounds.width && timer.frame.width > 0)
+    guard let timerGroup = timer.superview, timer.frame.maxX <= timerGroup.bounds.maxX,
+      timer.frame.width > 0
+    else {
+      fatalError("Timer \(timer.frame) outside \(String(describing: timer.superview?.bounds))")
+    }
     checkPicture(editor)
     let ink =
       editor.textStorage!.attribute(.foregroundColor, at: 2, effectiveRange: nil) as! NSColor
@@ -592,6 +618,7 @@ extension ExactMacAppDelegate {
     window.layoutIfNeeded()
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
     precondition(range.slider.doubleValue == 252, "shrink overwrote preferred width")
+    precondition(timer.frame.width > 135 && timer.frame.maxX <= timerGroup.bounds.maxX)
     table.moveColumn(0, toColumn: 1)
     workspace.toggleTable()
     workspace.toggleTable()
@@ -628,11 +655,13 @@ extension ExactMacAppDelegate {
     print("Folder selection followed the keyboard, action and save")
     let initial = workspace.tableWork
     host.deliverFieldText(nodeId: find("editor-title")!, value: "Cove at sunrise")
+    until { menuHost.shortcutIndex[chord] != nil }
     let liveSave = saveCommands()[0]
     precondition(menuHost.validateMenuItem(liveSave))
     precondition(NSApp.sendAction(liveSave.action!, to: liveSave.target, from: liveSave))
-    precondition(menuHost.shortcutIndex[chord] == nil, "File > Save did not save the title")
+    until { menuHost.shortcutIndex[chord] == nil }
     until { macDraftReady(host) && !window.isDocumentEdited }
+    precondition(saveCommands().first === liveSave && !liveSave.isEnabled, "saving rebuilt File")
     let edited = workspace.tableWork
     let column = restored.tableColumns.first { $0.identifier.rawValue == "Title" }!
     precondition(
@@ -693,5 +722,6 @@ extension ExactMacAppDelegate {
     precondition(acknowledged == true && !FileManager.default.fileExists(atPath: journal.path))
     window.resignKey()
     expectDocumentSave()
+    print("Checked workspace edits and draft discard, worker=\(macCoreOffMain)")
   }
 }

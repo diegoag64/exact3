@@ -10,14 +10,18 @@ extension ExactMacAppDelegate {
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
       }
       window.layoutIfNeeded()
+      let scale = window.backingScaleFactor
       for (prefix, name) in [
         ("square", "FlowSquare-Regular"), ("serif", "Georgia-BoldItalic"),
         ("mono", "Menlo-Regular"),
+        ("composed", "Georgia"), ("decomposed", "Georgia"),
         ("fixed", resolveMacFont(size: 18, weight: 400, slant: 0, numeric: 0, family: 6).fontName),
         ("round", resolveMacFont(size: 18, weight: 425, slant: 0, numeric: 0, family: 7).fontName),
         ("book", resolveMacFont(size: 21, weight: 500, slant: 1, numeric: 0, family: 4).fontName),
         ("digits", resolveMacFont(size: 18, weight: 400, slant: 0, numeric: 1).fontName),
         ("fallback", "FlowSquare-Regular"),
+        ("system", resolveMacFont(size: 13, weight: 425, slant: 0, numeric: 0).fontName),
+        ("stack", resolveMacFont(size: 13, weight: 550, slant: 1, numeric: 0).fontName),
       ] {
         guard let id = find("\(prefix)-\(index)"), let node = host.snapshot?.node(id),
           let label = (host.views[id] as? SceneTextView)?.label
@@ -33,11 +37,12 @@ extension ExactMacAppDelegate {
           let last = attrs[kCTFontAttributeName] as! CTFont
           precondition(CTFontCopyPostScriptName(last) as String == "Menlo-Regular")
         }
-        let width = Float(ceil(CTLineGetTypographicBounds(line, nil, nil, nil)))
+        let width = Float(ceil(CTLineGetTypographicBounds(line, nil, nil, nil) * scale) / scale)
         if prefix == "digits" {
           let nines = CTLineCreateWithAttributedString(
             NSAttributedString(string: "9999999", attributes: [.font: label.font]))
-          precondition(width == Float(ceil(CTLineGetTypographicBounds(nines, nil, nil, nil))))
+          precondition(
+            width == Float(ceil(CTLineGetTypographicBounds(nines, nil, nil, nil) * scale) / scale))
         }
         guard abs(node.width - width) < 0.01 else {
           fatalError("\(name) expected \(width), got \(node.width)")
@@ -47,11 +52,105 @@ extension ExactMacAppDelegate {
     check(0)
     let list = find("rows")!
     let scroll = host.views[list] as! SceneScrollView
+    checkSpelling(in: scroll.flippedDoc)
+    checkPreviewBreaks()
+    checkTitleFit()
+    for (name, reference, expected) in [
+      ("normal", "space", "One Two"), ("nowrap", "space", "One Two"),
+      ("lines", "break", "One\nTwo"), ("wrap", "break", "One\nTwo"),
+      ("vertical", "break", "One\u{b}Two"), ("collapsed", "space", "One Two"),
+      ("page", "break", "One\u{c}Two"), ("next", "break", "One\u{85}Two"),
+      ("line", "break", "One\u{2028}Two"), ("paragraph", "break", "One\u{2029}Two"),
+    ] {
+      let id = find(name)!
+      let view = host.views[id] as! SceneTextView
+      let node = host.snapshot!.node(id)!
+      let other = host.snapshot!.node(find(reference)!)!
+      precondition(view.label?.text == expected, "wrong displayed text for \(name)")
+      if node.width != other.width || node.height != other.height {
+        let sizes = "\(node.width) × \(node.height) vs \(other.width) × \(other.height)"
+        FileHandle.standardError.write(Data("\(name) vs \(reference) measured \(sizes)\n".utf8))
+        fatalError("line endings changed the measured size")
+      }
+    }
     precondition(scriptAppScroll(host, list, scroll.mainAxis().maximum))
     precondition(scriptAppScrollSettle(host, list))
     check(79)
     precondition(find("square-0") == nil)
     precondition(macCoreOffMain == expectsWorker)
     print("Checked bundled, installed and fallback fonts on original and recycled rows")
+  }
+
+  @MainActor private func checkTitleFit() {
+    let title = String(repeating: "Review the agenda for next week. 🗓️ ", count: 120)
+    let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    for (value, width, limit): (String, CGFloat, Int?) in [
+      (title, 280, 192), (title, 800, 510),
+      (title, .infinity, nil), (title, 50_000, nil),
+      (String(repeating: "明日の予定について。", count: 140), 280, 192),
+      (String(repeating: "Unbroken", count: 160), 280, nil),
+      (String(repeating: "1234.56 ", count: 160) + "متابعة", 280, nil),
+      (String(repeating: "نص طويل ", count: 160), 280, nil),
+    ] {
+      let text = NSAttributedString(string: value, attributes: [.font: font])
+      let fit = macTextFit(text, width: width, clamp: 1, lineHeight: nil)
+      guard case .line(let line) = fit else { fatalError("expected a single title line") }
+      let length = CTLineGetStringRange(line).length
+      if let limit {
+        guard length <= limit else { fatalError("shaped \(length) units for a \(width) pt title") }
+        precondition(CTLineGetTypographicBounds(line, nil, nil, nil) > 2 * width)
+      } else {
+        precondition(length == text.length, "cut a title without proof of overflow and direction")
+      }
+    }
+  }
+
+  @MainActor private func checkPreviewBreaks() {
+    for phrase in ["明日の予定について。", "明天我们将一起参加会议。", "오늘도좋은하루보내세요."] {
+      let text = NSAttributedString(
+        string: String(repeating: phrase, count: 120),
+        attributes: [.font: NSFont.systemFont(ofSize: 13)])
+      let (full, _) = macTextFrame(text, width: 280, clamp: 0)
+      let (short, _) = macTextFrame(text, width: 280, clamp: 2)
+      guard CTFrameGetStringRange(short).length <= 256 else {
+        fatalError("shaped the entire preview without spaces")
+      }
+      let expected = CTFrameGetLines(full) as! [CTLine]
+      let actual = CTFrameGetLines(short) as! [CTLine]
+      precondition(actual.count >= 4)
+      for (a, b) in zip(actual.prefix(2), expected) {
+        let range = CTLineGetStringRange(a)
+        let reference = CTLineGetStringRange(b)
+        precondition(range.location == reference.location && range.length == reference.length)
+        precondition(
+          CTLineGetTypographicBounds(a, nil, nil, nil)
+            == CTLineGetTypographicBounds(b, nil, nil, nil))
+      }
+    }
+  }
+
+  @MainActor private func checkSpelling(in document: NSView) {
+    let composed = "\u{1f0}"
+    let decomposed = "j\u{30c}"
+    precondition(composed == decomposed)
+    let probe = SceneTextView(frame: NSRect(x: 0, y: 0, width: 60, height: 24))
+    let font = NSFont(name: "Georgia", size: 17)!
+    document.addSubview(probe)
+    defer { probe.removeFromSuperview() }
+    var images = [AnyObject]()
+    for text in [composed, decomposed, composed] {
+      probe.configure(
+        text: text, font: font, lightInk: 0, darkInk: 0, hasInk: false, alignment: .left,
+        decoration: 0, spacing: 0, lineHeight: nil, clamp: 1, ellipsis: false, whitespace: 0)
+      guard probe.accessibilityLabel()?.utf8.elementsEqual(text.utf8) == true else {
+        fatalError("stale label text after changing the Unicode representation")
+      }
+      probe.updateLayer()
+      images.append(probe.layer!.contents! as AnyObject)
+    }
+    guard images[0] !== images[1] else { fatalError("different strings shared a bitmap") }
+    if expectsWorker {
+      precondition(images[0] === images[2], "identical strings lost their bitmap")
+    }
   }
 }

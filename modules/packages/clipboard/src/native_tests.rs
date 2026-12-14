@@ -104,6 +104,33 @@ fn native_host_matches_l0_and_l1_traces_on_the_canonical_scenario() {
 }
 
 #[test]
+fn native_reads_only_the_current_clipboard_item() {
+    let dir = scratch("replacement");
+    let mut host = ClipboardNativeHost::new_real(dir.clone());
+    let mut door = make_door(1, Target::Ios, Binding::Real, true);
+    let mut coords = HostCoordinatorRegistry::default();
+    done(host.write_text(&mut door, &mut coords, 1, true, "first"));
+    done(host.write_html(&mut door, &mut coords, 1, true, "<b>Fish &amp; chips</b>"));
+    assert_eq!(
+        done(host.read_text(&mut door, &mut coords, 1, true, true)),
+        json!({"text": "Fish & chips"})
+    );
+    done(host.write_text(&mut door, &mut coords, 1, true, "second"));
+    assert_eq!(host.edge().last_html(), None);
+    assert!(host
+        .write_sanitized_png_spill(&mut door, &mut coords, 1, true, &b"bad"[..], 100)
+        .is_err());
+    assert_eq!(host.edge().read_text().as_deref(), Some("second"));
+    done(host.write_sanitized_png_spill(&mut door, &mut coords, 1, true, png(b"x"), 100));
+    assert_eq!(
+        done(host.read_text(&mut door, &mut coords, 1, true, true)),
+        json!({"text": null})
+    );
+    assert_eq!(host.destroy(&mut door, &mut coords), 1);
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn write_png_runs_through_the_door_and_spills_a_sanitized_file() {
     let dir = scratch("png-door");
     let mut coords = HostCoordinatorRegistry::default();
@@ -231,10 +258,14 @@ fn refused_png_keeps_no_spill(name: &str, seed_keep: bool) -> Result<(), String>
     refuse_every_png_reply(&mut door);
     let mut host = ClipboardNativeHost::new_real(dir.clone());
     host.seed_keep_refused_spill = seed_keep;
+    done(host.write_text(&mut door, &mut coords, 1, true, "previous"));
     let reply = host.write_sanitized_png_spill(&mut door, &mut coords, 1, true, png(b"r"), 9);
     let mut problems = Vec::new();
     if !matches!(reply, Err(DoorError::ProtocolViolation { .. })) {
         problems.push(format!("the door's refusal was not returned: {reply:?}"));
+    }
+    if host.edge().read_text().as_deref() != Some("previous") {
+        problems.push("the refused image replaced the current clipboard item".into());
     }
     let tracked = host.edge().spill_paths().len();
     let on_disk = std::fs::read_dir(&dir).map_or(0, |entries| entries.count());
@@ -343,7 +374,8 @@ fn queued_calls_wait_for_the_lease_and_run_when_woken() {
         vec![(a, Ok(Json::Null)), (b, Ok(json!("<b>b</b>")))],
         "the first completion wakes the second"
     );
-    assert_eq!(host.edge().read_text().as_deref(), Some("queued"));
+    assert_eq!(host.edge().read_text().as_deref(), Some("b"));
+    assert_eq!(host.edge().last_html(), Some("<b>b</b>"));
     assert_eq!(host.pending_count(), 0);
     assert!(
         next_call_acquires(&mut door, &mut coords),

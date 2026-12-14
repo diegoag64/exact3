@@ -550,6 +550,13 @@ component App:
       button "Disabled" disabled=true background-color="#cccccc":
         :hover:
           background-color="var(--tool-hover)"
+      view tabindex=0 testId="graph" cursor="grab" box-shadow="0 2px 4px #333333":
+        :focus-visible:
+          outline="2px solid #ff0000"
+          outline-offset=-2
+        :active:
+          cursor="grabbing"
+        text "Graph"
 "##,
     );
     std::fs::write(app.join("app.forma"), "forma toolbar\n\naxes\n  selection = idle | selected\n\ntheme\n  tool-hover = #222222\n    when selection=selected: light-dark(#444444, #bbbbbb)\n").unwrap();

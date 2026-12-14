@@ -12,7 +12,7 @@
 //! asserts the address and stack-position check refuses the spurious entry.
 
 use exact_android::entries_delta::{
-    decode_entries_tail, encode_entries_tail, extract_entries, predictive_back_enabled,
+    decode_entries_tail, encode_entries_tail, extract_entries_with, predictive_back_enabled,
 };
 use exact_android::{FixedMeasure, Session};
 use exact_engine_api::{SafeAreaInsets, Viewport};
@@ -430,7 +430,7 @@ fn verify_hostless_history_entries() {
     .expect("boot history probe");
     let _ = session.take_and_acknowledge_delta();
 
-    let entries0 = extract_entries(session.snapshot(), &[]);
+    let entries0 = extract_entries_with(session.snapshot(), &[], None, session.back_top_visit());
     assert_eq!(entries0.len(), 1, "cold open / must emit exactly 1 entry");
     assert!(
         !predictive_back_enabled(&entries0),
@@ -458,7 +458,7 @@ fn verify_hostless_history_entries() {
     assert!(session.press(rev, push_id, push_gen, 10));
     let _ = session.take_and_acknowledge_delta();
 
-    let entries1 = extract_entries(session.snapshot(), &[]);
+    let entries1 = extract_entries_with(session.snapshot(), &[], None, session.back_top_visit());
     assert_eq!(entries1.len(), 2, "push /step1 must yield depth 2");
     assert!(
         predictive_back_enabled(&entries1),
@@ -468,7 +468,7 @@ fn verify_hostless_history_entries() {
     // Back returns to depth 1 and disables Predictive Back.
     assert!(session.back(20));
     let _ = session.take_and_acknowledge_delta();
-    let entries2 = extract_entries(session.snapshot(), &[]);
+    let entries2 = extract_entries_with(session.snapshot(), &[], None, session.back_top_visit());
     assert_eq!(entries2.len(), 1, "Back must return to depth 1");
     assert!(
         !predictive_back_enabled(&entries2),

@@ -34,13 +34,14 @@ impl Patterns {
         let patterns = Self::read(app, manifest)?;
         if !patterns.cues.is_empty()
             && !exact_core_plan::haptic_commands_required(plan)
+            && !crate::selection::press_haptics(plan)
             && !super::swift_hooks::needs_gesture_bridge(plan)
             && super::publication::worlds(manifest)
                 .map_err(|e| e.to_string())?
                 .is_empty()
         {
             return Err(
-                "apple.haptics needs a haptic action, gesture or game world to play its cues"
+                "apple.haptics needs a haptic action, press cue, gesture or game world to play its cues"
                     .into(),
             );
         }
@@ -118,6 +119,22 @@ fn resource(app: &Path, name: &str) -> Result<Vec<u8>, String> {
     fs_confined::join_confined(app, Path::new(name))
         .and_then(|file| fs_confined::read_no_follow(&file))
         .map_err(|e| format!("check {name:?} under haptics/: {e}"))
+}
+
+pub(super) fn link_press(
+    plan: &exact_plan::Plan,
+    universal: bool,
+    swift: &mut String,
+    sources: &mut Vec<std::path::PathBuf>,
+) -> bool {
+    if universal || crate::selection::press_haptics(plan) {
+        sources.push(crate::root().join("apple/haptics/PressFeedback.swift"));
+        swift.push_str("@MainActor func bindPressFeedback(_ host: SessionView, _ id: UInt32) { host.syncPressFeedback(id) }\n");
+        true
+    } else {
+        swift.push_str("@MainActor @inline(__always) func bindPressFeedback(_ host: SessionView, _ id: UInt32) {}\n");
+        false
+    }
 }
 
 impl Patterns {
@@ -286,6 +303,38 @@ mod tests {
         assert!(check(&active).unwrap_err()[0]
             .message
             .contains("harvest.ahap"));
+    }
+
+    #[test]
+    fn press_feedback_sources_follow_the_controls_that_can_play_them() {
+        for (node, cue, active) in [
+            ("button", "selection", true),
+            ("button", "none", false),
+            ("text", "impact-light", false),
+        ] {
+            let plan = contract::compile(&format!(
+                "component App:\n  view:\n    {node} \"Choose\" -exact-press-haptic=\"{cue}\"\n"
+            ))
+            .unwrap();
+            if node == "button" {
+                assert!(
+                    crate::selection::native(&plan, "Button"),
+                    "the cue must preserve the native face"
+                );
+            }
+            let mut sources = Vec::new();
+            let mut swift = String::new();
+            let selected = link_press(&plan, false, &mut swift, &mut sources);
+            Patterns::default().link(None, selected, &mut String::new(), &mut swift, &mut sources);
+            for path in ["HapticFeedback.swift", "PressFeedback.swift"] {
+                assert_eq!(
+                    sources.iter().any(|p| p.ends_with(path)),
+                    active,
+                    "{node} {cue}"
+                );
+            }
+            assert!(!sources.iter().any(|p| p.ends_with("HapticCommands.swift")));
+        }
     }
 
     #[test]

@@ -426,8 +426,8 @@ pub(crate) struct Registered {
     pub report_empty: bool,
     pub pose_order: Option<crate::records::PoseOrder>,
     pub pose_order_y: bool,
-    /// Each texture: its binding, its size, and its pixels as RGBA bytes.
-    pub textures: Vec<(u32, [u32; 2], Vec<u8>)>,
+    /// A binding and the upload that owns its immutable pixels across rebuilds.
+    pub textures: Vec<crate::gpu::Image>,
     pub samplers: Vec<(u32, SamplerDesc, u8)>,
     pub arrays: Vec<Array>,
     pub layers: Option<&'static crate::layers::LayerHooks>,
@@ -444,6 +444,10 @@ pub(crate) struct Registered {
     pub depth: Option<crate::depth_fit::DepthTargets>,
     /// What installs its depth passes and its blended phase, once declared.
     pub admit: [Option<crate::phases::Admit>; 3],
+}
+
+pub(crate) fn next_mip(size: [u32; 2]) -> [u32; 2] {
+    size.map(|side| (side / 2).max(1))
 }
 
 /// An array texture a producer registered.

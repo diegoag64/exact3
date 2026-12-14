@@ -118,6 +118,15 @@ pub(super) fn decode(r: &mut Reader<'_>, row: StyleId) -> Result<Comparison, Dec
         };
     }
     *r = start;
+    // A dimension that has a compact form travels in that form.
+    match super::dimension(checked_tree(r)?) {
+        crate::Dimension::Compare(c) => Ok(c),
+        _ => Err(refused),
+    }
+}
+
+pub(super) fn checked_tree(r: &mut Reader<'_>) -> Result<Node, DecodeError> {
+    let refused = DecodeError::InvalidComparison;
     let mut nodes = 0;
     let tree = node(r, 0, &mut nodes).ok_or(refused.clone())?;
     if !within_author_limits(&tree) {
@@ -125,14 +134,9 @@ pub(super) fn decode(r: &mut Reader<'_>, row: StyleId) -> Result<Comparison, Dec
     }
     let mut text = String::new();
     super::text::math_function(&tree, &mut text);
-    // A tree a compact form holds travels as that form, not as a tree
-    match super::parse::tree(&text)
+    super::parse::tree(&text)
         .filter(|parsed| *parsed == tree)
-        .map(super::dimension)
-    {
-        Some(crate::Dimension::Compare(c)) => Ok(c),
-        _ => Err(refused),
-    }
+        .ok_or(refused)
 }
 
 /// Check the simplified tree, excluding parentheses added by serialization.

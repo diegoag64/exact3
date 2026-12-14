@@ -60,3 +60,17 @@ fn ios_translate_without_box_shadow_compiles() {
     )
     .expect("translate-only iOS app must compile");
 }
+
+#[test]
+fn ios_scale_without_translation_compiles() {
+    compile_contract(
+        "scale-only",
+        r#"component App
+  state zoom = 2
+  view
+    column scale=zoom width=80 height=40
+      text "Scaled"
+"#,
+    )
+    .unwrap();
+}

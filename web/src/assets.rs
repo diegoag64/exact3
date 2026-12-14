@@ -464,6 +464,11 @@ fn analyze_flow_range(
                 | Opcode::FailedResource
                 | Opcode::FailedMutation
                 | Opcode::CurrentResource
+                | Opcode::HasMoreResource
+                | Opcode::CappedResource
+                | Opcode::FailedMoreResource
+                | Opcode::FailureMoreResource
+                | Opcode::PendingMoreResource
                 | Opcode::FailureResource
                 | Opcode::FailureMutation => stack.push(AssetFlow::default()),
                 Opcode::Str => {
@@ -617,7 +622,7 @@ fn analyze_flow_range(
                         stack.pop();
                     }
                 }
-                Opcode::Refresh => {}
+                Opcode::Refresh | Opcode::MoreResource | Opcode::RetryResource => {}
                 Opcode::Return => {
                     if let Some(top) = stack.pop() {
                         returned.extend_from(&top);
@@ -1133,6 +1138,9 @@ pub(crate) fn collect(
     if !dynamic_seeds.is_empty() {
         sources.extend(dynamic_asset_sources(plan, &dynamic_seeds));
     }
+    for face in plan.faces.iter() {
+        sources.push(plan.str(face.source).to_owned());
+    }
     for source in sources {
         if source.starts_with("//") {
             continue;
@@ -1153,7 +1161,9 @@ pub(crate) fn collect(
                 "Local asset {name} needs a path without empty or dot segments"
             ));
         }
-        let path=app.join(name).canonicalize().map_err(|e|format!("Cannot open local asset {name}: {e}; add it to the app or correct its image source"))?;
+        let path = app.join(name).canonicalize().map_err(|e| {
+            format!("Cannot open local asset {name}: {e}; add it to the app or correct its source")
+        })?;
         if !path.starts_with(app) {
             return Err(format!(
                 "Local asset {name} escapes the app; put its bytes inside the app directory"

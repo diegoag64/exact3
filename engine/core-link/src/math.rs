@@ -35,6 +35,17 @@ pub fn dimension(id: u32) -> Option<Dimension> {
     table.get(id.checked_sub(1)? as usize).cloned()
 }
 
+pub(crate) fn resolve_font(
+    id: u32,
+    viewport: [f32; 2],
+    root_font: f32,
+    parent: f32,
+) -> Option<exact_core::layout_seam::FontCalculation> {
+    let mut ops = Vec::new();
+    let root = lower_dimension(&dimension(id)?, &mut ops)?;
+    exact_core_layout::math::eval_font_ops(&ops, root, viewport, root_font, parent)
+}
+
 pub fn attach(driver: Box<dyn LayoutDriver>) -> Result<Box<dyn LayoutDriver>, String> {
     exact_core_layout::with_math(driver, resolve_at)
 }

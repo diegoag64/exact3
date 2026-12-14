@@ -6,7 +6,7 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use exact_core::{
-    layout_seam::LayoutEnv,
+    layout_seam::{FontCalculation, LayoutEnv},
     style_ir::{ComputedStyle, StyleValue},
 };
 pub use exact_layout::{
@@ -24,6 +24,7 @@ pub type MathResolver =
 /// immutable even when one expression combines both kinds of inset.
 pub struct MathEnv<'a> {
     document: &'a LayoutEnv,
+    font: Option<(f32, f32, &'a Cell<FontCalculation>)>,
     local: [i32; 5],
     container: [Option<i32>; 2],
     read: Option<&'a Cell<InsetReads>>,
@@ -33,6 +34,7 @@ impl<'a> From<&'a LayoutEnv> for MathEnv<'a> {
     fn from(document: &'a LayoutEnv) -> Self {
         Self {
             document,
+            font: None,
             local: [0; 5],
             container: [None; 2],
             read: None,
@@ -57,6 +59,36 @@ struct InsetReads {
 }
 
 impl MathEnv<'_> {
+    fn viewport_length(&self, axis: ViewportAxis, amount: f64) -> f64 {
+        if let Some((_, _, reads)) = self.font {
+            reads.set(FontCalculation {
+                reads_viewport: true,
+                ..reads.get()
+            });
+        }
+        f64::from(vp_basis(axis, self.viewport)) * amount / 100.
+    }
+
+    fn rem(&self, amount: f64) -> f64 {
+        let root = self.font.map_or(16., |(root, _, reads)| {
+            reads.set(FontCalculation {
+                reads_root: true,
+                ..reads.get()
+            });
+            root
+        });
+        f64::from(root) * amount
+    }
+
+    fn font_percent(&self, amount: f64) -> Option<f64> {
+        let (_, parent, reads) = self.font?;
+        reads.set(FontCalculation {
+            reads_parent: true,
+            ..reads.get()
+        });
+        Some(f64::from(parent) * amount / 100.)
+    }
+
     fn container_length(&self, axis: ViewportAxis, n: f64) -> f64 {
         if let Some(read) = self.read {
             let mut sources = read.get();
@@ -220,12 +252,10 @@ fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
     match op {
         MathOp::Px(v) | MathOp::Number(v) => Some(v),
         MathOp::Points(v) => Some(f64::from(v)),
-        MathOp::Rem(v) => Some(16.0 * v),
-        MathOp::Viewport(axis, n) => {
-            Some(f64::from(vp_basis(axis, env.viewport)) * f64::from(n) / 100.0)
-        }
+        MathOp::Rem(v) => Some(env.rem(v)),
+        MathOp::Viewport(axis, n) => Some(env.viewport_length(axis, f64::from(n))),
         MathOp::Container(axis, n) => Some(env.container_length(axis, n)),
-        MathOp::ViewportF64(axis, n) => Some(f64::from(vp_basis(axis, env.viewport)) * n / 100.0),
+        MathOp::ViewportF64(axis, n) => Some(env.viewport_length(axis, n)),
         MathOp::Env(edge, plus) => Some(env.window_edge(edge)? + f64::from(plus)),
         MathOp::LocalInset(edge) => env.edge_depth(edge),
         MathOp::KeyboardBottom => env.depth(4),
@@ -277,7 +307,46 @@ fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
             }
             Some(v)
         }
-        MathOp::Auto | MathOp::Percent(_) | MathOp::PercentF64(_) | MathOp::Calc(..) => None,
+        MathOp::Percent(p) => env.font_percent(f64::from(p)),
+        MathOp::PercentF64(p) => env.font_percent(p),
+        MathOp::Calc(p, px) => Some(env.font_percent(f64::from(p))? + f64::from(px)),
+        MathOp::Auto => None,
+    }
+}
+
+pub fn eval_font_ops(
+    ops: &[MathOp],
+    root: u16,
+    viewport: [f32; 2],
+    root_font: f32,
+    parent: f32,
+) -> Option<FontCalculation> {
+    let document = LayoutEnv {
+        viewport,
+        ..LayoutEnv::default()
+    };
+    let reads = Cell::new(FontCalculation::default());
+    let env = MathEnv {
+        font: Some((root_font, parent, &reads)),
+        ..MathEnv::from(&document)
+    };
+    let points = narrow_px(eval_scalar(ops, root, &env)?).max(0.);
+    Some(FontCalculation {
+        points,
+        ..reads.get()
+    })
+}
+
+impl MathTable {
+    pub fn font(
+        &self,
+        id: u32,
+        viewport: [f32; 2],
+        root_font: f32,
+        parent: f32,
+    ) -> Option<FontCalculation> {
+        let root = *self.roots.get(id.checked_sub(1)? as usize)?;
+        eval_font_ops(self.ops, root, viewport, root_font, parent)
     }
 }
 
@@ -593,11 +662,12 @@ impl CoreLayoutDriver {
             local[4] = (local[4] - by[2]).max(0);
         }
         let container = slot
-            .and_then(|s| self.observations.as_ref()?.queries.get(&s).copied())
+            .and_then(|s| self.observations.as_ref()?.queries.get(&s).map(|q| q.size))
             .unwrap_or_default();
         let input = MathEnv {
             container,
             document: &env,
+            font: None,
             local,
             read: Some(&read),
         };

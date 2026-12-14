@@ -26,6 +26,25 @@ unsafe extern "C" fn measure_fixed(
     };
 }
 
+#[test]
+fn quiet_key_completion_only_wakes_a_registered_waiter() {
+    let mut keys = mac::KeyCompletion::default();
+    assert!(!keys.finish(1));
+    assert!(!keys.needs_wake(1));
+
+    assert!(keys.needs_wake(2));
+    assert!(keys.finish(2));
+    // A third key cannot pass the pending AppKit callback.
+    assert!(keys.needs_wake(2));
+
+    // A canceled request may complete while a new window turn has a waiter.
+    assert!(keys.needs_wake(3));
+    assert!(!keys.finish(2));
+    assert!(keys.finish(3));
+    assert!(!keys.finish(4));
+    assert!(!keys.needs_wake(4));
+}
+
 struct WakeFlag {
     count: Mutex<usize>,
     cv: Condvar,
@@ -342,7 +361,23 @@ fn worker_delivers_press_and_text_inputs_with_shown_identity() {
             &mut text_queued,
         ));
         assert!(text_queued);
+        assert!(!exact_worker_draft_ready(session));
+        assert!(!exact_worker_field_settled(
+            session,
+            field.node,
+            field.generation
+        ));
+        assert!(exact_worker_field_settled(
+            session,
+            field.node,
+            field.generation + 1
+        ));
         let rev3 = wait_revision(session, &wake);
+        assert!(exact_worker_field_settled(
+            session,
+            field.node,
+            field.generation
+        ));
         assert!(
             revision_texts(&rev3).iter().any(|t| t == "q:hello"),
             "text edit must update state, got {:?}",
@@ -657,25 +692,39 @@ fn worker_timer_wake_survives_epoch_alignment_and_concurrent_events() {
 
         let wake_at = (when + 20.0).ceil();
         HOST_MS.store(wake_at as usize, Ordering::Relaxed);
-        let mut ran = false;
-        assert!(exact_worker_wake(session, arm_ptr, wake_at, &mut ran));
-        assert!(ran);
-        crate::captured::exact_armed_deadline_release(arm_ptr);
+        let fire = |arm| {
+            let mut queued = false;
+            assert!(exact_worker_wake(session, arm, wake_at, &mut queued));
+            assert!(queued);
+        };
+        fire(arm_ptr);
 
-        // Drain revisions until both tap and timer tick are observed, with no worker error.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut saw_both = false;
-        while Instant::now() < deadline {
-            let rev = wait_revision(session, &wake);
-            if revision_texts(&rev).iter().any(|t| t == "ticks:1 taps:1") {
-                saw_both = true;
-                break;
-            }
+        let rev = wait_revision(session, &wake);
+        let texts = revision_texts(&rev);
+        if texts.iter().any(|text| text == "ticks:0 taps:1") {
+            // A tap committed before the clock advanced retires the old arm even
+            // when the deadline stays put. Rearm on that revision as the host does.
+            let mut next = ptr::null_mut();
+            let mut at = 0.0;
+            assert!(exact_worker_deadline(
+                session,
+                wake_at,
+                &mut at,
+                &mut leeway,
+                &mut next,
+            ));
+            assert_eq!(at, when);
+            assert!(!crate::captured::exact_armed_deadline_same(arm_ptr, next));
+            fire(next);
+            crate::captured::exact_armed_deadline_release(next);
         }
-        assert!(
-            saw_both,
-            "expected both tap and timer tick to commit cleanly"
-        );
+        crate::captured::exact_armed_deadline_release(arm_ptr);
+        if !texts.iter().any(|text| text == "ticks:1 taps:1") {
+            let next = wait_revision(session, &wake);
+            assert!(revision_texts(&next)
+                .iter()
+                .any(|text| text == "ticks:1 taps:1"));
+        }
         let mut err_len = 0;
         let err_ptr = exact_worker_error(session, &mut err_len);
         let err = std::str::from_utf8(slice::from_raw_parts(err_ptr, err_len)).unwrap();
@@ -975,5 +1024,89 @@ fn published_identifiers_come_from_the_taken_worker_revision() {
             .iter()
             .any(|(id, name)| name == "ready" && rev.nodes.iter().any(|n| n.node == *id)));
         assert!(names.is_empty(), "repeated an unchanged projection");
+    }
+}
+
+#[test]
+fn malformed_range_cannot_replace_pending_worker_scroll() {
+    let bytes = contract::compile(
+        r#"component App
+  state reading = ""
+  action moved(x: number, y: number, e: ScrollEvent)
+    reading = `${y}/${e.scrollHeight - e.clientHeight}`
+  view
+    column width="100%"
+      scroll width="100%" height=100 scroll=moved
+        column height=180 flex-shrink=0
+      text reading
+"#,
+    )
+    .unwrap()
+    .encode();
+    unsafe {
+        let raw = exact_worker_create_inputs(
+            bytes.as_ptr(),
+            bytes.len(),
+            7,
+            390.,
+            700.,
+            16.,
+            Some(measure_fixed),
+            ptr::null_mut(),
+        );
+        let wake = attach_wake(raw);
+        let first = wait_revision(raw, &wake);
+        let node = first
+            .nodes
+            .iter()
+            .find(|n| n.flags & exact_scene::flag::SCROLLS != 0)
+            .unwrap();
+        let session = &mut *raw.cast::<WorkerSession>();
+        session.worker.as_ref().unwrap().turns(0).unwrap();
+
+        // Hold the worker inside the resize wake, after it published the revision.
+        // The next two reports must still be adjacent in its queue.
+        let hold = wake.count.lock().unwrap();
+        session
+            .worker
+            .as_ref()
+            .unwrap()
+            .resize(Viewport {
+                width: 410.,
+                height: 700.,
+                font: 16.,
+            })
+            .unwrap();
+        let resized = session.take_waiting_ms(5000).expect("resize");
+        let h = resized.header;
+        let target = Target::new(h.revision, node.node, node.generation);
+        assert!(exact_worker_acknowledge(raw, &receipt(&resized)));
+        let report = |offset, maximum| {
+            exact_worker_scrolled(
+                raw,
+                h.session,
+                h.generation,
+                &target,
+                offset,
+                maximum,
+                false,
+            )
+        };
+        let accepted = report(60., 90.);
+        let invalid = [
+            report(70., -1.),
+            report(f64::NAN, 90.),
+            report(70., f64::INFINITY),
+        ];
+        drop(hold);
+        let session = &mut *raw.cast::<WorkerSession>();
+        session.worker.as_ref().unwrap().turns(0).unwrap();
+        let shown = session.drain_mailbox().map(|r| revision_texts(&r));
+        let last = session.last_scroll_offset.get(&node.node).copied();
+        exact_worker_free(raw);
+        assert!(accepted);
+        assert_eq!(invalid, [false; 3]);
+        assert_eq!(last, Some(60.));
+        assert!(shown.unwrap().iter().any(|s| s == "60/90"));
     }
 }

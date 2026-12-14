@@ -2,7 +2,7 @@ import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { publication } from '../plain.mjs';
-import { bridgePublication, bridgeSchema, embedSource } from '../build.mjs';
+import { bridgePublication, bridgeSchema, countsTowardRuntimeBudget, embedSource } from '../build.mjs';
 
 test('the delivery manifest carries each topic in its declared direction with its wire bounds', () => {
   const delta = { record: [['file', { str: 128 }], ['values', { seq: 'I16', max: 8 }]] };
@@ -37,7 +37,7 @@ test('the host and shipped script source stay within their ceilings', async () =
   const host = await count('host.mjs') + await count('worker.mjs');
   let shipped = 0;
   for await (const file of new Bun.Glob('**/*.mjs').scan('game/web')) {
-    if (/(^|\/)(dist(?:-kept)?|target|tests)\/|(^|\/)page\.mjs$/.test(file) || ['build.mjs', 'build-ledger.mjs', 'development-scan.mjs', 'pages.mjs', 'head.mjs', 'check.mjs', 'bun-pin.mjs', 'bundler-pin.mjs'].includes(file)) continue;
+    if (!countsTowardRuntimeBudget(file) || ['build.mjs', 'build-ledger.mjs', 'development-scan.mjs', 'pages.mjs', 'head.mjs', 'bun-pin.mjs', 'bundler-pin.mjs'].includes(file)) continue;
     shipped += await count(file);
   }
   // The lifecycle restorations' lines and a failed start's two, and a page played by its game's own bindings (5 host and worker lines, 49 shipped, 24 for its controls, pointer, keys and key target, and 2 for the seams' lines given up where a page has no device rules), as build.mjs states.
@@ -49,7 +49,9 @@ test('the host and shipped script source stay within their ceilings', async () =
   // WebGPU feature negotiation and WASM capability threading (LLP 1232.001 D3) add 2 worker lines.
   // Opt-in OS_TEXT OffscreenCanvas 2D bridge (`game/web/os-text.mjs`, 0 B when `OS_TEXT=false`) adds 3 worker lines and 256 shipped lines.
   // Page render scale controls (`maxPixelRatio`, `renderScale`, live `renderScale(...)`) add 19 host lines. Named messages, cancellation and live scale add 12 embed lines.
-  const ceiling = { host: 488 + 2 + 5 + 17 + 2 + 2 + 1 + 2 + 3 + 19, shipped: 1314 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 33 + 17 + 3 + 6 + 69 + 2 + 256 + 19 + 12 };
+  // Unlocked wheel input accounts for the same four shared lines as in build.mjs.
+  // Virtual controls add 73 lines to device-seams.mjs (LLP 1183.008 F5).
+  const ceiling = { host: 488 + 2 + 5 + 17 + 2 + 2 + 1 + 2 + 3 + 19, shipped: 1314 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 33 + 17 + 3 + 6 + 69 + 2 + 256 + 19 + 12 + 4 + 73 };
   const accept = (host, shipped) => assert(host <= ceiling.host && shipped <= ceiling.shipped, `host ${host}/${ceiling.host}; shipped ${shipped}/${ceiling.shipped}`);
   accept(host, shipped);
   assert.throws(() => accept(ceiling.host + 1, shipped), /host/);

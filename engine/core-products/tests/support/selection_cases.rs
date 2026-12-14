@@ -23,6 +23,19 @@ component App:
         "true",
     ),
     (
+        "responsive-font",
+        r#"component App
+  view
+    column font-size=9
+      column font-size="min(1rem, clamp(12px, 3vw, 22px))"
+        text "Diary" testId="label"
+        text "Entry" testId="entry" font-size="calc(50% + 1px)"
+      text "Height" testId="height" font-size="20vh"
+"#,
+        r#" font-size="min(1rem, clamp(12px, 3vw, 22px))""#,
+        "",
+    ),
+    (
         "route-font",
         include_str!("../../../core-plan/tests/fixtures/route-font.contract"),
         r#"top(nav).name == "home""#,
@@ -35,6 +48,133 @@ component App:
         "code == typed",
     ),
     ("caption", "component App:\n  view:\n    view direction=\"rtl\":\n      button:\n        text \"Save\" text-align=\"center\"\n", " direction=\"rtl\"", ""),
+    (
+        "bound-block",
+        r#"component App:
+  state hidden = false
+  action toggle:
+    hidden = !hidden
+  view:
+    view:
+      view display=(hidden ? "none" : "block"):
+        view height=12
+        text "Panel" height=16
+      button "Toggle" press=toggle testId="apply"
+"#,
+        "block",
+        "flex",
+    ),
+    (
+        "block-slot",
+        r#"component App:
+  state shown = "none"
+  action toggle:
+    shown = (shown == "block" ? "none" : "block")
+  view:
+    view:
+      view display=shown height=24
+      button "Toggle" press=toggle testId="apply"
+"#,
+        "block",
+        "flex",
+    ),
+    (
+        "block-option",
+        r#"component App:
+  state fixed = some(24)
+  action toggle:
+    fixed = (fixed == none ? some(24) : none)
+  view:
+    view:
+      view display=(match fixed { case some(h) => "block", case none => "none" }) height=24
+      button "Toggle" press=toggle testId="apply"
+"#,
+        "block",
+        "flex",
+    ),
+    (
+        "block-region",
+        r#"component App:
+  state shown = true
+  state hidden = false
+  action toggle:
+    hidden = !hidden
+  view:
+    view:
+      if shown:
+        view display=(hidden ? "none" : "block") height=24
+      button "Toggle" press=toggle testId="apply"
+"#,
+        "block",
+        "flex",
+    ),
+    (
+        "descriptions-between",
+        include_str!("../../../core-plan/tests/fixtures/descriptions-between.contract"),
+        "dl:\n        dt:\n          text \"Day\" height=16\n        dd ",
+        "view role=\"status\":\n        text \"Day\" height=16\n        view ",
+    ),
+    (
+        "description-clear",
+        r#"component App:
+  state shown = true
+  state clear = false
+  action toggle:
+    clear = !clear
+  view:
+    view:
+      if shown:
+        dl:
+          dt:
+            text "Day"
+          dd margin-left=(clear ? "UNSET" : "12px") testId="detail":
+            text "24 h"
+      button "Toggle" press=toggle testId="apply"
+"#,
+        "UNSET",
+        "unset",
+    ),
+    (
+        "descriptions",
+        r#"source days() -> number[]:
+  url "https://rows.example/days"
+
+component App:
+  resource entries = days() as shape number[] else empty()
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    view navigationKey="days" navigationBack="back":
+      for day in entries key=day:
+        view role="tabpanel" aria-busy=false width=200:
+          if shown:
+            dl margin-top="unset" margin-bottom="":
+              dt:
+                text "Day"
+              dd margin-left="unset" testId=`detail-${day}`:
+                text "24 h"
+      button "Toggle" press=toggle testId="apply"
+"#,
+        "dl margin-top=\"unset\" margin-bottom=\"\":\n              dt:\n                text \"Day\"\n              dd ",
+        "view margin-top=\"unset\" margin-bottom=\"\":\n              text \"Day\"\n              view ",
+    ),
+    (
+        "bound-overflow",
+        r#"component App:
+  state on = true
+  action flip:
+    on = !on
+  view:
+    column:
+      button "Toggle" press=flip testId="apply"
+      scroll testId="port" width=(on ? 100 : 120) height=40 flex-shrink=0 display="flex" flex-direction="row" overflow-x=(on ? "auto" : "scroll") overflow-y="hidden":
+        view width=240 height=20 flex-shrink=0
+        view width=20 height=20 flex-shrink=0
+"#,
+        r#"overflow-x=(on ? "auto" : "scroll")"#,
+        r#"overflow-x="auto""#,
+    ),
     ("columns", "component App\n  view\n    text \"A\" testId=\"a\" disabled=true\n", " disabled=true", ""),
     ("schedule", "component App\n  mutation answer as shape number queue\n  action ask\n    send answer = read(7)\n  view\n    button \"Ask\" press=ask testId=\"apply\"\n", " queue", ""),
     ("state", "component App\n  state a = \"A\"\n  view\n    text a\n", "  state a = \"A\"\n  view\n    text a", "  view\n    text \"A\""),
@@ -51,7 +191,22 @@ component App:
     ("root-font", "component App\n  state on = false\n  action size\n    on = !on\n    setRootFontSize(\"135%\")\n  view\n    column font-size=10\n      text \"Label\" width=\"2rem\"\n      button \"Size\" press=size testId=\"apply\"\n", "    setRootFontSize(\"135%\")\n", ""),
     ("borders", "component App\n  view\n    view width=80 border-top-width=2 border-top-style=\"solid\"\n", " border-top-style=\"solid\"", ""),
     ("words", "component App\n  view\n    text \"A\" testId=\"a\" role=\"status\"\n", " role=\"status\"", ""),
-    ("lists", "component App\n  view\n    list listStyle=\"none\" height=64 testId=\"port\"\n      text \"A\" role=\"status\"\n", "list listStyle=\"none\"", "scroll appearance=\"none\""),
+    (
+        "lists",
+        r#"component App:
+  state full = true
+  action toggle:
+    full = !full
+  view:
+    view:
+      button "Toggle" press=toggle testId="apply"
+      list listStyle="none" height=64 testId="port":
+        view height=(full ? "100%" : "0%")
+        text "A" role="status"
+"#,
+        r#"list listStyle="none""#,
+        r#"scroll appearance="none""#,
+    ),
     ("button-frame", "component App\n  state a = \"x\"\n  action go\n    a = a\n  view\n    view\n      button \"Go\" press=go\n      button press=go appearance=\"none\"\n        text \"go\"\n", "      button press=go appearance=\"none\"\n        text \"go\"\n", ""),
     // Keep literal order so only the display expression changes its bytecode.
     (
@@ -139,6 +294,22 @@ component App:
         "startsWith",
         "endsWith",
     ),
+    // Select both solvers so the missing guard is the only reason for refusal.
+    (
+        "display-length",
+        r##"component App:
+  state query = "a"
+  action toggle:
+    query = (query.length == 0 ? "a" : "")
+  view:
+    view display="grid":
+      view height=24 display=(query.length > 0 ? "flex" : "none")
+      button "Toggle" display="block" press=toggle testId="apply"
+      text (query.length > 0 ? "#123456" : "none")
+"##,
+        "query.length > 0",
+        r#"query != """#,
+    ),
     (
         "display-index-of",
         include_str!("../../../core-plan/tests/fixtures/display-index-of.contract"),
@@ -185,6 +356,24 @@ component App:
         "query",
     ),
     ("metric", "component App\n  view\n    view width=\"1.125em\" margin-left=\"0.875em\"\n", "margin-left=\"0.875em\"", "margin-left=3"),
+    (
+        "offset-basis",
+        r#"component App:
+  state tall = false
+  action grow:
+    tall = !tall
+  view:
+    view height=(tall ? 80 : 40):
+      view height=8
+      view position="relative" top=(tall ? "50%" : "10%") height=8
+      view top=(tall ? "25%" : "10%") height=8
+      button "Grow" press=grow testId="apply"
+"#,
+        r#"view height=8
+      view position="relative" top="#,
+        r#"view height=8 position="relative"
+      view top="#,
+    ),
     ("edge-binding", "component App:\n  state a = true\n  action flip:\n    a = !a\n  view:\n    column:\n      button \"Edit\" press=flip testId=\"apply\"\n      view width=(a ? 20 : 40) border-top-width=(a ? 2 : 4) border-top-style=\"solid\"\n", "border-top-width=(a ? 2 : 4)", "border-top-width=2"),
     ("named", "component App\n  view\n    text \"A\" font-size=\"-exact-title1\"\n", "\"-exact-title1\"", "27"),
     ("fixed-paint", "component App\n  view\n    view width=\"0.875em\" background-color=\"red\"\n", " background-color=\"red\"", ""),

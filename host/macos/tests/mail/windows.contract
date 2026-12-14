@@ -1,3 +1,5 @@
+type PageState = { visibilityState: string, persisted: bool, restores: number, hasFocus: bool }
+
 routes nav:
   home "/"
   note "/note" window=reuse:
@@ -6,10 +8,24 @@ routes nav:
   login "/login"
 
 component App:
+  resource page = exactPage() as shape PageState
   state signedIn = true
   state rows = range(80)
   state requests = 0
   state starred = false
+  action putAway:
+    exitFullscreen()
+    setWindowOpacity(0.375)
+    hideWindow()
+    focus("missing-field")
+  action bringBack:
+    focus()
+    setWindowOpacity(1)
+    requests = requests + 1
+  action chain:
+    hideWindow()
+    focus()
+    setWindowOpacity(0.75)
   action popOut:
     openWindow(path("note"))
   action again:
@@ -26,6 +42,7 @@ component App:
     nav = reset(nav, "/login")
   view:
     main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      text `${page.visibilityState} ${page.persisted ? "kept" : "live"} ${page.restores} ${page.hasFocus ? "key" : "idle"}` testId="page"
       if top(nav).name == "home":
         column:
           list id="messages" virtualized=true listStyle="none" width=320 height=200 estimated-item-height=40 testId="rows":
@@ -37,6 +54,12 @@ component App:
             text `Reuse ${requests}` testId="requests"
           button press=fresh testId="fresh":
             text "New window"
+          button press=putAway testId="hide":
+            text "Hide inbox"
+          button press=bringBack testId="show":
+            text "Show inbox"
+          button press=chain testId="chain":
+            text "Hide and show"
           button press=signOut testId="sign-out":
             text "Sign out"
       if top(nav).name == "note":

@@ -13,7 +13,7 @@ private final class FoldHostAssocKey {
 @MainActor
 final class FoldHost {
   private weak var view: SessionView?
-  private var installedInteraction: AnyObject?
+  private var installedInteraction: UIInteraction?
   private var lastRegions = ExactLayoutRegions()
   private var lastFold = FoldHost.continuousFold()
   private var lastKeyboardHeight: Float = 0
@@ -60,27 +60,17 @@ final class FoldHost {
 
   private init(view: SessionView) {
     self.view = view
-    installHingeObserver(on: view)
-  }
-
-  private func installHingeObserver(on view: SessionView) {
-    if #available(iOS 27.1, *) {
-      let interaction = UIHingeInteraction { [weak self] _, update in
-        guard let self else { return }
-        self.hinge.bent = update.hinge.map { $0.status == .partiallyOpen }
-        self.view?.scheduleViewportUpdate()
-      }
+    if let interaction = Self.hingeInteraction({ [weak self] bent in
+      self?.hinge.bent = bent
+      self?.view?.scheduleViewportUpdate()
+    }) {
       view.addInteraction(interaction)
       installedInteraction = interaction
     }
   }
 
   private func teardown() {
-    if #available(iOS 27.1, *), let view,
-      let interaction = installedInteraction as? UIHingeInteraction
-    {
-      view.removeInteraction(interaction)
-    }
+    if let installedInteraction { view?.removeInteraction(installedInteraction) }
     installedInteraction = nil
     view = nil
   }
@@ -164,34 +154,21 @@ final class FoldHost {
     }
     var xSpans: [(CGFloat, CGFloat)] = [(0, w)]
     var ySpans: [(CGFloat, CGFloat)] = [(0, h)]
-    var hingeX: Float = 0
-    var hingeW: Float = 0
-    var hingeY: Float = 0
-    var hingeH: Float = 0
-    var separating = false
+    var fold = continuousFold()
     if let xs = xSplit, xs.start > 0, xs.end < w {
       xSpans = [(0, xs.start), (xs.end, w - xs.end)]
-      hingeX = Float(xs.start)
-      hingeW = Float(max(0, xs.end - xs.start))
-      separating = true
+      fold.hinge_x = Float(xs.start)
+      fold.hinge_w = Float(max(0, xs.end - xs.start))
     }
     if let ys = ySplit, ys.start > 0, ys.end < h {
       ySpans = [(0, ys.start), (ys.end, h - ys.end)]
-      hingeY = Float(ys.start)
-      hingeH = Float(max(0, ys.end - ys.start))
-      separating = true
+      fold.hinge_y = Float(ys.start)
+      fold.hinge_h = Float(max(0, ys.end - ys.start))
     }
-    let cols = UInt8(xSpans.count)
-    let rows = UInt8(ySpans.count)
-    let total = Int(cols) * Int(rows)
-    var fold = continuousFold()
-    fold.cols = cols
-    fold.rows = rows
-    fold.separating = separating
-    fold.hinge_x = hingeX
-    fold.hinge_w = hingeW
-    fold.hinge_y = hingeY
-    fold.hinge_h = hingeH
+    let total = xSpans.count * ySpans.count
+    fold.cols = UInt8(xSpans.count)
+    fold.rows = UInt8(ySpans.count)
+    fold.separating = total > 1
     fold.posture = folded ? 1 : 0
     if total > 1 {
       fold.segment_count = UInt8(total)
@@ -215,9 +192,7 @@ final class FoldHost {
   }
 
   func sampleFold(of view: UIView) -> ExactViewportFold {
-    if #available(iOS 27.1, *) {
-      let regions = view.reservedRegions(kind: .division, options: .includeInactive)
-      let divisions = regions.map { (frame: $0.frame, active: $0.isActive) }
+    if let divisions = Self.divisions(of: view) {
       // UIKit can change division activity after the last hinge callback without resizing.
       if !retryPending && hinge.needsRetry(active: divisions.contains { $0.active }) {
         retryPending = true
@@ -245,13 +220,6 @@ final class FoldHost {
   static func keyboardGap(of view: UIView, height: Float) -> Float {
     guard let host = view.superview else { return 0 }
     return min(height, Float(max(0, host.bounds.maxY - view.frame.maxY)))
-  }
-
-  static func verticalBarEdgeRaw(of view: UIView) -> Int {
-    if #available(iOS 27.1, *) {
-      return view.traitCollection.verticalBarEdge.rawValue
-    }
-    return 0
   }
 
   private static func sameRegions(_ a: ExactLayoutRegions, _ b: ExactLayoutRegions) -> Bool {

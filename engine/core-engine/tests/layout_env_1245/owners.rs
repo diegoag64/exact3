@@ -1043,7 +1043,7 @@ component App
       scroll testId="port" width="100%" height=200 padding-top=(paid ? "max(16px, var(--exact-safe-area-inset-top, 0px))" : "max(16px, env(safe-area-inset-bottom))")
         column height=900 testId="content"
           button press=toggle testId="toggle"
-            text (paid ? "Reset" : "Use top")
+            text "Change padding"
 "#,
     );
     let mut sample = sample_at(402., 874.);
@@ -1055,8 +1055,12 @@ component App
     sample.safe_area.bottom = 32.;
     assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
     let port = node_id(&mut engine, "port");
-    for expected in [0., 32., 0., 32.] {
+    for (i, expected) in [0., 32., 0., 32.].into_iter().enumerate() {
+        let before = scene.header.revision;
         sync_snapshot(&mut engine, &mut scene);
+        if i != 0 {
+            assert_eq!(scene.header.revision, before);
+        }
         assert_eq!(node_frame(&mut engine, &scene, "content").1, 32.);
         let measured = engine
             .scroll_clearance(scene.header.revision, port)

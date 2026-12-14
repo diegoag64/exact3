@@ -3,7 +3,7 @@
 **Type:** Research
 **Status:** Complete
 **Systems:** Contract, Core layout, Apple, web, Duo Lab
-**Related:** LLP 1123, LLP 1172.007, LLP 1172.013, LLP 1245.000 S3, LLP 1248, LLP 1263.000, LLP 1263.001, LLP 1263.002, LLP 1263.003
+**Related:** LLP 1123, LLP 1172.007, LLP 1172.013, LLP 1245.000 S3, LLP 1248, LLP 1263.000, LLP 1263.001, LLP 1263.002, LLP 1263.003, LLP 1263.004
 **Scope:** Which platform behaviors remain available when an app moves its screen definitions into Contract?
 
 ## Findings
@@ -24,6 +24,8 @@ An uncapped rerun at `9a004608ae` raised the diagnostic limits in the CLI, lower
 
 Of the remaining errors, 23 concern transfer, including previews. Four concern safe-area exclusion and image extension. The others each occur once, for `decoding`, `navigationInspector`, `keyboardgeometrychange`, `searchResultsPlacement` and `escapeHtml`. These are lower bounds on the work. An isolated literal `height="calc(50cqh - env(safe-area-inset-top) / 2)"` fails with `lower-attr-value`. Test the dynamic heights against the actual container before claiming photo equivalence. A viewport unit cannot stand in for a pane.
 
+The diagnostic cap hides later lowering failures. Isolating transfer on a copy exposed five grouped lists with both `appearance="auto"` and `listStyle="inset-grouped"`. The migration in LLP 1172.013 §4 step 2 keeps the list style, ids and keyboard policies on all five. Compare the migrated and hand-written plans separately from checking transfer, app sources and host admission.
+
 ### R2. A moving reader changes the question
 
 For a 62-point window top, a controller top of 106 and a child starting 80 points below that controller's top, a sufficiently tall child reads 26 locally. When the title collapses to 47 the child reads zero. The window still reads 62. Replacing every occurrence of `var(--map-top)` with a fresh local read would make the position of a badge an input to its own position.
@@ -40,6 +42,10 @@ A 466 × 678 headless Chromium fixture with explicit local CSS variables exercis
 | Info presentation and photos | Adapt a presentation, own Back, extend pixels | Select a landmark and tab, author actions and alternative text | LLP 1263.001 |
 | Search | Focus, keyboard transitions, placement | Query, result identity, empty state | LLP 1263.002 |
 | Transfer | Offer representations, target acceptance, lift and cancellation | Membership, order, duplicate policy | LLP 1263.003 |
+
+### R4. The section and the visible edge
+
+An open Duo search list can scroll its section while the header stays visible. The section’s committed frame and the header’s normal slot bound its travel. UIKit already has the adjusted edge and the active gesture. A lightweight header can have no view of its own, leaving its label in the section beside the rows. Mount the header when eligible so the hit target follows the drawing. LLP 1263.004 defines this case.
 
 ## Confidence and exit criteria
 

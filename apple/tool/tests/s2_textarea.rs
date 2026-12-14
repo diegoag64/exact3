@@ -480,7 +480,10 @@ struct TextAreaProbeMain {
     // Ending composition via unmarkText + selection change releases the postponed engine value.
     area.unmarkText()
     host.textViewDidChangeSelection(area)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    let deadline = Date().addingTimeInterval(2)
+    while host.composingFields[2] != nil && Date() < deadline {
+      RunLoop.main.run(mode: .default, before: deadline)
+    }
     check(
       area.text == "EngineOverwrite",
       "after IME composition ends, postponed engine value must settle; got \(String(describing: area.text))"

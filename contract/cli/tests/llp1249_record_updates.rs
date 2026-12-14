@@ -102,6 +102,40 @@ component App:
 }
 
 #[test]
+fn a_record_copy_repair_requires_the_named_shape_and_valid_fields() {
+    for (call, error) in [
+        ("Entry(recipe)", "type-record-base"),
+        (r#"Entry(recipe, label="changed")"#, "type-record-base"),
+        (r#"Entry("soup")"#, "type-record-base"),
+        ("Entry(entry, label=1)", "type-argument"),
+        ("Entry(entry, missing=1)", "type-record-unknown-field"),
+    ] {
+        let source = format!(
+            r#"type Entry = {{ label: string }}
+type Recipe = {{ label: string }}
+component App:
+  state entry = Entry(label="dinner")
+  state recipe = Recipe(label="soup")
+  derive copied = {call}
+  view:
+    text "Diary"
+"#
+        );
+        let report = contract::check_path_source(Path::new("app.contract"), &source);
+        let diagnostic = report
+            .diagnostics
+            .iter()
+            .find(|d| d.error.id == error)
+            .unwrap_or_else(|| panic!("{call}: {:#?}", report.diagnostics));
+        assert!(
+            diagnostic.fixes.is_empty(),
+            "{call}: {:?}",
+            diagnostic.fixes
+        );
+    }
+}
+
+#[test]
 fn postfix_record_update_emits_minimal_local_bind_and_works_in_chains_and_callbacks() {
     let src = r#"type Point = {
   x: number,

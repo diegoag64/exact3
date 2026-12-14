@@ -624,6 +624,32 @@ impl super::CoreLayoutDriver {
         (leaf, first_line)
     }
 
+    #[cfg(exact_host_appkit)]
+    pub(crate) fn refresh_text_leaves(&mut self) {
+        let leaves: Vec<_> = self
+            .nodes
+            .iter()
+            .filter_map(|(_, meta)| {
+                let key = meta.key?;
+                let kind = meta.kind;
+                if meta.is_caption
+                    || !self.uses_measured_leaf(kind)
+                    || !(kind.is_text() || kind.is_form_control() || kind == LayoutKind::Button)
+                {
+                    return None;
+                }
+                Some((*self.key_to_slot.find(&key)?, key, kind))
+            })
+            .collect();
+        for (id, key, kind) in leaves {
+            if kind == LayoutKind::Button && self.native_button_sizing {
+                self.mark_button_dirty(id);
+            } else {
+                self.refresh_leaf(id, key);
+            }
+        }
+    }
+
     pub(crate) fn refresh_leaf(&mut self, id: SlotId, key: NodeKey) {
         self.save_meta(id);
         let meta = self.nodes.find(&super::slot_key(id)).unwrap();

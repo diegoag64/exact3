@@ -19,6 +19,9 @@ fn seeded_worker_and_window_lifetimes_are_bounded() {
     let inputs = include_str!("../swift/Input.swift");
     let windows = include_str!("../src/links_desktop.rs");
     let hooks = include_str!("../src/updates.rs");
+    let (setup, window) = app.split_once("let win = ExactWindow(").unwrap();
+    assert!(setup.contains("startMacCalls(earlyView, planData)"));
+    assert!(window.contains("let view = earlyView ?? makeView()"));
     assert!(app.contains("sessionView = nil"));
     assert!(chrome.contains("sv.retireWindow()"));
     assert!(session.contains("guard !retired, let session"));

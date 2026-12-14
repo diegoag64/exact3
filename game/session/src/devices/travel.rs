@@ -115,6 +115,7 @@ impl Sum {
 #[derive(Default)]
 pub(super) struct WheelTravel {
     sources: Vec<([f64; 2], [Sum; 2])>,
+    native_axis: Vec<(f64, [Sum; 2])>,
     lines: [Sum; 2],
     pixels: [Sum; 2],
     distance: f64,
@@ -126,8 +127,25 @@ pub(super) fn checked(delta: [f64; 2]) -> Result<(), Refusal> {
         Err(invalid_travel())
     }
 }
+fn accumulate<U: PartialEq>(sources: &mut Vec<(U, [Sum; 2])>, unit: U, delta: [f64; 2]) {
+    let at = match sources.iter().position(|(f, _)| *f == unit) {
+        Some(at) => at,
+        None => {
+            sources.push((unit, Default::default()));
+            sources.len() - 1
+        }
+    };
+    for (sum, value) in sources[at].1.iter_mut().zip(delta) {
+        sum.add(value);
+    }
+}
 impl WheelTravel {
-    pub(super) fn add(&mut self, delta: [f64; 2], distance: f64) -> Result<(), Refusal> {
+    pub(super) fn add(
+        &mut self,
+        delta: [f64; 2],
+        distance: f64,
+        axis: bool,
+    ) -> Result<(), Refusal> {
         checked(delta)?;
         if !distance.is_finite() || distance <= 0. {
             return Err(invalid_travel());
@@ -143,6 +161,9 @@ impl WheelTravel {
             checked(scaled)?;
             (scaled, distance * scale)
         };
+        if axis {
+            accumulate(&mut self.native_axis, distance, delta);
+        }
         if distance == 1. {
             for (sum, v) in self.lines.iter_mut().zip(delta) {
                 sum.add(v);
@@ -170,7 +191,27 @@ impl WheelTravel {
         }
         Ok(())
     }
+    /// This tick's displacement excludes the remainder kept for digital wheel steps.
+    fn axis(&self) -> [f32; 2] {
+        let mut total = [Sum::default(), Sum::default()];
+        for (factor, source) in &self.sources {
+            for i in 0..2 {
+                for part in source[i].parts() {
+                    total[i].product(part, factor[i]);
+                }
+            }
+        }
+        for (distance, source) in &self.native_axis {
+            for i in 0..2 {
+                for part in source[i].parts() {
+                    total[i].add(part / distance);
+                }
+            }
+        }
+        total.map(|sum| sum.leading().0 as f32)
+    }
     fn flush(&mut self) -> [i32; 2] {
+        self.native_axis.clear();
         for (factor, source) in self.sources.drain(..) {
             for i in 0..2 {
                 for part in source[i].parts() {
@@ -217,7 +258,11 @@ impl Devices {
             self.raw(MOUSE, RawEvent::Motion(motion), at);
         }
         if let Some(scroll) = self.scroll.as_mut().filter(|_| WHEEL) {
+            let travel = self.wants_wheel_travel.then(|| scroll.axis());
             let steps = scroll.flush();
+            if let Some(delta) = travel.filter(|d| *d != [0.; 2]) {
+                self.raw(MOUSE, RawEvent::WheelTravel(delta), at);
+            }
             if steps != [0; 2] {
                 self.raw(MOUSE, RawEvent::Wheel(steps), at);
             }
@@ -233,7 +278,7 @@ impl<V: crate::ViewStorage> Session<V> {
 
     /// A canvas accepts local wheel travel while its player has a wheel binding.
     pub fn canvas_wheel(&mut self, delta: [f64; 2], factors: [f64; 2]) -> Result<(), Refusal> {
-        self.admit_scaled_wheel(delta, factors, |rules| rules.focused && rules.wants_wheel)
+        self.admit_scaled_wheel(delta, factors, |rules| rules.wants_wheel)
     }
 
     fn admit_scaled_wheel(
@@ -258,16 +303,7 @@ impl<V: crate::ViewStorage> Session<V> {
                     return Err(wheel_unavailable());
                 }
                 let sources = &mut rules.scroll.get_or_insert_default().sources;
-                let at = match sources.iter().position(|(f, _)| *f == factors) {
-                    Some(at) => at,
-                    None => {
-                        sources.push((factors, Default::default()));
-                        sources.len() - 1
-                    }
-                };
-                for (sum, v) in sources[at].1.iter_mut().zip(delta) {
-                    sum.add(v);
-                }
+                accumulate(sources, factors, delta);
                 rules.pending |= delta != [0.; 2];
                 s.nudged |= rules.pending;
             }

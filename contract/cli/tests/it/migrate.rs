@@ -167,3 +167,181 @@ component App:
     );
     assert_eq!(contract_syntax::migrate::migrate(&after).unwrap(), after);
 }
+
+#[test]
+fn list_projection_matches_the_current_plan_after_migration() {
+    for (old, style) in [
+        (
+            r#"appearance="auto" listStyle="inset-grouped""#,
+            "inset-grouped",
+        ),
+        (r#"listStyle="grouped" appearance="auto""#, "grouped"),
+        (r#"appearance="auto" listStyle="plain""#, "plain"),
+        (r#"appearance="auto""#, "inset-grouped"),
+        (r#"appearance="none""#, "none"),
+        (r#"appearance=(("auto"))"#, "inset-grouped"),
+        (r#"appearance=("none")"#, "none"),
+        (r#"appearance=("auto") listStyle=("plain")"#, "plain"),
+    ] {
+        let body = if style == "none" {
+            "text \"Own\""
+        } else {
+            "section\n        row\n          text \"Mount Fuji\""
+        };
+        let list = |attrs: &str| {
+            format!(
+                "component App\n  view\n    list id=\"pages\" {attrs} height=300\n      {body}\n"
+            )
+        };
+        let migrated = contract_syntax::migrate::migrate(&list(old)).unwrap();
+        let expected = list(&format!(r#"listStyle="{style}""#));
+        assert_eq!(
+            contract::compile(&migrated).unwrap().encode(),
+            contract::compile(&expected).unwrap().encode(),
+            "{old}"
+        );
+    }
+}
+
+#[test]
+fn migrate_scoped_properties_reaches_the_compiler_and_preserves_shadowing() {
+    let app = App::new("scoped-css");
+    let before = r##"component App:
+  state on = true
+  view:
+    column --ink="#112233" --gap="12px":
+      text "var(--ink)" color="var(--ink)" padding="var(--gap)"
+      if on:
+        column --ink="#abcdef":
+          text "Nested" color="var(--ink, red)"
+      text "Outer" color="var(--ink)"
+"##;
+    let path = app.write("app.contract", before);
+    let migrate = || {
+        Command::new(env!("CARGO_BIN_EXE_contract"))
+            .args(["migrate"])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    assert!(migrate().status.success());
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains(r##"text "var(--ink)" color="#112233" padding="12px""##),
+        "{after}"
+    );
+    assert!(
+        after.contains(r##"text "Nested" color="#abcdef""##),
+        "{after}"
+    );
+    assert!(
+        after.contains(r##"text "Outer" color="#112233""##),
+        "{after}"
+    );
+    contract::compile(&after).unwrap();
+    assert!(migrate().status.success());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+}
+
+#[test]
+fn property_aliases_bind_at_the_declaration_and_keep_css_token_boundaries() {
+    let before = r##"component App:
+  state dark = false
+  view:
+    column --frozen="var(--ink)" --n="5" --gap="12px" --ink="#123456":
+      column --ink="#abcdef":
+        text "é" color=(dark ? "var(--frozen)" : "VAR(--ink, var(--other))") margin-left="calc(var(--gap) + 2px)"
+        text "var(--ink)" aria-label="var(--gap)"
+"##;
+    let after = contract::migrate_source(before).unwrap();
+    let expanded = r##"component App:
+  state dark = false
+  view:
+    column:
+      column:
+        text "é" color=(dark ? "#123456" : "#abcdef") margin-left="calc(12px + 2px)"
+        text "var(--ink)" aria-label="var(--gap)"
+"##;
+    assert_eq!(after, expanded);
+    assert_eq!(
+        contract::compile(&after).unwrap().encode(),
+        contract::compile(expanded).unwrap().encode()
+    );
+    let fragments = before.replace("calc(var(--gap) + 2px)", "var(--n)px");
+    assert!(contract::migrate_source(&fragments)
+        .unwrap()
+        .contains(r#"margin-left="5 px""#));
+}
+
+#[test]
+fn scoped_properties_keep_source_trivia_and_unrelated_design_reads() {
+    let before = "component App:\r\n  view:\r\n    column:\r\n      column:\r\n        --ink=\"red\" // keep the comment\r\n        text \"été\" color=\"var(--ink)\"\r\n      text \"outside\" color=\"var(--ink)\"\r\n";
+    let after = contract::migrate_source(before).unwrap();
+    assert!(after.contains("// keep the comment\r\n"));
+    assert!(after.contains("text \"été\" color=\"red\"\r\n"));
+    assert!(after.ends_with("text \"outside\" color=\"var(--ink)\"\r\n"));
+    assert_eq!(after.matches('\n').count(), after.matches("\r\n").count());
+    let multiline = "component App:\n  view:\n    column --ink=(\n      `red`\n    ):\n      text \"x\" color=`var(--ink)`\n";
+    assert_eq!(
+        contract::migrate_source(multiline).unwrap(),
+        "component App:\n  view:\n    column:\n      text \"x\" color=\"red\"\n"
+    );
+}
+
+#[test]
+fn migration_refuses_properties_whose_value_or_read_would_move() {
+    let app = App::new("refuse-scoped-css");
+    for (decl, reader, why) in [
+        ("--ink=value", "text \"hi\"", "computed value"),
+        (
+            "--ink=\"var(--b)\" --b=\"var(--ink)\"",
+            "text \"hi\"",
+            "cycle",
+        ),
+        (
+            "--ink=\"var(--good, var(--ink))\" --good=\"red\"",
+            "text \"hi\"",
+            "cycle",
+        ),
+        (
+            "--ink=\"/*rule*/ inherit\"",
+            "text \"hi\"",
+            "cascade keyword",
+        ),
+        (
+            "--ink=\"var(--exact-safe-area-inset-top)\"",
+            "text \"hi\"",
+            "declaring box",
+        ),
+        ("--ink=\"red\"", "Child()", "component or slot"),
+        ("--ink=\"red\"", "outlet", "routed component"),
+        (
+            "--ink=\"red\"",
+            "text \"hi\" color=\"var(--ink\"",
+            "close the CSS value",
+        ),
+        ("--ink=\"red\"", "text \"hi\" color=value", "computed style"),
+    ] {
+        let source = format!("component App:\n  state value = \"red\"\n  view:\n    column {decl}:\n      {reader}\n");
+        let errors = contract::migrate_source(&source).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.id == "migrate-scoped-property" && e.message.contains(why)),
+            "{source}: {errors:?}"
+        );
+    }
+    let source = "component App:\n  state v = \"blue\"\n  view:\n    column --first=\"red\":\n      column --second=v\n";
+    let legacy = format!("shape Meal\n  title: string\n\n{source}");
+    let refusal = contract::migrate_source(&legacy).unwrap_err().remove(0);
+    assert_eq!((refusal.span.line, refusal.span.col), (8, 14));
+    let path = app.write("app.contract", source);
+    let output = Command::new(env!("CARGO_BIN_EXE_contract"))
+        .arg("migrate")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("5:14"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+}

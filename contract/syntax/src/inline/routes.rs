@@ -701,18 +701,6 @@ fn decode_typed_route_value(
 }
 
 fn route_component_args(file: &File, row: &RouteDecl, comp_name: &str) -> Vec<Attr> {
-    route_component_args_for_var(file, row, comp_name, ROUTE_ENTRY_VAR)
-}
-
-/// Build the route prop argument bindings for `comp_name` on `row`, reading
-/// from the entry variable `entry_var` (either `@e` at the outlet or `@rv`
-/// inside a visit-keyed route resource).
-pub(super) fn route_component_args_for_var(
-    file: &File,
-    row: &RouteDecl,
-    comp_name: &str,
-    entry_var: &str,
-) -> Vec<Attr> {
     let span = row.span;
     let Some(comp) = file.components.iter().find(|c| c.name == comp_name) else {
         return Vec::new();
@@ -727,7 +715,7 @@ pub(super) fn route_component_args_for_var(
         if params.contains(&prop.name.as_str()) {
             let raw = Expr::Member(
                 Box::new(Expr::Member(
-                    Box::new(Expr::Ident(entry_var.into(), span)),
+                    Box::new(Expr::Ident(ROUTE_ENTRY_VAR.into(), span)),
                     "params".into(),
                     span,
                 )),
@@ -749,7 +737,7 @@ pub(super) fn route_component_args_for_var(
             let raw = Expr::Call(
                 "searchParam".into(),
                 vec![
-                    Expr::Ident(entry_var.into(), span),
+                    Expr::Ident(ROUTE_ENTRY_VAR.into(), span),
                     Expr::Str(qp.name.clone(), span),
                 ],
                 span,
@@ -771,7 +759,7 @@ pub(super) fn route_component_args_for_var(
             args.push(Attr {
                 name: "url".into(),
                 value: Expr::Member(
-                    Box::new(Expr::Ident(entry_var.into(), span)),
+                    Box::new(Expr::Ident(ROUTE_ENTRY_VAR.into(), span)),
                     "url".into(),
                     span,
                 ),
@@ -781,7 +769,7 @@ pub(super) fn route_component_args_for_var(
         } else if prop.name == "entry" {
             args.push(Attr {
                 name: "entry".into(),
-                value: Expr::Ident(entry_var.into(), span),
+                value: Expr::Ident(ROUTE_ENTRY_VAR.into(), span),
                 span,
                 written: false,
             });
@@ -790,7 +778,7 @@ pub(super) fn route_component_args_for_var(
                 name: "visitId".into(),
                 value: Expr::Template(
                     vec![TemplatePart::Expr(Expr::Member(
-                        Box::new(Expr::Ident(entry_var.into(), span)),
+                        Box::new(Expr::Ident(ROUTE_ENTRY_VAR.into(), span)),
                         "id".into(),
                         span,
                     ))],

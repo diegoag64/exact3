@@ -312,7 +312,7 @@ impl<D: DataSource> TestRunner<D> {
             behind: Vec::new(),
             stalled_queues: BTreeMap::new(),
         };
-        runner.pump_data();
+        runner.refresh();
         Ok(runner)
     }
 

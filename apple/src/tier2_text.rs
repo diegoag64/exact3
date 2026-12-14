@@ -166,6 +166,63 @@ pub(crate) fn install(engine: &mut crate::CoreEngine, plan: &exact_plan::Plan) {
     );
 }
 
+#[cfg(exact_host_appkit)]
+pub mod appkit {
+    use super::*;
+    use std::{collections::BTreeMap, sync::Arc};
+
+    #[derive(Clone)]
+    struct DrawFont(exact_text_coretext::ffi::CtFont);
+
+    // SAFETY: CTFont objects permit concurrent use across threads. Only an
+    // immutable retained font crosses the boundary. The shaper stays on its owner.
+    unsafe impl Send for DrawFont {}
+    unsafe impl Sync for DrawFont {}
+
+    /// An AppKit publication can reuse all previous bindings until a new
+    /// face or size occurs. The session catalogue assigns stable face indices.
+    #[derive(Clone, Default)]
+    pub struct DrawFonts(Arc<BTreeMap<(u32, u32), DrawFont>>);
+
+    impl DrawFonts {
+        pub fn project(&mut self, engine: &crate::CoreEngine, revision: &exact_scene::Revision) {
+            if revision.glyph_lines.is_empty() {
+                return;
+            }
+            let state = engine
+                .tier2_host_handle()
+                .and_then(|host| host.downcast_ref::<Tier2HostState>())
+                .expect("shaped text requires a session font catalogue");
+            let mut shaper = state.shaper.borrow_mut();
+            for row in &revision.glyph_lines {
+                let start = row.wire_offset as usize;
+                let bytes = &revision.utf8[start..start + row.wire_count as usize];
+                let wire = core::str::from_utf8(bytes).expect("glyph wire is base64");
+                if wire.is_empty() {
+                    continue;
+                }
+                let doc = exact_scene::exgl::decode_base64(wire).expect("published glyph lines");
+                for run in doc.lines.iter().flat_map(|line| &line.runs) {
+                    let key = (run.face_index, run.size_bits);
+                    if !self.0.contains_key(&key) {
+                        let id = FontId(key.0).at_size(f32::from_bits(key.1));
+                        let font = shaper.fonts.font(id).clone();
+                        Arc::make_mut(&mut self.0).insert(key, DrawFont(font));
+                    }
+                }
+            }
+        }
+
+        /// Borrowed until the presenter releases the frame.
+        pub fn get(&self, face: u32, size: u32) -> *const c_void {
+            self.0.get(&(face, size)).map_or(ptr::null(), |font| {
+                // SAFETY: the frame owns the retained CTFont for the borrow.
+                unsafe { font.0.as_ptr() }
+            })
+        }
+    }
+}
+
 unsafe fn session_state<'a>(raw: *mut c_void) -> Option<&'a Tier2HostState> {
     if raw.is_null() {
         return None;

@@ -97,7 +97,7 @@ pub(crate) fn numeric(plan: &Plan, ty: TypesId) -> bool {
                 .is_some_and(|elem| plan.type_(elem).kind == TypeKind::Number)
 }
 
-fn in_region(plan: &Plan, mut node: exact_plan::NodesRow) -> bool {
+pub(crate) fn in_region(plan: &Plan, mut node: exact_plan::NodesRow) -> bool {
     loop {
         if node.arm.is_some() {
             return true;
@@ -907,6 +907,7 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
         .map(|b| b.expr)
         .collect::<Vec<_>>();
     codes.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
+    codes.extend(plan.facts.replies.actions().map(|id| plan.action(id).body));
     codes.extend(
         plan.component_uses
             .iter()
@@ -966,11 +967,20 @@ pub(crate) fn resource_inputs<'a>(
     plan: &'a Plan,
     r: &'a exact_plan::ResourcesRow,
 ) -> impl Iterator<Item = exact_plan::Code> + 'a {
+    let pages = plan
+        .resource_pages
+        .iter()
+        .find(|row| plan.resource(row.resource).name == r.name);
     r.args
         .iter()
         .chain(r.gate.iter())
         .chain(r.each.iter())
         .map(|id| plan.arg(id).expr)
+        .chain(
+            pages
+                .into_iter()
+                .flat_map(|row| [row.query_key_expr, row.next_expr]),
+        )
 }
 pub(crate) fn writable<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
     plan.facts.writable.get_or_init(|| written(plan))
@@ -979,6 +989,7 @@ fn written(plan: &Plan) -> BTreeSet<u32> {
     plan.view_handlers()
         .map(|h| h.action)
         .chain(plan.component_use_actions.iter().map(|ua| ua.target))
+        .chain(plan.facts.replies.actions())
         .flat_map(|action| {
             access(
                 plan,
@@ -990,6 +1001,17 @@ fn written(plan: &Plan) -> BTreeSet<u32> {
 }
 pub(crate) fn depends(plan: &Plan, code: exact_plan::Code) -> bool {
     !access(plan, code, exact_plan::Opcode::LoadSlot).is_disjoint(writable(plan))
+}
+pub(crate) fn changing_regions(plan: &Plan) -> bool {
+    plan.regions.iter().any(|region| {
+        plan.baked_path(region.parent, region.arm)
+            && [region.subject, region.key].into_iter().any(|code| {
+                access(plan, code, Opcode::LoadSlot).into_iter().any(|id| {
+                    plan.router != Some(exact_plan::SlotsId(id))
+                        && !crate::bindings::fixed_slot(plan, id)
+                })
+            })
+    })
 }
 pub(crate) fn reads_state(plan: &Plan, code: exact_plan::Code) -> bool {
     access(plan, code, exact_plan::Opcode::LoadSlot)

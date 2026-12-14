@@ -141,6 +141,15 @@ pub fn parse(text: &str) -> Result<Option<Dimension>, Refused> {
     }
 }
 
+pub(crate) fn font_size(text: &str) -> Option<super::Comparison> {
+    if !top_function(text).is_some_and(|name| FUNCTIONS.contains(&name.as_str())) {
+        return None;
+    }
+    let tree = calculation(text, true, Mode::Font).ok()?;
+    tree.font_operands()
+        .then(|| super::Comparison::intern(super::simplify::simplify(tree)))
+}
+
 /// Grid's length-percentage calculations use the same grammar and limits,
 /// without viewport or environment dependencies; a `rem` is the root font
 /// size's, which the arena's environment carries. Canonical CSS can add
@@ -167,6 +176,7 @@ pub(super) fn tree(text: &str) -> Option<Node> {
 enum Mode {
     Length,
     Grid,
+    Font,
     Owner,
     WithoutKeyboard,
 }
@@ -346,6 +356,15 @@ impl Calc {
                 if !unit.eq_ignore_ascii_case("px") && !unit.eq_ignore_ascii_case("rem"))
         {
             return why(p, "grid calculations take only px, rem and %");
+        }
+        if self.mode == Mode::Font
+            && matches!(&token, Token::Dimension { unit, .. }
+            if unit.eq_ignore_ascii_case("ch") || unit.eq_ignore_ascii_case("lh"))
+        {
+            return why(
+                p,
+                "font calculations require a length independent of the element's font metrics",
+            );
         }
         match token {
             Token::Function(name) => {
@@ -806,6 +825,7 @@ pub fn nonnegative_row(style: crate::StyleId) -> bool {
             | RowGap
             | ColumnGap
             | ColumnRuleWidth
+            | OutlineWidth
             | BorderWidthTop
             | BorderWidthRight
             | BorderWidthBottom

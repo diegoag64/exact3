@@ -114,7 +114,7 @@ fn attach(
             } else {
                 TextureUsage::RENDER_ATTACHMENT
             };
-            let attachment = gpu.make_texture_sampled(w, size, format, usage, samples);
+            let attachment = gpu.make_texture_sampled::<false>(w, size, format, usage, samples, 1);
             let targets = &mut gpu.msaa.as_deref_mut().expect("MSAA is enabled").targets;
             let sampled = Sampled {
                 format,

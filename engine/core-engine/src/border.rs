@@ -28,6 +28,11 @@ impl Color {
     }
 }
 
+/// CSS `border-style: inset` shading for an RGBA colour (`P11` single source of truth).
+pub fn inset_rgba(rgba: u32, shadowed: bool) -> u32 {
+    inset_color(Some(Color(rgba)), shadowed).0
+}
+
 fn inset_color(color: Option<Color>, shadowed: bool) -> Color {
     let c = color.unwrap_or(Color(exact_schema::metrics::INSET_CURRENT_RGBA));
     let linear = |v: u8| {

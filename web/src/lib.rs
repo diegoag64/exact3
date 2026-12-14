@@ -7,7 +7,9 @@ pub(crate) use active::events;
 mod address_check;
 pub(crate) mod admission;
 mod agent_manifest;
+mod press_haptic;
 mod shortcuts;
+mod tooltip;
 pub use agent_manifest::{build_recorded_with_agent_manifest, build_with_agent_manifest};
 mod embed_build;
 pub use embed_build::{build_embed, build_recorded_embed};
@@ -53,6 +55,7 @@ pub(crate) mod img_dims;
 mod keyframes;
 pub(crate) mod leaf_updates;
 mod list_maximum;
+mod live_replies;
 pub(crate) mod lowering;
 pub(crate) mod markup;
 pub(crate) mod media;
@@ -132,6 +135,7 @@ pub struct Build {
 #[derive(Default)]
 pub(crate) struct Prepared {
     regions: Option<serde_json::Value>,
+    reader_policies: Option<serde_json::Value>,
     /// Authored statuses of a publication without a route table, which would carry them.
     statuses: BTreeMap<String, u16>,
     files: BTreeMap<String, Vec<u8>>,
@@ -538,7 +542,15 @@ fn prepare_inner(
     let pointer_local_insets = projection::styles::reads_local_inset(&census.pointer.css);
     resource::sources::omit_unread_viewport(&mut compiled);
     census.row_markup = None;
-    let mut readers = markup::row::Readers::inspect(&plan::Plan::new(&compiled), map, &app)?;
+    let readers_plan = plan::Plan::new(&compiled);
+    let mut replies = live_replies::Replies::read(manifest, &readers_plan, map).map_err(|why| {
+        refusal(
+            INPUT,
+            why,
+            "Check the event_streams and web_live_markdown declarations in app.json",
+        )
+    })?;
+    let mut readers = markup::row::Readers::inspect(&readers_plan, map, &app, &mut replies)?;
     let mut app_module = app_data::esm::AppModule::default();
     let app_data_wasm_sha256 =
         match resource::sources::preserve_viewport_rows(&mut compiled, |plan| {
@@ -560,10 +572,11 @@ fn prepare_inner(
     let location_rows = routes::location_rows(&compiled, &location_params);
     let locations = routes::CheckedLocations::new(&location_rows);
     let mut plan = plan::Plan::new(&compiled);
+    readers.check_baked(&plan, &mut replies, map, &app)?;
+    plan.facts.replies = replies;
     plan.locations = Some(&locations);
     #[cfg(test)]
     census.observe_routes(&mut plan);
-    readers.check_baked(&plan, map, &app)?;
     census.length_stops = bindings::stops::Stops::collect(&plan, map, &graph.sources[0].path);
     plan.facts.development = options.development;
     census.app_id = manifest["app"]["id"].as_str().map(str::to_owned);
@@ -575,6 +588,7 @@ fn prepare_inner(
             "Declare root persisted states in web_settings.slots in app.json",
         )
     })?;
+    census.tooltips = tooltip::Policy::from_manifest(manifest)?;
     census.shortcuts = shortcuts::read(manifest, &plan).map_err(|why| {
         refusal(
             INPUT,
@@ -617,9 +631,24 @@ fn prepare_inner(
     }
     plan.facts.asset_dims = std::rc::Rc::new(collected.dims());
     plan.facts.asset_urls = std::rc::Rc::new(collected.urls());
+    let fonts = projection::styles::font_faces(&plan)
+        .map_err(|why| refusal(INPUT, why, "Use a local font file in the assets directory"))?;
     let mut assets = collected.files;
     let mut external_inputs = BTreeMap::new();
     let snapshot = snapshot::Snapshot::read(manifest.get("web"), &app, &mut external_inputs)?;
+    if plan.facts.replies.enabled()
+        && (snapshot.is_some()
+            || options.fragment.is_some()
+            || plan.router.is_some()
+            || static_pages::has_static_pages(&plan))
+    {
+        return Err(refusal(
+            INPUT,
+            "Live replies require a standalone web entry",
+            "Remove snapshots, fragments and routes from the live entry",
+        )
+        .into());
+    }
     plan.facts.drawings = drawing::Drawings::read(
         manifest.get("web_drawers"),
         &plan,
@@ -1221,12 +1250,12 @@ fn prepare_inner(
                 },
             );
         }
-        let covering = if page.covered && page.split_style.is_empty() {
+        let route_css = if page.covered && page.split_style.is_empty() {
             output::covering_css(output::plan_has_tabpanel(&plan))
         } else {
-            ""
+            &page.split_style
         };
-        let mut root_css = format!("{root_css}{layout_css}{covering}{}", page.split_style);
+        let mut root_css = format!("{root_css}{layout_css}{route_css}{fonts}");
         if let Some(scheme) = scheme {
             output::append_scheme(&mut root_css, scheme);
         }
@@ -1329,7 +1358,9 @@ fn prepare_inner(
             file,
             tabs_by_document.contains_key(file),
         );
-        document_files.insert(file.clone());
+        if census.embed.is_none() {
+            document_files.insert(file.clone());
+        }
         files.insert(file.clone(), html.into_bytes());
     }
     census
@@ -1424,6 +1455,16 @@ fn prepare_inner(
     let lowering_witness = Some(witness::build_witness_for_files(&compiled, &files, &hash));
     Ok(Prepared {
         regions: census.regions.clone(),
+        reader_policies: if !plan.facts.replies.sites.is_empty() {
+            Some(
+                chunk_api::policies(&["index.html".into()], &files, &import_map, false, true)
+                    .map_err(|why| {
+                        refusal(diagnostic::STATIC, why, "Restore the standalone reader")
+                    })?,
+            )
+        } else {
+            None
+        },
         statuses: document_statuses,
         closure: json!(census.emitted),
         control_needs,

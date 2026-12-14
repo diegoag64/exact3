@@ -14,6 +14,8 @@ pub struct OwnerBlock {
     pub keyboard: Option<i32>,
     /// Container edges and keyboard actually reserved during route placement.
     pub reserved: u8,
+    /// Physical left and right system minimums, independent of the safe band.
+    pub minimum_margins: Option<[i32; 2]>,
 }
 
 impl OwnerBlock {
@@ -50,6 +52,7 @@ impl OwnerBlock {
             cover,
             keyboard: None,
             reserved: 0,
+            minimum_margins: None,
         })
     }
 }
@@ -131,7 +134,22 @@ pub struct ScrollBounds {
     pub top: i32,
     pub width: i32,
     pub height: i32,
+    pub overflow_width: i32,
+    pub overflow_height: i32,
+    /// Physical bottom for readers that position content relative to the origin.
     pub overflow_bottom: i32,
+    pub padding: [i32; 4],
+}
+
+impl ScrollBounds {
+    /// The main-axis offset is a magnitude, even when overflow starts before the port.
+    pub fn travel(self) -> (f64, f64) {
+        let span = |extent: i32, port: i32| (f64::from(extent) - f64::from(port)).max(0.) / 64.;
+        (
+            span(self.overflow_width, self.width),
+            span(self.overflow_height, self.height),
+        )
+    }
 }
 
 /// Additional geometry for a scroll container or a measured single-line editor.
@@ -285,6 +303,8 @@ pub trait LayoutDriver: core::any::Any {
     /// Opt-in native button caption sizing policy (`LLP 1258.003` D1). Off by default so
     /// hostless comparison tests and kernel previews keep exact `64×34 pt` geometry.
     fn set_native_button_sizing(&mut self, _enabled: bool) {}
+    #[cfg(exact_host_appkit)]
+    fn remeasure_text(&mut self) {}
     fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault>;
 
     /// Revalidate dirty subtrees and invoke `emit` only for nodes whose settled

@@ -12,6 +12,7 @@ use std::{
 #[derive(Clone, Default)]
 pub(crate) struct Motion {
     pub(crate) enabled: bool,
+    photo_geometry: bool,
 }
 
 impl Motion {
@@ -25,6 +26,10 @@ impl Motion {
         });
         Self {
             enabled: has_event || has_prop,
+            photo_geometry: plan
+                .handlers
+                .iter()
+                .any(|h| h.event == EventKind::Transformgeometry),
         }
     }
 
@@ -39,12 +44,14 @@ impl Motion {
             return Ok(());
         }
         use sha2::Digest;
-        let wasm = locate_motion_wasm()?;
+        let wasm = locate_motion_wasm(motion.photo_geometry)?;
         inputs.insert("\0motion.wasm".into(), sha2::Sha256::digest(&wasm).to_vec());
-        assets.insert(
-            "exact-motion.mjs".into(),
-            include_str!("motion-runtime.js").as_bytes().to_vec(),
+        let module = crate::routes::select_template(
+            include_str!("motion-runtime.js"),
+            "photo",
+            motion.photo_geometry,
         );
+        assets.insert("exact-motion.mjs".into(), module.into_bytes());
         assets.insert("motion.wasm".into(), wasm);
         plan.facts.motion = motion.clone();
         census.motion = motion;
@@ -96,7 +103,7 @@ fn binding_declares_gesture(plan: &exact_plan::Plan, code: exact_plan::Code) -> 
 
 pub(crate) const WASM_FIX: &str = "From the Exact checkout, install the wasm32-unknown-unknown Rust target and run `cargo rustc --locked --release --target wasm32-unknown-unknown -p exact-web-motion --lib --crate-type cdylib`. Set EXACT_WEB_MOTION_WASM to the resulting exact_web_motion.wasm when publishing outside the checkout.";
 
-fn read_module(path: &Path) -> Result<Vec<u8>, String> {
+fn read_module(path: &Path, photo: bool) -> Result<Vec<u8>, String> {
     let bytes = std::fs::read(path)
         .map_err(|error| format!("Cannot read motion.wasm from {}: {error}", path.display()))?;
     wasmparser::Validator::new()
@@ -111,6 +118,10 @@ fn read_module(path: &Path) -> Result<Vec<u8>, String> {
         ("m_gp_register_dsl", ExternalKind::Func),
         ("m_gp_pointer", ExternalKind::Func),
     ]);
+    if photo {
+        required.insert("m_gp_register_photo_drag", ExternalKind::Func);
+        required.insert("m_gp_cancel_pointer", ExternalKind::Func);
+    }
     for section in Parser::new(0).parse_all(&bytes) {
         if let Payload::ExportSection(exports) = section.map_err(|error| error.to_string())? {
             for export in exports {
@@ -130,9 +141,9 @@ fn read_module(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn locate_motion_wasm() -> Result<Vec<u8>, String> {
+fn locate_motion_wasm(photo: bool) -> Result<Vec<u8>, String> {
     if let Some(path) = std::env::var_os("EXACT_WEB_MOTION_WASM") {
-        return read_module(Path::new(&path));
+        return read_module(Path::new(&path), photo);
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -143,34 +154,36 @@ fn locate_motion_wasm() -> Result<Vec<u8>, String> {
     let target = std::path::absolute(target)
         .map_err(|error| format!("Cannot locate the motion.wasm target directory: {error}"))?;
     let module = target.join("wasm32-unknown-unknown/release/exact_web_motion.wasm");
-    if !module.is_file() && root.join("web/motion/Cargo.toml").is_file() {
-        let build = Command::new("cargo")
-            .current_dir(root)
-            .args([
-                "rustc",
-                "--locked",
-                "--offline",
-                "--release",
-                "--target",
-                "wasm32-unknown-unknown",
-                "-p",
-                "exact-web-motion",
-                "--lib",
-                "--crate-type",
-                "cdylib",
-                "--target-dir",
-            ])
-            .arg(&target)
-            .output()
-            .map_err(|error| format!("Cannot build the required motion.wasm: {error}"))?;
-        if !build.status.success() {
-            return Err(format!(
-                "Cannot build the required motion.wasm: {}",
-                String::from_utf8_lossy(&build.stderr).trim()
-            ));
-        }
+    let current = read_module(&module, photo);
+    if current.is_ok() || !root.join("web/motion/Cargo.toml").is_file() {
+        return current;
     }
-    read_module(&module)
+    let build = Command::new("cargo")
+        .current_dir(root)
+        .args([
+            "rustc",
+            "--locked",
+            "--offline",
+            "--release",
+            "--target",
+            "wasm32-unknown-unknown",
+            "-p",
+            "exact-web-motion",
+            "--lib",
+            "--crate-type",
+            "cdylib",
+            "--target-dir",
+        ])
+        .arg(&target)
+        .output()
+        .map_err(|error| format!("Cannot build the required motion.wasm: {error}"))?;
+    if !build.status.success() {
+        return Err(format!(
+            "Cannot build the required motion.wasm: {}",
+            String::from_utf8_lossy(&build.stderr).trim()
+        ));
+    }
+    read_module(&module, photo)
 }
 
 /// Runtime helper guarding dynamic motion CSS values against declaration/URL/escape injection
@@ -181,6 +194,12 @@ pub(crate) const DYNAMIC_STYLE_HELPER_JS: &str = "function $mcss(p,v,u){if(v==nu
 pub(crate) fn runtime(plan: &Plan) -> String {
     if !plan.facts.motion.enabled() {
         return String::new();
+    }
+    if plan.facts.motion.photo_geometry {
+        plan.facts
+            .part_rules
+            .borrow_mut()
+            .insert(":where([data-transformdragfor]){touch-action:none}".into());
     }
     "let $motion,$motionClosed=false;function retireMotion(){$motionClosed=true;$motion?.close();$motion=null;r.removeEventListener('exact-retire',retireMotion);removeEventListener('pagehide',motionHide);}function motionHide(e){if(!e.persisted)retireMotion();}\
     r.addEventListener('exact-retire',retireMotion);addEventListener('pagehide',motionHide);\

@@ -548,12 +548,16 @@ where
             return Verdict::Accepted;
         }
         let inspector = self.live_inspector();
+        let tab = self.tab_return().map(|(_, name)| String::from(name));
         self.navigate(
             |table, _, _, router| {
                 if let Some(i) =
                     inspector.filter(|i| exact_route::top(&router).is_some_and(|e| e.id == i.visit))
                 {
                     return exact_route::dismiss_group(table, router, i.detail).0;
+                }
+                if let Some(name) = tab {
+                    return exact_route::select(table, router, &name).0;
                 }
                 exact_route::back(table, router).0
             },
@@ -748,6 +752,57 @@ where
         let session = self.session.as_ref()?;
         let range = seat(session);
         (!range.is_empty()).then_some(range)
+    }
+
+    /// Select the Android system Back policy before opening the window.
+    pub fn set_back_to_first_tab(&mut self, enabled: bool) {
+        self.window.back_to_first_tab = enabled;
+    }
+
+    fn tab_return(&self) -> Option<(u64, &str)> {
+        if !ROUTES || !self.window.back_to_first_tab || self.window.rooted {
+            return None;
+        }
+        let (routes, value) = self.session.as_ref()?.route()?;
+        routes.tab_return(value)
+    }
+
+    /// The outgoing visit for a pop or an opted-in tab switch.
+    pub fn back_top_visit(&self) -> Option<u64> {
+        let (r, v) = ROUTES.then(|| self.session.as_ref()?.route())??;
+        r.back_top_visit(v)
+            .or_else(|| self.tab_return().map(|(visit, _)| visit))
+    }
+
+    /// Queue an Android-fenced `Event::Back`: checked inside `run()` immediately before dispatch
+    /// (after auth-fence sync and due timer work) against pending `showModal` commands and, when
+    /// `expected_visit` is `Some`, against the live top visit. Plain `post(Event::Back)` (used by
+    /// hosts whose native stack pops before notifying the engine) is unaffected.
+    #[cfg(not(exact_core_no_std))]
+    pub fn post_back_fenced(&mut self, expected_visit: Option<u64>) -> Verdict {
+        let v = ROUTES
+            .then(|| self.post(Event::Back))
+            .unwrap_or(Verdict::Dropped);
+        if v == Verdict::Queued {
+            self.push_queue_fence(expected_visit);
+        }
+        v
+    }
+
+    /// Fence the most recently queued input against pending `showModal` commands at dispatch time
+    /// (used by Android light-dismiss `RequestClose` so a due timer opening a stacked dialog drops
+    /// the dismissal before invoking `cancel`).
+    #[cfg(all(exact_native, not(exact_core_no_std)))]
+    pub fn fence_last_queued_for_dialog(&mut self) {
+        self.push_queue_fence(None);
+    }
+
+    #[cfg(not(exact_core_no_std))]
+    fn push_queue_fence(&mut self, expected_visit: Option<u64>) {
+        if let Some(len) = self.queue.len().checked_sub(1) {
+            let seq = self.back_fences.0.wrapping_add(len as u64);
+            self.back_fences.1.push((seq, expected_visit));
+        }
     }
 
     #[cfg(exact_core_no_std)]

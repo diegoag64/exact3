@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn uikit_status_is_admitted_and_timer_is_still_refused() {
+fn uikit_live_roles_and_separator_are_admitted_and_timer_is_still_refused() {
     use exact_scene::{Authored, Host, Item, Kind, Node, Producer, Role, Tables};
 
     let revision = |role: Role| {
@@ -28,7 +28,9 @@ fn uikit_status_is_admitted_and_timer_is_still_refused() {
         revision(Role::Timer).presentable(Host::Uikit).unwrap_err(),
         "uikit does not present timer (node 1); see scene/tables/scene.json"
     );
+    revision(Role::Separator).presentable(Host::Uikit).unwrap();
     revision(Role::Status).presentable(Host::Uikit).unwrap();
+    revision(Role::Alert).presentable(Host::Uikit).unwrap();
 }
 
 #[test]
@@ -36,7 +38,9 @@ fn status_announcement_selection_reads_roles_in_the_plan() {
     let plan = |text| contract::compile(&format!("component App\n  view\n    {text}\n")).unwrap();
     let status = plan(r#"text "Loading item" role="status""#);
     let ordinary = plan(r#"text "Loading item: role=status" role="region""#);
+    let alert = plan(r#"text "Try again" role="alert""#);
     assert!(status_announcements(&status));
+    assert!(status_announcements(&alert));
     assert!(!status_announcements(&ordinary));
 }
 

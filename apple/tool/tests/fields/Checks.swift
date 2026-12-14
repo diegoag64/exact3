@@ -67,6 +67,9 @@ final class FieldChecks {
       .zero,
     ][stage]
     let content = field.bounds.inset(by: insets)
+    if host.seeded("field-drops-insets") {
+      (field as? InsetTextField)?.contentInsets = .zero
+    }
     for (name, actual, reference) in [
       ("text", field.textRect(forBounds: field.bounds), expected.textRect(forBounds: content)),
       (

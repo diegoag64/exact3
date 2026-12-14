@@ -28,6 +28,8 @@ test.each(['plain', 'viewport', 'viewport list'])('a %s page owns the startup, m
         return {ready,
           async renderScale({renderScale}){
             state.scales.push(renderScale);
+            const box=canvas.getBoundingClientRect();
+            if(!box.width||!box.height)throw Error('resize before the canvas has a size');
             canvas.width=renderScale*320;
             canvas.height=renderScale*180;
           },
@@ -84,8 +86,12 @@ component App:
       button "Shrink" testId="shrink" aria-keyshortcuts="Space" press=shrink
       button "Toggle" testId="toggle" press=toggle
       if visible:
-        canvas surface=world(seed=7, renderScale=scale) width=180 height=120 aria-label="Preview" message=message error=problem:
+        canvas surface=world(seed=7, renderScale=scale) width=180 height=120 cursor="grab" aria-label="Preview" message=message error=problem:
+          :active:
+            cursor="grabbing"
           :focus-visible:
+            outline="2px solid #ff0000"
+            outline-offset=2
             box-shadow="0 0 0 3px #336699"
           button "Add" testId="post" press=post
         ${grouped ? 'for slot in slots key=slot:\n          text slot.toString() testId="neighbor"' : ''}
@@ -138,19 +144,61 @@ component App:
     await evaluate("mounts[0].options.onRecord({count:99},8);mounts[0].options.onMessage('retired',99);mounts[0].settle(true)");
     expect(await evaluate("[id('count').textContent,id('event').textContent,mounts[1].canvas.parentElement.inert]")).toEqual(['0','',true]);
     expect(await evaluate("[mounts[1].options.renderScale,id('pixels').textContent]")).toEqual([1,'0']);
-    await evaluate("id('shrink').click()");
+    await evaluate(`const sheet=document.createElement('style');
+      sheet.textContent='html.hide-world :has(> canvas[data-exact-world]){display:none!important}';
+      document.head.append(sheet);
+      const hide=value=>document.documentElement.classList.toggle('hide-world',value);
+      hide(true);id('shrink').click()`);
     expect(await evaluate('mounts[1].scales')).toEqual([]);
     await evaluate("mounts[1].options.onRecord({count:3},1);mounts[1].options.onRecord({count:2},1);mounts[1].settle(true)");
     await wait('ready HUD',"!mounts[1].canvas.parentElement.inert && id('count').textContent==='3'");
+    expect(await evaluate("[mounts[1].canvas.getBoundingClientRect().width,mounts[1].scales,id('error').textContent]")).toEqual([0,[],'']);
+    await evaluate("hide(false)");
     await wait('scale changed during startup','mounts[1].scales.length===1');
     expect(await evaluate(`const backing=mounts[1].canvas, wrapper=backing.parentElement;
       backing.focus(); [backing.matches(':focus-visible'), getComputedStyle(wrapper).boxShadow.includes('rgb(51, 102, 153)')]`)).toEqual([true,true]);
+    expect(await evaluate("[getComputedStyle(wrapper).outlineStyle,getComputedStyle(wrapper).outlineOffset]")).toEqual(['solid','2px']);
+    const point=await evaluate(`const rect=backing.getBoundingClientRect(), x=rect.right-8, y=rect.bottom-8;
+      [x,y,document.elementFromPoint(x,y)===backing]`);
+    expect(point[2]).toBe(true);
+    const [x,y]=point;
+    const mouse=(type,buttons)=>browser.cdp.send('Input.dispatchMouseEvent',{type,x,y,button:'left',buttons,clickCount:1},sessionId);
+    const cursor=()=>evaluate('getComputedStyle(backing).cursor');
+    expect(await cursor()).toBe('grab');
+    expect(await evaluate("id('post').focus(); document.activeElement===id('post')")).toBe(true);
+    await mouse('mousePressed',1);
+    expect(await evaluate('document.activeElement===backing')).toBe(true);
+    expect(await cursor()).toBe('grabbing');
+    await mouse('mouseReleased',0);
+    expect(await cursor()).toBe('grab');
+    if(kind==='plain'){
+      await mouse('mousePressed',1);
+      expect(await cursor()).toBe('grabbing');
+      expect(await evaluate(`const cover=document.body.appendChild(document.createElement('iframe'));
+        let windowBlur=false;
+        window.addEventListener('blur',e=>{windowBlur=e.isTrusted && e.target===window},{once:true});
+        cover.contentDocument.body.tabIndex=0;cover.contentDocument.body.focus();windowBlur`)).toBe(true);
+      expect(await cursor()).toBe('grab');
+      await evaluate('cover.remove()');
+      await mouse('mouseReleased',0);
+    }
+    await browser.cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true},sessionId);
+    const touch=(type,touchPoints)=>browser.cdp.send('Input.dispatchTouchEvent',{type,touchPoints},sessionId);
+    await touch('touchStart',[{x,y}]);
+    expect(await cursor()).toBe('grabbing');
+    await touch('touchCancel',[]);
+    await wait('cursor after cancellation',"getComputedStyle(backing).cursor==='grab'");
     expect(await evaluate(`id('post').focus(); getComputedStyle(wrapper).boxShadow.includes('rgb(51, 102, 153)')`)).toBe(false);
     expect(await evaluate(`const gameKey=(key,code)=>mounts[1].canvas.dispatchEvent(new KeyboardEvent('keydown',{key,code,bubbles:true,cancelable:true}));
       [gameKey(' ','Space'),gameKey('w','KeyW'),mounts[1].keys]`)).toEqual([false,true,['KeyW']]);
     await wait('scale changed on the running worker','mounts[1].scales.length===2');
     await wait('Contract reads the backing width',"id('pixels').textContent==='80'");
     expect(await evaluate('[mounts.length,mounts[1].scales,mounts[1].closes]')).toEqual([2,[0.5,0.25],0]);
+    await evaluate("hide(true);id('shrink').click();id('shrink').click()");
+    expect(await evaluate("[mounts[1].scales,id('error').textContent]")).toEqual([[0.5,0.25],'']);
+    await evaluate('hide(false)');
+    await wait('latest scale after reveal','mounts[1].scales.length===3');
+    expect(await evaluate('[mounts.length,mounts[1].scales,mounts[1].canvas.width]')).toEqual([2,[0.5,0.25,0.0625],20]);
     await evaluate("id('post').click();mounts[1].options.onMessage('edit',{value:7})");
     expect(await evaluate("[mounts[1].posts,JSON.parse(id('event').textContent)]")).toEqual([
       ['add',['edit',{file:'table',patch:{value:3}}],['zoom',0.5]],{topic:'edit',payload:{value:7}}
@@ -165,11 +213,11 @@ component App:
     await wait('send refusal', "id('error').textContent.includes('zoom refused')");
     const liveError=await evaluate("id('error').textContent");
     await evaluate("id('post').click()");
-    await evaluate("id('toggle').click();id('toggle').click()");
+    await evaluate("hide(true);id('shrink').click();id('toggle').click();hide(false);id('toggle').click()");
     await wait('third mount','mounts.length===3');
     await evaluate("mounts[1].reject(Error('old rejection'))");
     expect(await evaluate("id('error').textContent")).toBe(liveError);
-    expect(await evaluate('mounts[2].options.renderScale')).toBe(0.25);
+    expect(await evaluate('[mounts[1].scales,mounts[2].options.renderScale]')).toEqual([[0.5,0.25,0.0625],0.03125]);
     await evaluate("mounts[2].fail(Error('device unavailable'))");
     await wait('startup error',"id('error').textContent.includes('device unavailable')");
     expect(await evaluate('[mounts[1].closes,mounts[2].canvas.parentElement.inert]')).toEqual([1,false]);

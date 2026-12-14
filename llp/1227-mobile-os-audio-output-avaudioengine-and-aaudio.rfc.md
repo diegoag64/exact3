@@ -45,6 +45,8 @@
 - Add `#![forbid(unsafe_code)]` `game/android/src/audio.rs` (`MobileAudioController`) managing lazy open, foreground/background pause/resume, safe off-callback disconnect recovery at the new hardware sample rate, bounded failure backoff, and deterministic shutdown.
 - Add defaulted `Library::open_audio` to `game/android/src/product.rs`, drive `MobileAudioController` in `product::run` only when `world.audio_output()` is `Some`, and wire `open_aaudio_stream` in `android/tool/src/world_table.rs` and `game/android/surface/src/lib.rs`.
 
+The game workspace inventory names each unsafe item in the AAudio driver by its crate, file, and Rust signature. Each entry accounts for one item.
+
 ### D4. Shipping consumer (`apps/plant-life`)
 
 - Wire `host::sounds()` + `host::with_heard` + `exact-game-sound::Sound` + `AudioRenderNode` in `game/fixtures/plant-life/src/contract_hud.rs` on native targets (`#[cfg(not(target_arch = "wasm32"))]`, `0 B` in Web/WASM delivery), syncing `Sound::open(rate)` to `AudioBatchSender::active_sample_rate()` so gameplay cues render live finite stereo PCM through both iOS and Android OS audio bridges.

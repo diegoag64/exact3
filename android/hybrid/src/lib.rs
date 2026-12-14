@@ -21,6 +21,8 @@ pub mod deadlines;
 mod delta;
 #[cfg(all(exact_native, exact_dialogs))]
 pub mod dialogs;
+#[cfg(exact_dynamic_colours)]
+pub mod dynamic_colours;
 pub mod entries_delta;
 pub mod fields;
 pub mod flight;
@@ -36,6 +38,10 @@ mod measure;
 pub mod symbols;
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
 pub mod tier2_text;
+#[cfg(any(all(exact_native, exact_transforms), all(exact_native, exact_hrefs)))]
+pub mod transforms;
+#[cfg(exact_vectors)]
+pub mod vectors;
 #[cfg(all(exact_native, exact_video))]
 pub mod video;
 pub mod window;
@@ -44,6 +50,8 @@ pub use delta::wire_role;
 pub(crate) use measure::CachedMeasure;
 pub use measure::{AndroidMeasure, FixedMeasure};
 
+#[cfg(not(exact_core_product))]
+pub use core_engine::check_colour_boot_admission;
 #[cfg(any(not(exact_core_product), exact_clock))]
 pub use deadlines::{ScheduledDeadline, WakeOutcome};
 pub use flight::FlightState;
@@ -60,6 +68,28 @@ pub const BODY_CEILING: usize = 1_048_576;
 /// matching the Contract parser's 256-level nesting bound (`contract/syntax/src/parser.rs`).
 pub(crate) const MAX_SCENE_DEPTH: usize = 256;
 
+/// Lower 20 bits of `exact_scene::Node::flags` forwarded onto the Android wire (`0..=19`).
+/// Higher scene-node flags (`imageLazy`, `autofocus`, future bits) are masked off before ORing
+/// Android-synthesized accessibility and overlay bits (`20..=31`) so they cannot collide.
+pub const NODE_WIRE_FLAGS_MASK: u32 = (1 << 20) - 1;
+
+const _: () = assert!(
+    exact_scene::flag::FIELDMULTILINE == 1 << 19
+        && exact_scene::flag::IMAGELAZY == NODE_WIRE_FLAGS_MASK + 1
+);
+
+/// Wire flag bits (`20..=24`, `27..=31`) projecting `exact_scene::Authored::state` onto Android
+/// `SceneNode.flags` (`LLP 1209.005` D1/D3).
+pub const FLAG_AX_SELECTED: u32 = 1 << 20;
+/// Checked state (`aria-checked="true"`).
+pub const FLAG_AX_CHECKED: u32 = 1 << 21;
+/// Pressed state (`aria-pressed="true"`).
+pub const FLAG_AX_PRESSED: u32 = 1 << 22;
+/// Expanded state (`aria-expanded="true"`).
+pub const FLAG_AX_EXPANDED: u32 = 1 << 23;
+/// Hidden from assistive technology (`aria-hidden="true"`).
+pub const FLAG_AX_HIDDEN: u32 = 1 << 24;
+
 /// The canvas skips this subtree. Descendants can outlive the cover without another
 /// geometry update, so only its root carries this flag.
 pub const FLAG_COVERED: u32 = 1 << 25;
@@ -68,6 +98,27 @@ pub const FLAG_COVERED: u32 = 1 << 25;
 /// main page canvas skips painting/hitting/exposing it inline at `(0, 0)` while `ExactDialogHost`
 /// presents open dialogs modally.
 pub const FLAG_DIALOG_ROOT: u32 = 1 << 26;
+
+/// Polite live region (`aria-live="polite"`).
+pub const FLAG_AX_LIVE_POLITE: u32 = 1 << 27;
+/// Assertive live region (`aria-live="assertive"`).
+pub const FLAG_AX_LIVE_ASSERTIVE: u32 = 1 << 28;
+/// Both live bits set encodes explicit `aria-live="off"`, overriding implicit role liveness
+/// (`role="status"`, `role="alert"`, `role="log"`).
+pub const FLAG_AX_LIVE_OFF: u32 = FLAG_AX_LIVE_POLITE | FLAG_AX_LIVE_ASSERTIVE;
+/// Invalid form-control state (`aria-invalid="true"`).
+pub const FLAG_AX_INVALID: u32 = 1 << 29;
+/// Determinate range value present. When set in `MASK_GEOM`, an entry `(node_id, millionths)`
+/// where `millionths <= AX_VALUE_MAX` is carried in the optional trailing `AXVL` block.
+pub const FLAG_AX_VALUED: u32 = 1 << 30;
+/// Explicit `aria-expanded="false"`, distinct from omitted `aria-expanded` (`EXPANDED_STATE_UNDEFINED`).
+pub const FLAG_AX_COLLAPSED: u32 = 1 << 31;
+
+/// Little-endian magic tag `"AXVL"` identifying the optional accessibility range-value tail
+/// emitted right after `ENTR` whenever one or more delta nodes carry [`FLAG_AX_VALUED`] (`P9`).
+pub const AX_VALUE_TAIL_MAGIC: u32 = 0x4C56_5841;
+/// Maximum normalized accessibility range value in millionths (`1.0 == 1_000_000`).
+pub const AX_VALUE_MAX: u32 = 1_000_000;
 
 type ActiveEngine = core_engine::CoreEngine;
 
@@ -84,8 +135,12 @@ pub struct Session {
     pub(crate) prev_quiet: HashMap<u32, (u32, u32)>,
     pub(crate) sent_nodes: HashMap<u32, u32>,
     pub(crate) sent_children: HashMap<u32, Vec<u32>>,
+    pub(crate) sent_inert: BTreeSet<u32>,
+    pub(crate) sent_entry_nodes: BTreeSet<u32>,
     #[cfg(all(exact_native, exact_scene_admission))]
-    pub(crate) sent_schemes: HashMap<u32, u32>,
+    pub(crate) sent_scopes: HashMap<u32, material::ScopeKey>,
+    #[cfg(exact_dynamic_colours)]
+    pub(crate) dynamic_colours: dynamic_colours::DynamicColourState,
     pub(crate) gesture_nodes: BTreeSet<u32>,
     pub(crate) prev_gesture_styles: HashMap<u32, (u8, [u32; 6])>,
     pub(crate) test_id_cursor: Option<(u64, u64)>,
@@ -97,6 +152,9 @@ pub struct Session {
     pub(crate) flight: FlightState,
     pub(crate) next_flight_seq: u64,
     pub(crate) need_whole_delta: bool,
+    pub(crate) snapshot_back_top: Option<u64>,
+    #[cfg(exact_native)]
+    pub(crate) snapshot_back_guarded: bool,
     #[cfg(any(not(exact_core_product), exact_clock))]
     pub(crate) deadline: deadlines::DeadlineState,
     pub(crate) error: String,
@@ -104,6 +162,14 @@ pub struct Session {
     pub(crate) tier2_delta: tier2_text::Tier2DeltaState,
     #[cfg(all(exact_native, exact_video))]
     pub(crate) live_videos: BTreeSet<u32>,
+    #[cfg(exact_vectors)]
+    pub(crate) live_vectors: BTreeSet<u32>,
+    #[cfg(feature = "ibex-carrier")]
+    pub(crate) ibex: Option<exact_core_engine::ibex_carrier::IbexAppCarrier>,
+    #[cfg(all(exact_native, exact_transforms))]
+    pub(crate) live_transforms: BTreeSet<u32>,
+    #[cfg(all(exact_native, exact_hrefs))]
+    pub(crate) snapshot_auth_epoch: u64,
     #[cfg(all(exact_native, exact_dialogs))]
     pub(crate) dialogs: dialogs::DialogHostState,
     #[cfg(test)]
@@ -166,13 +232,27 @@ impl Session {
         measure: M,
         kept: Option<&[u8]>,
     ) -> Result<Self, String> {
+        Self::boot_with_kept_and_ibc(plan, session_id, viewport, insets, measure, kept, None)
+    }
+
+    /// Boot a compiled plan with optional persisted `EXKP` kept-answers and optional precompiled
+    /// `app.ibc` `ibex3` bytecode (`LLP 1208`).
+    pub fn boot_with_kept_and_ibc<M: AndroidMeasure>(
+        plan: &[u8],
+        session_id: u64,
+        viewport: Viewport,
+        insets: SafeAreaInsets,
+        measure: M,
+        kept: Option<&[u8]>,
+        ibc: Option<Vec<u8>>,
+    ) -> Result<Self, String> {
         let engine = core_engine::boot(
             plan,
             session_id,
             Box::new(CachedMeasure::new(measure)),
             viewport,
         )?;
-        Self::finish_boot(engine, viewport, insets, kept)
+        Self::finish_boot(engine, viewport, insets, kept, ibc)
     }
 
     pub(crate) fn finish_boot(
@@ -180,7 +260,12 @@ impl Session {
         viewport: Viewport,
         insets: SafeAreaInsets,
         kept: Option<&[u8]>,
+        ibc: Option<Vec<u8>>,
     ) -> Result<Self, String> {
+        #[cfg(feature = "ibex-carrier")]
+        let carrier = core_engine::open_ibc_carrier(&engine, ibc)?;
+        #[cfg(not(feature = "ibex-carrier"))]
+        core_engine::refuse_unlinked_ibc(&engine, ibc)?;
         #[cfg(exact_native)]
         if insets != SafeAreaInsets::default() {
             let _ = engine.resize_with_insets(viewport, insets);
@@ -196,6 +281,10 @@ impl Session {
                 .map_err(|error| format!("open /: {error:?}"))?,
         };
         let mut out = Self::from_engine(engine);
+        #[cfg(feature = "ibex-carrier")]
+        {
+            out.ibex = carrier;
+        }
         out.pump_loader(0);
         Ok(out)
     }
@@ -205,6 +294,8 @@ impl Session {
         let shown_identity = exact_engine_api::ShownInputs::shown_identity(&mut engine);
         #[cfg(all(exact_native, exact_dialogs))]
         let dialog_commands_enabled = engine.select_dialog_commands().unwrap_or(false);
+        #[cfg(all(exact_native, exact_hrefs))]
+        let snapshot_auth_epoch = engine.seen_auth_epoch();
         #[cfg(any(not(exact_core_product), exact_clock))]
         let deadline = {
             let mut d = deadlines::DeadlineState::default();
@@ -230,8 +321,12 @@ impl Session {
             prev_quiet: HashMap::new(),
             sent_nodes: HashMap::with_capacity(512),
             sent_children: HashMap::with_capacity(256),
+            sent_inert: BTreeSet::new(),
+            sent_entry_nodes: BTreeSet::new(),
             #[cfg(all(exact_native, exact_scene_admission))]
-            sent_schemes: HashMap::new(),
+            sent_scopes: HashMap::new(),
+            #[cfg(exact_dynamic_colours)]
+            dynamic_colours: dynamic_colours::DynamicColourState::default(),
             gesture_nodes: BTreeSet::new(),
             prev_gesture_styles: HashMap::new(),
             test_id_cursor: None,
@@ -243,6 +338,9 @@ impl Session {
             flight: FlightState::Idle,
             next_flight_seq: 0,
             need_whole_delta: false,
+            snapshot_back_top: None,
+            #[cfg(exact_native)]
+            snapshot_back_guarded: false,
             #[cfg(any(not(exact_core_product), exact_clock))]
             deadline,
             error: String::new(),
@@ -250,6 +348,14 @@ impl Session {
             tier2_delta: tier2_text::Tier2DeltaState::default(),
             #[cfg(all(exact_native, exact_video))]
             live_videos: BTreeSet::new(),
+            #[cfg(exact_vectors)]
+            live_vectors: BTreeSet::new(),
+            #[cfg(feature = "ibex-carrier")]
+            ibex: None,
+            #[cfg(all(exact_native, exact_transforms))]
+            live_transforms: BTreeSet::new(),
+            #[cfg(all(exact_native, exact_hrefs))]
+            snapshot_auth_epoch,
             #[cfg(all(exact_native, exact_dialogs))]
             dialogs: dialogs::DialogHostState {
                 dialog_commands_enabled,
@@ -302,6 +408,15 @@ impl Session {
         {
             self.dialogs.last_now_ms = self.dialogs.last_now_ms.max(now_ms);
         }
+        #[cfg(feature = "ibex-carrier")]
+        core_engine::pump_loader_with_ibex(
+            &mut self.engine,
+            &mut self.loader,
+            &mut self.transport,
+            &mut self.ibex,
+            now_ms,
+        );
+        #[cfg(not(feature = "ibex-carrier"))]
         let _ = self
             .loader
             .pump(&mut self.engine, &mut self.transport, now_ms);
@@ -557,14 +672,43 @@ impl Session {
         matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
     }
 
-    /// Post and run a back navigation event.
+    /// Post and run a back navigation event, refusing while a native dialog is open or opening.
     pub fn back(&mut self, now_ms: u64) -> bool {
-        if self.engine_mut().post(Event::Back) != Verdict::Queued {
+        if !self.no_open_dialogs() || self.engine_mut().post_back_fenced(None) != Verdict::Queued {
             return false;
         }
-        let v = self.run_engine();
+        let v = self.drain_engine();
         self.pump_loader(now_ms);
-        matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
+        v == Verdict::Accepted
+    }
+
+    /// Outgoing visit for the current stack pop or opted-in tab switch.
+    pub fn back_top_visit(&self) -> Option<u64> {
+        self.engine().back_top_visit()
+    }
+
+    /// True when no native dialog is open or pending presentation on this session.
+    pub(crate) fn no_open_dialogs(&self) -> bool {
+        #[cfg(all(exact_native, exact_dialogs))]
+        return self.dialogs.open.is_empty()
+            && !self.dialogs.has_pending_open()
+            && !self.engine.has_pending_dialog_show();
+        #[cfg(not(all(exact_native, exact_dialogs)))]
+        true
+    }
+
+    /// Post and run a back navigation event fenced at engine dispatch time to `expected_visit`
+    /// (after auth-fence sync and due work), refusing when a native dialog is open or opening.
+    pub fn back_if_visit(&mut self, expected_visit: u64, now_ms: u64) -> bool {
+        if !self.no_open_dialogs()
+            || self.engine().back_top_visit() != Some(expected_visit)
+            || self.engine_mut().post_back_fenced(Some(expected_visit)) != Verdict::Queued
+        {
+            return false;
+        }
+        let v = self.drain_engine();
+        self.pump_loader(now_ms);
+        v == Verdict::Accepted
     }
 
     /// Update viewport dimensions and safe-area insets.

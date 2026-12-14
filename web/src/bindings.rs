@@ -308,23 +308,25 @@ fn seeded_data_resource_writer_requires_one_hook() {
     assert!(data_resource_patch(&plan, &template.repeat(2)).is_err());
 }
 
+fn uses_resource(op: Opcode) -> bool {
+    op.operands()
+        .contains(&exact_plan::Operand::Idx("resources"))
+}
+
 fn is_dynamic(plan: &Plan, code: Code) -> bool {
     crate::active::walk(plan, vec![code]).iter().any(|i| {
-        matches!(
-            i.op,
-            Opcode::LoadSlot
-                | Opcode::LoadDerive
-                | Opcode::LoadResource
-                | Opcode::LoadItem
-                | Opcode::LoadIndex
-                | Opcode::LoadBound
-                | Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::PendingMutation
-                | Opcode::FailedMutation
-                | Opcode::FailureMutation
-        )
+        uses_resource(i.op)
+            || matches!(
+                i.op,
+                Opcode::LoadSlot
+                    | Opcode::LoadDerive
+                    | Opcode::LoadItem
+                    | Opcode::LoadIndex
+                    | Opcode::LoadBound
+                    | Opcode::PendingMutation
+                    | Opcode::FailedMutation
+                    | Opcode::FailureMutation
+            )
     })
 }
 
@@ -419,6 +421,9 @@ fn version_inputs(
     navigation: bool,
 ) -> Result<VersionInputs, String> {
     let mut values = BTreeSet::new();
+    if kind == Version::Full && plan.facts.replies.reads_live_markdown(&codes) {
+        values.insert("!!liveReader".to_owned());
+    }
     let mut router = navigation && plan.router.is_some();
     let mut pending = codes;
     let mut seen = BTreeSet::new();
@@ -443,18 +448,12 @@ fn version_inputs(
             }
             if kind == Version::Resource {
                 match i.op {
-                    Opcode::LoadResource
-                    | Opcode::PendingResource
-                    | Opcode::FailedResource
-                    | Opcode::FailureResource => {}
+                    op if uses_resource(op) => {}
                     Opcode::LoadDerive
                         if crate::derive::validates(plan, id)
                             && crate::active::walk(plan, vec![plan.derives[id as usize].body])
                                 .iter()
-                                .any(|i| {
-                                    i.op.operands()
-                                        .contains(&exact_plan::Operand::Idx("resources"))
-                                }) => {}
+                                .any(|i| uses_resource(i.op)) => {}
                     _ => continue,
                 }
             }
@@ -483,7 +482,7 @@ fn version_inputs(
                         format!("s{index}")
                     }
                 }
-                Opcode::LoadResource => format!("resources[{id}].value"),
+                Opcode::LoadResource => crate::derive::resource_input(plan, id),
                 Opcode::PendingResource => format!("resources[{id}].pending"),
                 Opcode::FailedResource => format!("resources[{id}].failed"),
                 Opcode::FailureResource => format!("resources[{id}].failure"),
@@ -491,7 +490,10 @@ fn version_inputs(
                 Opcode::FailedMutation | Opcode::FailureMutation => {
                     format!("mutations[{id}].failure")
                 }
-                _ => continue,
+                op => match crate::expr::page_read(op, id) {
+                    Some(value) => value,
+                    None => continue,
+                },
             };
             values.insert(value);
         }
@@ -521,7 +523,7 @@ fn visit_inputs(
         return version_inputs(plan, all, scope, Version::Full, false);
     };
     let item = scope
-        .item(depth, crate::routes::joined(plan))
+        .item(depth, scope.uses_route_frames(plan))
         .ok_or("Missing visit scope")?;
     let resources = version_inputs(plan, all.clone(), scope, Version::Resource, false)?.values;
     let mut deps = version_inputs(plan, all, scope, Version::Full, false)?;
@@ -734,7 +736,7 @@ fn visit_visibility(plan: &Plan, site: NodesId, scope: &Scope) -> Option<String>
         && text.args[0] == exact_plan::Stdlib::ToString as u64
         && end.op == Opcode::Return)
         .then_some(())?;
-    let item = scope.item(depth, crate::routes::joined(plan))?;
+    let item = scope.item(depth, scope.uses_route_frames(plan))?;
     Some(format!("({item}[0]===routeTop()[0])"))
 }
 
@@ -839,7 +841,7 @@ pub(crate) fn hidden(
             .ok_or("Partitioned membership needs a visit")?
             .1;
         let item = scope
-            .item(depth, crate::routes::joined(plan))
+            .item(depth, scope.uses_route_frames(plan))
             .ok_or("membership visit is outside its shell scope")?;
         let common = version_inputs(
             plan,
@@ -963,7 +965,8 @@ pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<S
     let journal = plan.facts.covered_regions.get();
     // A staged dialog takes reentry before the cache or scope can change.
     let scope = instances
-        && (journal || plan.facts.binding_graph.get() && crate::commands::transactional(plan));
+        && plan.facts.cold_region.is_none()
+        && (journal || plan.facts.binding_graph.get());
     hooks(
         source,
         &[
@@ -1461,17 +1464,8 @@ fn scope_header(plan: &Plan) -> Result<String, String> {
     let retire = crate::active::events::replace_once(retire, "/*scope.entry.retired*/", &forget)?;
     Ok(format!("{}{retire}", include_str!("binding-scopes.js")))
 }
-pub(crate) fn scope_wire(plan: &Plan, script: &str) -> Result<String, String> {
-    if plan.facts.covered_regions.get() || crate::commands::transactional(plan) {
-        hooks(script, SCOPE_COMMIT_HOOKS)
-    } else {
-        let script = crate::active::events::replace_once(
-            script,
-            "function turn(body){",
-            "function turn(body){routeSeen=scopeNew();",
-        )?;
-        hooks(&script, SCOPE_COMMIT_HOOKS)
-    }
+pub(crate) fn scope_wire(script: &str) -> Result<String, String> {
+    hooks(script, SCOPE_COMMIT_HOOKS)
 }
 
 const PRUNED_CHILD: &str = "if(id.startsWith('n'))next.entries.delete('b|'+id);else{const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});}";

@@ -163,21 +163,36 @@ extension MacWorkspace: NSWindowDelegate {
   static func review(windows: [ExactWindow], completion: @escaping @MainActor (Bool) -> Void)
     -> NSApplication.TerminateReply
   {
-    let hosts = windows.compactMap { window -> SessionView? in
-      guard window.isDocumentEdited, let host = window.sessionView,
-        host.workspaceStorage is MacWorkspace
-      else { return nil }
-      return host
-    }
-    guard !hosts.isEmpty else { return .terminateNow }
-    // Don't offer Discard while a write is publishing or an input method owns marked text.
-    guard hosts.allSatisfy({ macDraftReady($0) }) else {
+    let workspaces = windows.compactMap { $0.sessionView?.workspaceStorage as? MacWorkspace }
+    guard !workspaces.contains(where: { $0.waitingForReview }) else { return .terminateCancel }
+    return review(workspaces, deadline: .now() + 2, completion: completion)
+  }
+
+  private static func review(
+    _ workspaces: [MacWorkspace], deadline: DispatchTime,
+    completion: @escaping @MainActor (Bool) -> Void
+  ) -> NSApplication.TerminateReply {
+    // A keystroke can be in flight before the first unsaved indicator appears.
+    let candidates = workspaces.compactMap { $0.host }.filter { $0.window != nil }
+    guard candidates.allSatisfy({ $0.commitActiveFieldDraft() && macDraftReady($0) }) else {
+      if DispatchTime.now() < deadline && !candidates.contains(where: { macWorkspaceComposing($0) })
+      {
+        for workspace in workspaces { workspace.waitingForReview = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
+          for workspace in workspaces { workspace.waitingForReview = false }
+          let result = review(workspaces, deadline: deadline, completion: completion)
+          if result != .terminateLater { completion(result == .terminateNow) }
+        }
+        return .terminateLater
+      }
       let warning = NSAlert()
       warning.messageText = "The edit is still in progress"
       warning.informativeText = "Finish typing and let the current save complete before closing."
       warning.runModal()
       return .terminateCancel
     }
+    let hosts = candidates.filter { $0.window?.isDocumentEdited == true }
+    guard !hosts.isEmpty else { return .terminateNow }
     for host in hosts { pauseMacDraft(host, true) }
     var sheets: [(NSWindow, NSPanel)] = []
     let replies = DispatchGroup()
