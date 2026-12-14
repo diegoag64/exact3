@@ -3,6 +3,50 @@
 The opt-in crate opens an OpenXR session on Exact's Vulkan executor.
 Both Android and Windows can run the tracked 3D example. Existing games keep their current graphics paths unless they opt in.
 
+## Qualify the external host against upstream Vulkan
+
+The default `optimized` Cargo feature uses the fork's multiview, direct
+resolve, compositor crops, presentation timings and pipeline cache import.
+Disable it to compile the same tracking, input, focus, session and teardown
+code using only `VulkanDevice::with_provider`, two ordinary sRGB swapchains,
+`submit_to_image` and `drain_images`. The executor still owns the device and
+queue. Each acquired image is used for a single submission. The host releases
+it on that queue and drains the device before destroying the swapchains.
+
+Use an isolated checkout. The following commands start at the fork revision
+you want to qualify. They replace only the new worktree's GPU sources with
+the reviewed [upstream version](https://github.com/expo/exact3/pull/1329).
+The upstream GPU workspace must expose both `runtime-creation` and
+`borrowed-presentation`. The launcher requests both explicitly and disables
+the host's default features for the bake, desktop probe and Android library.
+
+```powershell
+$gpu = "a6f9b4166e1c13bbce8f5678ca0e71b6edb616b6"
+git fetch --no-tags https://github.com/expo/exact3.git $gpu
+git worktree add --detach ../exact3-upstream-xr HEAD
+if ($LASTEXITCODE) { throw "Choose a fresh worktree path" }
+Set-Location ../exact3-upstream-xr
+git restore --source=$gpu --staged --worktree -- gpu
+if ($LASTEXITCODE) { throw "Could not stage the selected GPU sources" }
+git diff --exit-code $gpu -- gpu
+if ($LASTEXITCODE) { throw "The GPU sources differ from the selected revision" }
+cargo test --locked -j4 --manifest-path game/Cargo.toml -p exact-game-quest-vulkan --lib --example vk_session --no-default-features --features exact-gpu-vulkan/runtime-creation,exact-gpu-vulkan/borrowed-presentation -- --include-ignored --test-threads=1
+bun game/quest/vulkan/tracking.mjs --offscreen --upstream
+bun game/quest/vulkan/tracking.mjs --quest --upstream
+```
+
+The Windows tests include a Vulkan driver check and a hardware-free replay
+of the tracking room. The replay compares eight simulation hashes against
+the same scripted head and hand inputs used on Quest and VirtualDesktopXR.
+It never sends synthetic motion to a headset.
+
+The Quest build uses `dev.exact.vulkan.upstream`. For a worn run, add
+`--run` to the Quest command or use `--tracking --upstream` on Windows.
+The probe rejects multiview, direct output, profiling, foveation and 4× MSAA
+in this configuration. A match between offscreen images checks the scene
+and camera transforms. Only a live run exercises acquired images. Keep
+the optimized game on its pinned engine in a separate checkout.
+
 ## Compositor panels
 
 Use `Headset::run_direct_with_layers` with multiview. After updating the

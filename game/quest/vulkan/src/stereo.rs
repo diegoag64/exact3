@@ -69,6 +69,13 @@ fn color(formats: &[vk::Format]) -> Result<vk::Format> {
         .ok_or_else(|| "OpenXR requires an RGBA8 or BGRA8 sRGB swapchain for this renderer".into())
 }
 
+fn check_output(direct: bool) -> Result<()> {
+    if direct && !cfg!(feature = "optimized") {
+        return Err("direct rendering requires the optimized Vulkan host".into());
+    }
+    Ok(())
+}
+
 fn scene_format(format: vk::Format) -> Result<Format> {
     match format {
         vk::Format::R8G8B8A8_SRGB => Ok(Format::Rgba8UnormSrgb),
@@ -157,7 +164,7 @@ impl Eye {
         id: SubmissionId,
         frame: &Frame,
         timing: Option<u32>,
-        crops: &[exact_gpu_vulkan::ImageCrop],
+        crops: &[super::layers::ImageCrop],
     ) -> Result<()> {
         let index = self.chain.acquire_image()? as usize;
         self.chain.wait_image(xr::Duration::INFINITE)?;
@@ -170,6 +177,13 @@ impl Eye {
                 // SAFETY: The runtime has handed this exact image to our queue.
                 // Its chain stays live through the final GPU drain. Release
                 // synchronizes subsequent runtime use on that same queue.
+                #[cfg(not(feature = "optimized"))]
+                unsafe {
+                    debug_assert!(!self.direct && self.layers == 1 && target.density.is_none());
+                    debug_assert!(crops.is_empty() && timing.is_none());
+                    device.submit_to_image(id, frame, image, self.format, self.size)
+                }
+                #[cfg(feature = "optimized")]
                 unsafe {
                     if !crops.is_empty() {
                         return device.submit_direct_with_crops(
@@ -407,11 +421,12 @@ impl Headset {
     /// loop. Only resource creation and upload commands belong in this batch.
     pub fn prepare_direct(&mut self, build: impl FnOnce(Format) -> Frame) -> Result<()> {
         self.gpu.lifecycle.ensure_live()?;
+        check_output(true)?;
         let frame = build(scene_format(color(&self.formats()?)?)?);
         self.gpu.device().submit(SubmissionId(u64::MAX), &frame);
         self.gpu.drain()?;
         prepared(self.gpu.device().poll())?;
-        #[cfg(target_os = "android")]
+        #[cfg(all(target_os = "android", feature = "optimized"))]
         if let Some(activity) = &self.gpu.lifecycle.activity {
             activity.save_cache(self.gpu.device.as_ref().unwrap());
         }
@@ -493,6 +508,7 @@ impl Headset {
         ) -> Result<Option<StereoDraw>>,
     ) -> Result<()> {
         self.gpu.lifecycle.ensure_live()?;
+        check_output(direct)?;
         let instance = self.session.instance();
         if !instance
             .enumerate_environment_blend_modes(self.system, STEREO)?
@@ -697,7 +713,7 @@ impl Active {
         let validation = self.host.validation;
         let locations = mode.locations();
         let Headset {
-            #[cfg(windows)]
+            #[cfg(all(windows, feature = "optimized"))]
             wait_for_runtime,
             session,
             waiter,
@@ -811,7 +827,7 @@ impl Active {
             // VirtualDesktopXR reuses its own queue buffers at xrBeginFrame
             // while startup frames can still be empty. Once we have submitted
             // an image, leave queue overlap to the normal frame protocol.
-            #[cfg(windows)]
+            #[cfg(all(windows, feature = "optimized"))]
             if *wait_for_runtime && serial == 0 {
                 device.wait_runtime_queue()?;
             }

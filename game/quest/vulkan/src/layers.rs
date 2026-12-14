@@ -1,9 +1,15 @@
 //! Mono swapchains share the projection's queue submission and teardown.
 use super::{log, vk, xr};
+#[cfg(feature = "optimized")]
 use ash::vk::Handle as _;
 use exact_game_xr::PageLayer;
-use exact_gpu_device::{Handle, Rect, Texture};
-use exact_gpu_vulkan::ImageCrop;
+#[cfg(feature = "optimized")]
+use exact_gpu_device::Rect;
+use exact_gpu_device::{Handle, Texture};
+#[cfg(feature = "optimized")]
+pub(crate) use exact_gpu_vulkan::ImageCrop;
+#[cfg(not(feature = "optimized"))]
+pub(crate) type ImageCrop = std::convert::Infallible;
 
 type Page = PageLayer<Handle<Texture>>;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -14,6 +20,7 @@ struct Content(Handle<Texture>, u64, [i32; 4]);
 
 struct Image {
     chain: xr::Swapchain<xr::Vulkan>,
+    #[cfg(feature = "optimized")]
     images: Vec<vk::Image>,
     size: [i32; 2],
     last: Option<Content>,
@@ -34,6 +41,7 @@ impl Image {
             array_size: 1,
             mip_count: 1,
         })?;
+        #[cfg(feature = "optimized")]
         let images = chain
             .enumerate_images()?
             .into_iter()
@@ -42,6 +50,7 @@ impl Image {
         log(false, &format!("Vulkan quad {}x{}", size[0], size[1]));
         Ok(Self {
             chain,
+            #[cfg(feature = "optimized")]
             images,
             size,
             last: None,
@@ -191,6 +200,15 @@ impl Pool {
         // The session guard holds the swapchains until the queue drains.
     }
 
+    #[cfg(not(feature = "optimized"))]
+    pub(crate) fn draw(&mut self, submit: impl FnOnce(&[ImageCrop]) -> Result<()>) -> Result<()> {
+        if !self.active.is_empty() {
+            return Err("image crops require the optimized Vulkan host".into());
+        }
+        submit(&[])
+    }
+
+    #[cfg(feature = "optimized")]
     pub(crate) fn draw(&mut self, submit: impl FnOnce(&[ImageCrop]) -> Result<()>) -> Result<()> {
         if self.active.is_empty() {
             return submit(&[]);

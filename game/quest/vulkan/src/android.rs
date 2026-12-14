@@ -28,6 +28,7 @@ pub(super) struct Activity {
     object: jni::jobject,
     destroyed: jni::jfieldID,
     quarantined: jni::jfieldID,
+    #[cfg(feature = "optimized")]
     cache: Option<std::path::PathBuf>,
     recording: Option<std::fs::File>,
 }
@@ -41,6 +42,7 @@ impl Headset {
 }
 
 impl Activity {
+    #[cfg(feature = "optimized")]
     pub(super) fn load_cache(&self) -> Option<Vec<u8>> {
         let file = std::fs::File::open(self.cache.as_ref()?).ok()?;
         exact_gpu_vulkan::read_saved_pipeline_cache(&file)
@@ -48,6 +50,7 @@ impl Activity {
             .ok()
     }
 
+    #[cfg(feature = "optimized")]
     pub(super) fn save_cache(&self, gpu: &exact_gpu_vulkan::VulkanDevice) {
         let Some(path) = &self.cache else { return };
         let report = gpu.pipeline_cache();
@@ -231,7 +234,9 @@ unsafe fn start(
         }
         // Only the packaged activity supplies this path, from getCacheDir().
         // Older launchers have no field and start without persistence.
+        #[cfg(feature = "optimized")]
         let field = api.GetFieldID.unwrap()(env, class, c"cacheDir".as_ptr(), c"[B".as_ptr());
+        #[cfg(feature = "optimized")]
         let cache = if field.is_null() {
             api.ExceptionClear.unwrap()(env);
             None
@@ -277,6 +282,7 @@ unsafe fn start(
             destroyed,
             quarantined,
             recording,
+            #[cfg(feature = "optimized")]
             cache,
         };
         let mut bytes = Vec::new();

@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["optimized"]
+# Enables the fork's direct, multiview and profiling extensions.
+optimized = []
+
 [target.'cfg(any(target_os = "android", target_os = "linux", windows))'.dependencies]
 ash = "0.38"
 exact-game-core.workspace = true

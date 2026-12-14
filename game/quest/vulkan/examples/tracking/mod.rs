@@ -54,7 +54,10 @@ pub fn run_with_manifest(
     if profiling {
         headset.prefer_refresh_rate(90.)?;
         if direct.is_none() {
+            #[cfg(feature = "optimized")]
             headset.time_presentations(profile::PRESENT);
+            #[cfg(not(feature = "optimized"))]
+            return Err("presentation timing requires the optimized host".into());
         }
     }
     let key = shader_key(bytes)?;
@@ -143,10 +146,15 @@ pub fn offscreen(multiview: bool) -> Result<()> {
         if ordinary.register_manifest(&bytes).is_ok() {
             return Err("view-index shader admitted without multiview".into());
         }
+        #[cfg(not(feature = "optimized"))]
+        return Err("multiview requires the optimized host".into());
+        #[cfg(feature = "optimized")]
         exact_gpu_vulkan::VulkanDevice::new_multiview(
             Default::default(),
             std::env::var_os("EXACT_VK_VALIDATE").is_some(),
         )?
+    } else if std::env::var_os("EXACT_VK_VALIDATE").is_some() {
+        exact_gpu_vulkan::VulkanDevice::with_validation(Default::default())?
     } else {
         exact_gpu_vulkan::VulkanDevice::new(Default::default())?
     };

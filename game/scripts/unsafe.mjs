@@ -32,7 +32,7 @@ export const rules = {
     'exact-game-quest-vulkan': [
       'quest/vulkan/src/stereo.rs: #[allow(unsafe_code)] pub(super) mod foveation',
       'quest/vulkan/src/lib.rs: #[cfg(target_os = "android")] #[allow(unsafe_code)] pub mod android',
-      'quest/vulkan/src/stereo.rs: #[allow(unsafe_code)] fn draw(&mut self, device: &mut VulkanDevice, id: SubmissionId, frame: &Frame, timing: Option<u32>, crops: &[exact_gpu_vulkan::ImageCrop],) -> Result<()>',
+      'quest/vulkan/src/stereo.rs: #[allow(unsafe_code)] fn draw(&mut self, device: &mut VulkanDevice, id: SubmissionId, frame: &Frame, timing: Option<u32>, crops: &[super::layers::ImageCrop],) -> Result<()>',
       'quest/vulkan/src/lib.rs: #[allow(unsafe_code)] fn configured(instance: &xr::Instance, system: xr::SystemId, requested: Capabilities, validation: bool, mode: StereoMode, projection: ProjectionOptions, #[cfg(target_os = "android")] activity: Option<android::Activity>,) -> Result<Self, String>',
       "quest/vulkan/src/lib.rs: #[allow(unsafe_code)] unsafe impl VulkanProvider for Runtime<'_>",
     ],
