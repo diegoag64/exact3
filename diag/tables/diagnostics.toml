@@ -737,7 +737,7 @@ title = "The developer host is missing a build prerequisite"
 rule = """
 The host cannot build the requested target with its installed tools.
 The finding identifies the host-matrix refusal and the prerequisite to supply.
-Run `exact setup --check` to inspect target readiness (LLP 1209.002 D1).
+Run `exact setup --check --json` to inspect `result.targets` (LLP 1209.002 D1).
 """
 
 [[diagnostic]]

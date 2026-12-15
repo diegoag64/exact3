@@ -2060,7 +2060,7 @@ The developer host is missing a build prerequisite. environment, error; emitted 
 ```text
 The host cannot build the requested target with its installed tools.
 The finding identifies the host-matrix refusal and the prerequisite to supply.
-Run `exact setup --check` to inspect target readiness (LLP 1209.002 D1).
+Run `exact setup --check --json` to inspect `result.targets` (LLP 1209.002 D1).
 
 Failing input:
   --- missing-sdk
@@ -2070,7 +2070,7 @@ Its record:
   error[build.host-unavailable] environment: The developer host is missing a build prerequisite
     Install Android SDK Platform 36 or later and set ANDROID_HOME to the SDK directory
     actual    setup.missing-android-sdk
-    fix       Check build prerequisites on this host: exact setup --check [possibly wrong: read it first]
+    fix       Check build prerequisites on this host: exact setup --check --json [possibly wrong: read it first]
     doc       diag/REFERENCE.md#build.host-unavailable
 
 It has no machine-applicable fix: its fixes are steps to complete.

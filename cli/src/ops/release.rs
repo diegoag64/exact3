@@ -50,7 +50,7 @@ fn host_unavailable(refusal: exact_toolchain_api::Refusal) -> Outcome {
     .fix(Fix::command(
         "Check build prerequisites on this host",
         Applicability::PossiblyWrong,
-        ["exact", "setup", "--check"],
+        ["exact", "setup", "--check", "--json"],
     ))])
 }
 

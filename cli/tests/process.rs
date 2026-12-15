@@ -540,6 +540,10 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     let (status, build) = run(&["build", "android", "--release"]);
     assert_eq!(status, 3);
     assert_eq!(build["findings"][0]["actual"], "setup.missing-android-sdk");
+    assert_eq!(
+        build["findings"][0]["fixes"][0]["action"]["argv"],
+        serde_json::json!(["exact", "setup", "--check", "--json"])
+    );
 
     let platform = sdk.join("platforms/android-36");
     std::fs::create_dir_all(&platform).unwrap();
