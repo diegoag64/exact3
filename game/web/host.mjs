@@ -11,8 +11,7 @@ export async function open(canvas, options = {}) {
   let worker = early?.worker; if (early) { early.end?.(); delete early.worker; }
   if (worker?.url !== url) { worker?.terminate(); worker = new Worker(url, { type: 'module' }); }
   const pending = new Map(), held = new Set(), contacts = new Map(), abort = new AbortController();
-  const buttons = BRIDGE && new Set();
-  const sends = BRIDGE && new Map();
+  const buttons = BRIDGE && new Set(); const sends = BRIDGE && new Map();
   let capacity;
   const released = () => {
     if (capacity && !failed && !closing && !options.signal?.aborted) capacity.resolve();
@@ -81,12 +80,9 @@ export async function open(canvas, options = {}) {
       if (mountClose.ready) { observer.disconnect(); media.removeEventListener('change', ratioChanged); }
       const retire = () => {
         if (mountClose.retired) return;
-        mountClose.retired = true;
-        clearTimeout(timer);
-        worker.terminate();
+        mountClose.retired = true; clearTimeout(timer); worker.terminate();
         const error = Error('session closed; fix: open a new game');
-        for (const call of pending.values()) call.reject(error);
-        pending.clear();
+        for (const call of pending.values()) call.reject(error); pending.clear();
       };
       const timer = setTimeout(retire, 250);
       request('stop').then(retire, retire);
@@ -157,15 +153,9 @@ export async function open(canvas, options = {}) {
       // Remeasure after the reply, including layout changes during a refusal.
       resizing = true;
       try {
-        if (JSON.stringify(nextFacts) !== JSON.stringify(facts)) {
-          await request('resize', { facts: nextFacts });
-          facts = nextFacts;
-        }
+        if (JSON.stringify(nextFacts) !== JSON.stringify(facts)) { await request('resize', { facts: nextFacts }); facts = nextFacts; }
         Object.assign(scaled, chosen);
-      } finally {
-        resizing = false;
-        resized();
-      }
+      } finally { resizing = false; resized(); }
       return { maxPixelRatio: scaled.max, renderScale: scaled.factor, ratio: facts.ratio };
     };
     const pendingScale = scaling.then(run, run); scaling = pendingScale.catch(() => {}); return pendingScale;
@@ -206,16 +196,13 @@ export async function open(canvas, options = {}) {
           throw refusal('game.invalid-input', message);
         }
         if (size > available) blocked('bytes', 'payload budget for this tick; fix: wait for a tick');
-        const id = sequence + 1;
-        sends.set(id, size);
+        const id = sequence + 1; sends.set(id, size);
         return request('input', { kind: { name: 'Message', 0: { topic, payload } }, at: performance.now() }).catch(error => { if (sends.delete(id)) released(); throw error; });
       },
     } : {}),
     ...(LOOKS ? { looks: bytes => request('looks', { bytes: [...bytes] }) } : {}),
     ...(FRAME_RATE ? { onFrame(listener) {
-      if (listener !== null && typeof listener !== 'function') fail('invalid frame listener; fix: pass a function or null');
-      onFrame = listener;
-      return request('watchFrames', { value: !!listener });
+      if (listener !== null && typeof listener !== 'function') fail('invalid frame listener; fix: pass a function or null'); onFrame = listener; return request('watchFrames', { value: !!listener });
     } } : {}),
     firstFrame: performance.now(),
     advance: n => request('advance', { n }), draw: phase => request('draw', { phase }),
