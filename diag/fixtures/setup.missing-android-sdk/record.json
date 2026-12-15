@@ -18,7 +18,8 @@
         "argv": [
           "exact",
           "setup",
-          "--check"
+          "--check",
+          "--json"
         ]
       }
     }

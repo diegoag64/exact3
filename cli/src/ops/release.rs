@@ -517,7 +517,7 @@ pub fn build(request: &Request) -> Outcome {
             .fix(Fix::command(
                 "Set ANDROID_HOME to the Android SDK directory, then check setup",
                 Applicability::None,
-                ["exact", "setup", "--check"],
+                ["exact", "setup", "--check", "--json"],
             ))]);
         }
         Err(e) => {

@@ -736,7 +736,8 @@ severity = "error"
 title = "The Android SDK is missing"
 rule = """
 Android builds require a local Android SDK. Set ANDROID_HOME to its directory
-and run `exact setup --check` to confirm that Android is ready.
+and run `exact setup --check --json`. Check that `result.targets.android.ready`
+is true.
 """
 
 [[diagnostic]]

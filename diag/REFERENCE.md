@@ -2059,7 +2059,8 @@ The Android SDK is missing. environment, error; emitted by cli.
 
 ```text
 Android builds require a local Android SDK. Set ANDROID_HOME to its directory
-and run `exact setup --check` to confirm that Android is ready.
+and run `exact setup --check --json`. Check that `result.targets.android.ready`
+is true.
 
 Failing input:
   --- without-android-sdk
@@ -2069,7 +2070,7 @@ Its record:
   error[setup.missing-android-sdk] environment: The Android SDK is missing
     Android builds require ANDROID_HOME / Android SDK on this host
     lost      No Android build was started.
-    fix       Set ANDROID_HOME to the Android SDK directory, then check setup: exact setup --check [a step to complete]
+    fix       Set ANDROID_HOME to the Android SDK directory, then check setup: exact setup --check --json [a step to complete]
     doc       diag/REFERENCE.md#setup.missing-android-sdk
 
 It has no machine-applicable fix: its fixes are steps to complete.
