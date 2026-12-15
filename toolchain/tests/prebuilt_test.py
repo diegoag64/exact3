@@ -17,6 +17,7 @@ import time
 import unittest
 
 from https_test import hosted
+from packed_rust import check_publications
 from publish_test import (
     BINS, FIXTURE_CRYPTO, Slice, command, passed, refused_naming, sha, snapshot, synced_before,
     at_trace, names_rename, traced, waits_for_lock, write,
@@ -819,57 +820,25 @@ def clean_env(root):
 
 def check_packed_rust(root, release, record, origin, env):
     cache = root / "rust-cache"
-    app = root / "letter counts"
-    shutil.copytree(CHECKOUT / "apps/web-fixture/data", app)
-    (app / "app.ts").unlink()
-    config = json.loads((app / "app.rust.json").read_bytes())
-    write(app / "app.json", dict(config, toolchain="sha256:" + record["hash"]))
-    # The in-tree fixture also serves native builds against checkout-relative SDK paths.
-    # A standalone app names the interfaces by version.
-    (app / "rust/Cargo.toml").write_text(
-        '[workspace]\n[package]\nname="web-fixture-rust-data"\nversion="0.1.0"\nedition="2021"\n'
-        '[lib]\ncrate-type=["cdylib"]\n[dependencies]\nexact-logic-abi="0.1"\nexact-data-seam="0.1"\n')
     parts = record["parts"]
     rust = cache / parts["managed-rust"]["hash"] / "rust"
     commands = (release, cache / record["hash"] / "bin/exact", cache / parts["web-bake"]["hash"] / "libexec/exact-web-bake",
                 rust / "bin/cargo", rust / "bin/rustc", rust / "lib/rustlib" / record["target"] / "bin/rust-lld")
-    env = dict(env, CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER=str(root / "missing-system-linker"))
-    for mode in ("cold", "warm", "relocated", "edit"):
-        if mode == "relocated":
-            app = shutil.copytree(app, root / "moved app", ignore=shutil.ignore_patterns(".exact"))
-        if mode == "edit":
-            source = app / "rust/src/lib.rs"
-            original = source.read_text()
-            changed = original.replace("count(args, 97)", "count(args, 98)")
-            assert changed != original
-            source.write_text(changed)
-        site = root / ("rust-" + mode)
-        output, trace = clean_build(root, release, env, app, origin, cache, site,
+
+    def build(app, site, clean):
+        output, trace = clean_build(root, release, clean, app, origin, cache, site,
                                     airgapped=True, trace=True, allow_execs=commands)
-        report = json.loads(passed(output))
-        assert report["exit_code"] == 0
-        answer = 1 if mode == "edit" else 6
-        assert f'data-testid="data-answer">{answer}</div>' in (site / "answer/index.html").read_text()
-        if mode != "edit":
-            module, = (app / ".exact/web-bake/wasm32-unknown-unknown/release").glob("exact_bake_*.wasm")
-            if mode == "cold":
-                original_wasm = module.read_bytes()
-                built_at = module.stat().st_mtime_ns
-            elif mode == "warm":
-                assert module.stat().st_mtime_ns == built_at
-            else:
-                assert module.read_bytes() == original_wasm, "moving the app changed the Wasm"
+        passed(output)
         if trace is not None:
             assert not any(str(CHECKOUT) in line for line in trace)
             allowed = set(map(str, commands))
             programs = {match[1] for line in trace if line.rstrip().endswith("= 0")
                         and (match := re.search(r'\bexecve\("([^"]+)"', line))}
             assert programs <= allowed and str(commands[2]) in programs, programs
-        selected = {name for name, part in parts.items() if (cache / part["hash"]).exists()}
-        assert selected == {"web-bake", "managed-rust"}
-        for name in selected:
-            fetched = parts[name]["archive_bytes"] if mode == "cold" else 0
-            assert f"part={name} fetched_bytes={fetched} " in output.stderr
+        return output
+
+    check_publications(root, cache, record, env, build)
+
 
 class Prebuilt(unittest.TestCase):
     def test_signed_release_builds_without_rust(self):
