@@ -2,7 +2,7 @@
 
 use exact_core_plan::AdmissionSite;
 use exact_diag::{ids, Diagnostic, Range};
-use exact_plan::{BindingKind, Opcode, Plan};
+use exact_plan::{ActionsId, BindingKind, Opcode, Plan};
 use exact_schema::StyleId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -154,15 +154,53 @@ fn ranges_for_key(
     sources: &BTreeMap<&Path, &str>,
     key: &str,
 ) -> Vec<(String, Range)> {
+    if key == "table.tools" {
+        return ctx
+            .map
+            .tool_names()
+            .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
+            .collect();
+    }
+    if matches!(key, "stdlib.t" | "table.texts") {
+        return ctx
+            .map
+            .translation_calls()
+            .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
+            .collect();
+    }
+    if matches!(key, "header.locale" | "table.locales") {
+        let directory = ctx.map.compiled_app_root().join("strings");
+        return ctx
+            .plan
+            .locales
+            .iter()
+            .map(|table| {
+                // The catalog filename declares the locale, including for a data-only catalog.
+                let path = directory.join(format!("{}.json", ctx.plan.str(table.name)));
+                let file = rel_display(ctx.cwd, &path.to_string_lossy());
+                let range = Range::in_text(&file, "", 0, 0);
+                (file, range)
+            })
+            .collect();
+    }
     if let Some((index, name)) = host_style(key) {
         return host_style_range(ctx, sources, index, name)
             .into_iter()
             .collect();
     }
     if let Some(name) = key.strip_prefix("command.") {
-        let sites = call_sites(ctx, |op, id| {
-            op == Opcode::Command && ctx.plan.str(id) == name
-        });
+        let command = |op, id| op == Opcode::Command && ctx.plan.str(id) == name;
+        let sites =
+            if name == "copyText" && ctx.host != "preview" && ctx.plan.module_named(name).is_none()
+            {
+                call_sites(
+                    ctx,
+                    exact_core_plan::native_action_entries(ctx.plan),
+                    command,
+                )
+            } else {
+                call_sites(ctx, all_actions(ctx.plan), command)
+            };
         return sites
             .into_iter()
             .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
@@ -220,13 +258,18 @@ fn ranges_for_key(
         .collect()
 }
 
+fn all_actions(plan: &Plan) -> impl Iterator<Item = ActionsId> {
+    (0..plan.actions.len() as u32).map(ActionsId)
+}
+
 fn call_sites<'a>(
     ctx: &'a AdmissionContext<'_>,
+    actions: impl Iterator<Item = ActionsId>,
     matches: impl Fn(Opcode, exact_plan::StrId) -> bool,
 ) -> BTreeSet<(&'a Path, contract_syntax::Span)> {
     let mut sites = BTreeSet::new();
-    for (index, action) in ctx.plan.actions.iter().enumerate() {
-        let id = exact_plan::ActionsId(index as u32);
+    for id in actions {
+        let action = ctx.plan.action(id);
         for op in exact_plan::bytecode::instructions(ctx.plan.code(action.body)).flatten() {
             let name = match op.op {
                 Opcode::Command => op.args[0],
@@ -278,7 +321,7 @@ fn mapped_ranges(
         .iter()
         .any(|row| matches!(row, AdmissionSite::ModuleSource(_) | AdmissionSite::Send(_)))
     {
-        sites.extend(call_sites(ctx, |op, name| {
+        sites.extend(call_sites(ctx, all_actions(ctx.plan), |op, name| {
             ids.contains(&AdmissionSite::ModuleSource(name))
                 || (op == Opcode::Send && ids.contains(&AdmissionSite::Send(name)))
         }));

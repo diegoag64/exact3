@@ -22,16 +22,21 @@ extension ExactMacAppDelegate {
     let badge = control("badge")
     let trail = control("trail")
     let park = control("park")
+    func srgb(_ pixels: NSBitmapImageRep) -> NSBitmapImageRep {
+      // colorAt can tag Display P3 samples as generic RGB.
+      pixels.converting(to: .sRGB, renderingIntent: .default)!
+    }
     func checkInk(_ dark: Bool, _ visible: Bool) {
       window.layoutIfNeeded()
-      guard let pixels = trail.bitmapImageRepForCachingDisplay(in: trail.bounds) else {
+      guard let capture = trail.bitmapImageRepForCachingDisplay(in: trail.bounds) else {
         fatalError("no bitmap")
       }
-      trail.cacheDisplay(in: trail.bounds, to: pixels)
+      trail.cacheDisplay(in: trail.bounds, to: capture)
+      let pixels = srgb(capture)
       var count = 0
       for x in 0..<pixels.pixelsWide {
         for y in 0..<pixels.pixelsHigh {
-          guard let pixel = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+          guard let pixel = pixels.colorAt(x: x, y: y) else { continue }
           let contrast = pixel.redComponent - pixel.greenComponent
           if (dark ? -contrast : contrast) > 0.5 && pixel.alphaComponent > 0.5 { count += 1 }
         }
@@ -54,6 +59,13 @@ extension ExactMacAppDelegate {
       guard !box.subviews.contains(where: { $0.isAccessibilityElement() || $0 is SceneImageView })
       else { fatalError("caption mounted a second accessible label or image") }
       return view
+    }
+    func checkTitleHeight(_ cell: NSButtonCell) {
+      let bezel = NSRect(origin: .zero, size: cell.cellSize)
+      let title = cell.titleRect(forBounds: bezel)
+      guard title.height > 0, title.minY > 0, title.maxY < bezel.maxY else {
+        fatalError("title \(title) reaches the edge of the intrinsic bezel \(bezel)")
+      }
     }
     func checkCaptionUpdates() {
       let button = CaptionControl(nodeId: 0, frame: trail.bounds)
@@ -78,6 +90,13 @@ extension ExactMacAppDelegate {
         precondition(layer.needsDisplay() == redraw, "unexpected redraw for \(title)")
       }
       update("Trail", font, nil, true, redraw: false)
+      let originalSize = caption.cell.cellSize
+      let large = NSFont.systemFont(ofSize: 22, weight: .heavy)
+      update("High pq", large, nil, true, redraw: true)
+      checkTitleHeight(caption.cell)
+      update("High pq", large, nil, true, redraw: false)
+      update("Trail", font, nil, true, redraw: true)
+      precondition(caption.cell.bezelStyle == .push && caption.cell.cellSize == originalSize)
       update("Walk", font, nil, true, redraw: true)
       update("Walk", font, ink, true, redraw: true)
       update("Walk", font, ink, true, redraw: false)
@@ -107,14 +126,15 @@ extension ExactMacAppDelegate {
     let activity = control("activity")
     func checkActivity(_ checked: Bool) {
       guard activity === control("activity"), face(activity).cell.image != nil,
-        let bitmap = activity.bitmapImageRepForCachingDisplay(in: activity.bounds)
+        let capture = activity.bitmapImageRepForCachingDisplay(in: activity.bounds)
       else { fatalError("missing activity symbol") }
-      activity.cacheDisplay(in: activity.bounds, to: bitmap)
+      activity.cacheDisplay(in: activity.bounds, to: capture)
+      let bitmap = srgb(capture)
       var indigo = 0
       var red = 0
       for x in 0..<bitmap.pixelsWide {
         for y in 0..<bitmap.pixelsHigh {
-          guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+          guard let c = bitmap.colorAt(x: x, y: y) else { continue }
           if c.redComponent - max(c.greenComponent, c.blueComponent) > 0.35
             && c.alphaComponent > 0.8
           {
@@ -133,6 +153,10 @@ extension ExactMacAppDelegate {
     let badgeFace = face(badge)
     let split = control("split")
     let spelling = control("spelling")
+    func intrinsicWidth(_ cell: NSButtonCell) -> CGFloat {
+      let scale = window.backingScaleFactor
+      return ceil(cell.cellSize.width * scale) / scale
+    }
     func checkFaces(_ open: Bool) {
       window.layoutIfNeeded()
       precondition(!macImagesPending(host))
@@ -143,7 +167,7 @@ extension ExactMacAppDelegate {
           == resolveMacFont(size: open ? 21 : 12, weight: open ? 700 : 400, slant: 0, numeric: 0),
         combined.titleInk?.light == (open ? 0x0000_ffff : 0xff00_00ff),
         cell.imagePosition == (open ? .imageLeading : .imageTrailing),
-        split.bounds.width == ceil(cell.cellSize.width)
+        split.bounds.width == intrinsicWidth(cell)
       else {
         fatalError(
           "wrong split caption \(cell.title ?? "") at \(cell.font?.pointSize ?? 0) pt with symbol position \(cell.imagePosition.rawValue), width \(split.bounds.width) needs \(cell.cellSize.width)"
@@ -162,8 +186,8 @@ extension ExactMacAppDelegate {
       }
       let automatic = face(auto).cell
       precondition(automatic.title == (open ? "Clear trail" : "Trail"))
-      precondition(auto.bounds.width == ceil(automatic.cellSize.width))
-      let width = open ? control("title").bounds.width : ceil(face(computed).cell.cellSize.width)
+      precondition(auto.bounds.width == intrinsicWidth(automatic))
+      let width = open ? control("title").bounds.width : intrinsicWidth(face(computed).cell)
       guard computed === control("computed"), computed.bounds.width == width,
         (face(computed).cell.image == nil) == open, host.sessionError().isEmpty
       else {
@@ -180,6 +204,7 @@ extension ExactMacAppDelegate {
         let cell = face(button).cell
         if key == "large" || key == "largeMissing" {
           precondition(cell.font == resolveMacFont(size: 22, weight: 800, slant: 0, numeric: 0))
+          checkTitleHeight(cell)
         }
         let needed = cell.cellSize
         guard button.bounds.width >= needed.width, button.bounds.height >= needed.height else {
@@ -194,9 +219,24 @@ extension ExactMacAppDelegate {
       precondition(star.cell.imagePosition == (open ? .noImage : .imageTrailing))
       precondition((map.cell.image == nil) == open && (star.cell.image == nil) == open)
       precondition(badgeFace.cell.imagePosition == .imageOnly && badgeFace.cell.image != nil)
+      let largeBadge = control("largeBadge")
+      precondition(face(largeBadge).cell.image != nil)
+      for button in [badge, activity, trail, park, largeBadge] {
+        let symbol = face(button).cell
+        guard symbol.image != nil else { continue }
+        let bezel =
+          symbol.bezelStyle == .flexiblePush
+          ? button.bounds : NSRect(origin: .zero, size: symbol.cellSize)
+        let rect = symbol.imageRect(forBounds: bezel)
+        guard rect.height > 0, rect.minY > 0, rect.maxY < bezel.maxY else {
+          fatalError(
+            "symbol \(rect) reaches the edge of the bezel \(bezel) for \(button.axIdentifier)")
+        }
+      }
       precondition(badge.bounds.width == 64 && trail.bounds.width == 180)
     }
     checkFaces(false)
+    let badgeHeight = control("largeBadge").bounds.height
     func capture(_ path: String) {
       host.layer?.backgroundColor = (host.isDarkAppearance ? NSColor.black : NSColor.white).cgColor
       let rect = CGRect(x: 0, y: 0, width: 440, height: 420)
@@ -215,11 +255,11 @@ extension ExactMacAppDelegate {
         fatalError("standalone changed size or identity")
       }
       guard let image = symbol.currentImage else { fatalError("no standalone bitmap") }
-      let pixels = NSBitmapImageRep(cgImage: image)
+      let pixels = srgb(NSBitmapImageRep(cgImage: image))
       var count = 0
       for x in 0..<pixels.pixelsWide {
         for y in 0..<pixels.pixelsHigh {
-          guard let c = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+          guard let c = pixels.colorAt(x: x, y: y) else { continue }
           let contrast = c.blueComponent - c.redComponent
           if (dark ? contrast : -contrast) > 0.5 && c.alphaComponent > 0.8 { count += 1 }
         }
@@ -259,6 +299,8 @@ extension ExactMacAppDelegate {
         badge === control("badge") && trail === control("trail") && park === control("park"))
       precondition(badge.accessibilityLabel() == (open ? "Close" : "Badges"))
       checkFaces(open)
+      let height = control("largeBadge").bounds.height
+      precondition(open ? height < badgeHeight : height == badgeHeight)
       checkActivity(open)
       checkInk(true, !open)
       if open { capture("open.png") }

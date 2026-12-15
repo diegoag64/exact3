@@ -393,7 +393,11 @@ grow = [
   [42, "Serve live web edits on Windows, report unavailable session commands and normalize source paths across developer hosts (LLP 1209.002 D1)."],
   [3, "Include authored manifest diagnostics in the Exact 2 migration checklist (LLP 1209.008 D4)."],
   [10, "Locate Android clipboard grant refusals at the Contract call site."],
-  [12, "Report the missing Android SDK and how to check setup (LLP 1209.002 D1)."],
+  [13, "Locate clipboard grant failures at the native action entries that require the writer."],
+  [21, "Locate unsupported translation calls and locale catalogs in host admission findings."],
+  [14, "Report unavailable build hosts as environment findings with the setup reason."],
+  [1, "Report the rejected distribution profile on build and push."],
+  [7, "Locate rejected Contract tools at their declared names."],
 ]
 
 [[piece]]
@@ -1000,6 +1004,7 @@ grow = [
   [4, "Keep Mac draft review pending while AppKit has unread window commands (LLP 1250.001 D3)."],
   [95, "Give UIKit adjacent sidebar and inspector columns and confine extended image paint to the requested bands. LLP 1263.001."],
   [3, "Publish native controls once when two columns share a split view. LLP 1263.002."],
+  [15, "Use the mounted detail page to size search results across split changes. LLP 1263.002."],
 ]
 
 [[piece]]
@@ -1529,6 +1534,7 @@ grow = [
   [5, "Publish signed Tab ranks with the AppKit scene (LLP 1172.015 E11)."],
   [23, "Publish Return policy alongside the signed Tab rank in the AppKit scene (LLP 1172.015 E11)."],
   [2, "Mark explicit Tab ranks and retained focus in native keyboard hints (LLP 1172.015 E11)."],
+  [128, "Recheck an isolated window row style and keep the mounted subtree when its value and inputs stand (LLP 1190 C9.2)."],
 ]
 
 [[piece]]
@@ -1830,6 +1836,7 @@ grow = [[64, "Enroll a distributor root through the bootstrap, preserve trust fl
   [19, "Lock the generated Wasm artifact on Windows and Unix and check contention and release (LLP 1209.002 D1)."],
   [20, "Keep the generated Cargo manifest argument stable when a packed web app moves (LLP 1209.002 D1)."],
   [13, "Check the Cargo working directory and manifest argument at both relocated and external targets (LLP 1209.002 D1)."],
+  [76, "Share Android SDK discovery and platform selection with build planning and APK packaging."],
 ]
 
 [[piece]]
@@ -2762,6 +2769,7 @@ grow = [
   [76, "Add Format-7 PlanFormatContract / PlanTableRequirements fail-closed OTA table-set and optional-table-digest admission in delivery/src/{evolution,lib}.rs (LLP 1248 Wave 4)."],
   [30, "Preserve closed boot stage across HostSession suspend/resume without mutating state before crash-marker checks."],
   [108, "Fail closed on removed/added game_save and outbox_ops in OTA evolution checks, cap bundle JSON size, enforce lowercase unique hex digests, and harden origin URL validation."],
+  [-53, "Move the Android SDK platform resolver into the toolchain API for use by setup and build."],
 ]
 
 [[piece]]
@@ -3098,6 +3106,8 @@ grow = [
   [29, "Separate symbol measurement from pixel placement and bound native material backdrops during capture. LLP 1252."],
   [27, "Start Tab traversal from the Mac window and content view while preserving app key handlers (LLP 1252 D3)."],
   [16, "Visit shared ancestors once per button search state in Mac view updates (LLP 1253.000 D1)."],
+  [26, "Fit native button bezels to large titles and symbols and reserve the full symbol height (LLP 1258.003 D1)."],
+  [10, "Report the size of a retained image to each new generation without redrawing matching pixels (LLP 1252 section 8)."],
 ]
 
 [[piece]]

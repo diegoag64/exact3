@@ -101,35 +101,27 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
         let text = String::from_utf8_lossy(error);
         let (stream, error) = text.trim().split_once('\n').unwrap_or(("stdout", ""));
         (exact_cli::output_failed(stream, error), None)
-    } else if let Some(command) = input(entry, "without-android-sdk") {
+    } else if let Some(path) = input(entry, "missing-sdk") {
         let scratch = Scratch::new(&[]);
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_exact"))
-            .args(
-                std::str::from_utf8(command)
-                    .unwrap()
-                    .split_whitespace()
-                    .skip(1),
-            )
             .current_dir(&scratch.0)
-            .env_remove("ANDROID_HOME")
-            .env_remove("ANDROID_SDK_ROOT")
-            .env("HOME", &scratch.0)
+            .env(
+                "ANDROID_HOME",
+                scratch.0.join(std::str::from_utf8(path).unwrap().trim()),
+            )
+            .args(["build", "android", "--json"])
             .output()
             .unwrap();
         let json: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(Verdict::Environment.exit_code()),
-            "{json}"
-        );
+        assert_eq!(output.status.code(), Some(Verdict::Environment.exit_code()));
         assert_eq!(json["verdict"], "environment");
-        assert_eq!(json["verb"], "build");
+        assert_eq!(json["findings"].as_array().unwrap().len(), 1);
+        let record: exact_diag::Diagnostic =
+            serde_json::from_value(json["findings"][0].clone()).unwrap();
+        assert_eq!(record.id, name);
         let op = exact_cli::operation("build").unwrap();
         assert!(op.refusals.iter().any(|id| id.name == name));
         failures.extend(validate(&exact_cli::schema::output(op), &json));
-        let [record]: [exact_diag::Diagnostic; 1] =
-            serde_json::from_value(json["findings"].clone()).unwrap();
-        assert_eq!(record.id, name);
         emitted.insert(("build".into(), name.into()));
         (record, None)
     } else if let Some(host) = input(entry, "signing-unavailable") {

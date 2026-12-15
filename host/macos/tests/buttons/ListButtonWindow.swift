@@ -2,6 +2,7 @@ extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     guard let window, let host = sessionView, macCoreOffMain else { fatalError("missing worker") }
+    let scale = window.backingScaleFactor
     func check(_ title: String) -> SceneControlView {
       let deadline = Date().addingTimeInterval(10)
       repeat {
@@ -12,7 +13,8 @@ extension ExactMacAppDelegate {
           let face = button.subviews.compactMap({ $0 as? MacButtonFace }).first,
           face.cell.title == title, button.accessibilityLabel() == title, face.cell.image != nil,
           face.cell.font?.pointSize == (title == "Trail" ? 14 : 16),
-          button.bounds.width == ceil(face.cell.cellSize.width), !macImagesPending(host)
+          button.bounds.width == ceil(face.cell.cellSize.width * scale) / scale,
+          !macImagesPending(host)
         {
           return button
         }

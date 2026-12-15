@@ -3,10 +3,12 @@ func configureMacButtonSymbol(
 ) {
   let cell = view.cell
   // A symbol can change or disappear independently of the title and bezel.
-  if id != nil || cell.image != nil { view.needsDisplay = true }
+  let hadImage = cell.image != nil
+  if id != nil || hadImage { view.needsDisplay = true }
   guard let id, let node = snapshot.node(id) else {
     cell.image = nil
     cell.imagePosition = .noImage
+    if hadImage { view.fitBezel() }
     view.reported = nil
     return
   }
@@ -41,11 +43,18 @@ func configureMacButtonSymbol(
       cell.title.isEmpty ? .imageOnly : (leading ? .imageLeading : .imageTrailing)
   }
 
+  view.fitBezel()
   // The symbol belongs to the cell. Its intrinsic box includes the title and
   // platform spacing, independent of the frame that Core eventually assigns.
   // Keep the requested name even if AppKit has no glyph. A late clear
   // must never erase a newer symbol's measurement.
-  let size = cell.image == nil ? .zero : cell.cellSize
+  var size = cell.image == nil ? .zero : cell.cellSize
+  if let image = cell.image, cell.bezelStyle == .flexiblePush {
+    // AppKit sizes a symbol by its alignment rect. Keep the cell's padding
+    // around the full image unless the title already reserves that height.
+    let title = cell.titleRect(forBounds: NSRect(origin: .zero, size: size))
+    size.height += max(0, image.size.height - max(title.height, image.alignmentRect.height))
+  }
   let measured = (id, node.generation, source, size)
   if let previous = view.reported, previous == measured { return }
   guard cell.image == nil || (size.width > 0 && size.height > 0) else { return }

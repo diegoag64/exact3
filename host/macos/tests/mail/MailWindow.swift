@@ -41,8 +41,10 @@ extension ExactMacAppDelegate {
     layout()
     let processStart = exact_process_start()
     precondition(processStart > 0)
-    let launch =
+    func launchMilliseconds() -> Double {
       (CFAbsoluteTimeGetCurrent() + kCFAbsoluteTimeIntervalSince1970 - processStart) * 1000
+    }
+    let launch = launchMilliseconds()
     if !visible { materials.checkHelp(host, find, open: false, deferred: true) }
     let rows = host.testIds.values.filter { $0.hasPrefix("thread-") }.count
     precondition((1..<200).contains(rows), "expected a virtualized window, got \(rows)")
@@ -168,6 +170,8 @@ extension ExactMacAppDelegate {
       key("escape", "\u{1b}", 53)
       expect("mode", "list")
     }
+    key("first_j", "j", 38, awaitRow: 1)
+    let usable = launchMilliseconds()
     until("40 by 20 natural image and first sender bitmap") {
       guard let id = find("natural"), let natural = host.snapshot?.node(id),
         let avatar = find("avatar-0"), let view = host.views[avatar] as? SceneImageView
@@ -175,10 +179,9 @@ extension ExactMacAppDelegate {
       return natural.width == 40 && natural.height == 20 && view.bounds.width == 24
         && view.layer?.sublayers?.first?.contents != nil && !macImagesPending(host)
     }
-    key("first_j", "j", 38)
     expect("cursor", "Thread 1")
-    let usable =
-      (CFAbsoluteTimeGetCurrent() + kCFAbsoluteTimeIntervalSince1970 - processStart) * 1000
+    precondition(selectionVisible(1))
+    let ready = launchMilliseconds()
     key("first_k", "k", 40)
     expect("cursor", "Thread 0")
     // Let AppKit finish menu setup and one-time service lookups between cold and steady runs.
@@ -791,7 +794,7 @@ extension ExactMacAppDelegate {
       "worker": macCoreOffMain, "sweep_late": lateTicks, "sweep_gaps": gaps,
       "sweep_cpu_pct": sweepCPU,
       "startup_settle_ms": settleTime, "visible": visible, "launch_rows_ms": launch,
-      "launch_first_key_ms": usable, "initial_mounted": rows,
+      "launch_first_key_ms": usable, "launch_ready_ms": ready, "initial_mounted": rows,
       "repeat_30ms_cpu_pct": normalCPU, "repeat_60hz_cpu_pct": repeatCPU,
       "scroll_cpu_pct": scrollCPU,
       "follow_posted": followPosted, "follow_quiet": followQuiet,

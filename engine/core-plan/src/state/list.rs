@@ -14,7 +14,9 @@ use core::{
 };
 use exact_core::keyed::tree::{self, Node, Placed};
 use exact_core::Directory;
-use exact_core_regions::template::{address, window_inputs, within, Keyed, SoleSite, WindowRead};
+use exact_core_regions::template::{
+    address, window_inputs, within, Keyed, RowStyle, SoleSite, WindowRead,
+};
 use exact_plan::{strings::MAX_STRING, NodesId};
 
 mod feedback;
@@ -37,6 +39,7 @@ struct Mounted {
     child: Child,
     slot: Option<SlotId>,
     reads: BTreeSet<usize>,
+    style: Option<(usize, Rc<RowStyle>)>,
     bytes: usize,
     panels: Option<Rc<crate::tabs::Facts>>,
 }
@@ -242,6 +245,7 @@ struct Patch {
 struct RenderedChild {
     node: Node<Value>,
     reads: BTreeSet<usize>,
+    style: Option<(usize, Rc<RowStyle>)>,
     bytes: usize,
     panels: Option<Rc<crate::tabs::Facts>>,
 }
@@ -526,6 +530,7 @@ impl List {
             let RenderedChild {
                 node,
                 reads,
+                style,
                 bytes,
                 panels,
             } = list.render(
@@ -545,6 +550,7 @@ impl List {
                 child,
                 slot: None,
                 reads,
+                style,
                 bytes,
                 panels,
             });
@@ -1165,9 +1171,9 @@ impl List {
                             }
                             !exact_core_eval::equivalent(&row.item, &old.row(a).item)
                         })
-                        || held.is_some_and(|m| !m.reads.is_disjoint(changed))
                         || enclosing_changed
                         || self.row_written(b, writes)
+                        || held.is_some_and(|m| m.changed(self, b, program, p, scope, changed))
                 }
                 (a, b) => a != Some(b),
             };
@@ -1254,9 +1260,10 @@ impl List {
                 }
                 rank += 1;
             }
-            let (reads, bytes, panels) = if let Some(RenderedChild {
+            let (reads, style, bytes, panels) = if let Some(RenderedChild {
                 node,
                 reads,
+                style,
                 bytes,
                 panels,
             }) = fresh
@@ -1276,7 +1283,7 @@ impl List {
                 });
                 turn.table_work()
                     .count(|c| c.rows_rendered += u64::from(matches!(child, Child::Row(_))));
-                (reads, bytes, panels)
+                (reads, style, bytes, panels)
             } else {
                 if let (Some(Child::Row(a)), Child::Row(b)) = (held.map(|m| m.child), child) {
                     if a != b || self.len() != old.len() {
@@ -1292,13 +1299,19 @@ impl List {
                     }
                 }
                 let held = held.unwrap();
-                (held.reads.clone(), held.bytes, held.panels.clone())
+                (
+                    held.reads.clone(),
+                    held.style.clone(),
+                    held.bytes,
+                    held.panels.clone(),
+                )
             };
             self.body_reads.extend(&reads);
             self.mounted.push(Mounted {
                 child,
                 slot,
                 reads,
+                style,
                 bytes,
                 panels,
             });

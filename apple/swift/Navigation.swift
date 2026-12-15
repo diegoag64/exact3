@@ -10,9 +10,7 @@ import UIKit
 #endif
 
 extension SessionView: UINavigationControllerDelegate, UISheetPresentationControllerDelegate {
-  /// The outlet whose top controller sets the viewport: the first in the scene's order
-  /// that has a stack. An outlet's id says which node it is and never which outlet comes
-  /// first.
+  /// The first stack in scene order sets the viewport. Outlet IDs carry no order.
   var viewportOutlet: UInt32? {
     if navigation.count < 2 { return navigation.keys.first }
     guard let scene = snapshot else { return nil }
@@ -1252,7 +1250,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       return snapshot.parent(id)
     }
   #endif
-  // Standing animations do not postpone publication.
+  // A detached sidebar can keep its last presentation layer until it returns.
   func barsMoving() -> Bool {
     func moving(_ l: CALayer) -> Bool {
       let keys = l.animationKeys() ?? []
@@ -1266,8 +1264,10 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       }
       return l.sublayers?.contains(where: moving) ?? false
     }
-    return navigation.values.contains { moving($0.navigationBar.layer) }
-      || splitColumnNavs().contains { moving($0.navigationBar.layer) }
+    func blocks(_ nav: UINavigationController) -> Bool {
+      nav.navigationBar.window != nil && moving(nav.navigationBar.layer)
+    }
+    return navigation.values.contains(where: blocks) || splitColumnNavs().contains(where: blocks)
   }
   #if BACK_GUARDS
     func navigationController(

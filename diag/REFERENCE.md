@@ -2052,26 +2052,26 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
-<a id="setup.missing-android-sdk"></a>
-## `setup.missing-android-sdk`
+<a id="build.host-unavailable"></a>
+## `build.host-unavailable`
 
-The Android SDK is missing. environment, error; emitted by cli.
+The developer host is missing a build prerequisite. environment, error; emitted by cli.
 
 ```text
-Android builds require a local Android SDK. Set ANDROID_HOME to its directory
-and run `exact setup --check --json`. Check that `result.targets.android.ready`
-is true.
+The host cannot build the requested target with its installed tools.
+The finding identifies the host-matrix refusal and the prerequisite to supply.
+Run `exact setup --check` to inspect target readiness (LLP 1209.002 D1).
 
 Failing input:
-  --- without-android-sdk
-  exact build android --json
+  --- missing-sdk
+  absent
 
 Its record:
-  error[setup.missing-android-sdk] environment: The Android SDK is missing
-    Android builds require ANDROID_HOME / Android SDK on this host
-    lost      No Android build was started.
-    fix       Set ANDROID_HOME to the Android SDK directory, then check setup: exact setup --check --json [a step to complete]
-    doc       diag/REFERENCE.md#setup.missing-android-sdk
+  error[build.host-unavailable] environment: The developer host is missing a build prerequisite
+    Install Android SDK Platform 36 or later and set ANDROID_HOME to the SDK directory
+    actual    setup.missing-android-sdk
+    fix       Check build prerequisites on this host: exact setup --check [possibly wrong: read it first]
+    doc       diag/REFERENCE.md#build.host-unavailable
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```

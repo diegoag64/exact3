@@ -6,6 +6,7 @@ struct WindowReads<'a> {
     facts: Option<Rc<crate::tabs::Facts>>,
     left: usize,
     region: u32,
+    style: Option<RowStyle>,
 }
 
 impl exact_core_regions::template::Sole for WindowReads<'_> {
@@ -15,6 +16,10 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
 
     fn tracks_owned(&self) -> bool {
         true
+    }
+
+    fn row_style(&mut self, region: u32) -> Option<&mut Option<RowStyle>> {
+        (self.region == region && self.style.is_none()).then_some(&mut self.style)
     }
 
     fn entered_fill(&self) {
@@ -76,6 +81,32 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
     }
 }
 
+impl Mounted {
+    pub(super) fn changed(
+        &self,
+        list: &List,
+        index: usize,
+        program: &rows::Program<'_>,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        changed: &BTreeSet<usize>,
+    ) -> bool {
+        let Some((only, style)) = &self.style else {
+            return !self.reads.is_disjoint(changed);
+        };
+        let mut dirty = self.reads.intersection(changed);
+        let Some(&cell) = dirty.next() else {
+            return false;
+        };
+
+        *only != cell
+            || dirty.next().is_some()
+            || !crate::links::forest(program.program).is_ok_and(|forest| {
+                style.unchanged(forest, p, scope, &list.site, &list.row(index).item, index)
+            })
+    }
+}
+
 impl List {
     pub(super) fn render(
         &self,
@@ -93,8 +124,9 @@ impl List {
             facts: None,
             left,
             region: self.site.region,
+            style: None,
         };
-        let (children, reads, bytes) = match child {
+        let (children, mut reads, bytes) = match child {
             Child::Space(..) => (vec![], Default::default(), 0),
             Child::Row(i) => {
                 let mut render = |scope: &mut dyn Scope| {
@@ -115,7 +147,7 @@ impl List {
                 };
                 // A measurement can outlive its mounted row. Remember enclosing reads
                 // on the staged list even after the reading row leaves the window.
-                let mut r = if !self.site.frames.is_empty() && !self.row_enclosing.get() {
+                let result = if !self.site.frames.is_empty() && !self.row_enclosing.get() {
                     window_inputs(
                         &self.site.context,
                         scope,
@@ -130,17 +162,28 @@ impl List {
                             WindowRead::Enclosing => self.row_enclosing.set(true),
                         },
                         render,
-                    )?
+                    )
                 } else {
-                    render(scope)?
+                    render(scope)
                 };
+                if let Some(style) = &window.style {
+                    scope.reads().unwrap().extend(&style.reads);
+                }
+                let mut r = result?;
                 if let Some(theme) = program.theme {
                     (theme.rows)(p, &mut r.nodes)
                 }
                 (r.nodes, r.reads, r.bytes)
             }
         };
+        // Only an input read exclusively by the style can bypass the subtree.
+        let style = window.style.and_then(|style| {
+            let cell = style.reads.difference(&reads).next().copied();
+            reads.extend(&style.reads);
+            cell.map(|cell| (cell, Rc::new(style)))
+        });
         Ok(RenderedChild {
+            style,
             node: nodes::view(self, child, children),
             reads,
             bytes,

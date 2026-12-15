@@ -97,9 +97,10 @@ extension MacImageLoader {
     let parent = NSView(frame: view.frame)
     parent.addSubview(view)
     var reports: [CGSize] = []
+    var generation: UInt32 = 0
     func configure(_ scale: CGFloat, _ tint: NSColor = .red, label: String = "Star") {
       view.configure(
-        source: "sf/star.fill", kind: 2, fit: 2, tint: tint, label: label,
+        source: "sf/star.fill", kind: 2, fit: 2, tint: tint, generation: generation, label: label,
         scale: scale, loader: loader, onNatural: { if let size = $0 { reports.append(size) } })
       view.layout()
     }
@@ -140,6 +141,12 @@ extension MacImageLoader {
     view.symbolPaintConfiguration = nil
     configure(2)
     precondition(pixels() == red, "symbol kept the old paint mode")
+    let retained = view.currentImage
+    generation += 1
+    configure(2)
+    configure(2)
+    precondition(reports.count == 2 && reports[1] == reports[0])
+    precondition(view.currentImage === retained, "A new generation redrew the same symbol")
     view.setAccessibilityIdentifier("star")
     for name in ["é", "e\u{301}"] {
       configure(2, label: name)
@@ -151,7 +158,7 @@ extension MacImageLoader {
     precondition(view.accessibilityLabel() == nil && view.accessibilityIdentifier() == "")
     precondition(!view.isAccessibilityElement())
     configure(2, .blue)
-    precondition(pixels() == blue && reports.count == 2, "recycled symbol kept its previous state")
+    precondition(pixels() == blue && reports.count == 3, "recycled symbol kept its previous state")
   }
 
   @MainActor static func checkRasterChanges() {
@@ -203,10 +210,17 @@ extension MacImageLoader {
     for kind: UInt32 in [1, 0] {
       view.resetForRecycle(newId: 3 + kind)
       view.frame.size = CGSize(width: 96, height: 96)
+      var generation: UInt32 = 1
+      var reports: [UInt32] = []
       func configure(_ fit: UInt32, _ scale: CGFloat = 1, tint: NSColor? = nil) {
+        let owner = generation
         view.configure(
-          source: kind == 1 ? source : url, kind: kind, fit: fit, tint: tint, label: "Photo",
-          hintSize: CGSize(width: 64, height: 64), scale: scale, loader: loader, onNatural: nil)
+          source: kind == 1 ? source : url, kind: kind, fit: fit, tint: tint, generation: owner,
+          label: "Photo", hintSize: size, scale: scale, loader: loader
+        ) { measured in
+          precondition(measured == natural)
+          reports.append(owner)
+        }
       }
       configure(2)
       precondition(view.currentImage?.width == 64, "Use the incoming size before placement")
@@ -229,7 +243,12 @@ extension MacImageLoader {
       precondition(rendered() === red, "A border change redrew the tinted pixels")
       view.layout()
       configure(2, tint: .red)
-      precondition(rendered() === red, "Layout or a repeated tint redrew the same pixels")
+      precondition(reports == [1])
+      generation = 2
+      configure(2, tint: .red)
+      configure(2, tint: .red)
+      precondition(reports == [1, 2], "The new image generation needs its own natural size")
+      precondition(rendered() === red, "Layout, tint or generation redrew the same pixels")
       view.frame.size = CGSize(width: 52, height: 52)
       view.layout()
       precondition(rendered() === red && layer.frame == view.bounds)
@@ -259,6 +278,7 @@ extension MacImageLoader {
       precondition(view.currentImage?.width == 384, "Keep a sufficient bitmap on shrink")
       configure(4)
       precondition(view.currentImage?.width == 512, "Center the full original")
+      precondition(reports == [1, 2], "A resolution change repeated the measurement")
       view.configure(
         source: "", kind: kind, fit: 2, tint: nil, label: "", scale: 1,
         loader: loader, onNatural: nil)
@@ -298,7 +318,7 @@ extension MacImageLoader {
     loader.expectNoNetwork()
   }
 
-  func checkFreshDiskHit() throws {
+  @MainActor func checkFreshDiskHit() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -331,6 +351,23 @@ extension MacImageLoader {
       _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
     }
     precondition(received && !hasPendingLoads)
+
+    let view = SceneImageView(nodeId: 2, frame: NSMakeRect(0, 0, 64, 64))
+    var reports: [UInt32] = []
+    for generation: UInt32 in [1, 2] {
+      view.configure(
+        source: source.absoluteString, kind: 0, fit: 2, tint: nil, generation: generation,
+        label: "Photo", scale: 1, loader: self
+      ) { measured in
+        precondition(measured == natural)
+        reports.append(generation)
+      }
+    }
+    precondition(reports.isEmpty && hasPendingLoads)
+    while hasPendingLoads && Date() < deadline {
+      _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    }
+    precondition(reports == [2], "Only the current generation owns the pending result")
     expectNoNetwork()
   }
 

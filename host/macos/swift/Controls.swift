@@ -601,6 +601,22 @@ final class MacButtonFace: NSView {
   var selectedBezel = false
   var titleInk: ExactSceneTextColour?
 
+  // The push bezel has a fixed height even when the button has ample space.
+  // Use the cell's own metrics so a later smaller caption can restore it.
+  func fitBezel() {
+    guard cell.isBordered else { return }
+    if cell.bezelStyle != .push { cell.bezelStyle = .push }
+    let bezel = NSRect(origin: .zero, size: cell.cellSize)
+    func reachesEdge(_ rect: NSRect) -> Bool {
+      !rect.isEmpty && (rect.minY <= 0 || rect.maxY >= bezel.maxY)
+    }
+    if reachesEdge(cell.titleRect(forBounds: bezel))
+      || reachesEdge(cell.imageRect(forBounds: bezel))
+    {
+      cell.bezelStyle = .flexiblePush
+    }
+  }
+
   override func draw(_ dirtyRect: NSRect) { cell.draw(withFrame: bounds, in: self) }
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
   override func isAccessibilityElement() -> Bool { false }
@@ -675,6 +691,7 @@ class SceneControlView: MacChoiceBox {
     } else {
       cell.title = title
     }
+    if cell.image == nil { view.fitBezel() }
     cell.isHighlighted = pressed
     view.needsDisplay = true
     return view

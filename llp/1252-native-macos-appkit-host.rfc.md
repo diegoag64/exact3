@@ -1174,6 +1174,13 @@ only after that turn succeeds, keeps one generation per image node and
 discards entries when their nodes leave the scene or change generation.
 An unchanged batch makes no layout turn.
 
+When the same image view and source survive a generation change, send
+the natural size once for the new generation. The view can reuse a
+matching bitmap. A pending decode reports only to the current generation.
+If a requested symbol cannot be drawn, keep the previous pixels visible
+and wait for a successful drawing to report the size. Changes in backing
+resolution alone do not repeat a measurement.
+
 Draw system symbols into a bitmap at the destination window's scale.
 An implicit AppKit context can choose the primary display instead.
 Use the scene size until attachment and the pixel-aligned bounds once
@@ -1264,6 +1271,14 @@ joins that window. Otherwise detached and recycled rows can request
 different pixel sizes for the same avatar. The first mailbox switch
 checks every visible sender and bitmap before row edits can warm a
 second size in the image cache.
+
+Measure launch from process start. Record the first laid-out rows
+(`launch_rows_ms`), then send J without waiting for image decoding.
+Record `launch_first_key_ms` when the cursor has moved and its row is
+visible. Record `launch_ready_ms` once the header has its natural size,
+the first avatar has pixels and no images are pending. Check that the
+same selection is still visible. Use this last time for the combined
+launch budget.
 
 A list can use `focus`, `blur` and `setScheme` on the worker (LLP 1258.001 D3).
 The mail test opens the palette with Command-K and search with slash.

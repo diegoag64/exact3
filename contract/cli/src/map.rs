@@ -209,6 +209,11 @@ impl SourceMap {
         }
     }
 
+    /// The app directory the compiler used for the manifest and local resources.
+    pub fn compiled_app_root(&self) -> &Path {
+        &self.graph_base.app_root
+    }
+
     /// Resolve the source graph from this compilation's already-loaded sources and design
     /// without re-lexing or re-parsing Contract files (`LLP 1243.001` D3).
     pub fn source_graph(&self) -> crate::SourceGraph {
@@ -511,6 +516,23 @@ impl SourceMap {
     ) -> Option<(&std::path::Path, Span)> {
         let span = *self.sites.commands.as_ref()?.get(&(action, pc))?;
         Some((self.sources.path(span), span))
+    }
+
+    /// Authored tool names in the admission map, in plan order.
+    pub fn tool_names(&self) -> impl Iterator<Item = (&Path, Span)> {
+        self.sites
+            .tool_names
+            .iter()
+            .map(|&span| (self.sources.path(span), span))
+    }
+
+    /// Authored calls to the built-in translation function in the lowered plan.
+    pub fn translation_calls(&self) -> impl Iterator<Item = (&Path, Span)> {
+        self.sites
+            .translations
+            .iter()
+            .flatten()
+            .map(|&span| (self.sources.path(span), span))
     }
 
     /// The assignment identified by action index and relative StoreSlot offset.

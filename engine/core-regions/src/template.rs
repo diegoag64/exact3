@@ -297,6 +297,10 @@ pub trait Sole {
     /// that supplies a panel gate or a component scope.
     fn keeps(&self, plan: &Plan, region: u32, needs_parent: bool) -> bool;
     fn tracks_owned(&self) -> bool;
+    /// A window can keep the first style that reads cells separately from its children.
+    fn row_style(&mut self, _region: u32) -> Option<&mut Option<RowStyle>> {
+        None
+    }
     /// A window row can read an enclosing item directly through the fill's caller.
     fn entered_fill(&self);
     fn keeps_window(&self, region: u32) -> bool;
@@ -439,6 +443,69 @@ fn push_decimal(out: &mut String, mut n: usize) {
         }
     }
     out.extend(digits[at..].iter().map(|&d| char::from(d)));
+}
+
+/// One direct binding of a window row, before theme resolution.
+pub struct RowStyle {
+    declaration: u32,
+    binding: BindingsId,
+    value: Value,
+    pub reads: alloc::collections::BTreeSet<usize>,
+}
+
+impl RowStyle {
+    // Keep these reads separate until the rest of the row has run. A later
+    // field or branch can read the same cell independently.
+    fn capture(
+        slot: &mut Option<Self>,
+        scope: &mut dyn Scope,
+        declaration: u32,
+        binding: BindingsId,
+        value: &Value,
+    ) {
+        let reads = scope.reads().unwrap();
+        if !reads.is_empty() {
+            *slot = Some(Self {
+                declaration,
+                binding,
+                value: value.clone(),
+                reads: core::mem::take(reads),
+            });
+        }
+    }
+
+    /// A different branch may return the same value but read different cells.
+    pub fn unchanged(
+        &self,
+        forest: &Forest,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        site: &SoleSite,
+        item: &Value,
+        index: usize,
+    ) -> bool {
+        let Some((_, (_, body))) = forest
+            .nodes
+            .fields(self.declaration)
+            .and_then(|fields| fields.iter().find(|(_, (id, _))| *id == self.binding))
+        else {
+            return false;
+        };
+        let Some(reads) = scope.reads() else {
+            return false;
+        };
+        let earlier = core::mem::take(reads);
+        let mut frame = super::Item {
+            context: site.context.clone(),
+            track_owned: true,
+            ..super::Item::row(scope, Some(site.region), item, index)
+        };
+        let value = run(body, p, &mut frame);
+        let reads = scope.reads().unwrap();
+        let same = *reads == self.reads;
+        *reads = earlier;
+        same && value.is_ok_and(|v| exact_core_eval::equivalent(&self.value, &v))
+    }
 }
 
 /// One occurrence rendered on its own.
@@ -1120,6 +1187,13 @@ impl Forest {
                     if let Some(keep) = hook.as_deref_mut() {
                         keep.charge_outer(p, path.len())?;
                     }
+                    let watch = match at {
+                        Group::Arm(a) if self.initializers[a as usize].is_empty() => {
+                            Some(p.arms[a as usize].region.0)
+                        }
+                        _ => None,
+                    };
+                    let declaration = *id;
                     let mut last_expr: Option<(exact_plan::Code, Option<Value>)> = None;
                     let mut node =
                         self.nodes
@@ -1134,9 +1208,19 @@ impl Forest {
                                 } else {
                                     // The row caches the field as it is published: its
                                     // NaNs are the one NaN (LLP 1190 C10).
+                                    let watch = watch
+                                        .filter(|_| {
+                                            matches!(field, Field::HostStyle(_) | Field::Style(..))
+                                        })
+                                        .and_then(|r| hook.as_deref_mut()?.row_style(r))
+                                        .filter(|_| scope.reads().is_some_and(|r| r.is_empty()));
                                     run(body, p, scope).and_then(|v| {
                                         budget.charge(v.text_len(), body)?;
-                                        let v = Some(exact_core_eval::one_nan(v));
+                                        let v = exact_core_eval::one_nan(v);
+                                        if let Some(slot) = watch {
+                                            RowStyle::capture(slot, scope, declaration, *id, &v);
+                                        }
+                                        let v = Some(v);
                                         last_expr = Some((expr, v.clone()));
                                         Ok(v)
                                     })

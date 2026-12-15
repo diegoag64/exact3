@@ -203,6 +203,9 @@ fn caption_window(output: &str, routes: &str, root: &str) {
             button press=toggle testId="largeMissing":
               image "symbol:sf/exact.unavailable" font-size=14
               text "Export High-Resolution Archive" font-size=22 font-weight=800
+          row:
+            button press=toggle testId="largeBadge" aria-label="Mark complete":
+              image "symbol:sf/checkmark.circle.fill" font-size=(open ? 14 : 44)
 "#),
     )
     .unwrap();

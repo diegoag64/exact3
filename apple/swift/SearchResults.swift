@@ -103,20 +103,35 @@ private final class ResultPane: UIViewController {
     }
     let top = detail?.visit ?? 0
     if !search.isActive { base = nil } else if base == nil { base = top }
+    let wide = frames.count == 2
+    let secondary = wide ? host.splitColumnNav(outlet, 1) : nil
+    // UIKit can hide or overlay the sidebar without changing the projected split.
+    // Inside a shared split, follow the detail page through that transition.
+    let page: UIViewController?
+    if !wide {
+      page = source
+    } else if let split = secondary?.parent as? UISplitViewController,
+      source.navigationController?.parent === split
+    {
+      page = secondary?.topViewController
+    } else {
+      page = nil
+    }
+    let projected = page == nil
     guard root != 0,
-      let owner = frames.count == 2 ? host.hostViewController() : source,
+      let owner = page ?? host.hostViewController(),
       source.navigationController?.topViewController === source
     else {
       detach()
       return
     }
-    let wide = frames.count == 2
-    let container: UIView = wide ? host : source.view
-    let frame = wide ? frames[1] : container.bounds
+    let container: UIView = projected ? host : owner.view
+    let frame = projected ? frames[1] : container.bounds
     let moved = parent !== owner || view.frame != frame
     if parent !== owner {
       detach()
       owner.addChild(self)
+      view.autoresizingMask = projected ? [] : [.flexibleWidth, .flexibleHeight]
       container.addSubview(view)
       view.frame = frame
       didMove(toParent: owner)
@@ -125,7 +140,7 @@ private final class ResultPane: UIViewController {
     }
     // A pushed destination stays in front. Popping it exposes the same list.
     let show = search.isActive && (!wide || base == top)
-    let covered = wide ? host.splitColumnNav(outlet, 1)?.view : host.views[route]
+    let covered = projected ? secondary?.view : (wide ? nil : host.views[route])
     if obscured !== covered || !show {
       obscured?.accessibilityElementsHidden = false
       obscured = nil
@@ -133,7 +148,7 @@ private final class ResultPane: UIViewController {
     // The results controller wraps the authored subtree. Match the front sibling's
     // rank so the subview order also decides painting and hit testing.
     let rank =
-      wide || !show
+      projected || !show
       ? 0
       : container.subviews.reduce(CGFloat.zero) {
         $1 === view ? $0 : max($0, $1.layer.zPosition)
@@ -241,7 +256,7 @@ func coveredSearchRoots(_ host: SessionView) -> Set<UInt32>? {
   for (id, pane) in state.roots {
     if pane.parent == nil || pane.viewIfLoaded?.isHidden != false {
       covered.insert(id)
-    } else if pane.viewIfLoaded?.superview === host, let detail = pane.detail {
+    } else if pane.parent !== pane.source, let detail = pane.detail {
       covered.insert(detail.node)
     }
   }

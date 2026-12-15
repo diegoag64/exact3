@@ -880,6 +880,72 @@ fn apple_collection_preflight_selects_the_standalone_product() {
 }
 
 #[test]
+fn locale_admission_points_to_the_translation_calls_and_catalog_files() {
+    let source = r#"use Caption from "./ui/caption.contract"
+component App:
+  view:
+    column:
+      text t("note")
+      text "t is a translation function"
+      Caption()
+      Caption()
+"#;
+    let child = "component Caption:\n  view:\n    text t(\"save\")\n";
+    let scratch = Scratch::new(&[
+        ("app.contract", source.as_bytes()),
+        ("ui/caption.contract", child.as_bytes()),
+        ("strings/en.json", br#"{"note":"Note","save":"Save"}"#),
+        (
+            "strings/fr.json",
+            br#"{"note":"Note","save":"Enregistrer"}"#,
+        ),
+    ]);
+    let check = || exact_cli::run(&["check".into(), "--strict".into()], &scratch.0);
+    let result = check();
+    let sites = |key: &str| {
+        let finding = result
+            .findings
+            .iter()
+            .find(|d| d.actual.as_deref() == Some(key))
+            .unwrap();
+        finding
+            .range
+            .iter()
+            .chain(finding.related.iter().map(|r| &r.range))
+            .map(|r| (r.file.as_str(), r.line, r.column))
+            .collect::<Vec<_>>()
+    };
+    for key in ["stdlib.t", "table.texts"] {
+        assert_eq!(
+            sites(key),
+            [("app.contract", 5, 12), ("ui/caption.contract", 3, 10)],
+            "{key}"
+        );
+    }
+    for key in ["header.locale", "table.locales"] {
+        assert_eq!(
+            sites(key),
+            [("strings/en.json", 1, 1), ("strings/fr.json", 1, 1)],
+            "{key}"
+        );
+    }
+    std::fs::write(
+        scratch.0.join("app.contract"),
+        "component App:\n  view:\n    text \"Hello\"\n",
+    )
+    .unwrap();
+    let data_only = check();
+    assert!(data_only
+        .findings
+        .iter()
+        .any(|d| d.actual.as_deref() == Some("table.locales") && d.related.len() == 1));
+    assert!(!data_only
+        .findings
+        .iter()
+        .any(|d| matches!(d.actual.as_deref(), Some("stdlib.t" | "table.texts"))));
+}
+
+#[test]
 fn list_admission_locates_only_refused_styles_and_lists() {
     let source = r#"component App:
   view:
@@ -955,6 +1021,8 @@ fn native_computed_style_refusals_skip_admitted_bindings() {
 fn native_command_refusals_locate_every_authored_call_once() {
     let entry = r#"use CopyButton from "./copy.contract"
 component App:
+  action unused:
+    copyText("draft")
   action local:
     copyText("one")
     copyText("two")
@@ -996,7 +1064,13 @@ component App:
             .chain(d.related.iter().map(|r| &r.range))
             .map(|r| (r.file.as_str(), r.start, r.end))
             .collect();
-        assert_eq!(ranges, expected, "{host}");
+        // Preview checks every compiled action. Native grants follow callable entry points.
+        let wanted = if host == "--strict" {
+            &expected[..]
+        } else {
+            &expected[1..]
+        };
+        assert_eq!(ranges, wanted, "{host}");
         if matches!(host, "macos" | "android") {
             assert!(d.message.contains("clipboard.write"), "{}", d.message);
         }
@@ -1009,6 +1083,46 @@ component App:
     for host in ["macos", "ios", "android"] {
         let (out, _) = run(&format!("exact check {host} app.contract"), &granted);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+    }
+}
+
+#[test]
+fn native_checks_use_the_compiled_entries_own_app() {
+    let entry = b"component Entry:\n  action copy:\n    copyText(\"Note\")\n  view:\n    button \"Copy\" press=copy\n";
+    let home = b"component App:\n  view:\n    text \"Home\"\n";
+    let granted =
+        br#"{"app":{"id":"org.example.outer","name":"Outer"},"grants":["clipboard.write"]}"#;
+    let plain = br#"{"app":{"id":"org.example.inner","name":"Inner"}}"#;
+    let scratch = Scratch::new(&[
+        ("app.contract", home),
+        ("app.json", granted),
+        ("screens/entry.contract", entry),
+        ("screens/app.json", plain),
+        ("inner/app.contract", home),
+        ("inner/app.json", plain),
+        ("inner/screens/entry.contract", entry),
+        ("inner/screens/app.json", granted),
+    ]);
+    for host in ["ios", "macos", "android"] {
+        for (path, allowed) in [
+            ("screens/entry.contract", true),
+            ("inner/screens/entry.contract", false),
+        ] {
+            let args = ["check", host, path].map(String::from);
+            let result = exact_cli::run(&args, &scratch.0);
+            if allowed {
+                assert_eq!(result.exit_code, 0, "{host} {path}: {:?}", result.findings);
+            } else {
+                let grant = result
+                    .findings
+                    .iter()
+                    .find(|d| d.message.contains("clipboard.write"))
+                    .unwrap_or_else(|| panic!("{host} {path}: {:?}", result.findings));
+                let range = grant.range.as_ref().unwrap();
+                assert_eq!(range.file, path);
+                assert_eq!(&entry[range.start..range.end], b"copyText");
+            }
+        }
     }
 }
 
